@@ -1,0 +1,294 @@
+package fi.voima.thor.dual
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import fi.voima.thor.panel.host.HostTileId
+import fi.voima.thor.panel.host.HostTileState
+import fi.voima.thor.panel.host.HostTilesContract
+import fi.voima.thor.panel.host.HostTilesDelegate
+import fi.voima.thor.panel.model.PanelTile
+import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.core.TopScreen
+import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.power.auto.FrameOffer
+import fi.voima.thor.power.auto.FrameTarget
+import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.facade.Blocked
+import fi.voima.thor.power.facade.PowerState
+import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.power.games.UsageStatsEvents
+import fi.voima.thor.power.overlay.PowerOverlays
+import fi.voima.thor.power.overlay.QuickMenu
+import fi.voima.thor.power.store.FrameShare
+import fi.voima.thor.power.store.GameMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.net.Inet4Address
+
+/**
+ * The panel tiles whose work Voimathor does ([HostTilesContract]): Mute, Night light, Performance overlay, Close game,
+ * FPS target, Wireless debugging, and Sleep. Each shows its live state; Close game asks for a second press before it
+ * force-stops anything.
+ */
+object HostPanelTiles {
+    fun install(context: Context) {
+        if (HostTilesContract.delegate == null) HostTilesContract.install(Delegate(context.applicationContext))
+    }
+
+    private class Delegate(private val app: Context) : HostTilesDelegate {
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val audio = app.getSystemService(AudioManager::class.java)
+        private val muted = MutableStateFlow(readMuted())
+        private val night = MutableStateFlow(readNight())
+        private val power = VoimaPower.of(app)
+        /** Null while another power app is installed (power stays off): no overlay tile then. */
+        private val overlay = MutableStateFlow<Boolean?>(null)
+        private val armed = MutableStateFlow<TopApp?>(null)
+        private val adbWifi = MutableStateFlow(readAdbWifi())
+        /** Null while another power app is installed: no FPS target tile then. */
+        private val fps = MutableStateFlow<FpsTile?>(null)
+        private var disarm: Job? = null
+
+        override val messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+
+        override val tiles = combine(combine(muted, night, overlay, armed) { m, n, o, a -> Base(m, n, o, a) }, fps, adbWifi) { b, f, w -> look(b, f, w) }
+            .stateIn(scope, SharingStarted.Eagerly, look(Base(muted.value, night.value, null, null), null, adbWifi.value))
+
+        init {
+            val main = Handler(Looper.getMainLooper())
+            ContextCompat.registerReceiver(
+                app,
+                object : BroadcastReceiver() {
+                    override fun onReceive(c: Context, i: Intent) { muted.value = readMuted() }
+                },
+                IntentFilter().apply {
+                    addAction("android.media.STREAM_MUTE_CHANGED_ACTION")
+                    addAction("android.media.VOLUME_CHANGED_ACTION")
+                },
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            app.contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor(NIGHT_DISPLAY_ACTIVATED),
+                false,
+                object : ContentObserver(main) {
+                    override fun onChange(selfChange: Boolean) { night.value = readNight() }
+                },
+            )
+            app.contentResolver.registerContentObserver(
+                Settings.Global.getUriFor(ADB_WIFI_ENABLED),
+                false,
+                object : ContentObserver(main) {
+                    override fun onChange(selfChange: Boolean) { adbWifi.value = readAdbWifi() }
+                },
+            )
+            scope.launch {
+                power.state.collect { st ->
+                    val shown = st.blocked != Blocked.STANDALONE
+                    overlay.value = st.settings.overlay.takeIf { shown }
+                    fps.value = if (shown) fpsTile(st) else null
+                }
+            }
+        }
+
+        private data class Base(val muted: Boolean, val night: Boolean, val overlay: Boolean?, val armed: TopApp?)
+
+        private fun look(b: Base, f: FpsTile?, w: Boolean) = buildMap {
+            put(HostTileId.MUTE, HostTileState(active = b.muted, label = PanelTile.MUTE.defaultLabel))
+            put(HostTileId.NIGHT_LIGHT, HostTileState(active = b.night, label = PanelTile.NIGHT_LIGHT.defaultLabel))
+            if (b.overlay != null) put(HostTileId.PERF_OVERLAY, HostTileState(active = b.overlay, label = PanelTile.PERF_OVERLAY.defaultLabel))
+            put(HostTileId.CLOSE_GAME, HostTileState(active = b.armed != null, label = closeGameLabel(PanelTile.CLOSE_GAME.defaultLabel, b.armed?.label)))
+            if (f != null) put(HostTileId.FPS_TARGET, HostTileState(active = f.auto, label = fpsLabel(f.fps)))
+            put(HostTileId.WIRELESS_DEBUGGING, HostTileState(active = w, label = PanelTile.WIRELESS_DEBUGGING.defaultLabel))
+            put(HostTileId.SLEEP, HostTileState(active = false, label = PanelTile.SLEEP.defaultLabel))
+        }
+
+        override fun press(id: HostTileId) {
+            when (id) {
+                HostTileId.MUTE -> {
+                    val on = !readMuted()
+                    audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, if (on) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0)
+                    muted.value = readMuted()
+                }
+                HostTileId.NIGHT_LIGHT -> scope.launch {
+                    val on = !readNight()
+                    if (!runCatching { Settings.Secure.putInt(app.contentResolver, NIGHT_DISPLAY_ACTIVATED, if (on) 1 else 0) }.getOrDefault(false)) {
+                        RootClient.shared.run("settings put secure $NIGHT_DISPLAY_ACTIVATED ${if (on) 1 else 0}")
+                    }
+                    night.value = readNight()
+                }
+                HostTileId.PERF_OVERLAY -> toggleOverlay()
+                HostTileId.CLOSE_GAME -> scope.launch { closeGame() }
+                HostTileId.FPS_TARGET -> stepFps()
+                HostTileId.WIRELESS_DEBUGGING -> scope.launch { toggleAdbWifi() }
+                HostTileId.SLEEP -> scope.launch {
+                    val locked = runCatching { PanelRuntime.get(app).bridge.lockScreen() }.getOrDefault(false)
+                    if (!locked) {
+                        RootClient.shared.exec("input keyevent 223")
+                    }
+                }
+            }
+        }
+
+        override fun refresh() {
+            muted.value = readMuted()
+            night.value = readNight()
+            adbWifi.value = readAdbWifi()
+        }
+
+        private fun stepFps() {
+            val now = fps.value ?: return
+            val st = power.state.value
+            val next = nextOffer(st.screenHz?.let { FrameTarget.offered(it) }.orEmpty(), now.share)
+            if (next == null) {
+                messages.tryEmit("Cannot read the screen's refresh rate")
+                return
+            }
+            QuickMenu.shareWrites(st.settings, st.game, next.share).forEach(PowerOverlays.writesTo(power)::apply)
+            messages.tryEmit(fpsToast(next.fps, now.auto, st.game != null))
+        }
+
+        private suspend fun toggleAdbWifi() {
+            val on = !readAdbWifi()
+            val ok = RootClient.shared.exec("settings put global $ADB_WIFI_ENABLED ${if (on) 1 else 0}").isSuccess
+            if (!ok) {
+                messages.tryEmit("Wireless debugging needs root, which is not answering")
+                return
+            }
+            if (!on) {
+                adbWifi.value = readAdbWifi()
+                return
+            }
+            // adbd picks a new port each time; Android turns the setting back off when Wi-Fi is not connected.
+            var port: String? = null
+            for (i in 1..10) {
+                delay(300)
+                port = RootClient.shared.run("getprop service.adb.tls.port")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+                if (port != null || !readAdbWifi()) break
+            }
+            adbWifi.value = readAdbWifi()
+            messages.tryEmit(
+                when {
+                    !adbWifi.value -> "Wireless debugging needs a Wi-Fi connection"
+                    port == null -> "Wireless debugging on"
+                    else -> "Wireless debugging on: ${wifiAddress() ?: "port"}:$port"
+                },
+            )
+        }
+
+        private fun wifiAddress(): String? = runCatching {
+            val cm = app.getSystemService(ConnectivityManager::class.java)
+            cm.allNetworks.firstNotNullOfOrNull { n ->
+                if (cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return@firstNotNullOfOrNull null
+                cm.getLinkProperties(n)?.linkAddresses?.firstOrNull { it.address is Inet4Address }?.address?.hostAddress
+            }
+        }.getOrNull()
+
+        private fun toggleOverlay() {
+            if (overlay.value == true) {
+                power.setOverlay(false)
+                return
+            }
+            // Turning it on the first time needs two grants only Voimathor's Power > Overlay page can ask for.
+            if (!Settings.canDrawOverlays(app) || !UsageStatsEvents.usageAccess(app)) {
+                messages.tryEmit("Turn the overlay on once in Voimathor: Power, Overlay")
+                return
+            }
+            power.setOverlay(true)
+        }
+
+        private suspend fun closeGame() {
+            val target = armed.value
+            if (target != null) {
+                disarm?.cancel()
+                armed.value = null
+                val ok = RootClient.shared.exec("am force-stop ${RootClient.quote(target.packageName)}").isSuccess
+                messages.tryEmit(if (ok) "Closed ${target.label}" else "Could not close ${target.label}: root is not answering")
+                return
+            }
+            val pkg = TopScreen.app(app).getOrElse {
+                messages.tryEmit("Close game needs root, which is not answering")
+                return
+            }
+            if (pkg == null) {
+                messages.tryEmit("No game is open on the top screen")
+                return
+            }
+            armed.value = TopApp(pkg, appLabel(pkg))
+            disarm?.cancel()
+            disarm = scope.launch {
+                delay(CONFIRM_WINDOW_MS)
+                armed.value = null
+            }
+        }
+
+        private fun appLabel(pkg: String): String = runCatching {
+            app.packageManager.getApplicationLabel(app.packageManager.getApplicationInfo(pkg, 0)).toString()
+        }.getOrDefault(pkg)
+
+        private fun readMuted() = audio.isStreamMute(AudioManager.STREAM_MUSIC)
+
+        private fun readNight() = Settings.Secure.getInt(app.contentResolver, NIGHT_DISPLAY_ACTIVATED, 0) == 1
+
+        private fun readAdbWifi() = Settings.Global.getInt(app.contentResolver, ADB_WIFI_ENABLED, 0) == 1
+    }
+
+    private data class TopApp(val packageName: String, val label: String)
+
+    private const val NIGHT_DISPLAY_ACTIVATED = "night_display_activated"
+    private const val ADB_WIFI_ENABLED = "adb_wifi_enabled"
+    internal const val CONFIRM_WINDOW_MS = 4_000L
+
+    /** Close game's label: its name, or "Close <app>?" while it waits for the confirming press. */
+    internal fun closeGameLabel(title: String, armedApp: String?): String = if (armedApp == null) title else "Close $armedApp?"
+
+    /**
+     * The frame target the FPS tile shows and steps, the fps it runs at on the screen now, and whether Auto is the mode
+     * it belongs with: the quick menu's scope rule, so with a game in front in This game scope they are the game's own.
+     */
+    internal data class FpsTile(val share: FrameShare, val fps: Int, val auto: Boolean)
+
+    internal fun fpsTile(st: PowerState): FpsTile {
+        val share = QuickMenu.scopedShare(st.settings, st.game)
+        val auto = QuickMenu.scopedMode(st.settings, st.game) == GameMode.Of(PowerMode.AUTO)
+        return FpsTile(share, FrameTarget.resolve(share, st.screenHz).fps, auto)
+    }
+
+    /** What stepping the FPS tile says: the new target, and when it takes effect if not now. */
+    internal fun fpsToast(fps: Int, auto: Boolean, gameInFront: Boolean): String = when {
+        !auto -> "Target $fps fps, applies in Auto mode"
+        gameInFront -> "Target $fps fps"
+        else -> "Target $fps fps, applies when a game starts"
+    }
+
+    /** FPS target's label: the fps the target runs at now. */
+    internal fun fpsLabel(fps: Int?): String = if (fps == null) "FPS" else "$fps FPS"
+
+    /**
+     * The next slower share the screen offers after the one [current] runs as, wrapping from the slowest back to the
+     * fastest. Null when nothing is offered.
+     */
+    internal fun nextOffer(offers: List<FrameOffer>, current: FrameShare): FrameOffer? {
+        if (offers.isEmpty()) return null
+        val now = offers.lastOrNull { it.share.divisor <= current.divisor } ?: offers.first()
+        return offers[(offers.indexOf(now) + 1) % offers.size]
+    }
+}

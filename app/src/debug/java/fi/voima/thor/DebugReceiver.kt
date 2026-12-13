@@ -1,0 +1,70 @@
+package fi.voima.thor
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import fi.voima.thor.core.VoimaCore
+import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.dual.Assistant
+import fi.voima.thor.power.facade.VoimaPower
+
+/**
+ * adb shell am broadcast -a fi.voima.thor.DEBUG --es op <op> [--es arg <value>]
+ * ops: exec <cmd> | state | profile <AUTO|MAX|BALANCED|SAVER|CUSTOM> | power | panel | onboard <true|false>
+ *      | sleep (sleep's status)
+ *      | tile [<key>] (presses a host panel tile, e.g. fps_target; prints every host tile's state)
+ *      | lights [preset --es value <name> | effect --es value <STATIC|BREATHE|CYCLE|BATTERY|TEMPERATURE>]
+ *        (prints the lights state line; the lights only act once VoimaLights is started)
+ */
+class DebugReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val core = VoimaCore.get(context)
+        val arg = intent.getStringExtra("arg")
+        val pending = goAsync()
+        Thread {
+            val out = runCatching {
+                when (intent.getStringExtra("op")) {
+                    "exec" -> RootClient.shared.exec(arg.orEmpty()).toString()
+                    "state" -> "sleep=${fi.voima.thor.sleep.VoimaSleep.summary(context)} sample=${VoimaPower.sample(context).value}"
+                    // Power's global mode, and the state line (mode, manage, helper, game, target, GPU level, park, fan, duty).
+                    "profile", "power" -> VoimaPower.debug(context, intent.getStringExtra("op")!!, arg) ?: "unknown op"
+                    // Instant replay: on, off, press (as the panel tile), save <S30|M1|M5>, quality <P1080_60|P720_60|P720_30>,
+                    // audio <OFF|GAME|GAME_AND_MIC>, length <...>; always answers with the status and buffer.
+                    "replay" -> {
+                        val r = fi.voima.thor.replay.Replay.get(context)
+                        val v = intent.getStringExtra("value")
+                        when (arg) {
+                            "on" -> r.setEnabled(true)
+                            "off" -> r.setEnabled(false)
+                            "press" -> r.press()
+                            "save" -> r.save(fi.voima.thor.replay.ClipLength.valueOf(v!!))
+                            "quality" -> r.settings.update { it.copy(quality = fi.voima.thor.replay.ReplayQuality.valueOf(v!!)) }
+                            "audio" -> r.settings.update { it.copy(audio = fi.voima.thor.replay.ReplayAudio.valueOf(v!!)) }
+                            "length" -> r.settings.update { it.copy(length = fi.voima.thor.replay.ClipLength.valueOf(v!!)) }
+                        }
+                        "${r.status.value} ${r.bufferSummary()} ${r.settings.value}"
+                    }
+                    "lights" -> fi.voima.thor.lights.VoimaLights.debug(context, arg, intent.getStringExtra("value"))
+                    "onboard" -> { core.settings.update { it.copy(onboardingDone = arg == "true") }; "ok" }
+                    "panel" -> { Assistant.toggle(context); "ok" }
+                    "tile" -> {
+                        val host = fi.voima.thor.panel.host.HostTilesContract.delegate ?: error("no host tiles")
+                        arg?.let { k -> host.press(fi.voima.thor.panel.host.HostTileId.fromKey(k) ?: error("no tile $k")) }
+                        Thread.sleep(1500)
+                        host.tiles.value.entries.joinToString(" | ") { (id, t) -> "${id.key}=${t.label}${if (t.active) "*" else ""}" }
+                    }
+                    "sleep" -> fi.voima.thor.sleep.VoimaSleep.status(context).let {
+                        "summary=${fi.voima.thor.sleep.VoimaSleep.summary(context)} wifi=${it.switches.wifi} bt=${it.switches.bluetooth} " +
+                            "saver=${it.switches.batterySaver} lid=${it.capabilities.lidFound} saverControl=${it.capabilities.batterySaverControl} " +
+                            "restore=${it.pendingRestore} last=${it.log.firstOrNull()?.let { g -> "${g.kind} ${g.steps}" }}"
+                    }
+                    else -> "unknown op"
+                }
+            }.getOrElse { "error: $it" }
+            Log.i("VoimaDebug", out)
+            pending.resultData = out
+            pending.finish()
+        }.start()
+    }
+}

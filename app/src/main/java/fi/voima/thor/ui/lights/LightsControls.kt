@@ -1,0 +1,408 @@
+package fi.voima.thor.ui.lights
+
+import android.os.SystemClock
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import fi.voima.thor.lights.Effect
+import fi.voima.thor.lights.Effects
+import fi.voima.thor.lights.Heat
+import fi.voima.thor.lights.InEffect
+import fi.voima.thor.lights.Inputs
+import fi.voima.thor.lights.Look
+import fi.voima.thor.lights.Preset
+import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.Scales
+import fi.voima.thor.lights.StickPair
+import fi.voima.thor.ui.components.ChipShape
+import fi.voima.thor.ui.components.FilledFocusOutset
+import fi.voima.thor.ui.components.FocusMarkPreview
+import fi.voima.thor.ui.components.RowIcon
+import fi.voima.thor.ui.components.SliderRow
+import fi.voima.thor.ui.components.SmallButton
+import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.focusClick
+import fi.voima.thor.ui.components.focusMark
+import fi.voima.thor.ui.theme.Voima
+import fi.voima.thor.ui.theme.VoimaType
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+fun Rgb.color(alpha: Float = 1f) = Color(r, g, b, (alpha * 255).roundToInt())
+
+/**
+ * The two stick rings drawing the look in effect with section 4's function: animated while it moves (only while
+ * composed, so only while the page shows), dimmed by [brightness], sunken outlines while nothing lights them.
+ * [startMs] is the playing look's start on `SystemClock.elapsedRealtime()`, so the rings run in phase with the
+ * sticks; without one (nothing plays yet) they keep their own clock.
+ */
+@Composable
+fun StickRings(inEffect: InEffect, ownColours: StickPair?, brightness: Int, inputs: Inputs, startMs: Long?, modifier: Modifier = Modifier) {
+    var elapsed by remember(inEffect, startMs) { mutableLongStateOf(startMs?.let { SystemClock.elapsedRealtime() - it } ?: 0L) }
+    val playing = inEffect as? InEffect.Playing
+    val animated = playing != null && Effects.animated(playing.look, inputs, 0, playing.beat)
+    LaunchedEffect(inEffect, animated, startMs) {
+        if (!animated) return@LaunchedEffect
+        val first = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { elapsed = if (startMs != null) SystemClock.elapsedRealtime() - startMs else (it - first) / 1_000_000 }
+        }
+    }
+    val pair: StickPair? = when (inEffect) {
+        is InEffect.Playing -> Effects.frame(inEffect.look, inputs, elapsed, inEffect.beat)
+        InEffect.ThorsOwn -> ownColours
+        InEffect.SticksOff -> null
+    }
+    // A ring at 10 % must still read as its colour on the page.
+    val alpha = 0.35f + 0.65f * brightness.coerceIn(1, 100) / 100f
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        Ring("L", pair?.left, alpha)
+        Ring("R", pair?.right, alpha)
+    }
+}
+
+@Composable
+private fun Ring(label: String, colour: Rgb?, alpha: Float) {
+    Box(Modifier.size(56.dp).semantics { contentDescription = "$label stick ${colour?.hex ?: "off"}" }, contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(56.dp)) {
+            val track = 12.dp.toPx()
+            val r = size.minDimension / 2 - track / 2
+            drawCircle(Voima.Sunken, r, style = Stroke(track))
+            if (colour != null && colour != Rgb.OFF) drawCircle(colour.color(alpha), r, style = Stroke(track - 4.dp.toPx()))
+        }
+        Txt(label, style = VoimaType.BodyStrong.copy(color = Voima.Muted))
+    }
+}
+
+/** A preset's or a look's two colours as one dot, left half and right half; the moving effects get their own marks. */
+@Composable
+fun SplitDot(look: Look, modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 22.dp) {
+    Canvas(modifier.size(size)) {
+        val d = this.size.minDimension
+        when (look.effect) {
+            Effect.CYCLE -> drawCircle(Brush.sweepGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)))
+            Effect.BATTERY -> half(Scales.RED.color(), Scales.GREEN.color(), d)
+            Effect.TEMPERATURE -> half(Scales.BLUE.color(), Scales.DARK_RED.color(), d)
+            Effect.STATIC, Effect.BREATHE -> half(look.colours.left.color(), look.colours.right.color(), d)
+        }
+        drawCircle(Voima.Border, d / 2 - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.half(left: Color, right: Color, d: Float) {
+    drawArc(left, 90f, 180f, useCenter = true, size = Size(d, d))
+    drawArc(right, 270f, 180f, useCenter = true, size = Size(d, d))
+}
+
+/** One preset chip: split dot and name; the selected one accent-filled with a check. */
+@Composable
+fun PresetChip(name: String, look: Look, selected: Boolean, onClick: () -> Unit) {
+    val fg = if (selected) Voima.OnAccent else Voima.Text
+    Row(
+        Modifier.defaultMinSize(minHeight = 40.dp)
+            .focusClick(ChipShape, role = Role.RadioButton, outset = if (selected) FilledFocusOutset else DpSize.Zero, onClick = onClick)
+            .semantics { this.selected = selected }
+            .background(if (selected) Voima.Accent else Voima.Sunken, ChipShape)
+            .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SplitDot(look)
+        Spacer(Modifier.width(8.dp))
+        Txt(name, style = VoimaType.BodyStrong.copy(color = fg), maxLines = 1)
+        if (selected) {
+            Spacer(Modifier.width(6.dp))
+            RowIcon(Icons.Rounded.Check, tint = fg, size = 20.dp)
+        }
+    }
+}
+
+/** Chips in one row that scrolls sideways; the padding keeps a selected chip's outer focus ring inside the clip. */
+@Composable
+fun ChipStrip(content: @Composable () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) { content() }
+}
+
+/** Section 4's basic colours, after the owner's own in the quick picks; also the names the colour rows show. */
+val BasicColours: List<Pair<String, Rgb>> = listOf(
+    "Red" to "#FF0000", "Orange" to "#FF5A00", "Yellow" to "#FFE600", "Green" to "#00FF3C", "Cyan" to "#00E6FF",
+    "Blue" to "#3F6BFF", "Violet" to "#A000FF", "Magenta" to "#FF00C8", "White" to "#FFFFFF", "Off" to "#000000",
+).map { (name, hex) -> name to Rgb.parse(hex)!! }
+
+/** The picker's quick picks: each colour of the owner's own presets once, in their order, then the basic colours. */
+fun quickPicks(own: List<Preset>): List<Pair<String, Rgb>> {
+    val mine = own.filter { it.look.effect.usesColours }.flatMap { p ->
+        if (p.look.same) listOf(p.name to p.look.left) else listOf("${p.name} left" to p.look.left, "${p.name} right" to p.look.right)
+    }
+    return (mine + BasicColours).distinctBy { it.second }
+}
+
+/**
+ * Section 4's colour picker, inline under its colour row: the quick picks, a Shade bar, and a field of hue (across)
+ * and whiteness (down) with a cursor. Each move shows on the stick at once through [onPick]. A keeps the colour; B, or
+ * Cancel, puts back the colour from before the picker opened; either closes it through [onClose]. A quick pick is
+ * chosen and kept with one press. Focus starts on the field.
+ */
+@Composable
+fun ColourPicker(colour: Rgb, quick: List<Pair<String, Rgb>>, onPick: (Rgb) -> Unit, onClose: () -> Unit) {
+    val before = remember { colour }
+    // The exact colour; the cursor's [hsv] rounds, so a quick pick or the colour opened with is kept as it is.
+    var now by remember { mutableStateOf(colour) }
+    var hsv by remember { mutableStateOf(Hsv.of(colour)) }
+    val field = remember { FocusRequester() }
+    fun show(next: Hsv) {
+        hsv = next
+        if (next.rgb == now) return
+        now = next.rgb
+        onPick(now)
+    }
+    fun cancel() {
+        if (now != before) onPick(before)
+        onClose()
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp).onKeyEvent { e ->
+            // B cancels; both halves are taken so neither reaches the page's own back.
+            if (e.key != Key.Back && e.key != Key.ButtonB && e.key != Key.Escape) return@onKeyEvent false
+            if (e.type == KeyEventType.KeyUp) cancel()
+            true
+        },
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Sample(before, "Before")
+            RowIcon(Icons.Rounded.ChevronRight, tint = Voima.Muted, size = 20.dp)
+            Sample(now, "Now")
+            Spacer(Modifier.width(10.dp))
+            Txt(now.hex, Modifier.weight(1f), style = VoimaType.Metric, maxLines = 1)
+            SmallButton("Cancel") { cancel() }
+            Spacer(Modifier.width(8.dp))
+            SmallButton("Keep", onClick = onClose)
+        }
+        Txt("D-pad moves the cursor · A keeps · B puts back the colour from before", style = VoimaType.Muted, maxLines = 2)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            quick.forEach { (name, c) ->
+                QuickPick(name, c, selected = c == now) {
+                    if (c != now) onPick(c)
+                    onClose()
+                }
+            }
+        }
+        SliderRow(
+            "Shade",
+            hsv.value,
+            0..100,
+            step = 5,
+            valueText = { "$it %" },
+            track = Brush.horizontalGradient(listOf(Color.Black, hsv.copy(value = 100).rgb.color())),
+            onClick = onClose,
+        ) { show(hsv.shade(it)) }
+        // Last, so Up from its top edge (where full colours sit) reaches the rest without changing the colour.
+        ColourField(hsv, now, Modifier.focusRequester(field), onMove = ::show, onKeep = onClose)
+    }
+    LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
+}
+
+@Composable
+private fun Sample(c: Rgb, name: String) {
+    Box(
+        Modifier.size(28.dp).semantics { contentDescription = "$name ${c.hex}" }
+            .background(c.color(), CircleShape).border(1.dp, Voima.Border, CircleShape),
+    )
+}
+
+/**
+ * The hue and whiteness field. D-pad Left/Right turn the hue (wrapping round), Up/Down change the whiteness and leave
+ * the field at its top and bottom edges; held, they repeat and speed up. A keeps. Touch taps or drags the cursor.
+ */
+@Composable
+private fun ColourField(hsv: Hsv, colour: Rgb, modifier: Modifier, onMove: (Hsv) -> Unit, onKeep: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val current by rememberUpdatedState(hsv)
+    val shape = RoundedCornerShape(14.dp)
+    Canvas(
+        modifier.fillMaxWidth().height(FieldHeight)
+            .semantics { contentDescription = "Colour field"; stateDescription = colour.hex }
+            .focusMark(focused || FocusMarkPreview.showAll, shape, FilledFocusOutset)
+            .onKeyEvent { e ->
+                val keep = e.key == Key.DirectionCenter || e.key == Key.ButtonA || e.key == Key.Enter || e.key == Key.NumPadEnter
+                if (keep) {
+                    // Act on release, so the release doesn't land on the row that takes focus back.
+                    if (e.type == KeyEventType.KeyUp) onKeep()
+                    return@onKeyEvent true
+                }
+                if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+                val held = e.nativeKeyEvent.repeatCount >= HELD_REPEATS
+                val h = current
+                val next = when (e.key) {
+                    Key.DirectionLeft -> h.turn(-(if (held) 15 else 5))
+                    Key.DirectionRight -> h.turn(if (held) 15 else 5)
+                    Key.DirectionUp -> if (h.whiteness == 0) null else h.whiten(-(if (held) 10 else 5))
+                    Key.DirectionDown -> if (h.whiteness == 100) null else h.whiten(if (held) 10 else 5)
+                    else -> null
+                } ?: return@onKeyEvent false
+                onMove(next)
+                true
+            }
+            .focusable(interactionSource = source)
+            .pointerInput(Unit) {
+                val inset = CursorInset.toPx()
+                fun at(p: Offset) = current.at(
+                    hue = ((p.x - inset) / (size.width - 2 * inset)).coerceIn(0f, 1f) * 359f,
+                    whiteness = ((p.y - inset) / (size.height - 2 * inset)).coerceIn(0f, 1f) * 100f,
+                )
+                awaitEachGesture {
+                    val down = awaitFirstDown().also { it.consume() }
+                    onMove(at(down.position))
+                    drag(down.id) { onMove(at(it.position)); it.consume() }
+                }
+            },
+    ) {
+        val v = hsv.value.coerceAtLeast(MIN_FIELD_VALUE) / 100f
+        val hues = (0..6).map { Rgb.hsv(it * 60.0, 1.0, v.toDouble()).color() }
+        // The colours span the area inside the cursor's inset, so the cursor stays whole at the edges and sits on its colour.
+        val inset = CursorInset.toPx()
+        val outline = shape.createOutline(size, layoutDirection, this)
+        drawOutline(outline, Brush.horizontalGradient(hues, startX = inset, endX = size.width - inset))
+        drawOutline(outline, Brush.verticalGradient(listOf(Color.Transparent, Color(v, v, v)), startY = inset, endY = size.height - inset))
+        val c = Offset(inset + (size.width - 2 * inset) * hsv.hue / 359f, inset + (size.height - 2 * inset) * hsv.whiteness / 100f)
+        drawCircle(Color.White, 12.dp.toPx(), c)
+        drawCircle(Voima.Text, 10.dp.toPx(), c)
+        drawCircle(colour.color(), 8.dp.toPx(), c)
+    }
+}
+
+@Composable
+private fun QuickPick(name: String, colour: Rgb, selected: Boolean, onClick: () -> Unit) {
+    val off = colour == Rgb.OFF
+    Box(
+        Modifier.size(QuickSize)
+            .focusClick(CircleShape, role = Role.RadioButton, outset = FilledFocusOutset, onClick = onClick)
+            .semantics { contentDescription = name; this.selected = selected },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(QuickSize)) {
+            val r = size.minDimension / 2
+            if (off) {
+                // Off: a sunken ring with a slash.
+                drawCircle(Voima.Sunken, r)
+                drawCircle(Voima.Raised, r - 4.dp.toPx())
+                val k = (r - 8.dp.toPx()) * 0.7071f
+                drawLine(Voima.Muted, Offset(center.x - k, center.y + k), Offset(center.x + k, center.y - k), 3.dp.toPx(), StrokeCap.Round)
+            } else {
+                drawCircle(colour.color(), r)
+                drawCircle(Voima.Border, r - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
+            }
+        }
+        val light = off || 0.2126f * colour.r + 0.7152f * colour.g + 0.0722f * colour.b > 150
+        if (selected) RowIcon(Icons.Rounded.Check, tint = if (light) Voima.Text else Color.White, size = 22.dp)
+    }
+}
+
+private val FieldHeight = 112.dp
+private val CursorInset = 12.dp
+private val QuickSize = 40.dp
+private const val HELD_REPEATS = 6
+
+/** The field stays readable at a low shade: it is drawn at no less than this value. */
+private const val MIN_FIELD_VALUE = 35
+
+/**
+ * The picker's colour: hue 0 to 359°, whiteness 0 to 100 % (the HSV saturation inverted) and value 0 to 100 %. Off
+ * has value 0; moving the cursor from it lights the colour fully, so a move is never invisible.
+ */
+internal data class Hsv(val hue: Int, val whiteness: Int, val value: Int) {
+    val rgb: Rgb get() = Rgb.hsv(hue.toDouble(), 1 - whiteness / 100.0, value / 100.0)
+
+    fun turn(degrees: Int) = lit().copy(hue = (hue + degrees).mod(360))
+    fun whiten(percent: Int) = lit().copy(whiteness = (whiteness + percent).coerceIn(0, 100))
+    fun at(hue: Float, whiteness: Float) = lit().copy(hue = hue.roundToInt().coerceIn(0, 359), whiteness = whiteness.roundToInt().coerceIn(0, 100))
+    fun shade(percent: Int) = copy(value = percent.coerceIn(0, 100))
+    private fun lit() = if (value == 0) copy(value = 100) else this
+
+    companion object {
+        fun of(c: Rgb): Hsv {
+            val mx = max(c.r, max(c.g, c.b))
+            val mn = min(c.r, min(c.g, c.b))
+            val delta = (mx - mn).toDouble()
+            val hue = when {
+                delta == 0.0 -> 0.0
+                mx == c.r -> 60 * (((c.g - c.b) / delta).mod(6.0))
+                mx == c.g -> 60 * ((c.b - c.r) / delta + 2)
+                else -> 60 * ((c.r - c.g) / delta + 4)
+            }
+            val saturation = if (mx == 0) 1.0 else delta / mx
+            return Hsv(hue.roundToInt().mod(360), ((1 - saturation) * 100).roundToInt(), (mx / 2.55).roundToInt())
+        }
+    }
+}
+
+/**
+ * Battery and charging for the preview, from the sticky broadcast. Temperature shows its coolest colour: the zones are
+ * read in the helper, and the page asks it for nothing (section 9).
+ */
+fun previewInputs(batteryPercent: Int, charging: Boolean) = Inputs(batteryPercent, charging, Heat.steady(35.0))

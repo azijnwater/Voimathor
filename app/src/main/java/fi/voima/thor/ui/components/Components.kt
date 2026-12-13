@@ -1,0 +1,652 @@
+package fi.voima.thor.ui.components
+
+import android.os.SystemClock
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.ArrowDropUp
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import fi.voima.thor.ui.theme.Voima
+import fi.voima.thor.ui.theme.VoimaType
+
+/** Cards and rail items. */
+val RowShape = RoundedCornerShape(18.dp)
+/** Pills: segmented controls, buttons, switches. */
+val ChipShape = RoundedCornerShape(50)
+val CardShape = RoundedCornerShape(20.dp)
+
+/**
+ * The focus mark: a light accent tint filling the element's shape (behind its content, so rows with no background of
+ * their own become a visible block) and a solid accent ring hugging that shape. Elements with their own fill (chips,
+ * buttons) cover the tint and show the ring.
+ *
+ * [outset] grows the mark past the element's bounds. Rows set it: their text runs to their edges, so a mark on the
+ * bounds would sit on the text. Chips keep 0: chip rows scroll sideways and clip anything outside.
+ */
+fun Modifier.focusMark(focused: Boolean, shape: Shape, outset: DpSize = DpSize.Zero): Modifier = drawWithContent {
+    if (!focused) { drawContent(); return@drawWithContent }
+    val ox = outset.width.toPx()
+    val oy = outset.height.toPx()
+    val area = Size(size.width + 2 * ox, size.height + 2 * oy)
+    translate(-ox, -oy) { drawOutline(shape.createOutline(area, layoutDirection, this), FocusTint) }
+    drawContent()
+    val w = 2.5.dp.toPx()
+    val ring = shape.createOutline(Size(area.width - w, area.height - w), layoutDirection, this)
+    translate(w / 2 - ox, w / 2 - oy) { drawOutline(ring, Voima.Accent, style = Stroke(w)) }
+}
+
+/** How far a row's focus mark reaches past the row: into the card's side padding, and a little above and below. */
+val RowFocusOutset = DpSize(12.dp, 3.dp)
+
+/** Accent-filled buttons: an accent ring on the fill would vanish, so the ring sits outside it with a tinted gap. */
+val FilledFocusOutset = DpSize(4.dp, 4.dp)
+
+private val FocusTint = Color(0x294A8FF0)
+
+/**
+ * Test-only switch: draw every focus mark at once. Robolectric's native graphics can't hold focus, so without this no
+ * screenshot ever shows a mark; ScreenTourFocusTest turns it on to render each page with all marks visible.
+ */
+@androidx.annotation.VisibleForTesting
+object FocusMarkPreview { @Volatile var showAll = false }
+
+/**
+ * Clickable + focusable with the focus mark. A/Enter/D-pad centre activate it; the Thor's A button reaches it as
+ * the DPAD_CENTER fallback key.
+ */
+@Composable
+fun Modifier.focusClick(
+    shape: Shape = RowShape,
+    enabled: Boolean = true,
+    role: Role = Role.Button,
+    outset: DpSize = DpSize.Zero,
+    onClick: () -> Unit,
+): Modifier {
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    return this
+        .focusMark(focused || FocusMarkPreview.showAll, shape, outset)
+        .clickable(interactionSource = source, indication = null, enabled = enabled, role = role, onClick = onClick)
+}
+
+/**
+ * A titled card. Children stack with a hairline between each, like Cocoon's settings list. Rows ([SettingRow] and
+ * friends) are the usual children; plain [Txt] notes and button rows sit in the same card.
+ */
+@Composable
+fun Section(title: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Column(modifier.fillMaxWidth().padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (title.isNotEmpty()) BasicText(title, Modifier.padding(start = 8.dp), style = VoimaType.Caption)
+        Card(content = content)
+    }
+}
+
+/** The card body of a [Section]: raised surface, children separated by hairlines. */
+@Composable
+fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val bounds = remember { IntArrayHolder() }
+    val gap = 5.dp
+    Layout(
+        content,
+        modifier.fillMaxWidth()
+            .shadow(1.dp, CardShape, clip = false)
+            .background(Voima.Raised, CardShape)
+            .padding(horizontal = 16.dp, vertical = 2.dp)
+            .drawBehind {
+                val line = 1.dp.toPx()
+                bounds.values.forEach { y -> drawRect(Voima.Surface, Offset(0f, y - line / 2), Size(size.width, line)) }
+            },
+    ) { measurables, constraints ->
+        val pad = gap.roundToPx()
+        val child = constraints.copy(minHeight = 0, minWidth = 0)
+        // Spacers and other slivers get no row of their own (and no divider).
+        val placeables = measurables.map { it.measure(child) }.filter { it.height > 12.dp.roundToPx() }
+        val height = placeables.sumOf { it.height + 2 * pad }
+        val dividers = IntArray((placeables.size - 1).coerceAtLeast(0))
+        layout(constraints.maxWidth, height.coerceAtLeast(constraints.minHeight)) {
+            var y = 0
+            placeables.forEachIndexed { i, p ->
+                p.placeRelative(0, y + pad)
+                y += p.height + 2 * pad
+                if (i < dividers.size) dividers[i] = y
+            }
+            bounds.values = dividers
+        }
+    }
+}
+
+private class IntArrayHolder { var values: IntArray = IntArray(0) }
+
+@Composable
+fun Txt(text: String, modifier: Modifier = Modifier, style: TextStyle = VoimaType.Body, maxLines: Int = Int.MAX_VALUE) =
+    BasicText(text, modifier, style = style, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+
+@Composable
+fun RowIcon(icon: ImageVector, tint: Color = Voima.Text, size: Dp = 24.dp) =
+    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(size))
+
+/**
+ * A settings row: optional icon, title and short description on the left, [trailing] control on the right. The whole
+ * row is one focus target when [onClick] is set.
+ */
+@Composable
+fun SettingRow(
+    label: String,
+    detail: String? = null,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    icon: ImageVector? = null,
+    trailing: @Composable () -> Unit = {},
+) {
+    val base = modifier.fillMaxWidth().heightIn(min = 46.dp)
+    Layout(
+        content = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    RowIcon(icon)
+                    Spacer(Modifier.width(RowIconGap))
+                }
+                Column {
+                    Txt(label, style = VoimaType.RowTitle)
+                    if (detail != null) Txt(detail, style = VoimaType.Muted, maxLines = 2)
+                }
+            }
+            Box { trailing() }
+        },
+        modifier = (if (onClick != null) base.focusClick(outset = RowFocusOutset, onClick = onClick) else base).padding(vertical = 2.dp),
+    ) { (title, control), c ->
+        val gap = RowControlGap.roundToPx()
+        val titleWant = title.maxIntrinsicWidth(c.maxHeight)
+        val controlWant = control.maxIntrinsicWidth(c.maxHeight)
+        val titleMin = minOf(titleWant, RowTitleMin.roundToPx())
+        val loose = c.copy(minWidth = 0, minHeight = 0)
+        if (c.maxWidth - gap - controlWant >= titleMin) {
+            // Side by side: the control at its own width on the right, the title in what is left.
+            val cp = control.measure(loose.copy(maxWidth = c.maxWidth - gap - titleMin))
+            val tp = title.measure(loose.copy(maxWidth = c.maxWidth - gap - cp.width))
+            val h = maxOf(tp.height, cp.height, c.minHeight)
+            layout(c.maxWidth, h) {
+                tp.place(0, (h - tp.height) / 2)
+                cp.place(c.maxWidth - cp.width, (h - cp.height) / 2)
+            }
+        } else {
+            // Too narrow (the bottom screen): the control goes under the title, lined up with its text.
+            val indent = if (icon != null) (24.dp + RowIconGap).roundToPx() else 0
+            val tp = title.measure(loose)
+            val cp = control.measure(loose.copy(maxWidth = c.maxWidth - indent))
+            val between = 6.dp.roundToPx()
+            val h = maxOf(tp.height + between + cp.height + between, c.minHeight)
+            layout(c.maxWidth, h) {
+                tp.place(0, 0)
+                cp.place(indent, tp.height + between)
+            }
+        }
+    }
+}
+
+private val RowIconGap = 14.dp
+private val RowControlGap = 16.dp
+/** The narrowest a row title gets beside its control before the control moves under it. */
+private val RowTitleMin = 120.dp
+
+/** A row that opens a sub-page: current [value] (if any) and a chevron on the right. */
+@Composable
+fun NavRow(label: String, detail: String? = null, icon: ImageVector? = null, value: String? = null, onClick: () -> Unit) {
+    SettingRow(label, detail, onClick = onClick, icon = icon) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (value != null) Txt(value, style = VoimaType.BodyStrong.copy(color = Voima.Muted), maxLines = 1)
+            Spacer(Modifier.width(6.dp))
+            RowIcon(Icons.Rounded.PlayArrow, tint = Voima.Text, size = 16.dp)
+        }
+    }
+}
+
+@Composable
+fun Switch(on: Boolean) {
+    Box(
+        Modifier.size(width = 48.dp, height = 28.dp).background(if (on) Voima.Accent else Voima.Sunken, ChipShape).padding(3.dp),
+        contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart,
+    ) { Box(Modifier.size(22.dp).shadow(2.dp, CircleShape).background(Color.White, CircleShape)) }
+}
+
+@Composable
+fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    detail: String? = null,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    onChange: (Boolean) -> Unit,
+) {
+    // A disabled row stays focusable (so D-pad focus never jumps away) but ignores A and shows a dimmed switch.
+    SettingRow(label, detail, onClick = { if (enabled) onChange(!checked) }, icon = icon) {
+        Box(if (enabled) Modifier else Modifier.alpha(0.4f)) { Switch(checked) }
+    }
+}
+
+/**
+ * Single choice as a segmented pill (Cocoon's Solid | Glass). Each segment is a focus target; D-pad moves between
+ * them, A selects.
+ */
+@Composable
+fun <T> ChoiceChips(options: List<T>, selected: T?, label: (T) -> String, modifier: Modifier = Modifier, onSelect: (T) -> Unit) {
+    // One line, as Cocoon's pills; a set wider than the row scrolls (D-pad focus scrolls it along).
+    Row(
+        modifier.background(Voima.Sunken, ChipShape)
+            .horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        options.forEach { o -> Chip(label(o), o == selected) { onSelect(o) } }
+    }
+}
+
+/** One segment of a [ChoiceChips] pill. */
+@Composable
+fun Chip(text: String, selected: Boolean, minHeight: Dp = 36.dp, onClick: () -> Unit) {
+    val base = Modifier.defaultMinSize(minHeight = minHeight).focusClick(ChipShape, role = Role.RadioButton, onClick = onClick)
+    Box(
+        (if (selected) base.shadow(2.dp, ChipShape).background(Color.White, ChipShape) else base)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) { Txt(text, style = VoimaType.BodyStrong.copy(color = if (selected) Voima.Text else Voima.Muted), maxLines = 1) }
+}
+
+/**
+ * An on/off chip for picking several items at once (not one of a set, which is [ChoiceChips]): on is accent-filled
+ * with a check mark, off is a plain sunken pill. A/Enter toggles it.
+ */
+@Composable
+fun CheckChip(text: String, checked: Boolean, onClick: () -> Unit) {
+    val fg = if (checked) Voima.OnAccent else Voima.Text
+    Row(
+        Modifier.defaultMinSize(minHeight = 40.dp)
+            .focusClick(ChipShape, role = Role.Checkbox, outset = if (checked) FilledFocusOutset else DpSize.Zero, onClick = onClick)
+            .semantics { toggleableState = androidx.compose.ui.state.ToggleableState(checked) }
+            .background(if (checked) Voima.Accent else Voima.Sunken, ChipShape)
+            .padding(start = if (checked) 10.dp else 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (checked) {
+            RowIcon(Icons.Rounded.Check, tint = fg, size = 20.dp)
+            Spacer(Modifier.width(6.dp))
+        }
+        Txt(text, style = VoimaType.BodyStrong.copy(color = fg), maxLines = 1)
+    }
+}
+
+/**
+ * A choice row. A few short options show as a segmented pill on the right; longer lists show the current value in a
+ * dropdown pill that opens the options inline under the row (pad-friendly: no popup to trap focus).
+ */
+@Composable
+fun <T> ChoiceRow(
+    label: String,
+    detail: String? = null,
+    options: List<T>,
+    selected: T?,
+    optionLabel: (T) -> String,
+    icon: ImageVector? = null,
+    onSelect: (T) -> Unit,
+) {
+    val labels = options.map(optionLabel)
+    val inline = options.size <= 4 && labels.sumOf { it.length } <= 26
+    if (inline) {
+        SettingRow(label, detail, icon = icon) { ChoiceChips(options, selected, optionLabel, onSelect = onSelect) }
+        return
+    }
+    var open by rememberSaveable(label) { mutableStateOf(false) }
+    Column {
+        SettingRow(label, detail, onClick = { open = !open }, icon = icon) {
+            Row(
+                Modifier.widthIn(max = 320.dp).background(Voima.Sunken.copy(alpha = 0.6f), ChipShape).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Txt(selected?.let(optionLabel) ?: "Choose", Modifier.weight(1f, fill = false), style = VoimaType.BodyStrong, maxLines = 1)
+                RowIcon(if (open) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown, size = 24.dp)
+            }
+        }
+        if (open) {
+            Column(Modifier.fillMaxWidth().padding(start = if (icon != null) 38.dp else 0.dp, top = 2.dp)) {
+                options.forEachIndexed { i, o ->
+                    val isSel = o == selected
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                            .focusClick { onSelect(o); open = false }
+                            .background(if (isSel) Voima.Accent.copy(alpha = 0.12f) else Color.Transparent, RowShape)
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Txt(labels[i], Modifier.weight(1f), style = if (isSel) VoimaType.BodyStrong.copy(color = Voima.Accent) else VoimaType.Body)
+                        if (isSel) RowIcon(Icons.Rounded.Check, tint = Voima.Accent, size = 22.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * `-  value  +` stepper. Focus the row and press D-pad Left/Right to step (repeats while held); touch uses the
+ * buttons. Replaces free sliders so values are exact and pad-friendly.
+ */
+@Composable
+fun Stepper(
+    label: String,
+    value: String,
+    detail: String? = null,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    onDec: () -> Unit,
+    onInc: () -> Unit,
+) {
+    // A disabled stepper stays focusable (D-pad focus never jumps away) but ignores Left/Right and the buttons.
+    val keys = Modifier.onKeyEvent { e ->
+        if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+        when (e.key) {
+            Key.DirectionLeft -> { if (enabled) onDec(); true }
+            Key.DirectionRight -> { if (enabled) onInc(); true }
+            else -> false
+        }
+    }
+    SettingRow(label, detail, modifier = keys, onClick = {}, icon = icon) {
+        Row(
+            (if (enabled) Modifier else Modifier.alpha(0.4f)).background(Voima.Sunken, ChipShape).padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StepButton(Icons.Rounded.ChevronLeft) { if (enabled) onDec() }
+            Txt(
+                value,
+                Modifier.shadow(1.dp, ChipShape).background(Color.White, ChipShape).widthIn(min = 72.dp).padding(horizontal = 12.dp, vertical = 5.dp),
+                style = VoimaType.BodyStrong.copy(textAlign = TextAlign.Center),
+                maxLines = 1,
+            )
+            StepButton(Icons.Rounded.ChevronRight) { if (enabled) onInc() }
+        }
+    }
+}
+
+/**
+ * A slider row: the track and the value on the right. Focus the row and press D-pad Left/Right to move to the next
+ * multiple of [step] (repeats while held); touch taps or drags the track. [onChange] gets each new whole value, at
+ * once, so the device can follow live. A on the row runs [onClick]. [track] paints the track instead of the accent fill.
+ */
+@Composable
+fun SliderRow(
+    label: String,
+    value: Int,
+    range: IntRange,
+    step: Int,
+    valueText: (Int) -> String,
+    detail: String? = null,
+    track: Brush? = null,
+    onClick: () -> Unit = {},
+    onChange: (Int) -> Unit,
+) {
+    // What the row shows follows the D-pad or the finger at once; [value] takes over again once they rest, so a
+    // write that lands late never pulls the thumb back mid-move.
+    var shown by remember { mutableIntStateOf(value) }
+    var movedAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(value, movedAt) {
+        delay((movedAt + SliderSettleMs - SystemClock.uptimeMillis()).coerceAtLeast(0))
+        shown = value
+    }
+    fun set(v: Int) {
+        movedAt = SystemClock.uptimeMillis()
+        val next = v.coerceIn(range)
+        if (next == shown) return
+        shown = next
+        onChange(next)
+    }
+    val keys = Modifier.onKeyEvent { e ->
+        if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+        when (e.key) {
+            Key.DirectionLeft -> { set(((shown + step - 1) / step - 1) * step); true }
+            Key.DirectionRight -> { set((shown / step + 1) * step); true }
+            else -> false
+        }
+    }
+    val fraction = (shown - range.first).toFloat() / (range.last - range.first).coerceAtLeast(1)
+    SettingRow(label, detail, modifier = keys, onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // Measured after the value, so on a narrow row the track gives up width and the value stays whole.
+            Canvas(
+                Modifier.weight(1f, fill = false).width(SliderWidth).height(32.dp)
+                    .pointerInput(range) {
+                        fun at(x: Float) = range.first + ((x / size.width).coerceIn(0f, 1f) * (range.last - range.first)).roundToInt()
+                        awaitEachGesture {
+                            // Consumed, so the row's own click (A's action) doesn't also fire on a touch.
+                            val down = awaitFirstDown().also { it.consume() }
+                            set(at(down.position.x))
+                            horizontalDrag(down.id) { set(at(it.position.x)); it.consume() }
+                        }
+                    },
+            ) {
+                val bar = 8.dp.toPx()
+                val thumb = 11.dp.toPx()
+                val y = size.height / 2
+                val left = Offset(thumb, y - bar / 2)
+                val width = size.width - 2 * thumb
+                val x = thumb + width * fraction
+                val corner = CornerRadius(bar / 2)
+                if (track != null) {
+                    drawRoundRect(track, left, Size(width, bar), corner)
+                } else {
+                    drawRoundRect(Voima.Sunken, left, Size(width, bar), corner)
+                    drawRoundRect(Voima.Accent, left, Size(x - thumb, bar), corner)
+                }
+                drawCircle(Voima.Border, thumb + 1.dp.toPx(), Offset(x, y))
+                drawCircle(Color.White, thumb, Offset(x, y))
+            }
+            Txt(
+                valueText(shown),
+                Modifier.widthIn(min = 58.dp).padding(start = 8.dp),
+                style = VoimaType.BodyStrong.copy(textAlign = TextAlign.End),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+private val SliderWidth = 200.dp
+private const val SliderSettleMs = 1_000L
+
+@Composable
+private fun StepButton(icon: ImageVector, onClick: () -> Unit) {
+    Box(Modifier.size(32.dp).focusProperties { canFocus = false }.clickable(onClick = onClick), contentAlignment = Alignment.Center) { RowIcon(icon, size = 24.dp) }
+}
+
+/**
+ * A single-line text input row: label on the left, the field on the right. The field is the focus target; D-pad
+ * Up/Down leave it, Left/Right move the cursor.
+ */
+@Composable
+fun TextInputRow(label: String, value: String, placeholder: String = "", modifier: Modifier = Modifier, onChange: (String) -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    Row(modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
+        Txt(label, Modifier.weight(0.4f), style = VoimaType.RowTitle)
+        Spacer(Modifier.width(16.dp))
+        Box(
+            Modifier.weight(0.6f).heightIn(min = 38.dp)
+                .focusMark(focused || FocusMarkPreview.showAll, ChipShape)
+                .background(Voima.Sunken, ChipShape).padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (value.isEmpty() && placeholder.isNotEmpty()) Txt(placeholder, style = VoimaType.Muted, maxLines = 1)
+            androidx.compose.foundation.text.BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                singleLine = true,
+                textStyle = VoimaType.Body,
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(Voima.Accent),
+                interactionSource = source,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+/** A live reading: small caption over a mono number. Non-focusable. */
+@Composable
+fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier.background(Voima.Surface, RowShape).padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Txt(label, style = VoimaType.Muted)
+        Txt(value, style = VoimaType.Metric, maxLines = 1)
+    }
+}
+
+enum class Status { OK, WARN, ERROR }
+
+@Composable
+fun StatusDot(status: Status, modifier: Modifier = Modifier) {
+    Box(modifier.size(12.dp).background(when (status) { Status.OK -> Voima.Ok; Status.WARN -> Voima.Warn; Status.ERROR -> Voima.Error }, CircleShape))
+}
+
+@Composable
+fun PrimaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        modifier.defaultMinSize(minHeight = 40.dp).focusClick(ChipShape, enabled = enabled, outset = FilledFocusOutset, onClick = onClick)
+            .background(if (enabled) Voima.Accent else Voima.Sunken, ChipShape).padding(horizontal = 20.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) { Txt(text, style = VoimaType.BodyStrong.copy(color = if (enabled) Voima.OnAccent else Voima.Muted)) }
+}
+
+@Composable
+fun SecondaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.defaultMinSize(minHeight = 40.dp).focusClick(ChipShape, onClick = onClick)
+            .background(Voima.Sunken, ChipShape).padding(horizontal = 20.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) { Txt(text, style = VoimaType.BodyStrong) }
+}
+
+/**
+ * Compact pill for inline row actions (copy, configure). When [enabled] is false it stays focusable, so D-pad focus
+ * is not lost when an action becomes unavailable, but shows muted text and ignores A.
+ */
+@Composable
+fun SmallButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        modifier.defaultMinSize(minWidth = 48.dp, minHeight = 34.dp).focusClick(ChipShape) { if (enabled) onClick() }
+            .background(Voima.Sunken, ChipShape).padding(horizontal = 14.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) { Txt(text, style = VoimaType.BodyStrong.copy(color = if (enabled) Voima.Text else Voima.Muted)) }
+}
+
+/**
+ * The look of a [SmallButton] for a row whose whole surface is the focus target (the row's onClick does the action):
+ * shows that pressing the row does something, without a second focus stop inside it.
+ */
+@Composable
+fun ActionPill(text: String, accent: Boolean = false) {
+    Box(
+        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 34.dp).background(if (accent) Voima.Accent else Voima.Sunken, ChipShape)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) { Txt(text, style = VoimaType.BodyStrong.copy(color = if (accent) Voima.OnAccent else Voima.Text), maxLines = 1) }
+}
+
+/** A colour sample. With [onClick] it is a focusable choice; [selected] shows a check, as Cocoon's accent picker. */
+@Composable
+fun ColorSwatch(color: Color, selected: Boolean, modifier: Modifier = Modifier, size: Dp = 44.dp, onClick: (() -> Unit)? = null) {
+    val base = modifier.size(size)
+    val clickable = if (onClick != null) base.focusClick(ChipShape, role = Role.RadioButton, onClick = onClick) else base
+    Box(
+        clickable.background(color, CircleShape).border(3.dp, Color.White.copy(alpha = 0.7f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) RowIcon(Icons.Rounded.Check, tint = if (color.luminance() > 0.6f) Voima.Text else Color.White, size = size * 0.55f)
+    }
+}
+
+private fun Color.luminance(): Float = 0.2126f * red + 0.7152f * green + 0.0722f * blue
+
+/** The top of a sub-page: a back pill naming the page it returns to (B does the same), then the sub-page title. */
+@Composable
+fun SubPageHeader(parent: String, title: String, onBack: () -> Unit) {
+    androidx.activity.compose.BackHandler(onBack = onBack)
+    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.focusClick(ChipShape, onClick = onBack).background(Voima.Sunken, ChipShape).padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RowIcon(Icons.Rounded.ChevronLeft, size = 22.dp)
+            Txt(parent, style = VoimaType.BodyStrong)
+        }
+        Spacer(Modifier.width(14.dp))
+        Txt(title, style = VoimaType.Heading)
+    }
+}

@@ -1,0 +1,94 @@
+package fi.voima.thor.panel.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxWithConstraintsScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import fi.voima.thor.panel.theme.PanelPalette
+import fi.voima.thor.panel.theme.PanelThemes
+import fi.voima.thor.panel.theme.ThorMetrics
+
+/** Active [PanelPalette] provided inside [PanelViewport]. */
+val LocalPanelPalette = staticCompositionLocalOf<PanelPalette> { PanelThemes.STOCK_DARK }
+
+/** Active normalized density (`min(w, h) / 720`, clamped to `>= 0.5`). */
+val LocalPanelNormalizedDensity = staticCompositionLocalOf<Float> {
+    ThorMetrics.normalizedDensity(
+        ThorMetrics.THOR_BOTTOM_WIDTH_PX,
+        ThorMetrics.THOR_BOTTOM_HEIGHT_PX,
+    )
+}
+
+/** Converts a raw Thor design dp (at 369 dpi) into canonical 720-dp units (`× 1.5375`). */
+val Float.tdp: Dp
+    get() = (this * ThorMetrics.THOR_DP_TO_CANONICAL).dp
+
+/** Converts a raw Thor design dp integer into canonical 720-dp units (`× 1.5375`). */
+val Int.tdp: Dp
+    get() = (this * ThorMetrics.THOR_DP_TO_CANONICAL).dp
+
+/** Converts a raw Thor design sp into canonical 720-dp units (`× 1.5375`, with `fontScale = 1.0`). */
+val Float.tsp: TextUnit
+    get() = (this * ThorMetrics.THOR_DP_TO_CANONICAL).sp
+
+/** Converts a raw Thor design sp integer into canonical 720-dp units (`× 1.5375`). */
+val Int.tsp: TextUnit
+    get() = (this * ThorMetrics.THOR_DP_TO_CANONICAL).sp
+
+/**
+ * Establishes the canonical 720-dp virtual coordinate space (`fontScale = 1.0`) for the
+ * Thor bottom-screen panel and constrains content width to `1044` canonical dp (`720 × 1.45`).
+ */
+@Composable
+fun PanelViewport(
+    palette: PanelPalette,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxWithConstraintsScope.() -> Unit,
+) {
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center,
+    ) {
+        val widthPx = if (constraints.hasBoundedWidth && constraints.maxWidth > 0) {
+            constraints.maxWidth
+        } else {
+            ThorMetrics.THOR_BOTTOM_WIDTH_PX
+        }
+        val heightPx = if (constraints.hasBoundedHeight && constraints.maxHeight > 0) {
+            constraints.maxHeight
+        } else {
+            ThorMetrics.THOR_BOTTOM_HEIGHT_PX
+        }
+        val normalizedDensity = ThorMetrics.normalizedDensity(widthPx, heightPx)
+        val canonicalHeightDp = heightPx / normalizedDensity
+        val maxContentWidthDp = ThorMetrics.maxContentWidthCanonicalDp(canonicalHeightDp).dp
+
+        CompositionLocalProvider(
+            LocalDensity provides Density(density = normalizedDensity, fontScale = 1.0f),
+            LocalPanelPalette provides palette,
+            LocalPanelNormalizedDensity provides normalizedDensity,
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = maxContentWidthDp),
+                contentAlignment = Alignment.Center,
+            ) {
+                content()
+            }
+        }
+    }
+}

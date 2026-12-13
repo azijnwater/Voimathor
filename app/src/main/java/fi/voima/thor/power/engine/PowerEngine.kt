@@ -1,0 +1,233 @@
+package fi.voima.thor.power.engine
+
+import fi.voima.thor.power.device.GpuTable
+import fi.voima.thor.power.device.PowerPlans
+import fi.voima.thor.power.device.Step
+import fi.voima.thor.power.device.SysFs
+import fi.voima.thor.power.device.ThorLayout
+import fi.voima.thor.core.helper.HelperStatus
+import fi.voima.thor.power.store.PowerStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Turns power settings into device state through the root helper. Every input is a message to the power [loop];
+ * nothing else writes to the device. Ticks once a second while running with the screen on.
+ */
+class PowerEngine(
+    private val store: PowerStore,
+    private val port: PowerPort,
+    private val layout: SysFs,
+    private val sensors: Sensors,
+    private val loop: PowerLoop,
+    private val wakeLock: WakeLock,
+) {
+    private val problems = Problems { _problem.value = it }
+    private val ledger = LedgerBook(store, port) { screenOn }
+    private val reconciler = Reconciler(port, ledger, problems)
+    private val fan = FanDriver(port, ledger, problems, loop, wakeLock) { screenOn }
+    private val tickListeners = mutableListOf<(Readings) -> Unit>()
+    private val stopListeners = mutableListOf<() -> Unit>()
+
+    private var run = false
+    private var active = false
+    private var screenOn = true
+    private var game: String? = null
+    private var auto: AutoOutput? = null
+    private var asleep = false
+    private var connection: Int? = null
+    private var firstConnection = true
+    private var tables: Tables? = null
+    private var cancelTick: (() -> Unit)? = null
+
+    private val _problem = MutableStateFlow<String?>(null)
+
+    /** The last problem text for the Performance tab, or null. */
+    val problem: StateFlow<String?> = _problem.asStateFlow()
+
+    private val _desired = MutableStateFlow<Desired?>(null)
+
+    /** What power wants now; null while it doesn't run. */
+    val desired: StateFlow<Desired?> = _desired.asStateFlow()
+
+    init {
+        port.watch { s -> loop.post { onStatus(s) } }
+    }
+
+    /** Starts power; it runs when [run] says so. Safe to call again; later calls only update [run] and [screenOn]. */
+    fun start(run: Boolean, screenOn: Boolean) = loop.post {
+        this.screenOn = screenOn
+        this.run = run
+        update()
+    }
+
+    /** Manage power on, setup finished, no other power app, running on a Thor. False hands back and stops the helper. */
+    fun setRun(run: Boolean) = loop.post {
+        this.run = run
+        update()
+    }
+
+    fun settingsChanged() = loop.post { update() }
+
+    /** The game in front on the top screen, or null. */
+    fun setGame(pkg: String?) = loop.post {
+        game = pkg
+        update()
+    }
+
+    /** Auto's outputs for the current session, or null when none runs. */
+    fun setAuto(output: AutoOutput?) = loop.post {
+        auto = output
+        update()
+    }
+
+    fun setScreen(on: Boolean) = loop.post {
+        if (screenOn == on) return@post
+        screenOn = on
+        if (connection != null) ledger.push()
+        if (!on) {
+            stopTicks()
+            if (connection != null) fan.screenOff()
+        }
+        update()
+        if (on && connection != null) scheduleTick()
+    }
+
+    /** The sleep rewrite's hook: Battery saver caps and walt while asleep, when the owner wants lower clocks. */
+    fun onSleepStarted() = loop.post {
+        val s = store.value
+        if (!s.lowerClocksAsleep || !s.manage) return@post
+        asleep = true
+        update()
+    }
+
+    /** The sleep rewrite's hook: the current mode again. */
+    fun onRealWake() = loop.post {
+        asleep = false
+        update()
+    }
+
+    /** Runs on the loop at every tick, before power syncs; units that step per tick (Auto) hook in here. */
+    fun addTickListener(listener: (Readings) -> Unit) = loop.post { tickListeners += listener }
+
+    /** Runs on the loop whenever ticking stops: screen off, helper lost, power stopped. */
+    fun addStopListener(listener: () -> Unit) = loop.post { stopListeners += listener }
+
+    /** The game in front, as the loop last heard. Read on the loop only. */
+    val gameInFront: String? get() = game
+
+    /** The GPU table of the current helper connection, or null. Read on the loop only. */
+    val gpuTable: GpuTable? get() = tables?.gpu
+
+    private fun inputs() = PowerInputs(store.value, run, game, auto, asleep)
+
+    private fun update() {
+        if (!run) {
+            if (active) handBackAndStop()
+            _desired.value = null
+            return
+        }
+        if (!active) {
+            active = true
+            firstConnection = true
+            port.start()
+        }
+        if (connection != null) sync(fromTick = false)
+    }
+
+    private fun onStatus(s: HelperStatus) {
+        if (!active) return
+        when (s) {
+            is HelperStatus.Up -> if (s.connection != connection) connected(s.connection)
+            is HelperStatus.NotRunning -> {
+                connection = null
+                stopTicks()
+                problems.set(HELPER, s.message)
+            }
+            else -> {
+                connection = null
+                stopTicks()
+            }
+        }
+    }
+
+    private fun connected(n: Int) {
+        connection = n
+        problems.set(HELPER, null)
+        val t = readTables()
+        tables = t
+        ledger.push()
+        if (firstConnection) {
+            firstConnection = false
+            if (!ledger.value.isEmpty) handBack(t)
+        }
+        forgetApplied()
+        sync(fromTick = false)
+        scheduleTick()
+    }
+
+    private fun readTables(): Tables {
+        if (ThorLayout.bigCoreOffline(layout)) port.apply(listOf(PowerPlans.coreOnline(ThorLayout.BIG_CPU, true)))
+        return Tables.read(layout)
+    }
+
+    private fun sync(fromTick: Boolean, readings: Readings = sensors.read()) {
+        val t = tables ?: return
+        val want = desire(inputs(), t)
+        _desired.value = want
+        if (want == null) return
+        reconciler.sync(want, t, fromTick)
+        fan.sync(want.fan, readings, fromTick)
+    }
+
+    private fun tick() {
+        cancelTick = null
+        if (!active || connection == null || !screenOn) return
+        val r = sensors.read()
+        tickListeners.forEach { it(r) }
+        tables?.let { reconciler.verify(it) }
+        sync(fromTick = true, readings = r)
+        scheduleTick()
+    }
+
+    private fun scheduleTick() {
+        if (cancelTick != null || !screenOn) return
+        cancelTick = loop.schedule(TICK_MS) { tick() }
+    }
+
+    private fun stopTicks() {
+        cancelTick?.invoke()
+        cancelTick = null
+        stopListeners.forEach { it() }
+    }
+
+    /** Section 5's hand-back of everything the ledger says power changed; what didn't go back stays in the ledger. */
+    private fun handBack(t: Tables) {
+        port.fan(null)
+        val state = ledger.handBackState()
+        val plan = PowerPlans.handBack(t.policies, t.gpu, t.possible, state)
+        val outcomes = port.apply(plan).getOrNull() ?: return
+        ledger.edit { it.handedBack(PowerPlans.restored(state, t.policies, plan, outcomes.map { o -> o.ok })) }
+    }
+
+    /** The helper runs the one hand-back, with the ledger copy it holds, when power lets go. */
+    private fun handBackAndStop() {
+        stopTicks()
+        port.stop()?.let { restored -> store.editLedger { it.handedBack(restored) } }
+        active = false
+        connection = null
+        forgetApplied()
+        problems.set(HELPER, null)
+    }
+
+    private fun forgetApplied() {
+        reconciler.forget()
+        fan.forget()
+    }
+
+    private companion object {
+        const val TICK_MS = 1_000L
+        const val HELPER = "helper"
+    }
+}

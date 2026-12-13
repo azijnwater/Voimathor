@@ -1,0 +1,453 @@
+package fi.voima.thor.sleep
+
+import fi.voima.thor.core.Conflict
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import fi.voima.thor.BuildConfig
+import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.core.root.RootExec
+import fi.voima.thor.core.settings.VoimaSettings
+import java.io.File
+
+/**
+ * Builds sleep's parts and runs them (section 4). Cycle steps run in order on one thread; the lid rules, the battery
+ * session and the screen events run first on a second thread, so a long step never delays a lid timer or a false-wake
+ * re-sleep. Settings come from [SleepControl], which calls [settingsChanged] while sleep may run.
+ */
+class SleepHost(
+    context: Context,
+    private val shell: RootExec = RootClient.shared,
+    private val devices: InputDevices = InputDevices(),
+) : SleepRuntime, SleepChecks {
+    private val app = context.applicationContext
+    private val power = app.getSystemService(PowerManager::class.java)
+    private val wakeLock = AndroidWakeLock(app)
+    private val elapsed = { SystemClock.elapsedRealtime() }
+
+    private val cycleThread = HandlerThread("voima-sleep").apply { start() }
+    private val lidThread = HandlerThread("voima-sleep-lid").apply { start() }
+    private val cycleHandler = Handler(cycleThread.looper)
+    private val lidHandler = Handler(lidThread.looper)
+    internal val cycleLooper: Looper get() = cycleThread.looper
+    internal val lidLooper: Looper get() = lidThread.looper
+    /** Test seam: each screen event as each thread handles it. */
+    @Volatile internal var trace: ((String) -> Unit)? = null
+
+    val log = ActivityLog(PrefsLogStore.open(app), System::currentTimeMillis)
+    val store = SleepSettingsStore.open(app)
+    val record = CycleRecord(PrefsCycleStore.open(app))
+    private val battery = AndroidBattery(app)
+    val sessions = BatterySessions(PrefsSessionStore.open(app), battery)
+
+    private val device = object : SleepDevice {
+        override fun screenOn() = power.isInteractive
+        override fun pluggedIn() = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)?.let { it != 0 } ?: false
+    }
+    private val settings = { store.value }
+    private val switches = SleepSwitches.android(app, shell)
+    private val separation = chargingSeparationSwitch(app, shell)
+    private val lid = LidGuard(settings, record, separation, SleepKey.root(shell), HandlerScheduler(lidHandler), log, Pause.REAL)
+    private val lidMemory = LidMemory.open(app)
+    private val basicSyncStates = BasicSyncStates()
+    private val broadcaster = AndroidBroadcaster(app)
+    private val link = BasicSyncLink(broadcaster, basicSyncStates, elapsed, Pause.REAL)
+    val apps = SleepApps(
+        settings, AndroidPackages(app), broadcaster, link, LocalHealthProbe(),
+        BasicSyncRun(link, AndroidNetwork(app), wakeLock, elapsed, Pause.REAL), PrefsSyncModeStore.open(app),
+        ScreenWatch(device, lid::isFalseWake, ::falseWake), log, elapsed, Pause.REAL,
+    )
+    private val steps = object : SleepSteps by CoreSteps(SleepConditions(settings, { BatteryReading.read(app) }), lid, apps) {
+        override fun onFalseWake() = falseWake()
+    }
+    private val timer: DelayTimer = AndroidDelayTimer(app, cycleHandler, wakeLock) { onCycle { cycle.delayDue() } }
+    val cycle: SleepCycle = SleepCycle(settings, device, switches, record, timer, log, Pause.REAL, steps)
+    val control = SleepControl(store, this, this)
+
+    // Owned by the caller's thread, under this object's lock.
+    private var running = false
+    private var lidRunning = false
+    private var lidFailed = false
+    private var pageOpen = false
+    private var screenReceiverOn = false
+    private var basicSyncReceiver: Cancel? = null
+
+    // Touched only on the lid thread.
+    private var lidReader: InputEventThread? = null
+    private var powerReader: InputEventThread? = null
+    private var displays: DisplayWatcher? = null
+
+    // ---- Running --------------------------------------------------------------------------------------------------
+
+    /** Safe to call repeatedly. Also retries lid features stopped by a reader failure. */
+    @Synchronized fun start() {
+        lidFailed = false
+        reconcile()
+    }
+
+    @Synchronized override fun settingsChanged(before: SleepSettings, after: SleepSettings) {
+        if (before.lidStayAsleep != after.lidStayAsleep || before.lidCharge != after.lidCharge) lidFailed = false
+        onLid { lid.settingsChanged() }
+        onCycle { apps.settingsChanged(before, after, record) }
+        reconcile()
+    }
+
+    override fun pendingRestore(): List<Item> = record.state.pending
+
+    @Synchronized fun pageShown() {
+        apps.pageShown()
+        pageOpen = true
+        reconcile()
+    }
+
+    @Synchronized fun pageHidden() {
+        pageOpen = false
+        reconcile()
+    }
+
+    /** "Dismiss": on the cycle thread, so it never interleaves with a wake's restore. */
+    fun forgetPendingRestore() = onCycle { cycle.forgetPendingRestore() }
+
+    /**
+     * The delay's exact alarm fired. If the process was gone, [start] has settled the cycle first. Returns at once: the
+     * step can run for minutes (a sync), so a wake lock, not the broadcast, keeps the Thor awake until the step starts.
+     */
+    fun alarmFired() {
+        start()
+        val bridge = wakeLock.hold(STEP_LOCK_MS)
+        lidHandler.post {
+            cycleHandler.post {
+                bridge.cancel()
+                step { cycle.delayDue() }
+            }
+        }
+    }
+
+    private fun reconcile() {
+        val s = store.value
+        val run = mayRun() && s.enabled
+        if (run && !running) {
+            running = true
+            registerScreenReceiver()
+            val awake = power.isInteractive
+            onLid {
+                // A session left by a previous process ends at the first sight of the screen on.
+                if (awake) sessions.realWake() else sessions.screenOff()
+                onCycle { cycle.start() }
+            }
+        } else if (!run && running) {
+            running = false
+            unregisterScreenReceiver()
+            onLid {
+                sessions.abandon()
+                onCycle { cycle.stop() }
+            }
+        }
+
+        val lidNode = devices.lid()?.takeIf { File(it.path).canRead() }
+        val wantLid = run && (s.lidStayAsleep || s.lidCharge) && lidNode != null && !lidFailed
+        if (wantLid && !lidRunning) onLid { startLid(lidNode!!) }
+        // A separation entry held by a previous process's lid is given back when this one's lid won't run.
+        if (!wantLid && (lidRunning || record.state.separationHeld)) onLid { stopLid() }
+        lidRunning = wantLid
+        val wantPower = wantLid && s.lidStayAsleep
+        onLid { powerReader(wantPower) }
+
+        val wantBasicSync = (run && s.basicSync) || pageOpen
+        if (wantBasicSync && basicSyncReceiver == null) basicSyncReceiver = BasicSyncReceiver.register(app, basicSyncStates)
+        if (!wantBasicSync) basicSyncReceiver = basicSyncReceiver?.let { it.cancel(); null }
+    }
+
+    fun mayRun(): Boolean = onboardingDone() && !standaloneInstalled()
+
+    // ---- Screen and power events ----------------------------------------------------------------------------------
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) {
+            when (intent.action) {
+                // isInteractive is the truth: a broadcast that disagrees with it is stale.
+                Intent.ACTION_SCREEN_OFF -> if (!power.isInteractive) screenOff()
+                Intent.ACTION_SCREEN_ON -> if (power.isInteractive) screenOn()
+                Intent.ACTION_POWER_CONNECTED -> {
+                    sessions.powerConnected()
+                    onCycle { cycle.powerConnected() }
+                }
+                Intent.ACTION_POWER_DISCONNECTED -> onCycle { cycle.powerDisconnected() }
+            }
+        }
+    }
+
+    private fun screenOff() = onLid {
+        trace?.invoke("lid screenOff")
+        lid.screenOff()
+        sessions.screenOff()
+        onCycle {
+            trace?.invoke("cycle screenOff")
+            cycle.screenOff()
+        }
+    }
+
+    private fun screenOn() = onLid {
+        trace?.invoke("lid screenOn")
+        lid.screenOn()
+        if (lid.isFalseWake()) falseWake() else sessions.realWake()
+        onCycle {
+            trace?.invoke("cycle screenOn")
+            cycle.screenOn()
+        }
+    }
+
+    /** Whichever thread sees a false wake first sends the Thor back to sleep; the session counts it once. */
+    private fun falseWake() {
+        if (sessions.falseWake()) lid.onFalseWake()
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiverOn) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }
+        app.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        screenReceiverOn = true
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverOn) return
+        runCatching { app.unregisterReceiver(screenReceiver) }
+        screenReceiverOn = false
+    }
+
+    // ---- Lid (lid thread) -----------------------------------------------------------------------------------------
+
+    private fun startLid(node: InputNode) {
+        val awake = power.isInteractive
+        val closed = LidStart.probe(node.path, shell, awake, lidMemory.closed)
+        lidMemory.closed = closed
+        val watcher = DisplayWatcher(app, lidHandler) { lid.displayChanged(it) }
+        lid.start(closed, watcher.docked(), awake)
+        watcher.start()
+        displays = watcher
+        lidReader = InputEventThread(node.path, { e ->
+            e.lidClosed?.let { c -> onLid { lidMemory.closed = c; lid.lidChanged(c) } }
+        }, { reason -> onLid { lidReaderFailed(reason) } }).also { it.start() }
+    }
+
+    private fun stopLid() {
+        lidReader?.stop()
+        lidReader = null
+        powerReader(false)
+        displays?.stop()
+        displays = null
+        lid.stop()
+    }
+
+    private fun lidReaderFailed(reason: String) {
+        if (lidReader == null) return
+        lidReader?.stop()
+        lidReader = null
+        powerReader(false)
+        displays?.stop()
+        displays = null
+        synchronized(this) {
+            lidFailed = true
+            lidRunning = false
+        }
+        lid.readerFailed(reason)
+    }
+
+    private fun powerReader(want: Boolean) {
+        if (want && powerReader == null && lidReader != null) {
+            val node = devices.powerButton() ?: return
+            powerReader = InputEventThread(node.path, { e ->
+                if (e.powerPressed) onLid { lid.powerPressed() }
+            }, { reason -> onLid { log.write(LogKind.LID, listOf("Power button: $reason")) } }).also { it.start() }
+        }
+        if (!want) {
+            powerReader?.stop()
+            powerReader = null
+        }
+    }
+
+    // ---- Threads --------------------------------------------------------------------------------------------------
+
+    private fun onLid(block: () -> Unit) {
+        lidHandler.post { guarded(block) }
+    }
+
+    /** A cycle step, holding a partial wake lock (cap [STEP_LOCK_MS]; syncs hold their own). */
+    private fun onCycle(block: () -> Unit) {
+        cycleHandler.post { step(block) }
+    }
+
+    private fun step(block: () -> Unit) {
+        val lock = wakeLock.hold(STEP_LOCK_MS)
+        try {
+            guarded(block)
+        } finally {
+            lock.cancel()
+        }
+    }
+
+    /** A failing step is logged, never allowed to take the app process down. */
+    private fun guarded(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Exception) {
+            runCatching { log.write(LogKind.SYSTEM, listOf("Sleep step failed: ${e.javaClass.simpleName}: ${e.message}")) }
+        }
+    }
+
+    // ---- Checks ---------------------------------------------------------------------------------------------------
+
+    override fun onboardingDone() = VoimaSettings.get(app).value.onboardingDone
+    override fun standaloneInstalled() = Conflict.SLEEP.installed(app)
+    override fun lidSensorFound() = devices.lid()?.let { File(it.path).canRead() } == true
+    override fun exactAlarmsAllowed() = app.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+    override fun syncthingBlocker() = apps.syncthingBlocker()
+    override fun basicSyncBlocker() = apps.basicSyncBlocker()
+    override fun syncBlocker(s: SleepSettings) = apps.syncBlocker(s)
+
+    // ---- Status (off the main thread) -----------------------------------------------------------------------------
+
+    fun capabilities(): Capabilities {
+        val lidNode = devices.lid()
+        val root = shell.exec("echo 1").getOrNull()?.trim() == "1"
+        return Capabilities(
+            root = root,
+            lid = lidNode,
+            lidReadable = lidNode?.let { File(it.path).canRead() } == true,
+            isThor = isThor(),
+            powerButton = devices.powerButton(),
+            docked = DisplayWatcher(app, lidHandler) {}.docked(),
+            batterySaverControl = shell.readFlag("settings get global low_power") != null,
+            chargingSeparationControl = separation != null && root,
+        )
+    }
+
+    fun switchStates() = SwitchStates(switches.wifi.read(), switches.bluetooth.read(), switches.batterySaver.read(), separation?.read())
+
+    /** Blocks for up to about 2 s while BasicSync is asked for its state. */
+    fun status(): SleepStatus = SleepStatus(
+        capabilities = capabilities(),
+        switches = switchStates(),
+        apps = apps.status(store.value),
+        battery = sessions.view(),
+        log = log.groups(),
+        lastLogAt = log.lastAt(),
+        pendingRestore = record.state.pending.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.label },
+    )
+
+    fun diagnostics(): String = Diagnostics.text(
+        DiagnosticsData(
+            appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            android = "${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
+            model = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})",
+            settings = store.value,
+            capabilities = capabilities(),
+            switches = switchStates(),
+            apps = apps.status(store.value),
+            record = record.state,
+            battery = battery.read(),
+            sessions = sessions.history(),
+            log = log.groups(),
+        ),
+    )
+
+    /** Stops the threads: a host replaced in [VoimaSleep] (tests only), or a test's own. */
+    internal fun shutdown() {
+        cycleThread.quitSafely()
+        lidThread.quitSafely()
+    }
+
+    companion object {
+        const val STEP_LOCK_MS = 30_000L
+
+        /** `Build.MODEL` contains "thor", or the maker is AYN and the device is a Thor. */
+        fun isThor(model: String = Build.MODEL, manufacturer: String = Build.MANUFACTURER, device: String = Build.DEVICE) =
+            model.lowercase().contains("thor") ||
+                (manufacturer.lowercase().contains("ayn") && device.lowercase().contains("thor"))
+    }
+}
+
+/**
+ * Section 5 step 2: under a minute, wait on the cycle thread holding a partial wake lock; from a minute on, an exact
+ * alarm that fires in doze and reaches [SleepAlarmReceiver].
+ */
+class AndroidDelayTimer(
+    context: Context,
+    private val handler: Handler,
+    private val wakeLock: WakeLock,
+    private val due: () -> Unit,
+) : DelayTimer {
+    private val app = context.applicationContext
+    private val alarms = app.getSystemService(AlarmManager::class.java)
+    private var lock: Cancel? = null
+    private val tick = Runnable {
+        due()
+        release()
+    }
+
+    private val alarm: PendingIntent
+        get() = PendingIntent.getBroadcast(
+            app, 0, Intent(app, SleepAlarmReceiver::class.java).setAction(SleepAlarmReceiver.ACTION),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+    override fun schedule(ms: Long, kind: DelayKind) {
+        cancel()
+        when (kind) {
+            DelayKind.WAIT -> {
+                lock = wakeLock.hold(ms + LOCK_SLACK_MS)
+                handler.postDelayed(tick, ms)
+            }
+            DelayKind.ALARM -> {
+                val at = SystemClock.elapsedRealtime() + ms
+                // The page refuses a long delay without the permission; if it was taken away since, an inexact alarm
+                // still ends the delay, only later.
+                runCatching { alarms.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarm) }
+                    .onFailure { alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, alarm) }
+            }
+        }
+    }
+
+    override fun cancel() {
+        handler.removeCallbacks(tick)
+        release()
+        alarms.cancel(alarm)
+    }
+
+    private fun release() {
+        lock?.cancel()
+        lock = null
+    }
+
+    private companion object {
+        const val LOCK_SLACK_MS = 5_000L
+    }
+}
+
+/** The delay's exact alarm (not exported). */
+class SleepAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION) return
+        VoimaSleep.alarmFired(context)
+    }
+
+    companion object {
+        const val ACTION = "fi.voima.thor.sleep.DELAY_DUE"
+    }
+}

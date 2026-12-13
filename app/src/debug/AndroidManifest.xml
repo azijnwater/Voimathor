@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug builds only: lets `adb shell am broadcast` drive the app for on-device checks.
+             DUMP is held by shell and system only. -->
+        <receiver
+            android:name=".DebugReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="fi.voima.thor.DEBUG" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

@@ -1,0 +1,69 @@
+package fi.voima.thor.panel.host
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Identifiers for Voimathor-owned host tiles displayed in the bottom-screen panel.
+ */
+enum class HostTileId(val key: String) {
+    MUTE("mute"),
+    NIGHT_LIGHT("night_light"),
+    PERF_OVERLAY("perf_overlay"),
+    CLOSE_GAME("close_game"),
+    FPS_TARGET("fps_target"),
+    WIRELESS_DEBUGGING("wireless_debugging"),
+    SLEEP("sleep"),
+    ;
+
+    companion object {
+        fun fromKey(key: String): HostTileId? = entries.firstOrNull { it.key == key }
+    }
+}
+
+/**
+ * Live state for a single host-managed tile.
+ */
+data class HostTileState(
+    val active: Boolean,
+    val label: String,
+    val supported: Boolean = true,
+)
+
+/**
+ * In-process host delegate contract for Voimathor's built-in host tiles
+ * (Mute, Night Light, Perf Overlay, Close Game, FPS Target, Wireless Debugging, Sleep).
+ */
+interface HostTilesDelegate {
+    val tiles: StateFlow<Map<HostTileId, HostTileState>>
+    val messages: Flow<String>
+
+    fun press(id: HostTileId)
+    fun refresh()
+}
+
+/**
+ * Reactive holder for the active [HostTilesDelegate].
+ */
+object HostTilesContract {
+    private val _delegate = MutableStateFlow<HostTilesDelegate?>(null)
+    val delegateFlow: StateFlow<HostTilesDelegate?> = _delegate.asStateFlow()
+
+    var delegate: HostTilesDelegate?
+        get() = _delegate.value
+        set(value) {
+            _delegate.value = value
+        }
+
+    fun install(delegate: HostTilesDelegate) {
+        _delegate.value = delegate
+    }
+
+    fun uninstall(delegate: HostTilesDelegate) {
+        if (_delegate.value === delegate) {
+            _delegate.value = null
+        }
+    }
+}

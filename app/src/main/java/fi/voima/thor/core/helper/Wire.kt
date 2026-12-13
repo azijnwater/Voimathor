@@ -1,0 +1,369 @@
+package fi.voima.thor.core.helper
+
+import fi.voima.thor.lights.ChargingRule
+import fi.voima.thor.lights.Effect
+import fi.voima.thor.lights.LightsLedger
+import fi.voima.thor.lights.PlayerStats
+import fi.voima.thor.lights.Look
+import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.Speed
+import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.HandBackState
+import fi.voima.thor.power.device.Step
+
+/**
+ * The helper's line format. A line is tab-separated fields. Inside a field, `\` `tab` `newline` and `CR` are written
+ * as `\\` `\t` `\n` `\r`; a field that is exactly `\N` is null.
+ *
+ * Requests (app to helper) are answered in order by one line starting `ok` or `err`. The helper also sends two
+ * unsolicited lines at any time between replies: `combo` and `chord <code>...`.
+ */
+object Wire {
+    const val OK = "ok"
+    const val ERR = "err"
+    const val COMBO = "combo"
+    const val CHORD = "chord"
+    private const val NULL = "\\N"
+
+    fun line(fields: List<String?>): String {
+        val b = StringBuilder()
+        fields.forEachIndexed { i, f ->
+            if (i > 0) b.append('\t')
+            b.appendEscaped(f)
+        }
+        return b.toString()
+    }
+
+    fun line(vararg fields: String?): String = line(fields.asList())
+
+    fun fields(line: String): List<String?> = line.split('\t').map { unescape(it) }
+
+    private fun StringBuilder.appendEscaped(s: String?) {
+        if (s == null) {
+            append(NULL)
+            return
+        }
+        for (c in s) when (c) {
+            '\\' -> append("\\\\")
+            '\t' -> append("\\t")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            else -> append(c)
+        }
+    }
+
+    private fun unescape(f: String): String? {
+        if (f == NULL) return null
+        if ('\\' !in f) return f
+        val b = StringBuilder(f.length)
+        var i = 0
+        while (i < f.length) {
+            val c = f[i++]
+            if (c != '\\' || i == f.length) { b.append(c); continue }
+            when (val e = f[i++]) {
+                't' -> b.append('\t')
+                'n' -> b.append('\n')
+                'r' -> b.append('\r')
+                else -> b.append(e)
+            }
+        }
+        return b.toString()
+    }
+
+    fun ok(vararg fields: String?) = ok(fields.asList())
+
+    fun ok(fields: List<String?>): String {
+        val b = StringBuilder(OK)
+        for (f in fields) b.append('\t').appendEscaped(f)
+        return b.toString()
+    }
+
+    fun err(message: String) = line(ERR, message)
+}
+
+class ProtocolException(message: String) : Exception(message)
+
+/** Who holds the helper (section 16 of lights.md). The helper hands back each owner that has sent it a request. */
+enum class HelperOwner(val wire: String) { POWER("power"), LIGHTS("lights") }
+
+/** What the app asks the helper. Each has one reply line. */
+sealed interface Request {
+    /** The owner whose state this request changes; null for requests any owner may send. */
+    val owner: HelperOwner?
+        get() = when (this) {
+            Ping, is Read, is Shell, is Release, LightsStats -> null
+            is LightsLook, is LightsInputs, LightsStop, is LightsPut, is LightsLedger -> HelperOwner.LIGHTS
+            else -> HelperOwner.POWER
+        }
+
+    data object Ping : Request
+
+    /** [who] lets go while another owner keeps the helper: run its hand-back now. */
+    data class Release(val who: HelperOwner) : Request
+
+    /** Play [look] from [startMs] (`elapsedRealtime`), with the charging beat when [beat]. Replaces what plays. */
+    data class LightsLook(val look: Look, val startMs: Long, val beat: Boolean) : Request
+
+    data class LightsInputs(val batteryPercent: Int, val charging: Boolean) : Request
+
+    /** Stop playing and write nothing more. No restore. */
+    data object LightsStop : Request
+
+    /** One write of a shared light key; a null value deletes it. */
+    data class LightsPut(val key: String, val value: String?) : Request
+
+    /** Reply: the player's [fi.voima.thor.lights.PlayerStats] as three fields. */
+    data object LightsStats : Request
+
+    /** The lights ledger the helper's own hand-back restores. */
+    data class LightsLedger(val ledger: fi.voima.thor.lights.LightsLedger) : Request
+
+    /** Reply: each file's trimmed text, empty when unreadable. */
+    data class Read(val paths: List<String>) : Request
+
+    /** Reply: one [StepOutcome] per step, in order. */
+    data class Apply(val steps: List<Step>) : Request
+
+    /** Reply: the command's first stdout line, or null when it printed nothing. */
+    data class Shell(val command: String) : Request
+
+    /** A duty to keep the fan at, or null for "vendor": stop driving it. */
+    data class Fan(val duty: Int?) : Request
+
+    /** The ledger entries the helper's own hand-back restores. */
+    data class Ledger(val state: HandBackState) : Request
+
+    /** The button shortcut to watch; empty for none. */
+    data class Shortcut(val codes: Set<Int>) : Request
+
+    /** Start or cancel capture of the next chord; the chord comes back as a push. */
+    data class Capture(val on: Boolean) : Request
+
+    /** Reply: the game layer's [FrameWindow] since the last read, or nothing when the layer isn't there. */
+    data class Frames(val pkg: String, val targetFps: Int, val refreshHz: Int) : Request
+
+    /** Turn TimeStats off and clear it. */
+    data object FramesStop : Request
+
+    fun encode(): String = Wire.line(
+        when (this) {
+            Ping -> listOf("ping")
+            is Release -> listOf("release", who.wire)
+            is LightsLook -> listOf("lights-look") + LightsCodec.look(look) + listOf("$startMs", flag(beat))
+            is LightsInputs -> listOf("lights-inputs", "$batteryPercent", flag(charging))
+            LightsStop -> listOf("lights-stop")
+            is LightsPut -> listOf("lights-put", key, value)
+            is LightsLedger -> listOf("lights-ledger") + LightsCodec.ledger(ledger)
+            LightsStats -> listOf("lights-stats")
+            is Read -> listOf("read") + paths
+            is Apply -> listOf("apply") + steps.flatMap { StepCodec.fields(it) }
+            is Shell -> listOf("sh", command)
+            is Fan -> listOf("fan", duty?.toString() ?: VENDOR)
+            is Ledger -> listOf("ledger") + LedgerCodec.fields(state)
+            is Shortcut -> listOf("keys") + codes.sorted().map { it.toString() }
+            is Capture -> listOf("capture", if (on) "on" else "off")
+            is Frames -> listOf("frames", pkg, "$targetFps", "$refreshHz")
+            FramesStop -> listOf("frames-stop")
+        },
+    )
+
+    companion object {
+        const val VENDOR = "vendor"
+
+        internal fun flag(on: Boolean) = if (on) "1" else "0"
+
+        fun decode(line: String): Request {
+            val f = Wire.fields(line)
+            val args = f.drop(1)
+            fun arg(i: Int) = args.getOrNull(i) ?: throw ProtocolException("missing argument ${i + 1}")
+            fun int(i: Int) = arg(i).toIntOrNull() ?: throw ProtocolException("not a number: ${arg(i)}")
+            fun long(i: Int) = arg(i).toLongOrNull() ?: throw ProtocolException("not a number: ${arg(i)}")
+            fun flag(i: Int) = when (arg(i)) {
+                "1" -> true
+                "0" -> false
+                else -> throw ProtocolException("not a flag: ${arg(i)}")
+            }
+            return when (f.firstOrNull()) {
+                "ping" -> Ping
+                "release" -> Release(HelperOwner.entries.firstOrNull { it.wire == arg(0) } ?: throw ProtocolException("unknown owner ${arg(0)}"))
+                "lights-look" -> LightsLook(LightsCodec.look(args), long(LightsCodec.LOOK_FIELDS), flag(LightsCodec.LOOK_FIELDS + 1))
+                "lights-inputs" -> LightsInputs(int(0), flag(1))
+                "lights-stop" -> LightsStop
+                "lights-put" -> LightsPut(arg(0), args.getOrElse(1) { throw ProtocolException("missing argument 2") })
+                "lights-ledger" -> LightsLedger(LightsCodec.ledger(args))
+                "lights-stats" -> LightsStats
+                "read" -> Read(args.map { it ?: throw ProtocolException("null path") })
+                "apply" -> Apply(StepCodec.parse(args))
+                "sh" -> Shell(arg(0))
+                "fan" -> Fan(if (arg(0) == VENDOR) null else int(0))
+                "ledger" -> Ledger(LedgerCodec.parse(args))
+                "keys" -> Shortcut(args.indices.map { int(it) }.toSet())
+                "capture" -> Capture(arg(0) == "on")
+                "frames" -> Frames(arg(0), int(1), int(2))
+                "frames-stop" -> FramesStop
+                else -> throw ProtocolException("unknown request ${f.firstOrNull()}")
+            }
+        }
+    }
+}
+
+/** Unsolicited lines from the helper. */
+sealed interface HelperPush {
+    data object Combo : HelperPush
+
+    /** The captured chord, in press order; empty when nothing was pressed in time. */
+    data class Chord(val codes: List<Int>) : HelperPush
+
+    fun encode(): String = when (this) {
+        Combo -> Wire.line(Wire.COMBO)
+        is Chord -> Wire.line(listOf(Wire.CHORD) + codes.map { it.toString() })
+    }
+
+    companion object {
+        /** The push on [line], or null when the line is a reply. */
+        fun decode(line: String): HelperPush? {
+            val f = Wire.fields(line)
+            return when (f.firstOrNull()) {
+                Wire.COMBO -> Combo
+                Wire.CHORD -> Chord(f.drop(1).mapNotNull { it?.toIntOrNull() })
+                else -> null
+            }
+        }
+    }
+}
+
+/** What one step did: [ok] is false for a failed write or command, or a check that read something else ([actual]). */
+data class StepOutcome(val ok: Boolean, val actual: String? = null) {
+    fun field(): String = (if (ok) "+" else "-") + actual.orEmpty()
+
+    companion object {
+        fun parse(field: String?): StepOutcome {
+            val f = field ?: throw ProtocolException("null outcome")
+            if (f.isEmpty() || f[0] !in "+-") throw ProtocolException("bad outcome $f")
+            return StepOutcome(f[0] == '+', f.substring(1).ifEmpty { null })
+        }
+    }
+}
+
+/** Steps as flat fields: a kind letter then a fixed number of fields for that kind. */
+internal object StepCodec {
+    fun fields(step: Step): List<String?> = when (step) {
+        is Step.Write -> listOf("W", step.path, step.value, step.modeBefore, step.modeAfter)
+        is Step.Shell -> listOf("S", step.command)
+        is Step.ExpectFile -> listOf("F", step.path, step.value)
+        is Step.ExpectOutput -> listOf("O", step.command, step.value)
+    }
+
+    fun parse(fields: List<String?>): List<Step> {
+        val steps = mutableListOf<Step>()
+        var i = 0
+        fun take(n: Int): List<String?> {
+            if (i + n > fields.size) throw ProtocolException("truncated step")
+            return fields.subList(i, i + n).also { i += n }
+        }
+        fun need(s: String?) = s ?: throw ProtocolException("null field in step")
+        while (i < fields.size) {
+            steps += when (val kind = fields[i++]) {
+                "W" -> take(4).let { Step.Write(need(it[0]), need(it[1]), it[2], it[3]) }
+                "S" -> Step.Shell(need(take(1)[0]))
+                "F" -> take(2).let { Step.ExpectFile(need(it[0]), need(it[1])) }
+                "O" -> take(2).let { Step.ExpectOutput(need(it[0]), need(it[1])) }
+                else -> throw ProtocolException("unknown step kind $kind")
+            }
+        }
+        return steps
+    }
+}
+
+/** [HandBackState] as `key=value` fields. */
+internal object LedgerCodec {
+    fun fields(s: HandBackState): List<String> = buildList {
+        if (s.fanDriven) add("fan")
+        s.framePackages.sorted().forEach { add("frame=$it") }
+        s.governors.toSortedMap().forEach { (id, g) -> add("gov=$id:$g") }
+    }
+
+    fun parse(fields: List<String?>): HandBackState {
+        val flags = mutableSetOf<String>()
+        val frames = mutableSetOf<String>()
+        val governors = mutableMapOf<Int, String>()
+        for (f in fields) {
+            val field = f ?: throw ProtocolException("null ledger field")
+            val key = field.substringBefore('=')
+            val value = field.substringAfter('=', "")
+            when {
+                '=' !in field -> flags += field
+                key == "frame" -> frames += value
+                key == "gov" -> governors[value.substringBefore(':').toIntOrNull() ?: throw ProtocolException("bad gov $value")] =
+                    value.substringAfter(':')
+            }
+        }
+        return HandBackState(
+            governors = governors,
+            framePackages = frames,
+            fanDriven = "fan" in flags,
+        )
+    }
+}
+
+/** A [Look] as six fields, and the lights ledger as two. */
+internal object LightsCodec {
+    const val LOOK_FIELDS = 6
+
+    fun look(l: Look): List<String> =
+        listOf(l.effect.name, Request.flag(l.same), l.left.hex, l.right.hex, l.speed.name, l.whileCharging.name)
+
+    fun look(f: List<String?>): Look {
+        if (f.size < LOOK_FIELDS) throw ProtocolException("truncated look")
+        fun colour(i: Int) = Rgb.parse(f[i]) ?: throw ProtocolException("bad colour ${f[i]}")
+        return Look(
+            effect = enum<Effect>(f[0]),
+            same = flag(f[1]),
+            left = colour(2),
+            right = colour(3),
+            speed = enum<Speed>(f[4]),
+            whileCharging = enum<ChargingRule>(f[5]),
+        )
+    }
+
+    fun ledger(l: LightsLedger): List<String?> = listOf(
+        Request.flag(l.colourRecorded),
+        l.colourBefore,
+    )
+
+    fun ledger(f: List<String?>): LightsLedger {
+        if (f.size != 2) throw ProtocolException("bad lights ledger")
+        return LightsLedger(colourRecorded = flag(f[0]), colourBefore = f[1])
+    }
+
+    fun stats(s: PlayerStats): List<String?> = listOf("${s.fps}", s.lastWriteAt?.toString(), "${s.writesLastMinute}")
+
+    fun stats(f: List<String?>): PlayerStats {
+        if (f.size != 3) throw ProtocolException("bad lights stats")
+        fun int(s: String?) = s?.toIntOrNull() ?: throw ProtocolException("not a number: $s")
+        return PlayerStats(int(f[0]), f[1]?.let { it.toLongOrNull() ?: throw ProtocolException("not a number: $it") }, int(f[2]))
+    }
+
+    private fun flag(s: String?) = when (s) {
+        "1" -> true
+        "0" -> false
+        else -> throw ProtocolException("not a flag: $s")
+    }
+
+    private inline fun <reified E : Enum<E>> enum(s: String?): E =
+        enumValues<E>().firstOrNull { it.name == s } ?: throw ProtocolException("bad value $s")
+}
+
+internal object FrameCodec {
+    fun fields(w: FrameWindow?): List<String> = if (w == null) emptyList() else listOf("${w.frames}", "${w.fps}", "${w.late}")
+
+    fun parse(fields: List<String?>): FrameWindow? {
+        if (fields.isEmpty()) return null
+        if (fields.size != 3) throw ProtocolException("bad frames reply")
+        return FrameWindow(
+            fields[0]?.toLongOrNull() ?: throw ProtocolException("bad frames"),
+            fields[1]?.toDoubleOrNull() ?: throw ProtocolException("bad fps"),
+            fields[2]?.toLongOrNull() ?: throw ProtocolException("bad late"),
+        )
+    }
+}

@@ -1,0 +1,97 @@
+package fi.voima.thor.power.facade
+
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.provider.Settings
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Section 17: what the app calls. The Power pages, Home, the wizard, the Sleep row, the panel, the tile,
+ * `VoimaService`, `VoimaApp`, the sleep hooks and the debug receiver use this object; setters are on [of].
+ */
+object VoimaPower {
+    @Volatile private var instance: PowerHost? = null
+
+    private fun host(context: Context): PowerHost = instance ?: synchronized(this) {
+        instance ?: PowerHost(context).also { instance = it }
+    }
+
+    /** The state, setters, setups and hooks. */
+    fun of(context: Context): PowerCore = host(context).core
+
+    /**
+     * Safe to call repeatedly. Does nothing before setup is finished, while another power app is installed, or off a Thor.
+     * While power may run it also installs the bottom-screen panel's delegate and starts the overlay windows.
+     */
+    fun start(context: Context): Boolean = host(context).start()
+
+    fun standaloneInstalled(context: Context): Boolean = PowerHost.standaloneInstalled(context)
+
+    /** MainActivity's onResume: finishes a switch that waited for a grant; returns the next system page to open, if any. */
+    fun onResume(context: Context): Intent? = of(context).onResume()?.let { grantIntent(context, it) }
+
+    fun grantIntent(context: Context, grant: Grant): Intent = when (grant) {
+        Grant.USAGE_ACCESS -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+        Grant.OVERLAY -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName))
+    }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    fun state(context: Context): StateFlow<PowerState> = of(context).state
+
+    /** Ticks once a second while collected or while an Auto session runs. */
+    fun sample(context: Context): StateFlow<PowerSample> = host(context).sample
+
+    fun banners(context: Context): SharedFlow<String> = host(context).banners
+
+    /** The in-game overlay, banner and quick-menu windows: [PowerOverlays.start] on the main thread once power starts. */
+    fun overlays(context: Context): fi.voima.thor.power.overlay.PowerOverlays = host(context).overlays
+
+    /** Asks the helper for the next button chord, saved as the quick-menu shortcut. False while the helper is down. */
+    fun captureShortcut(context: Context): Boolean = host(context).captureShortcut()
+
+    fun capturing(context: Context): StateFlow<Boolean> = host(context).capturing
+
+    /** Whether the Quick Settings tile is in the owner's tile set. */
+    fun tileAdded(context: Context): Boolean = of(context).store.tileAdded
+
+    /**
+     * Asks System UI to add the Power tile (`StatusBarManager.requestAddTileService`). [done] gets true once the tile
+     * is added or already was, false when it wasn't, on the main thread.
+     */
+    fun requestTile(context: Context, done: (Boolean) -> Unit) {
+        val app = context.applicationContext
+        val bar = app.getSystemService(StatusBarManager::class.java) ?: return done(false)
+        val icon = Icon.createWithResource(app, fi.voima.thor.R.drawable.panel_ic_qs_performance)
+        runCatching {
+            bar.requestAddTileService(ComponentName(app, PowerTileService::class.java), PowerTile.LABEL, icon, app.mainExecutor) { result ->
+                val added = result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ||
+                    result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED
+                if (added) of(app).store.tileAdded = true
+                done(added)
+            }
+        }.onFailure { done(false) }
+    }
+
+    fun onSleepStarted(context: Context) = of(context).onSleepStarted()
+    fun onRealWake(context: Context) = of(context).onRealWake()
+
+    /** A new panel delegate; [PanelDelegate.install] makes the bottom-screen panel use it. */
+    fun panelDelegate(context: Context): PanelDelegate = host(context).panelDelegate()
+
+    fun debug(context: Context, op: String, arg: String?): String? = when (op) {
+        "profile" -> PowerDebug.profile(of(context), arg)
+        "power" -> PowerDebug.power(of(context))
+        else -> null
+    }
+
+    /** Section 18's text. Reads the device; call it off the main thread. */
+    fun diagnosticsText(context: Context): String = of(context).diagnosticsText()
+
+    /** The Device page's readings: read once per collection, live rows every 2 s. Collect it while the page shows. */
+    fun device(context: Context): Flow<DeviceReport> = host(context).device()
+}

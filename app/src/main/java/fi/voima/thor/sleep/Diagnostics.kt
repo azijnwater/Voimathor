@@ -1,0 +1,155 @@
+package fi.voima.thor.sleep
+
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** What this Thor can do for sleep. */
+data class Capabilities(
+    val root: Boolean,
+    /** The lid sensor's node and how it was found, or null. */
+    val lid: InputNode?,
+    /** The node can be opened by the app (Force SELinux off). */
+    val lidReadable: Boolean,
+    val isThor: Boolean,
+    val powerButton: InputNode?,
+    val docked: Boolean,
+    val batterySaverControl: Boolean,
+    val chargingSeparationControl: Boolean,
+) {
+    /** Found and readable: the lid rows show and the lid options can be turned on. */
+    val lidFound: Boolean get() = lid != null && lidReadable
+}
+
+/** The state of the things sleep changes, right now. Null is unreadable. */
+data class SwitchStates(val wifi: Boolean?, val bluetooth: Boolean?, val batterySaver: Boolean?, val chargingSeparation: Boolean?)
+
+/** Everything the Sleep page polls. */
+data class SleepStatus(
+    val capabilities: Capabilities,
+    val switches: SwitchStates,
+    val apps: AppsStatus,
+    val battery: BatteryView,
+    /** Newest first. */
+    val log: List<LogGroup>,
+    val lastLogAt: Long?,
+    /** "Wi-Fi, Syncthing-Fork" for "Some settings were not restored after wake", or null. */
+    val pendingRestore: String?,
+)
+
+data class DiagnosticsData(
+    val appVersion: String,
+    val android: String,
+    val model: String,
+    val settings: SleepSettings,
+    val capabilities: Capabilities,
+    val switches: SwitchStates,
+    val apps: AppsStatus,
+    val record: CycleState,
+    val battery: BatteryNow,
+    val sessions: List<SleepSession>,
+    val log: List<LogGroup>,
+)
+
+/** Section 15's "Copy diagnostics" text. */
+object Diagnostics {
+    fun text(d: DiagnosticsData): String = buildString {
+        fun section(title: String) = append("\n== ").append(title).append(" ==\n")
+        fun line(name: String, value: Any?) = append(name).append(": ").append(value ?: "unknown").append('\n')
+
+        append("Voimathor sleep diagnostics\n")
+        line("App version", d.appVersion)
+        line("Android", d.android)
+        line("Model", d.model)
+
+        section("Settings")
+        val s = d.settings
+        line("Manage sleep", onOff(s.enabled))
+        line("Turn off Wi-Fi", onOff(s.wifiOff))
+        line("Turn off Bluetooth", onOff(s.bluetoothOff))
+        line("Turn on Battery Saver", onOff(s.batterySaverOn))
+        line("Sleep after (ms)", s.delayMs)
+        line("Only below a battery level", "${onOff(s.batteryCondition)}, below ${s.batteryBelow} %")
+        line("Only when not charging", onOff(s.notChargingOnly))
+        line("Only at certain times", "${onOff(s.timeCondition)}, ${clock(s.fromMinute)} to ${clock(s.untilMinute)}")
+        line("Stay asleep with the lid closed", onOff(s.lidStayAsleep))
+        line("Charge with the lid closed", onOff(s.lidCharge))
+        line("Syncthing-Fork", "${onOff(s.syncthing)}, pick ${s.syncthingPackage ?: "none"}")
+        line("BasicSync", onOff(s.basicSync))
+        line("Sync before sleep and after wake", onOff(s.syncAroundSleep))
+
+        section("Capabilities")
+        val c = d.capabilities
+        line("Root", yesNo(c.root))
+        line("Thor", yesNo(c.isThor))
+        line("Lid sensor", c.lid?.let { "${it.path}, found by ${it.foundBy.name.lowercase()}, ${if (c.lidReadable) "readable" else "not readable"}" } ?: "not found")
+        line("Power button", c.powerButton?.path ?: "not found")
+        line("External display now", yesNo(c.docked))
+        line("Battery Saver control", yesNo(c.batterySaverControl))
+        line("Charging separation control", yesNo(c.chargingSeparationControl))
+
+        section("Now")
+        line("Wi-Fi", d.switches.wifi?.let(::onOff))
+        line("Bluetooth", d.switches.bluetooth?.let(::onOff))
+        line("Battery Saver", d.switches.batterySaver?.let(::onOff))
+        line("Charging separation", d.switches.chargingSeparation?.let(::onOff))
+
+        section("Apps")
+        line("Syncthing-Fork", app(d.apps.syncthing))
+        line("Syncthing-Fork packages", d.apps.syncthingChoices.joinToString { it.packageName }.ifEmpty { "none" })
+        line("Syncthing-Fork pick", d.apps.syncthingPick ?: "none")
+        line("BasicSync", app(d.apps.basicSync))
+        line("Sync ready", yesNo(d.apps.syncReady))
+
+        section("Cycle record")
+        line("Active", yesNo(d.record.active))
+        line("Charging separation held by the lid", yesNo(d.record.separationHeld))
+        if (d.record.changes.isEmpty()) append("No entries\n")
+        d.record.changes.forEach { (item, change) -> line(item.label, "${change.earlier} -> ${change.setTo}") }
+        line("Pending restore", d.record.pending.joinToString { it.label }.ifEmpty { "none" })
+
+        section("Battery")
+        val b = d.battery
+        val cap = b.capacity
+        line("Percent", b.percent)
+        line("Charging", yesNo(b.charging))
+        line("Charge (uAh)", b.chargeUah)
+        line("Learned full (uAh)", b.fullUah)
+        line("Design as read (uAh)", b.designRawUah)
+        line("Design used (uAh)", cap.designUah)
+        line("Design taken as 10x", yesNo(cap.designScaled))
+        line("Capacity (uAh)", "${cap.capacityUah ?: "unknown"} from ${cap.source.text}")
+        line("Precise percent", b.precisePercent?.let { "%.1f".format(Locale.US, it) })
+        line("Health", b.healthPercent?.let { "%.1f %%".format(Locale.US, it) } ?: "not reported")
+
+        section("Last 5 sessions")
+        if (d.sessions.isEmpty()) append("None\n")
+        d.sessions.take(5).forEach { append(session(it)).append('\n') }
+
+        section("Activity log")
+        if (d.log.isEmpty()) append("Empty\n")
+        d.log.forEach { g ->
+            append(time(g.startedAt)).append(' ').append(g.kind.name.lowercase()).append('\n')
+            g.steps.forEach { append("  ").append(it).append('\n') }
+        }
+    }
+
+    private fun session(s: SleepSession) = buildString {
+        append(time(s.startedAt)).append(", ").append(s.durationMs / 60_000).append(" min, ")
+        append(s.startPercent).append(" % to ").append(s.endPercent).append(" %")
+        if (s.charged) append(", charged")
+        if (s.falseWakes > 0) append(", ").append(s.falseWakes).append(" false wakes")
+        s.deepSleepPercent?.let { append(", deep sleep %.1f %%".format(Locale.US, it)) }
+        s.drainMah?.let { append(", %.0f mAh".format(Locale.US, it)) }
+        s.preciseDrainPercent?.let { append(", precise drain %.2f %%".format(Locale.US, it)) }
+        append(if (s.counts) ", counts" else ", not counted")
+    }
+
+    private fun app(a: AppStatus) =
+        if (!a.installed) "not installed" else listOfNotNull(a.version, a.state, if (a.usable) "usable" else "not usable").joinToString(", ")
+
+    private fun onOff(on: Boolean) = if (on) "on" else "off"
+    private fun yesNo(yes: Boolean) = if (yes) "yes" else "no"
+    private fun clock(minute: Int) = "%02d:%02d".format(Locale.US, minute / 60, minute % 60)
+    private fun time(ms: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ms))
+}

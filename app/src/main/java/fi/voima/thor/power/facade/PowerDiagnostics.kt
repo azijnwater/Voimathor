@@ -1,0 +1,208 @@
+package fi.voima.thor.power.facade
+
+import fi.voima.thor.core.ProblemLog
+import fi.voima.thor.core.About
+import fi.voima.thor.core.Problem
+import fi.voima.thor.power.auto.FrameTarget
+import fi.voima.thor.power.device.FanNodes
+import fi.voima.thor.power.device.Limits
+import fi.voima.thor.power.device.SysFs
+import fi.voima.thor.power.device.ThorLayout
+import fi.voima.thor.power.engine.Tables
+import fi.voima.thor.core.helper.HelperStatus
+import fi.voima.thor.power.store.GameMode
+import fi.voima.thor.power.store.GameSettings
+import fi.voima.thor.power.store.Ledger
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** What diagnostics reads from Android and the device when it is copied. */
+interface DiagnosticsReads {
+    fun about(): About
+    /** PServer answers as root; null when unknown. */
+    fun rootUp(): Boolean?
+    fun now(tables: Tables?): DeviceNow
+}
+
+/** The state read now: caps, governors, GPU levels, online cores, fan mode, duty and power state. Null is unreadable. */
+data class DeviceNow(
+    val capsKhz: Map<Int, String?>,
+    val governors: Map<Int, String?>,
+    val gpuMaxLevel: String?,
+    val gpuMinLevel: String?,
+    val online: String?,
+    val fanMode: String?,
+    val duty: String?,
+    val fanState: String?,
+) {
+    companion object {
+        fun read(fs: SysFs, tables: Tables, fanMode: String?): DeviceNow {
+            val gpuDir = tables.gpu?.dir ?: ThorLayout.GPU
+            return DeviceNow(
+                capsKhz = tables.policies.associate { it.id to fs.read("${it.dir}/scaling_max_freq") },
+                governors = tables.policies.associate { it.id to fs.read("${it.dir}/scaling_governor") },
+                gpuMaxLevel = fs.read("$gpuDir/max_pwrlevel"),
+                gpuMinLevel = fs.read("$gpuDir/min_pwrlevel"),
+                online = fs.read(ThorLayout.CPU_ONLINE),
+                fanMode = fanMode?.trim(),
+                duty = fs.read(FanNodes.DUTY),
+                fanState = fs.read(FanNodes.STATE),
+            )
+        }
+    }
+}
+
+data class DiagnosticsData(
+    val about: About?,
+    val state: PowerState,
+    val rootUp: Boolean?,
+    val ledger: Ledger,
+    val now: DeviceNow?,
+    val problems: List<Problem>,
+)
+
+/** Section 18's "Copy diagnostics" text. */
+object PowerDiagnostics {
+    fun text(d: DiagnosticsData): String = buildString {
+        fun section(title: String) = append("\n== ").append(title).append(" ==\n")
+        fun line(name: String, value: Any?) = append(name).append(": ").append(value ?: "unknown").append('\n')
+
+        val st = d.state
+        val s = st.settings
+        append("Voimathor power diagnostics\n")
+        line("App version", d.about?.appVersion)
+        line("Android", d.about?.android)
+        line("Model", d.about?.model)
+        line("SoC", d.about?.soc)
+
+        section("Status")
+        line("Blocked", st.blocked?.name?.lowercase() ?: "no")
+        line("Helper", helper(st.helper))
+        line("PServer", d.rootUp?.let { if (it) "up" else "down" })
+        line("Mode in effect", mode(st.modeInEffect))
+        line("Why", st.source?.name?.lowercase() ?: "not running")
+        line("Problem now", st.problem ?: "none")
+
+        section("Settings")
+        line("Manage power", onOff(s.manage))
+        line("Mode", s.mode.name)
+        line("Frame target", s.frameShare.name)
+        line("Priority", s.priority.name)
+        line("Park big cores", onOff(s.park))
+        line("Custom limits", limits(s.customLimits))
+        line("Custom governor", s.customGovernor.name)
+        line("Selected setup", s.selectedSetup?.let { id -> s.setups.firstOrNull { it.id == id }?.name ?: id } ?: "none")
+        line("Lower clocks while asleep", onOff(s.lowerClocksAsleep))
+        line("Fan mode", s.fanMode?.name ?: "not managed")
+        line("Fan style", s.fanStyle.name)
+        line("Fan curve", s.fanCurve.joinToString(", ") { "${it.tempC} °C ${it.percent} %" })
+        line("Fan shift", "${s.fanShift} %")
+        line("Hold temperature", "${s.holdTempC} °C")
+        line("Fan slider", "${s.fanSlider} %, ${onOff(s.fanSliderOn)}")
+        line("Per-game settings", onOff(s.perGame))
+        line("Banner", onOff(s.banner))
+        line("Overlay", onOff(s.overlay))
+        line("Overlay elements", s.overlayElements.joinToString(",") { it.name })
+        line("Overlay layout", s.overlayLayout.name)
+        line("Overlay size", "${s.overlaySize} %")
+        line("Overlay opacity", "${s.overlayOpacity} %")
+        line("Overlay position", s.overlayPosition?.let { "${it.x}, ${it.y}" } ?: "default")
+        line("Quick menu", onOff(s.quickMenu))
+        line("Button shortcut", s.shortcut.joinToString("+").ifEmpty { "none" })
+        line("Quick menu scope", s.quickMenuScope.name)
+        line("Usage access", yesNo(st.grants.usageAccess))
+        line("Overlay permission", yesNo(st.grants.overlay))
+
+        section("Saved setups")
+        if (s.setups.isEmpty()) append("None\n")
+        s.setups.forEach { line(it.name, "${limits(it.limits)} (${it.id})") }
+
+        section("Tables")
+        val t = st.tables
+        if (t == null) append("Not read\n")
+        t?.policies?.forEach { p ->
+            line("policy${p.id}", "cpus ${p.cpus.joinToString(",")}; ${p.freqsKhz.joinToString(" ")} kHz; governors ${p.governors.joinToString(" ")}")
+        }
+        t?.let { line("GPU", it.gpu?.let { g -> "${g.dir}; " + g.freqsHz.indices.joinToString(", ") { i -> "$i ${g.khz(i) / 1000} MHz" } } ?: "not read") }
+        t?.let { line("Possible cores", it.possible.joinToString(",")) }
+
+        section("Read now")
+        val n = d.now
+        if (n == null) append("Not read\n")
+        n?.capsKhz?.forEach { (id, khz) -> line("policy$id", "max ${khz ?: "unreadable"} kHz, governor ${n.governors[id] ?: "unreadable"}") }
+        n?.let {
+            line("GPU max_pwrlevel", it.gpuMaxLevel)
+            line("GPU min_pwrlevel", it.gpuMinLevel)
+            line("Online cores", it.online)
+            line("fan_mode", it.fanMode)
+            line("Fan duty", it.duty)
+            line("Fan state", it.fanState)
+        }
+
+        section("Ledger")
+        val l = d.ledger
+        if (l.isEmpty) append("Empty\n") else {
+            line("Governors before", l.governors.entries.joinToString(", ") { "policy${it.key} ${it.value}" }.ifEmpty { "none" })
+            line("Frame caps on", l.framePackages.sorted().joinToString(", ").ifEmpty { "none" })
+            line("Fan driven", if (l.fanDriven) "yes, fan_mode before ${l.fanBefore ?: "unreadable"}" else "no")
+            line("Cores offline", l.offlineCores.sorted().joinToString(",").ifEmpty { "none" })
+        }
+
+        section("Game and Auto")
+        line("Game in front", st.game ?: "none")
+        val a = st.auto
+        if (a == null) line("Auto", "no session") else {
+            line("Auto session", "${a.pkg} (${a.key})")
+            line("GPU level", "${a.gpuLevel}${a.gpuMhz?.let { ", $it MHz" }.orEmpty()}")
+            line("Big core parked", yesNo(a.parked))
+            line("Cooling", yesNo(a.cooling))
+            line("Not rendering", yesNo(a.notRendering))
+        }
+        line("Holding", st.desired ?: "nothing")
+
+        section("Frame target")
+        val own = st.game?.takeIf { s.perGame }?.let { s.games[it] }?.share
+        line("Saved", (own ?: s.frameShare).name + if (own != null) " (game's own)" else "")
+        line("Running", "${FrameTarget.name(st.frameTarget.running)} (${st.frameTarget.fps}) at ${st.frameTarget.screenHz} Hz")
+        line("Screen rate", st.screenHz?.let { "$it Hz" })
+        line("Offered", st.offers.joinToString(", ") { it.label }.ifEmpty { "none" })
+
+        section("Per-game settings")
+        if (s.games.isEmpty()) append("None\n")
+        s.games.values.forEach { line(it.pkg, game(it)) }
+
+        section("Last ${ProblemLog.LIMIT} problems")
+        if (d.problems.isEmpty()) append("None\n")
+        d.problems.forEach { append(time(it.at)).append(' ').append(it.text).append('\n') }
+    }
+
+    private fun helper(h: HelperStatus) = when (h) {
+        is HelperStatus.Up -> "up (connection ${h.connection})"
+        HelperStatus.Starting -> "starting"
+        HelperStatus.Stopped -> "stopped"
+        is HelperStatus.NotRunning -> "not running: ${h.message}"
+    }
+
+    private fun mode(m: GameMode) = when (m) {
+        is GameMode.Of -> m.mode.name
+        is GameMode.Setup -> "setup ${m.id}"
+        GameMode.Stock -> "STOCK"
+    }
+
+    private fun limits(l: Limits) = (l.cpuKhz.toSortedMap().map { "policy${it.key} ${it.value} kHz" } + listOfNotNull(l.gpuKhz?.let { "GPU $it kHz" }))
+        .joinToString(", ").ifEmpty { "all at top" }
+
+    private fun game(g: GameSettings) = listOfNotNull(
+        g.mode?.let { "mode ${mode(it)}" },
+        g.fan?.let { "fan ${it.name}" },
+        g.share?.let { "target ${it.name}" },
+        g.park?.let { "park ${onOff(it)}" },
+        g.priority?.let { "priority ${it.name}" },
+        g.overlay?.let { "overlay ${if (it) "show" else "hide"}" },
+    ).joinToString(", ")
+
+    private fun onOff(on: Boolean) = if (on) "on" else "off"
+    private fun yesNo(yes: Boolean) = if (yes) "yes" else "no"
+    private fun time(ms: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ms))
+}

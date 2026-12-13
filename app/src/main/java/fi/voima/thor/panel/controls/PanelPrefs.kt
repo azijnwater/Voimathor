@@ -1,0 +1,313 @@
+package fi.voima.thor.panel.controls
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.UserManager
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+/**
+ * Direct-Boot-safe settings store for the Voimathor bottom-screen panel.
+ *
+ * - While the user is unlocked (`isUserUnlocked() == true`), reads and writes target credential-encrypted
+ *   (CE) [SharedPreferences] and every mutation is mirrored to device-protected (DE) storage.
+ * - While locked (Direct Boot), reads and writes target DE storage and record modified keys in a dirty set.
+ * - On the first unlocked access (or [onUserUnlocked]), dirty DE keys are merged into CE, the dirty flag
+ *   is cleared, and CE is mirrored back to DE.
+ * - Provides a single-threaded IO executor/dispatcher so background writes execute strictly in order.
+ */
+class PanelPrefs(
+    private val ceProvider: () -> SharedPreferences,
+    private val deProvider: () -> SharedPreferences,
+    private val isUserUnlocked: () -> Boolean,
+    private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "voima-panel-prefs-io").apply { isDaemon = true }
+    },
+) {
+    private val lock = Any()
+
+    /** Single-threaded coroutine dispatcher for serialized background preference & system writes. */
+    val writeDispatcher: CoroutineDispatcher = ioExecutor.asCoroutineDispatcher()
+
+    private val _revision = MutableStateFlow(0L)
+    /** Increments on every mutation so observers can react to changes in-process. */
+    val revision: StateFlow<Long> = _revision.asStateFlow()
+
+    constructor(context: Context) : this(
+        ceProvider = { context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) },
+        deProvider = {
+            context.applicationContext
+                .createDeviceProtectedStorageContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        },
+        isUserUnlocked = {
+            kotlin.runCatching {
+                context.applicationContext.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
+            }.getOrDefault(false)
+        },
+    )
+
+    /** Schedules [block] on the single-threaded IO writer. */
+    fun writeAsync(block: () -> Unit) {
+        ioExecutor.execute(block)
+    }
+
+    /**
+     * Explicit unlock hook: merges any dirty DE mutations written during Direct Boot into CE
+     * and mirrors CE back to DE.
+     */
+    fun onUserUnlocked() {
+        synchronized(lock) {
+            if (!isUserUnlocked()) return
+            runCatching {
+                val ce = ceProvider()
+                val de = deProvider()
+                mergeDirtyDeIntoCeLocked(ce, de)
+            }
+        }
+    }
+
+    fun getBoolean(key: String, defaultValue: Boolean): Boolean = synchronized(lock) {
+        activeReadPrefsLocked().getBoolean(key, defaultValue)
+    }
+
+    fun getInt(key: String, defaultValue: Int): Int = synchronized(lock) {
+        activeReadPrefsLocked().getInt(key, defaultValue)
+    }
+
+    fun getLong(key: String, defaultValue: Long): Long = synchronized(lock) {
+        activeReadPrefsLocked().getLong(key, defaultValue)
+    }
+
+    fun getFloat(key: String, defaultValue: Float): Float = synchronized(lock) {
+        activeReadPrefsLocked().getFloat(key, defaultValue)
+    }
+
+    fun getString(key: String, defaultValue: String? = null): String? = synchronized(lock) {
+        activeReadPrefsLocked().getString(key, defaultValue)
+    }
+
+    fun contains(key: String): Boolean = synchronized(lock) {
+        activeReadPrefsLocked().contains(key)
+    }
+
+    fun putBoolean(key: String, value: Boolean) = mutateLocked(key) { it.putBoolean(key, value) }
+    fun putInt(key: String, value: Int) = mutateLocked(key) { it.putInt(key, value) }
+    fun putLong(key: String, value: Long) = mutateLocked(key) { it.putLong(key, value) }
+    fun putFloat(key: String, value: Float) = mutateLocked(key) { it.putFloat(key, value) }
+    fun putString(key: String, value: String?) = mutateLocked(key) {
+        if (value == null) it.remove(key) else it.putString(key, value)
+    }
+
+    fun remove(key: String) = mutateLocked(key) { it.remove(key) }
+
+    // --- Typed accessors for Thor hardware / panel control state ---
+
+    var dualBrightnessActive: Boolean
+        get() = getBoolean(KEY_DUAL_BRIGHTNESS_ACTIVE, false)
+        set(value) = putBoolean(KEY_DUAL_BRIGHTNESS_ACTIVE, value)
+
+    var dualVolumeActive: Boolean
+        get() = getBoolean(KEY_DUAL_VOLUME_ACTIVE, false)
+        set(value) = putBoolean(KEY_DUAL_VOLUME_ACTIVE, value)
+
+    var dualVolumePercent: Int
+        get() = getInt(KEY_DUAL_VOLUME_PERCENT, 50)
+        set(value) = putInt(KEY_DUAL_VOLUME_PERCENT, value.coerceIn(0, 100))
+
+    var savedDualScreenFocusLock: Int
+        get() = getInt(KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK, 0)
+        set(value) = putInt(KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK, value)
+
+    var savedEnableSystemKeyFocusLock: Int
+        get() = getInt(KEY_SAVED_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
+        set(value) = putInt(KEY_SAVED_ENABLE_SYSTEM_KEY_FOCUS_LOCK, value)
+
+    var singleScreenFocusOverrideActive: Boolean
+        get() = getBoolean(KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE, false)
+        set(value) = putBoolean(KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE, value)
+
+    var chargingSeparation9vOverrideActive: Boolean
+        get() = getBoolean(KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE, false)
+        set(value) = putBoolean(KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE, value)
+
+    var savedChargingPowerLimit: Int
+        get() = getInt(KEY_SAVED_CHARGING_POWER_LIMIT, 0)
+        set(value) = putInt(KEY_SAVED_CHARGING_POWER_LIMIT, value)
+
+    var savedDualScreenImePinMode: Int
+        get() = getInt(KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE, -1)
+        set(value) = putInt(KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE, value)
+
+    var keyguardSavedImePinMode: Int
+        get() = getInt(KEY_KEYGUARD_SAVED_IME_PIN_MODE, -1)
+        set(value) = putInt(KEY_KEYGUARD_SAVED_IME_PIN_MODE, value)
+
+    var lastUnlockedImePinMode: Int
+        get() = getInt(KEY_LAST_UNLOCKED_IME_PIN_MODE, -1)
+        set(value) = putInt(KEY_LAST_UNLOCKED_IME_PIN_MODE, value)
+
+    var lastImePinBootCount: Int
+        get() = getInt(KEY_LAST_IME_PIN_BOOT_COUNT, -1)
+        set(value) = putInt(KEY_LAST_IME_PIN_BOOT_COUNT, value)
+
+    var accurateGameFps: Boolean
+        get() = getBoolean(KEY_ACCURATE_GAME_FPS, true)
+        set(value) = putBoolean(KEY_ACCURATE_GAME_FPS, value)
+
+    var cpuFreqScalingMode: Boolean
+        get() = getBoolean(KEY_CPU_FREQ_SCALING_MODE, false)
+        set(value) = putBoolean(KEY_CPU_FREQ_SCALING_MODE, value)
+
+    var tempFahrenheit: Boolean
+        get() = getBoolean(KEY_TEMP_FAHRENHEIT, false)
+        set(value) = putBoolean(KEY_TEMP_FAHRENHEIT, value)
+
+    var screenshotTargetMode: Int
+        get() = getInt(KEY_SCREENSHOT_TARGET_MODE, ScreenshotTarget.ASK.value)
+        set(value) = putInt(KEY_SCREENSHOT_TARGET_MODE, value)
+
+    var screenshotCombineBoth: Boolean
+        get() = getBoolean(KEY_SCREENSHOT_COMBINE_BOTH, false)
+        set(value) = putBoolean(KEY_SCREENSHOT_COMBINE_BOTH, value)
+
+    private fun activeReadPrefsLocked(): SharedPreferences {
+        if (isUserUnlocked()) {
+            val ce = runCatching { ceProvider() }.getOrNull()
+            if (ce != null) {
+                runCatching { mergeDirtyDeIntoCeLocked(ce, deProvider()) }
+                return ce
+            }
+        }
+        return deProvider()
+    }
+
+    private fun mutateLocked(key: String, applyOp: (SharedPreferences.Editor) -> Unit) = synchronized(lock) {
+        if (isUserUnlocked()) {
+            val ce = runCatching { ceProvider() }.getOrNull()
+            if (ce != null) {
+                val de = deProvider()
+                runCatching { mergeDirtyDeIntoCeLocked(ce, de) }
+                ce.edit().apply(applyOp).apply()
+                de.edit().apply(applyOp).apply()
+                _revision.value += 1
+                return@synchronized
+            }
+        }
+        // Locked / Direct Boot: write to DE and mark key dirty for merge on unlock.
+        val de = deProvider()
+        val dirtyKeys = de.getStringSet(KEY_DE_DIRTY_KEYS, emptySet()).orEmpty().toMutableSet()
+        dirtyKeys.add(key)
+        de.edit().apply {
+            applyOp(this)
+            putBoolean(KEY_DE_DIRTY, true)
+            putStringSet(KEY_DE_DIRTY_KEYS, dirtyKeys)
+        }.apply()
+        _revision.value += 1
+    }
+
+    private fun mergeDirtyDeIntoCeLocked(ce: SharedPreferences, de: SharedPreferences) {
+        if (!de.getBoolean(KEY_DE_DIRTY, false)) return
+        val dirtyKeys = de.getStringSet(KEY_DE_DIRTY_KEYS, emptySet()).orEmpty()
+        val deAll = de.all
+        val ceEditor = ce.edit()
+        for (key in dirtyKeys) {
+            if (key in INTERNAL_KEYS) continue
+            if (!deAll.containsKey(key)) {
+                ceEditor.remove(key)
+            } else {
+                putAny(ceEditor, key, deAll[key])
+            }
+        }
+        ceEditor.apply()
+
+        // Clear dirty flags and mirror full CE back to DE so both stores match.
+        val deEditor = de.edit()
+        deEditor.putBoolean(KEY_DE_DIRTY, false)
+        deEditor.remove(KEY_DE_DIRTY_KEYS)
+        for ((k, v) in ce.all) {
+            if (k in INTERNAL_KEYS) continue
+            putAny(deEditor, k, v)
+        }
+        deEditor.apply()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun putAny(editor: SharedPreferences.Editor, key: String, value: Any?): Boolean = when (value) {
+        is Boolean -> {
+            editor.putBoolean(key, value)
+            true
+        }
+        is Int -> {
+            editor.putInt(key, value)
+            true
+        }
+        is Long -> {
+            editor.putLong(key, value)
+            true
+        }
+        is Float -> {
+            editor.putFloat(key, value)
+            true
+        }
+        is String -> {
+            editor.putString(key, value)
+            true
+        }
+        is Set<*> -> {
+            val strings = value.filterIsInstance<String>().toSet()
+            editor.putStringSet(key, strings)
+            true
+        }
+        else -> false
+    }
+
+    companion object {
+        const val PREFS_NAME = "voima_panel_prefs"
+
+        private const val KEY_DE_DIRTY = "__de_dirty"
+        private const val KEY_DE_DIRTY_KEYS = "__de_dirty_keys"
+
+        private val INTERNAL_KEYS = setOf(KEY_DE_DIRTY, KEY_DE_DIRTY_KEYS)
+
+        const val KEY_QUICK_TILE_ORDER = "quick_tile_order"
+        const val KEY_DISABLED_QUICK_TILES = "disabled_quick_tiles"
+        const val KEY_KNOWN_QUICK_TILES = "known_quick_tiles"
+        const val KEY_HW_SHORT_PRESS_ENABLED = "hw_short_press_enabled"
+        const val KEY_HW_LONG_PRESS_ENABLED = "hw_long_press_enabled"
+        const val KEY_REMEMBER_LAST_TAB = "remember_last_tab"
+        const val KEY_REMEMBER_LAST_QUICK_TOGGLE_PAGE = "remember_last_quick_toggle_page"
+        const val KEY_NO_MORE_CLOSE_TIP = "no_more_close_tip"
+        const val KEY_SHOW_LED_BRIGHTNESS_SLIDER = "show_led_brightness_slider"
+        const val KEY_SHOW_SWAP_SCREENS_BUTTON = "show_swap_screens_button"
+        const val KEY_SHOW_EDIT_BUTTON = "show_edit_button"
+        const val KEY_SHOW_TASKS_BUTTON = "show_tasks_button"
+        const val KEY_ACCURATE_GAME_FPS = "accurate_game_fps"
+        const val KEY_CPU_FREQ_SCALING_MODE = "cpu_freq_scaling_mode"
+        const val KEY_TEMP_FAHRENHEIT = "temp_fahrenheit"
+        const val KEY_SCREENSHOT_TARGET_MODE = "screenshot_target_mode"
+        const val KEY_SCREENSHOT_COMBINE_BOTH = "screenshot_combine_both"
+        const val KEY_APP_THEME_MODE = "app_theme_mode"
+        const val KEY_CUSTOM_ACCENT_ARGB = "custom_accent_argb"
+        const val KEY_OVERLAY_TRANSPARENCY_PERCENT = "overlay_transparency_percent"
+        const val KEY_OVERLAY_CARD_TRANSPARENCY_PERCENT = "overlay_card_transparency_percent"
+        const val KEY_OVERLAY_BLUR_PERCENT = "overlay_blur_percent"
+        const val KEY_DUAL_BRIGHTNESS_ACTIVE = "dual_brightness_active"
+        const val KEY_DUAL_VOLUME_ACTIVE = "dual_volume_active"
+        const val KEY_DUAL_VOLUME_PERCENT = "dual_volume_percent"
+        const val KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK = "saved_dual_screen_focus_lock"
+        const val KEY_SAVED_ENABLE_SYSTEM_KEY_FOCUS_LOCK = "saved_enable_system_key_focus_lock"
+        const val KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE = "single_screen_focus_override_active"
+        const val KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE = "charging_separation_9v_override_active"
+        const val KEY_SAVED_CHARGING_POWER_LIMIT = "saved_charging_power_limit"
+        const val KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE = "saved_dual_screen_ime_pin_mode"
+        const val KEY_KEYGUARD_SAVED_IME_PIN_MODE = "keyguard_saved_ime_pin_mode"
+        const val KEY_LAST_UNLOCKED_IME_PIN_MODE = "last_unlocked_ime_pin_mode"
+        const val KEY_LAST_IME_PIN_BOOT_COUNT = "last_ime_pin_boot_count"
+    }
+}

@@ -1,0 +1,270 @@
+package fi.voima.thor.power.overlay
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
+import fi.voima.thor.power.facade.PowerSample
+import fi.voima.thor.core.helper.HelperStatus
+import fi.voima.thor.power.store.OverlayPosition
+import fi.voima.thor.power.store.PowerSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class FakeWindow : WindowHost {
+    var adds = 0
+    var spec: WindowSpec? = null
+    var shown = false
+    var removed = false
+
+    override fun add(spec: WindowSpec) { adds++; this.spec = spec }
+    override fun update(spec: WindowSpec) { this.spec = spec }
+    override fun show() { shown = true }
+    override fun hide() { shown = false }
+    override fun remove() { removed = true }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PowerOverlaysTest {
+    private val windows = mutableMapOf<String, FakeWindow>()
+    private val created = mutableListOf<FakeWindow>()
+    private val writes = mutableListOf<PowerWrite>()
+    private val watched = mutableListOf<Set<Int>>()
+    private val state = MutableStateFlow(powerState())
+    private val sample = MutableStateFlow(PowerSample())
+    private val banners = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val combos = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+
+    private fun TestScope.overlays(): PowerOverlays {
+        val o = PowerOverlays(
+            state, sample, banners, combos,
+            watchShortcut = { watched += it },
+            writes = { writes += it },
+            windows = { _: @Composable () -> Unit -> FakeWindow().also { created += it } },
+            screen = { IntSize(1920, 1080) },
+            insetPx = 55,
+            gameName = { "Hades" },
+            clock = { testScheduler.currentTime },
+        )
+        o.start(CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        return o
+    }
+
+    private fun window(title: String) = created.single { it.spec?.title == title }
+    private fun overlayWindow() = window("Voimathor overlay")
+    private fun menuWindow() = window("Voimathor quick menu")
+    private fun bannerWindow() = window("Voimathor banner")
+
+    private fun set(s: PowerSettings, game: String? = GAME, grant: Boolean = true) {
+        state.value = powerState(s, game, overlayGrant = grant)
+    }
+
+    @Test fun overlayShowsAndHidesWithoutRecreatingTheWindow() = runTest {
+        set(PowerSettings(overlay = true), game = null)
+        val o = overlays()
+        assertTrue(created.isEmpty())
+
+        set(PowerSettings(overlay = true))
+        val w = overlayWindow()
+        assertTrue(w.shown)
+        val spec = w.spec!!
+        assertEquals(55 to 55, spec.x to spec.y)
+        assertFalse(spec.touchable)
+        assertFalse(spec.focusable)
+        assertTrue(spec.noLimits)
+
+        set(PowerSettings(overlay = true), game = null)
+        assertFalse(w.shown)
+        set(PowerSettings(overlay = true))
+        assertTrue(w.shown)
+        set(PowerSettings(overlay = false))
+        assertFalse(w.shown)
+        set(PowerSettings(overlay = true), grant = false)
+        assertFalse(w.shown)
+        set(PowerSettings(overlay = true))
+        assertTrue(w.shown)
+
+        assertEquals(1, created.size)
+        assertEquals(1, w.adds)
+        o.stop()
+        assertTrue(w.removed)
+    }
+
+    @Test fun overlayCellsFollowTheSample() = runTest {
+        set(PowerSettings(overlay = true))
+        val o = overlays()
+        sample.value = PowerSample(fps = 59.6, cpuC = 80)
+        val cells = o.cells.value.associateBy { it.label }
+        assertEquals("60", cells.getValue("FPS").value)
+        assertEquals("80°C", cells.getValue("CPU temp").value)
+        assertEquals(Tone.WARN, cells.getValue("CPU temp").tone)
+    }
+
+    @Test fun comboOpensTheMenuOnlyWithAGameInFrontAndTheMenuOn() = runTest {
+        set(PowerSettings(quickMenu = false))
+        val o = overlays()
+        combos.tryEmit(Unit)
+        assertFalse(o.menuOpen.value)
+
+        advanceTimeBy(1_000)
+        set(PowerSettings(quickMenu = true), game = null)
+        combos.tryEmit(Unit)
+        assertFalse(o.menuOpen.value)
+        assertTrue(created.isEmpty())
+
+        advanceTimeBy(1_000)
+        set(PowerSettings(quickMenu = true))
+        combos.tryEmit(Unit)
+        assertTrue(o.menuOpen.value)
+        val w = menuWindow()
+        assertTrue(w.shown)
+        assertTrue(w.spec!!.focusable && w.spec!!.touchable && w.spec!!.dimBehind)
+
+        advanceTimeBy(200)
+        combos.tryEmit(Unit)
+        assertTrue("a second fire within 500 ms is ignored", o.menuOpen.value)
+
+        advanceTimeBy(600)
+        combos.tryEmit(Unit)
+        assertFalse(o.menuOpen.value)
+        assertFalse(w.shown)
+
+        advanceTimeBy(600)
+        combos.tryEmit(Unit)
+        assertTrue(w.shown)
+        o.closeMenu()
+        assertFalse(w.shown)
+        assertEquals(1, created.size)
+        assertEquals(1, w.adds)
+    }
+
+    @Test fun theMenuClosesWhenTheGameLeaves() = runTest {
+        set(PowerSettings(quickMenu = true))
+        val o = overlays()
+        combos.tryEmit(Unit)
+        assertTrue(o.menuOpen.value)
+        set(PowerSettings(quickMenu = true), game = null)
+        assertFalse(o.menuOpen.value)
+        assertFalse(menuWindow().shown)
+    }
+
+    @Test fun pickAppliesTheChoicesWrites() = runTest {
+        set(PowerSettings(quickMenu = true))
+        val o = overlays()
+        val fan = QuickMenu.rows(state.value.settings, GAME, 120).single { it.id == QuickRowId.FAN }
+        o.pick(fan, 2)
+        assertEquals(fan.choices[2].writes, writes)
+    }
+
+    @Test fun theShortcutIsWatchedWhileTheMenuIsOnAndAGameIsInFront() = runTest {
+        set(PowerSettings(quickMenu = true, shortcut = listOf(314, 315)), game = null)
+        val o = overlays()
+        set(PowerSettings(quickMenu = true, shortcut = listOf(314, 315)))
+        set(PowerSettings(quickMenu = true, shortcut = listOf(314, 315)), game = null)
+        assertEquals(listOf(emptySet(), setOf(314, 315), emptySet()), watched)
+
+        set(PowerSettings(quickMenu = true, shortcut = listOf(314, 315)))
+        state.value = state.value.copy(helper = HelperStatus.Up(2))
+        assertEquals("a restarted helper is told again", setOf(314, 315), watched.last())
+        assertEquals(5, watched.size)
+        o.stop()
+        assertEquals(emptySet<Int>(), watched.last())
+    }
+
+    @Test fun previewShowsATouchableOverlayWithoutAGame() = runTest {
+        set(PowerSettings(overlay = false), game = null)
+        val o = overlays()
+        o.setPreview(true)
+        val w = overlayWindow()
+        assertTrue(w.shown)
+        assertTrue(w.spec!!.touchable)
+        assertFalse(w.spec!!.focusable)
+
+        o.setPreview(false)
+        assertFalse(w.shown)
+        assertEquals(1, w.adds)
+    }
+
+    @Test fun previewTurnsTouchOffWhenTheOverlayStaysUp() = runTest {
+        set(PowerSettings(overlay = true))
+        val o = overlays()
+        o.setPreview(true)
+        assertTrue(overlayWindow().spec!!.touchable)
+        o.setPreview(false)
+        assertTrue(overlayWindow().shown)
+        assertFalse(overlayWindow().spec!!.touchable)
+    }
+
+    @Test fun dragMovesTheWindowAndSavesAPositionKeptOnScreen() = runTest {
+        set(PowerSettings(), game = null)
+        val o = overlays()
+        o.setPreview(true)
+        o.measured(IntSize(400, 60))
+        val w = overlayWindow()
+
+        o.drag(Offset(100f, 40f))
+        assertEquals(155 to 95, w.spec!!.x to w.spec!!.y)
+        assertTrue(writes.isEmpty())
+
+        o.drag(Offset(5_000f, -300f))
+        assertEquals(1520 to 0, w.spec!!.x to w.spec!!.y)
+        o.dragEnd()
+        assertEquals(listOf<PowerWrite>(PowerWrite.Position(OverlayPosition(1520, 0))), writes)
+
+        sample.value = PowerSample(fps = 30.0)
+        assertEquals("stays where it was dropped before the store catches up", 1520 to 0, w.spec!!.x to w.spec!!.y)
+        set(PowerSettings(overlayPosition = OverlayPosition(1520, 0)), game = null)
+        assertEquals(1520 to 0, w.spec!!.x to w.spec!!.y)
+    }
+
+    @Test fun aSavedPositionIsKeptOnScreen() = runTest {
+        set(PowerSettings(overlay = true, overlayPosition = OverlayPosition(1900, 1070)))
+        val o = overlays()
+        o.measured(IntSize(400, 60))
+        sample.value = PowerSample(fps = 30.0)
+        assertEquals(1520 to 1020, overlayWindow().spec!!.x to overlayWindow().spec!!.y)
+    }
+
+    @Test fun bannerShowsForTwoAndAHalfSecondsAndANewOneReplacesIt() = runTest {
+        val o = overlays()
+        banners.tryEmit("Hades · Auto Half (60)")
+        val w = bannerWindow()
+        assertTrue(w.shown)
+        assertFalse(w.spec!!.focusable || w.spec!!.touchable)
+        assertEquals("Hades · Auto Half (60)", o.banner.value)
+
+        advanceTimeBy(2_499); runCurrent()
+        assertTrue(w.shown)
+        advanceTimeBy(1); runCurrent()
+        assertFalse(w.shown)
+
+        banners.tryEmit("Hades · Max")
+        advanceTimeBy(2_000); runCurrent()
+        banners.tryEmit("Back to Auto Match (120)")
+        assertEquals("Back to Auto Match (120)", o.banner.value)
+        advanceTimeBy(2_000); runCurrent()
+        assertTrue("the new banner gets its own 2.5 s", w.shown)
+        advanceTimeBy(500); runCurrent()
+        assertFalse(w.shown)
+        assertEquals(1, created.size)
+        assertEquals(1, w.adds)
+    }
+
+    @Test fun noBannerWithoutTheOverlayGrant() = runTest {
+        set(PowerSettings(), grant = false)
+        overlays()
+        banners.tryEmit("Hades · Max")
+        assertTrue(created.isEmpty())
+    }
+}
+

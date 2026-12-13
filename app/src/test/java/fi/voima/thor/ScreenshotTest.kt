@@ -1,0 +1,84 @@
+package fi.voima.thor
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import fi.voima.thor.core.VoimaCore
+import fi.voima.thor.ui.AppShell
+import fi.voima.thor.ui.Dest
+import fi.voima.thor.ui.theme.VoimaTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.collectAsState
+import java.io.File
+import java.time.Duration
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * Renders each top-level page at the Thor's top-screen size (832x468 dp, 1920x1080 px) to PNGs, for looking at the
+ * UI without the device. Skipped unless VOIMA_SHOTS names an output directory:
+ * `VOIMA_SHOTS=/tmp/voima-shots ./gradlew :app:testDebugUnitTest --tests fi.voima.thor.ScreenshotTest`
+ * Pages poll telemetry forever and never idle, so the looper is stepped a fixed time instead of waiting for idle.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
+class ScreenshotTest {
+    private fun shoot(dest: Dest) = shootContent(dest.name.lowercase()) {
+        val core = VoimaCore.get(androidx.compose.ui.platform.LocalContext.current)
+        AppShell(core, start = dest) {}
+    }
+
+    private fun shootContent(name: String, content: @androidx.compose.runtime.Composable () -> Unit) {
+        val out = System.getenv("VOIMA_SHOTS")
+        assumeTrue(out != null)
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent { VoimaTheme { content() } }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1500))
+        val root = activity.window.decorView
+        val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bmp))
+        File(out!!).mkdirs()
+        File(out, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun home() = shoot(Dest.HOME)
+    @Test fun power() = shoot(Dest.POWER)
+    @Test fun sleep() = shoot(Dest.SLEEP)
+    @Test fun bottomScreen() = shoot(Dest.BOTTOM_SCREEN)
+    @Test fun setup() = shoot(Dest.SETUP)
+    @Test fun about() = shoot(Dest.ABOUT)
+
+    private val release = fi.voima.thor.update.Release(
+        fi.voima.thor.update.Version(0, 2, 0),
+        fi.voima.thor.update.ReleaseApk("Voimathor-0.2.0.apk", 1000, null, "u"),
+    )
+
+    private fun shootUpdates(name: String, state: fi.voima.thor.update.UpdateState) = shootContent(name) {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(fi.voima.thor.ui.theme.Voima.Surface).padding(16.dp)) {
+            fi.voima.thor.ui.screens.UpdatesSection(fi.voima.thor.update.Version(0, 1, 0), state, true, {}, {})
+        }
+    }
+
+    /** About > Updates in a debug build, and while a download runs. */
+    @Test fun updatesDebug() = shootUpdates("updates_debug", fi.voima.thor.update.UpdateState.Off)
+    @Test fun updatesDownloading() = shootUpdates("updates_downloading", fi.voima.thor.update.UpdateState.Downloading(release, 450))
+
+    /** The toggle editor, full screen at the Thor's top-screen size as on the device. */
+    @Test fun panelToggles() = shootContent("panel_toggles") {
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        val panel = androidx.compose.runtime.remember { fi.voima.thor.ui.assistant.PanelSettings(ctx) }
+        val snap = panel.snapshot.collectAsState().value
+        fi.voima.thor.ui.assistant.QuickTogglesEditorContent(panel, snap) {}
+    }
+}

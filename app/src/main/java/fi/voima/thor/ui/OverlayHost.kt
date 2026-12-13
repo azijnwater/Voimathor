@@ -1,0 +1,118 @@
+package fi.voima.thor.ui
+
+import android.content.Context
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+
+/** Lifecycle for a ComposeView that lives in a WindowManager window instead of an Activity. */
+private class WindowOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
+    private val registry = LifecycleRegistry(this)
+    private val saved = SavedStateRegistryController.create(this)
+    override val lifecycle: Lifecycle get() = registry
+    override val savedStateRegistry: SavedStateRegistry get() = saved.savedStateRegistry
+    override val viewModelStore = ViewModelStore()
+
+    fun start() {
+        saved.performRestore(null)
+        registry.currentState = Lifecycle.State.RESUMED
+    }
+
+    fun stop() {
+        registry.currentState = Lifecycle.State.DESTROYED
+        viewModelStore.clear()
+    }
+}
+
+/**
+ * A Compose window on a given display. [focusable] windows take key input (the bottom panel); others are
+ * touch-through or touch-only. [onKey] sees every key the window receives before Compose does.
+ */
+class OverlayHost(
+    private val base: Context,
+    private val displayId: Int,
+    private val takesFocus: Boolean,
+    private val touchable: Boolean = true,
+    private val gravity: Int = Gravity.TOP or Gravity.START,
+    private val onKey: ((KeyEvent) -> Boolean)? = null,
+) {
+    private var view: FrameLayout? = null
+    private var owner: WindowOwner? = null
+    private var wm: WindowManager? = null
+    private var params: WindowManager.LayoutParams? = null
+    val isShowing: Boolean get() = view != null
+    val rootView: View? get() = view
+
+    fun show(width: Int, height: Int, x: Int = 0, y: Int = 0, content: @Composable () -> Unit): Boolean {
+        if (view != null) return true
+        val display = base.getSystemService(DisplayManager::class.java).getDisplay(displayId) ?: return false
+        val ctx = base.createDisplayContext(display)
+            .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        val manager = ctx.getSystemService(WindowManager::class.java)
+        var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        if (!takesFocus) flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        if (!takesFocus && touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        val lp = WindowManager.LayoutParams(width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT).apply {
+            this.gravity = this@OverlayHost.gravity
+            this.x = x
+            this.y = y
+            title = "Voimathor overlay $displayId"
+        }
+        val o = WindowOwner().also { it.start() }
+        val compose = ComposeView(ctx).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent(content)
+        }
+        // ComposeView is final, so a thin frame sees keys first (B/Back handling for the panel).
+        val v = object : FrameLayout(ctx) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+                onKey?.invoke(event) == true || super.dispatchKeyEvent(event)
+        }.apply {
+            setViewTreeLifecycleOwner(o)
+            setViewTreeSavedStateRegistryOwner(o)
+            setViewTreeViewModelStoreOwner(o)
+            isFocusable = takesFocus
+            isFocusableInTouchMode = takesFocus
+            addView(compose, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+        return runCatching { manager.addView(v, lp) }.map {
+            view = v; owner = o; wm = manager; params = lp
+            if (takesFocus) compose.requestFocus()
+            true
+        }.getOrElse { o.stop(); false }
+    }
+
+    fun move(x: Int, y: Int, width: Int? = null, height: Int? = null) {
+        val v = view ?: return
+        val lp = params ?: return
+        lp.x = x; lp.y = y
+        width?.let { lp.width = it }
+        height?.let { lp.height = it }
+        runCatching { wm?.updateViewLayout(v, lp) }
+    }
+
+    fun hide() {
+        view?.let { v -> runCatching { wm?.removeViewImmediate(v) } }
+        owner?.stop()
+        view = null; owner = null; wm = null; params = null
+    }
+}

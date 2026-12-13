@@ -1,0 +1,89 @@
+package fi.voima.thor.power.engine
+
+import fi.voima.thor.power.device.CpuPolicy
+import fi.voima.thor.power.device.GpuTable
+import fi.voima.thor.power.device.HandBackState
+import fi.voima.thor.power.device.Step
+import fi.voima.thor.power.device.SysFs
+import fi.voima.thor.power.device.ThorLayout
+import fi.voima.thor.core.helper.HelperClient
+import fi.voima.thor.core.helper.HelperOwner
+import fi.voima.thor.core.helper.HelperStatus
+import fi.voima.thor.core.helper.LedgerCodec
+import fi.voima.thor.core.helper.StepOutcome
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** The root helper as the engine uses it. Calls block; make them from the power loop only. */
+interface PowerPort {
+    fun start()
+
+    /** Lets go of the helper, which hands power back with its ledger copy. What that put back; null when none ran. */
+    fun stop(): HandBackState?
+
+    /** [onStatus] gets every status change, on any thread. */
+    fun watch(onStatus: (HelperStatus) -> Unit)
+
+    fun apply(steps: List<Step>): Result<List<StepOutcome>>
+    fun read(paths: List<String>): Result<List<String>>
+    fun shell(command: String): Result<String?>
+    fun fan(duty: Int?): Result<Unit>
+    fun ledger(state: HandBackState): Result<Unit>
+}
+
+class HelperPort(private val client: HelperClient, private val scope: CoroutineScope) : PowerPort {
+    override fun start() = client.start(HelperOwner.POWER)
+    override fun stop(): HandBackState? = client.stop(HelperOwner.POWER).mapCatching(LedgerCodec::parse).getOrNull()
+    override fun watch(onStatus: (HelperStatus) -> Unit) {
+        scope.launch { client.status(HelperOwner.POWER).collect { onStatus(it) } }
+    }
+    override fun apply(steps: List<Step>) = client.apply(steps)
+    override fun read(paths: List<String>) = client.read(paths)
+    override fun shell(command: String) = client.shell(command)
+    override fun fan(duty: Int?) = client.fan(duty)
+    override fun ledger(state: HandBackState) = client.ledger(state)
+}
+
+/** The power loop: runs every task on one thread, in order. */
+interface PowerLoop {
+    fun post(task: () -> Unit) = schedule(0, task)
+
+    /** Returns a cancel function. */
+    fun schedule(delayMs: Long, task: () -> Unit): () -> Unit
+}
+
+class ExecutorLoop : PowerLoop {
+    private val executor = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "power-loop").apply { isDaemon = true } }
+
+    override fun schedule(delayMs: Long, task: () -> Unit): () -> Unit {
+        val f = executor.schedule({ runCatching(task) }, delayMs, TimeUnit.MILLISECONDS)
+        return { f.cancel(false) }
+    }
+}
+
+/** One read of what the fan needs. Temperatures in °C; thermal status as `PowerManager.THERMAL_STATUS_*`. */
+data class Readings(
+    val cpuC: Int? = null,
+    val gpuC: Int? = null,
+    val thermalStatus: Int = 0,
+) {
+    val hotterC: Int? get() = listOfNotNull(cpuC, gpuC).maxOrNull()
+}
+
+fun interface Sensors {
+    fun read(): Readings
+}
+
+interface WakeLock {
+    fun acquire(timeoutMs: Long)
+    fun release()
+}
+
+/** The Thor's tables, read once per helper connection. */
+data class Tables(val policies: List<CpuPolicy>, val gpu: GpuTable?, val possible: List<Int>) {
+    companion object {
+        fun read(fs: SysFs) = Tables(ThorLayout.policies(fs), ThorLayout.gpu(fs), ThorLayout.possible(fs))
+    }
+}

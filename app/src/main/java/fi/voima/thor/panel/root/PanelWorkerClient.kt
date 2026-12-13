@@ -1,0 +1,331 @@
+package fi.voima.thor.panel.root
+
+import android.content.Context
+import android.os.Binder
+import android.os.IBinder
+import android.os.Parcel
+import android.os.SystemClock
+import android.util.Log
+import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.panel.controls.DisplayBrightnessInfo
+import fi.voima.thor.panel.controls.ScreenCastInfo
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * In-app client for the on-demand UID 0 Java worker ([PanelWorkerMain]).
+ *
+ * Launches the worker via `RootClient` (`PServerBinder`), receives its `IBinder` from
+ * [PanelBinderProvider], verifies protocol version, links to death, and exposes typed RPCs.
+ */
+class PanelWorkerClient(
+    private val context: Context,
+    private val root: RootClient = RootClient.shared,
+) {
+    private val clientToken = Binder()
+    private val spawnLock = Any()
+    @Volatile private var lastSpawnElapsedMs: Long = 0L
+
+    val isConnected: Boolean
+        get() = activeBinder.get()?.isBinderAlive == true
+
+    /**
+     * Returns the live, registered worker binder, spawning a worker if needed. Only a binder that passed
+     * [verifyAndRegister] is ever published to [activeBinder], so every caller's worker has this client's
+     * death link and exits with it. Concurrent callers wait for the one spawn in progress.
+     */
+    fun ensureConnected(): IBinder? {
+        activeBinder.get()?.takeIf { it.isBinderAlive }?.let { return it }
+        synchronized(spawnLock) {
+            val existing = activeBinder.get()
+            if (existing != null && existing.isBinderAlive) return existing
+            activeBinder.compareAndSet(existing, null)
+
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastSpawnElapsedMs < SPAWN_COOLDOWN_MS) return null
+            lastSpawnElapsedMs = now
+            return spawnAndRegister()
+        }
+    }
+
+    private fun spawnAndRegister(): IBinder? {
+        val latch = CountDownLatch(1)
+        pendingBinder.set(null)
+        pendingLatch.set(latch)
+        try {
+            val apkPath = context.applicationInfo.sourceDir
+            val deDir = context.createDeviceProtectedStorageContext().filesDir
+            val script = buildString {
+                append("#!/system/bin/sh\n")
+                append("CLASSPATH=").append(RootClient.quote(apkPath))
+                append(" nohup /system/bin/app_process -Xusejit:false -Xms2m -Xmx48m /system/bin ")
+                append(PanelWorkerMain::class.java.name)
+                append(" --worker-only </dev/null >/dev/null 2>&1 &\n")
+            }
+            val launchRes = root.runScript(deDir, LAUNCHER_SCRIPT_NAME, script)
+            if (launchRes.isFailure) {
+                Log.w(TAG, "Failed to launch Java worker", launchRes.exceptionOrNull())
+                return null
+            }
+            latch.await(SPAWN_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            val binder = pendingBinder.getAndSet(null)?.takeIf { it.isBinderAlive } ?: return null
+            if (!verifyAndRegister(binder)) {
+                shutdownBinder(binder)
+                return null
+            }
+            activeBinder.set(binder)
+            return binder
+        } finally {
+            pendingLatch.set(null)
+            // A binder that arrived after the wait gave up is never used; tell that worker to exit.
+            pendingBinder.getAndSet(null)?.let { shutdownBinder(it) }
+        }
+    }
+
+    private fun verifyAndRegister(binder: IBinder): Boolean {
+        val version = transact(binder, WorkerProtocol.TX_PING, {}, { reply ->
+            reply.readInt()
+        }) ?: return false
+        if (version != WorkerProtocol.PROTOCOL_VERSION) {
+            Log.w(TAG, "Worker protocol mismatch: $version")
+            return false
+        }
+        val linked = runCatching {
+            binder.linkToDeath({ activeBinder.compareAndSet(binder, null) }, 0)
+        }.isSuccess
+        if (!linked) return false
+        return transact(binder, WorkerProtocol.TX_REGISTER_CLIENT, { data ->
+            data.writeStrongBinder(clientToken)
+        }, { reply ->
+            reply.readInt() != 0
+        }) == true
+    }
+
+    private fun shutdownBinder(binder: IBinder) {
+        transact(binder, WorkerProtocol.TX_SHUTDOWN, {}, {})
+    }
+
+    fun setInteractive(interactive: Boolean): Boolean {
+        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return false
+        return transact(binder, WorkerProtocol.TX_SET_INTERACTIVE, { data ->
+            data.writeInt(if (interactive) 1 else 0)
+        }, { true }) == true
+    }
+
+    fun shutdown() {
+        val binder = activeBinder.getAndSet(null) ?: return
+        shutdownBinder(binder)
+    }
+
+    fun setBrightness(displayId: Int, brightness: Float, temporary: Boolean): Boolean {
+        val binder = ensureConnected() ?: return false
+        return transact(binder, WorkerProtocol.TX_SET_BRIGHTNESS, { data ->
+            data.writeInt(displayId)
+            data.writeFloat(brightness)
+            data.writeInt(if (temporary) 1 else 0)
+        }, { reply ->
+            reply.readInt() != 0
+        }) == true
+    }
+
+    fun getBrightness(displayId: Int): DisplayBrightnessInfo? {
+        val binder = ensureConnected() ?: return null
+        return transact(binder, WorkerProtocol.TX_GET_BRIGHTNESS, { data ->
+            data.writeInt(displayId)
+        }, { reply ->
+            if (reply.readInt() == 0) null
+            else {
+                val arr = reply.createFloatArray()
+                if (arr != null && arr.size >= 4) {
+                    DisplayBrightnessInfo(arr[0], arr[1], arr[2], arr[3])
+                } else null
+            }
+        })
+    }
+
+    fun getPinScreenMode(): Int {
+        val binder = ensureConnected() ?: return -1
+        return transact(binder, WorkerProtocol.TX_GET_PIN_SCREEN_MODE, {}, { it.readInt() }) ?: -1
+    }
+
+    fun setPinScreenMode(mode: Int): Boolean {
+        val binder = ensureConnected() ?: return false
+        return transact(binder, WorkerProtocol.TX_SET_PIN_SCREEN_MODE, { it.writeInt(mode) }, { it.readInt() != 0 }) == true
+    }
+
+    fun setTopScreenBlanked(blank: Boolean, showCoverWindow: Boolean): Boolean {
+        val binder = ensureConnected() ?: return false
+        return transact(binder, WorkerProtocol.TX_SET_TOP_SCREEN_BLANKED, { data ->
+            data.writeInt(if (blank) 1 else 0)
+            data.writeInt(if (showCoverWindow) 1 else 0)
+        }, { it.readInt() != 0 }) == true
+    }
+
+    fun setBottomScreenBlanked(blank: Boolean, showCoverWindow: Boolean): Boolean {
+        val binder = ensureConnected() ?: return false
+        return transact(binder, WorkerProtocol.TX_SET_BOTTOM_SCREEN_BLANKED, { data ->
+            data.writeInt(if (blank) 1 else 0)
+            data.writeInt(if (showCoverWindow) 1 else 0)
+        }, { it.readInt() != 0 }) == true
+    }
+
+    fun windowSessionTransact(
+        sessionBinder: IBinder,
+        txCode: Int,
+        txFlags: Int,
+        payloadBytes: ByteArray,
+    ): Pair<Boolean, ByteArray>? {
+        val binder = ensureConnected() ?: return null
+        return transact(binder, WorkerProtocol.TX_WINDOW_SESSION_TRANSACT, { data ->
+            data.writeStrongBinder(sessionBinder)
+            data.writeInt(txCode)
+            data.writeInt(txFlags)
+            data.writeByteArray(payloadBytes)
+        }, { reply ->
+            val ok = reply.readInt() != 0
+            val bytes = reply.createByteArray() ?: ByteArray(0)
+            ok to bytes
+        })
+    }
+
+    fun swapDisplayTasks(): Boolean {
+        val binder = ensureConnected() ?: return false
+        return transact(binder, WorkerProtocol.TX_SWAP_DISPLAY_TASKS, {}, { it.readInt() != 0 }) == true
+    }
+
+    fun clearAllRecentTasks(): Int {
+        val binder = ensureConnected() ?: return -1
+        return transact(binder, WorkerProtocol.TX_CLEAR_ALL_RECENT_TASKS, {}, { it.readInt() }) ?: -1
+    }
+
+    fun setFpsTrackingActive(active: Boolean): Boolean {
+        val binder = if (active) ensureConnected() else activeBinder.get()?.takeIf { it.isBinderAlive }
+        if (binder == null) return false
+        return transact(binder, WorkerProtocol.TX_SET_FPS_TRACKING_ACTIVE, {
+            it.writeInt(if (active) 1 else 0)
+        }, { it.readInt() != 0 }) == true
+    }
+
+    fun getGameFps(): Float? {
+        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return null
+        return transact(binder, WorkerProtocol.TX_GET_GAME_FPS, {}, { it.readFloat() })
+    }
+
+    fun captureScreenshot(
+        targetMode: Int,
+        topPath: String?,
+        bottomPath: String?,
+        combinedPath: String?,
+    ): Boolean {
+        val binder = ensureConnected() ?: return false
+        return transact(binder, WorkerProtocol.TX_CAPTURE_SCREENSHOT, { data ->
+            data.writeInt(targetMode)
+            data.writeString(topPath)
+            data.writeString(bottomPath)
+            data.writeString(combinedPath)
+        }, { it.readInt() != 0 }) == true
+    }
+
+    fun getScreenCastState(): ScreenCastInfo? {
+        val binder = ensureConnected() ?: return null
+        return transact(binder, WorkerProtocol.TX_GET_SCREEN_CAST_STATE, {}, { reply ->
+            ScreenCastInfo(
+                active = reply.readInt() != 0,
+                connecting = reply.readInt() != 0,
+                deviceName = reply.readString(),
+            )
+        })
+    }
+
+    fun disconnectScreenCast(): Boolean {
+        val binder = ensureConnected() ?: return false
+        return transact(binder, WorkerProtocol.TX_DISCONNECT_SCREEN_CAST, {}, { it.readInt() != 0 }) == true
+    }
+
+    fun startScreenRecord(
+        targetMode: Int,
+        internalAudio: Boolean,
+        micAudio: Boolean,
+        fps: Int,
+        outputPath: String,
+    ): Pair<Boolean, ScreenRecordState>? {
+        val binder = ensureConnected() ?: return null
+        return transact(binder, WorkerProtocol.TX_START_SCREEN_RECORD, { data ->
+            data.writeInt(targetMode)
+            data.writeInt(if (internalAudio) 1 else 0)
+            data.writeInt(if (micAudio) 1 else 0)
+            data.writeInt(fps)
+            data.writeString(outputPath)
+        }, { reply ->
+            val started = reply.readInt() != 0
+            started to readRecordState(reply)
+        })
+    }
+
+    fun stopScreenRecord(reason: String = "user"): ScreenRecordState? {
+        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return null
+        return transact(binder, WorkerProtocol.TX_STOP_SCREEN_RECORD, { data ->
+            data.writeString(reason)
+        }, ::readRecordState)
+    }
+
+    fun getScreenRecordState(): ScreenRecordState? {
+        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return null
+        return transact(binder, WorkerProtocol.TX_GET_SCREEN_RECORD_STATE, {}, ::readRecordState)
+    }
+
+    private fun readRecordState(reply: Parcel): ScreenRecordState = ScreenRecordState(
+        recording = reply.readInt() != 0,
+        targetMode = reply.readInt(),
+        elapsedMs = reply.readLong(),
+        outputPath = reply.readString(),
+        lastStopReason = reply.readString(),
+    )
+
+    private inline fun <T> transact(
+        binder: IBinder,
+        code: Int,
+        writeArgs: (Parcel) -> Unit,
+        readReply: (Parcel) -> T,
+    ): T? {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(WorkerProtocol.DESCRIPTOR)
+            writeArgs(data)
+            if (!binder.transact(code, data, reply, 0)) return null
+            reply.readException()
+            readReply(reply)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Worker transact code=$code failed", t)
+            if (!binder.isBinderAlive) activeBinder.compareAndSet(binder, null)
+            null
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    companion object {
+        private const val TAG = "PanelWorkerClient"
+        private const val LAUNCHER_SCRIPT_NAME = "launch_panel_worker.sh"
+        private const val SPAWN_COOLDOWN_MS = 1_500L
+        private const val SPAWN_WAIT_TIMEOUT_MS = 3_000L
+
+        private val activeBinder = AtomicReference<IBinder?>(null)
+        private val pendingLatch = AtomicReference<CountDownLatch?>(null)
+        private val pendingBinder = AtomicReference<IBinder?>(null)
+
+        /**
+         * Hands a newly started worker's binder to the spawn waiting for it. Returns `false`, so the worker
+         * exits, when no spawn is waiting (a late or unsolicited worker) or one already got its binder.
+         */
+        internal fun onBinderReceived(binder: IBinder): Boolean {
+            val latch = pendingLatch.get() ?: return false
+            if (!pendingBinder.compareAndSet(null, binder)) return false
+            latch.countDown()
+            return true
+        }
+    }
+}

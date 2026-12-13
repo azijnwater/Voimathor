@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Left curved L2 shoulder-trigger pad -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4.2,7.6c0.4,-2.2 2.2,-3.6 4.4,-3.6h1.6a0.8,0.8 0 0,1 0.8,0.8v1.6a0.8,0.8 0 0,1 -0.8,0.8H7.4c-0.9,0 -1.6,0.4 -2,1.1l-0.4,0.4A0.6,0.6 0 0,1 4.2,7.6z" />
+    <!-- Right curved R2 shoulder-trigger pad -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M19.8,7.6c-0.4,-2.2 -2.2,-3.6 -4.4,-3.6h-1.6a0.8,0.8 0 0,0 -0.8,0.8v1.6a0.8,0.8 0 0,0 0.8,0.8h2.8c0.9,0 1.6,0.4 2,1.1l0.4,0.4a0.6,0.6 0 0,0 0.8,-1.1z" />
+    <!-- Compact rounded gamepad body with cross D-pad and two face-button cutouts (evenOdd) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M6.8,9.8h10.4a4.2,4.2 0 0,1 4.2,4.2v1.6a4.2,4.2 0 0,1 -4.2,4.2h-1.8a2,2 0 0,1 -1.6,-0.8l-0.7,-0.9h-2.2l-0.7,0.9a2,2 0 0,1 -1.6,0.8H6.8a4.2,4.2 0 0,1 -4.2,-4.2V14a4.2,4.2 0 0,1 4.2,-4.2zM7.6,12.4v1.6H6v1.4h1.6V17H9v-1.6h1.6V14H9v-1.6H7.6zM15.4,13.1a1.1,1.1 0 1,0 0,2.2a1.1,1.1 0 1,0 0,-2.2zM17.8,14.9a1.1,1.1 0 1,0 0,2.2a1.1,1.1 0 1,0 0,-2.2z" />
+</vector>

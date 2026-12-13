@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status-bar icon: the launcher glyph as a white silhouette. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <group android:scaleX="0.166" android:scaleY="0.166" android:translateX="3.873" android:translateY="0.427">
+        <!-- Seal, with its eye cut out. -->
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M 71,40 C 76.5,40,80,43.5,79.5,48 C 79.2,51,80.2,54,82.2,57 C 84.5,60.5,85.2,65,84.2,70 C 83.2,75,84.5,82,87,90 C 90,100,90.5,111,85.5,119 C 89.5,123,95,128,96.5,132 C 97.5,135.5,93,136.5,88.5,135.5 C 82,134,76,130.5,70,128.5 C 54,132,34,132,20,126 C 14,130,6,135,2,133 C -1,129,5,122,12,118 C 6,116,0,108,3,104 C 8,101,16,109,22,114 C 38,108,48.5,98,51.5,85 C 53.5,76,53,65,53.5,57 C 54,48,61,40,71,40 Z M 66,47.9 L 66,47.9 C 67.99,47.9,69.6,49.51,69.6,51.5 L 69.6,51.5 C 69.6,53.49,67.99,55.1,66,55.1 L 66,55.1 C 64.01,55.1,62.4,53.49,62.4,51.5 L 62.4,51.5 C 62.4,49.51,64.01,47.9,66,47.9 Z" />
+        <!-- The power symbol it balances on its nose. -->
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M82.774,8.21 A17.5,17.5 0 1,1 61.226,8.21 A3.5,3.5 0 0,1 65.536,13.726 A10.5,10.5 0 1,0 78.464,13.726 A3.5,3.5 0 0,1 82.774,8.21 Z" />
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M68.5,6.95 A3.5,3.5 0 0,1 75.5,6.95 L75.5,21.3 A3.5,3.5 0 0,1 68.5,21.3 Z" />
+    </group>
+</vector>

@@ -1,0 +1,115 @@
+package fi.voima.thor.power.store
+
+import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.device.PowerMode
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** The JSON and text forms `voima_power` keeps per-game entries, saved setups, the ledger and lists in. */
+internal object PowerJson {
+    private const val STOCK = "STOCK"
+    private const val SETUP = "setup:"
+
+    fun games(games: Collection<GameSettings>): String = JSONArray().apply {
+        games.forEach { g ->
+            put(JSONObject().apply {
+                put("pkg", g.pkg)
+                g.mode?.let { put("mode", modeText(it)) }
+                g.fan?.let { put("fan", it.name) }
+                g.share?.let { put("share", it.name) }
+                g.park?.let { put("park", it) }
+                g.priority?.let { put("priority", it.name) }
+                g.overlay?.let { put("overlay", it) }
+            })
+        }
+    }.toString()
+
+    fun games(text: String?): List<GameSettings> = objects(text).mapNotNull { o ->
+        val pkg = o.optString("pkg").ifEmpty { return@mapNotNull null }
+        GameSettings(
+            pkg = pkg,
+            mode = o.str("mode")?.let(::mode),
+            fan = o.str("fan")?.let { enumOrNull<FanMode>(it) },
+            share = o.str("share")?.let { enumOrNull<FrameShare>(it) },
+            park = if (o.has("park")) o.optBoolean("park") else null,
+            priority = o.str("priority")?.let { enumOrNull<Priority>(it) },
+            overlay = if (o.has("overlay")) o.optBoolean("overlay") else null,
+        )
+    }
+
+    fun setups(setups: List<SavedSetup>): String = JSONArray().apply {
+        setups.forEach { s ->
+            put(JSONObject().apply {
+                put("id", s.id)
+                put("name", s.name)
+                put("cpu", JSONObject().apply { s.cpuKhz.toSortedMap().forEach { (id, khz) -> put(id.toString(), khz) } })
+                s.gpuKhz?.let { put("gpu", it) }
+            })
+        }
+    }.toString()
+
+    fun setups(text: String?): List<SavedSetup> = objects(text).mapNotNull { o ->
+        val id = o.optString("id").ifEmpty { return@mapNotNull null }
+        val cpu = o.optJSONObject("cpu")
+        SavedSetup(
+            id = id,
+            name = o.optString("name"),
+            cpuKhz = cpu?.keys()?.asSequence()?.mapNotNull { k -> k.toIntOrNull()?.let { it to cpu.optInt(k) } }?.toMap().orEmpty(),
+            gpuKhz = if (o.has("gpu")) o.optInt("gpu") else null,
+        )
+    }
+
+    fun ledger(l: Ledger): String = JSONObject().apply {
+        put("governors", JSONObject().apply { l.governors.toSortedMap().forEach { (id, g) -> put(id.toString(), g) } })
+        put("frames", JSONArray(l.framePackages.sorted()))
+        if (l.fanDriven) put("fanDriven", true)
+        l.fanBefore?.let { put("fanBefore", it) }
+        put("offline", JSONArray(l.offlineCores.sorted()))
+    }.toString()
+
+    fun ledger(text: String?): Ledger {
+        val o = text?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return Ledger()
+        val governors = o.optJSONObject("governors")
+        val frames = o.optJSONArray("frames")
+        val offline = o.optJSONArray("offline")
+        return Ledger(
+            governors = governors?.keys()?.asSequence()?.mapNotNull { k -> k.toIntOrNull()?.let { it to governors.optString(k) } }?.toMap().orEmpty(),
+            framePackages = frames?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotEmpty() }.toSet() }.orEmpty(),
+            fanDriven = o.optBoolean("fanDriven"),
+            fanBefore = if (o.has("fanBefore")) o.optInt("fanBefore") else null,
+            offlineCores = offline?.let { a -> (0 until a.length()).map { a.optInt(it, -1) }.filter { it >= 0 }.toSet() }.orEmpty(),
+        )
+    }
+
+    fun curve(points: List<FanPoint>): String = points.joinToString(",") { "${it.tempC}:${it.percent}" }
+
+    /** `temp:percent,temp:percent`; numbers may have decimals. Unreadable pairs are skipped. */
+    fun curve(text: String?): List<FanPoint> = text.orEmpty().split(',').mapNotNull { pair ->
+        val parts = pair.split(':')
+        if (parts.size != 2) return@mapNotNull null
+        val t = parts[0].trim().toDoubleOrNull() ?: return@mapNotNull null
+        val p = parts[1].trim().toDoubleOrNull() ?: return@mapNotNull null
+        FanPoint(Math.round(t).toInt(), Math.round(p).toInt())
+    }
+
+    private fun modeText(m: GameMode): String = when (m) {
+        is GameMode.Of -> m.mode.name
+        is GameMode.Setup -> SETUP + m.id
+        GameMode.Stock -> STOCK
+    }
+
+    private fun mode(text: String): GameMode? = when {
+        text == STOCK -> GameMode.Stock
+        text.startsWith(SETUP) -> GameMode.Setup(text.removePrefix(SETUP))
+        else -> enumOrNull<PowerMode>(text)?.let { GameMode.Of(it) }
+    }
+
+    private fun objects(text: String?): List<JSONObject> {
+        val a = text?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return emptyList()
+        return (0 until a.length()).mapNotNull { a.optJSONObject(it) }
+    }
+
+    private fun JSONObject.str(key: String): String? = if (has(key) && !isNull(key)) optString(key) else null
+}
+
+internal inline fun <reified E : Enum<E>> enumOrNull(name: String): E? = enumValues<E>().firstOrNull { it.name == name }

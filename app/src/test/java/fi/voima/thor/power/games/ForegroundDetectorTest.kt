@@ -1,0 +1,139 @@
+package fi.voima.thor.power.games
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FakeFacts(
+    override val self: String = "fi.voima.thor",
+    val homes: Set<String> = setOf("com.android.launcher3"),
+    val games: Set<String> = emptySet(),
+    val imes: Set<String> = setOf("com.google.android.inputmethod.latin"),
+    val noLauncher: Set<String> = emptySet(),
+    val secondary: Set<String> = setOf("com.odin.home.Secondary"),
+) : AppFacts {
+    override fun homes() = homes
+    override fun isGame(pkg: String) = pkg in games
+    override fun inputMethods() = imes
+    override fun hasLauncherEntry(pkg: String) = pkg !in noLauncher
+    override fun secondaryHomeClasses() = secondary
+}
+
+class ForegroundDetectorTest {
+    private var now = 100_000L
+    private val events = mutableListOf<Resumed>()
+    private var access = true
+    private var top: Result<String?> = Result.success(null)
+    private var topReads = 0
+
+    private val detector = ForegroundDetector(
+        events = { from, to -> if (access) events.filter { it.atMs in from..to } else null },
+        top = TopScreenReader { topReads++; top },
+        facts = FakeFacts(),
+        now = { now },
+    )
+
+    private fun resume(pkg: String, cls: String? = "$pkg.Main", onTop: Boolean = true) {
+        events += Resumed(pkg, cls, now)
+        if (onTop) top = Result.success(pkg)
+    }
+
+    private fun tick(seconds: Int = 1): String? {
+        var g: String? = null
+        repeat(seconds) {
+            now += 1_000
+            g = detector.tick()
+        }
+        return g
+    }
+
+    @Test fun theNewestResumedAppOnTheTopScreenIsTheGame() {
+        resume("com.game.a")
+        assertEquals("com.game.a", tick())
+        resume("com.game.b")
+        assertEquals("com.game.b", tick())
+    }
+
+    @Test fun aSecondaryHomeEventIsSkipped() {
+        resume("com.game.a")
+        tick()
+        now += 500
+        events += Resumed("com.odin.home", "com.odin.home.Secondary", now)
+        events += Resumed("com.other.home", "com.other.SecondaryHomeActivity", now)
+        assertEquals("com.game.a", tick())
+    }
+
+    @Test fun anAppOpenedOnTheBottomScreenDoesNotEndTheGame() {
+        resume("com.game.a")
+        tick()
+        resume("com.discord", onTop = false)
+        assertEquals("com.game.a", tick(5))
+        resume("fi.voima.thor", onTop = false)
+        assertEquals("com.game.a", tick(5))
+    }
+
+    @Test fun theTopScreenIsCheckedOnlyWhenTheCandidateChanges() {
+        resume("com.game.a")
+        tick(5)
+        assertEquals(1, topReads)
+    }
+
+    @Test fun anUnknownTopScreenTrustsTheEvent() {
+        events += Resumed("com.game.a", "x", now)
+        top = Result.failure(IllegalStateException("root is not answering"))
+        assertEquals("com.game.a", tick())
+    }
+
+    @Test fun aNeutralSurfaceKeepsTheGameForThreeSeconds() {
+        resume("com.game.a")
+        tick()
+        resume("com.android.launcher3")
+        assertEquals("com.game.a", tick())
+        assertEquals("com.game.a", tick())
+        assertNull(tick())
+    }
+
+    @Test fun theGameComingBackWithinTheGraceKeepsIt() {
+        resume("com.game.a")
+        tick()
+        resume("com.google.android.permissioncontroller")
+        tick()
+        resume("com.game.a")
+        assertEquals("com.game.a", tick(10))
+    }
+
+    @Test fun aNeutralSurfaceWithNoGameNeverMakesOne() {
+        resume("com.android.settings")
+        assertNull(tick(5))
+    }
+
+    @Test fun screenOffEndsTheGameAndScreenOnReadsTheTopScreen() {
+        resume("com.game.a")
+        tick()
+        detector.screenOff()
+        assertNull(detector.game)
+        now += 60_000
+        top = Result.success("com.game.a")
+        assertEquals("com.game.a", tick())
+    }
+
+    @Test fun withoutUsageAccessThereIsNoGame() {
+        resume("com.game.a")
+        tick()
+        access = false
+        assertNull(tick())
+    }
+
+    @Test fun neutralRules() {
+        val f = FakeFacts(games = setOf("com.droiddeck"), homes = setOf("com.android.launcher3", "com.droiddeck"), noLauncher = setOf("com.vendor.service"))
+        val neutral = listOf(
+            "fi.voima.thor", "com.android.systemui", "com.android.settings", "com.android.settings.intelligence",
+            "com.ayn.settings", "com.android.launcher3", "com.google.android.inputmethod.latin", "android",
+            "com.android.intentresolver", "com.google.android.packageinstaller", "com.vendor.service",
+        )
+        neutral.forEach { assertTrue(it, Neutral.isNeutral(it, f)) }
+        listOf("com.droiddeck", "com.game.a", "com.discord").forEach { assertFalse(it, Neutral.isNeutral(it, f)) }
+    }
+}

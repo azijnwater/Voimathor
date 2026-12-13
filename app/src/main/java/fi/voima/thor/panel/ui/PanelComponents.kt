@@ -1,0 +1,794 @@
+package fi.voima.thor.panel.ui
+
+import android.view.KeyEvent as AndroidKeyEvent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
+import androidx.compose.ui.unit.sp
+import fi.voima.thor.panel.model.RingGaugePolicy
+import fi.voima.thor.panel.model.RingGaugeUpdate
+import fi.voima.thor.panel.theme.RingGaugeColors
+import fi.voima.thor.panel.theme.VerticalFillSpec
+import kotlin.math.roundToInt
+
+/** Visual variant for [PanelTileButton]. */
+enum class PanelTileVariant {
+    MODE,
+    QUICK_SETTING,
+    NAV_BAR,
+}
+
+/** Checks whether a native keyCode is a gamepad/DPAD confirm button. */
+internal fun isConfirmKey(keyCode: Int): Boolean =
+    keyCode == AndroidKeyEvent.KEYCODE_BUTTON_A ||
+        keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+        keyCode == AndroidKeyEvent.KEYCODE_ENTER
+
+/** Checks whether a native keyCode is Back or gamepad B. */
+internal fun isBackKey(keyCode: Int): Boolean =
+    keyCode == AndroidKeyEvent.KEYCODE_BACK ||
+        keyCode == AndroidKeyEvent.KEYCODE_BUTTON_B
+
+/** Draws a [VerticalFillSpec] (solid base + optional vertical gradient overlay) clipped to [shape]. */
+fun Modifier.verticalFill(spec: VerticalFillSpec, shape: Shape): Modifier =
+    this
+        .clip(shape)
+        .background(spec.baseColor, shape)
+        .drawBehind {
+            if (spec.isGradient) {
+                val colorStops = spec.stops.map { it.fraction to it.color }.toTypedArray()
+                drawRect(brush = Brush.verticalGradient(colorStops = colorStops))
+            }
+        }
+
+/**
+ * Reusable Thor panel tile button used on the Mode page, Settings quick-toggle grid, and nav bar.
+ *
+ * Exact stock Thor geometry:
+ * - Circle diameter: `50.5` raw dp (`× tileScale` for `QUICK_SETTING`)
+ * - Icon size: `26` raw dp (`51.5%` of circle)
+ * - Top gap: `8` raw dp, gap between circle & label: `0`, label box height: `29` raw dp
+ * - Typography: `11` / `12.5` raw sp (`× textScale`), 2 lines, centered, ellipsis
+ * - No Material ripple (`indication = null`)
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun PanelTileButton(
+    icon: PanelIcon,
+    label: String,
+    selected: Boolean,
+    variant: PanelTileVariant,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    showLabel: Boolean = true,
+    tileScale: Float = 1f,
+    textScale: Float = 1f,
+    labelMaxWidth: Dp? = null,
+    canFocus: Boolean = true,
+) {
+    val palette = LocalPanelPalette.current
+    val effectiveScale = if (variant == PanelTileVariant.QUICK_SETTING) tileScale else 1f
+    val effectiveTextScale = if (variant == PanelTileVariant.QUICK_SETTING) textScale else 1f
+
+    val circleSize = 50.5f.tdp * effectiveScale
+    val iconSize = 26f.tdp * effectiveScale
+    val topGap = 8f.tdp * effectiveScale
+    val labelHeight = 29f.tdp * effectiveScale
+    val defaultWidth = when (variant) {
+        PanelTileVariant.QUICK_SETTING -> 82f.tdp
+        PanelTileVariant.MODE, PanelTileVariant.NAV_BAR -> 72.5f.tdp
+    }
+    val resolvedLabelWidth = labelMaxWidth ?: defaultWidth
+
+    var focused by remember { mutableStateOf(false) }
+    var longPressConsumed by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    val focusBg = if (focused && enabled) palette.panelBackgroundSelected else Color.Transparent
+    val iconTint = if (selected) palette.activeTileIconTint else palette.inactiveTileIconTint
+    val labelColor = if (selected) palette.primary else palette.secondary
+
+    Column(
+        modifier = modifier
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .clip(RoundedCornerShape(10.tdp))
+            .background(focusBg)
+            .onFocusChanged { focused = it.isFocused }
+            .focusable(enabled = canFocus && enabled)
+            .onKeyEvent { event: KeyEvent ->
+                if (!enabled) return@onKeyEvent false
+                val native = event.nativeKeyEvent
+                if (!isConfirmKey(native.keyCode)) return@onKeyEvent false
+                when (native.action) {
+                    AndroidKeyEvent.ACTION_DOWN -> {
+                        if (onLongClick != null && (native.isLongPress || native.repeatCount > 0)) {
+                            if (!longPressConsumed) {
+                                longPressConsumed = true
+                                onLongClick()
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    AndroidKeyEvent.ACTION_UP -> {
+                        if (longPressConsumed) {
+                            longPressConsumed = false
+                            true
+                        } else {
+                            onClick()
+                            true
+                        }
+                    }
+                    else -> false
+                }
+            }
+            .combinedClickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .semantics {
+                if (!showLabel) {
+                    contentDescription = label
+                }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(modifier = Modifier.height(topGap))
+
+        val circleModifier = if (selected) {
+            Modifier
+                .size(circleSize)
+                .verticalFill(palette.activeTileFill, CircleShape)
+        } else {
+            Modifier
+                .size(circleSize)
+                .clip(CircleShape)
+                .background(palette.fifth, CircleShape)
+        }
+
+        Box(
+            modifier = circleModifier,
+            contentAlignment = Alignment.Center,
+        ) {
+            PanelIconImage(
+                icon = icon,
+                contentDescription = if (showLabel) null else label,
+                tint = iconTint,
+                modifier = Modifier.size(iconSize),
+            )
+        }
+
+        if (showLabel) {
+            Box(
+                modifier = Modifier
+                    .width(resolvedLabelWidth)
+                    .height(labelHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    color = labelColor,
+                    fontSize = 11f.tsp * effectiveTextScale,
+                    lineHeight = 12.5f.tsp * effectiveTextScale,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Horizontal slider bar for Brightness, Volume, and Stick Lights (Mode page & Lights dialog).
+ *
+ * - Focus container: `15` raw dp corner radius, `panelBackgroundSelected` when focused
+ * - Left label box: `5` raw dp start padding, `42` raw dp width, `11.3` / `13` raw sp
+ * - Track: `19%` vertical inset, `8` raw dp horizontal padding, `15` raw dp corner radius, `fifth` fill
+ * - Leading icon inside track: `7.5` raw dp start padding, `55%` of track height
+ * - Tap commits immediately (`temporary = false`), horizontal drag streams `temporary = true` and commits on end/cancel
+ * - DPAD_LEFT/L1 `-10%`, DPAD_RIGHT/R1 `+10%` on `ACTION_UP`
+ */
+@Composable
+fun PanelHorizontalSlider(
+    value: Int,
+    onValueChange: (percent: Int, temporary: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    labelWidth: Dp = 42.tdp,
+    icon: PanelIcon? = null,
+    isFillDimmed: Boolean = false,
+    minValue: Int = 0,
+    maxValue: Int = 100,
+    canFocus: Boolean = true,
+    consumeHorizontalDpadDown: Boolean = false,
+) {
+    val palette = LocalPanelPalette.current
+    var focused by remember { mutableStateOf(false) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragPercent by remember { mutableIntStateOf(value) }
+    var trackWidthPx by remember { mutableFloatStateOf(1f) }
+
+    val displayedValue = if (isDragging) dragPercent else value.coerceIn(minValue, maxValue)
+    val fraction = ((displayedValue - minValue).toFloat() / (maxValue - minValue).coerceAtLeast(1)).coerceIn(0f, 1f)
+    val dimmed = isFillDimmed && !isDragging
+    val fillColor = if (dimmed) palette.dimmedSliderFill else palette.sliderFill
+    val iconTint = if (!palette.isStock && displayedValue >= 12 && !dimmed) {
+        palette.onAccent
+    } else {
+        palette.primary
+    }
+
+    fun xToPercent(x: Float): Int {
+        val rawFraction = (x / trackWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        return (minValue + rawFraction * (maxValue - minValue)).roundToInt().coerceIn(minValue, maxValue)
+    }
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(15.tdp))
+            .background(if (focused) palette.panelBackgroundSelected else Color.Transparent)
+            .onFocusChanged { focused = it.isFocused }
+            .focusable(enabled = canFocus)
+            .onKeyEvent { event ->
+                val native = event.nativeKeyEvent
+                val isLeft = native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_LEFT ||
+                    native.keyCode == AndroidKeyEvent.KEYCODE_BUTTON_L1
+                val isRight = native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_RIGHT ||
+                    native.keyCode == AndroidKeyEvent.KEYCODE_BUTTON_R1
+                if (!isLeft && !isRight) return@onKeyEvent false
+
+                when (native.action) {
+                    AndroidKeyEvent.ACTION_DOWN -> {
+                        if (consumeHorizontalDpadDown &&
+                            (native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_LEFT ||
+                                native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_RIGHT)
+                        ) {
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    AndroidKeyEvent.ACTION_UP -> {
+                        val delta = if (isLeft) -10 else 10
+                        val next = (value + delta).coerceIn(minValue, maxValue)
+                        onValueChange(next, false)
+                        true
+                    }
+                    else -> false
+                }
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (label != null && labelWidth > 0.dp) {
+            Box(
+                modifier = Modifier
+                    .padding(start = 5.tdp)
+                    .width(labelWidth),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    color = palette.primary,
+                    fontSize = 11.3f.tsp,
+                    lineHeight = 13f.tsp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(horizontal = 8.tdp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val verticalInset = maxHeight * 0.19f
+            val trackHeight = (maxHeight - verticalInset * 2).coerceAtLeast(12.dp)
+            val iconSize = trackHeight * 0.55f
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(trackHeight)
+                    .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                    .clip(RoundedCornerShape(15.tdp))
+                    .background(palette.fifth)
+                    .pointerInput(minValue, maxValue) {
+                        detectTapGestures { offset ->
+                            val pct = xToPercent(offset.x)
+                            onValueChange(pct, false)
+                        }
+                    }
+                    .pointerInput(minValue, maxValue) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                isDragging = true
+                                val pct = xToPercent(offset.x)
+                                dragPercent = pct
+                                onValueChange(pct, true)
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                val pct = xToPercent(change.position.x)
+                                dragPercent = pct
+                                onValueChange(pct, true)
+                            },
+                            onDragEnd = {
+                                val finalPct = dragPercent
+                                isDragging = false
+                                onValueChange(finalPct, false)
+                            },
+                            onDragCancel = {
+                                val finalPct = dragPercent
+                                isDragging = false
+                                onValueChange(finalPct, false)
+                            },
+                        )
+                    },
+            ) {
+                if (fraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(fraction)
+                            .background(fillColor),
+                    )
+                }
+                if (icon != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(start = 7.5f.tdp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        PanelIconImage(
+                            icon = icon,
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(iconSize),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Circular telemetry ring gauge (CPU, GPU, PWR, RAM) implementing [RingGaugePolicy].
+ */
+@Composable
+fun PanelRingGauge(
+    title: String,
+    value: Float,
+    fraction: Float,
+    unit: String,
+    ringColor: Color,
+    modifier: Modifier = Modifier,
+    bidirectional: Boolean = false,
+) {
+    val palette = LocalPanelPalette.current
+    val targetFraction = if (bidirectional) {
+        fraction.coerceIn(-1f, 1f)
+    } else {
+        fraction.coerceIn(0f, 1f)
+    }
+
+    val animatedFraction = remember { Animatable(0f) }
+    var isInitial by remember { mutableStateOf(true) }
+
+    LaunchedEffect(targetFraction) {
+        val decision = RingGaugePolicy.decide(
+            currentFraction = animatedFraction.value,
+            targetFraction = targetFraction,
+            isInitial = isInitial,
+        )
+        isInitial = false
+        when (decision) {
+            RingGaugeUpdate.Skip -> Unit
+            is RingGaugeUpdate.Snap -> animatedFraction.snapTo(decision.targetFraction)
+            is RingGaugeUpdate.Animate -> animatedFraction.animateTo(
+                targetValue = decision.toFraction,
+                animationSpec = tween(
+                    durationMillis = decision.durationMs,
+                    easing = Easing { RingGaugePolicy.easeOutQuad(it) },
+                ),
+            )
+        }
+    }
+
+    val arcColor = ringColor.copy(alpha = RingGaugeColors.RING_ARC_ALPHA)
+    val trackColor = palette.fourth
+    val topDotColor = palette.ringGaugeColors.topDot
+    val formattedValue = remember(value) { RingGaugePolicy.formatValue(value) }
+
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        val diameter = min(maxWidth, maxHeight)
+        val density = LocalDensity.current
+        val diameterPx = with(density) { diameter.toPx() }
+        val titleSp = with(density) { (diameterPx * 0.13f).toSp() }
+        val valueSp = with(density) { (diameterPx * 0.25f).toSp() }
+        val unitSp = with(density) { (diameterPx * 0.13f).toSp() }
+
+        Box(
+            modifier = Modifier.size(diameter),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokeWidth = size.minDimension * 0.055f
+                val inset = strokeWidth / 2f
+                val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+                val topLeft = Offset(inset, inset)
+
+                // 360° background track
+                drawArc(
+                    color = trackColor,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+                )
+
+                // Value arc from 12 o'clock (-90°)
+                val sweep = animatedFraction.value * 360f
+                if (sweep != 0f) {
+                    drawArc(
+                        color = arcColor,
+                        startAngle = -90f,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+                    )
+                }
+
+                // 12 o'clock top cap dot
+                drawCircle(
+                    color = topDotColor,
+                    radius = strokeWidth * 0.425f,
+                    center = Offset(size.width / 2f, inset),
+                )
+            }
+
+            // Title (top 44% box)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.44f)
+                    .align(Alignment.TopCenter),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = title,
+                    color = palette.tertiary,
+                    fontSize = titleSp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            // Value (full box, centered)
+            Text(
+                text = formattedValue,
+                color = palette.primary,
+                fontSize = valueSp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
+            )
+
+            // Unit (bottom 52% box)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.52f)
+                    .align(Alignment.BottomCenter),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Text(
+                    text = unit,
+                    color = palette.tertiary,
+                    fontSize = unitSp,
+                    maxLines = 1,
+                    modifier = Modifier.padding(bottom = diameter * 0.14f),
+                )
+            }
+        }
+    }
+}
+
+/** `18` raw dp radio check circle used in option dialogs, Lights chips, and Close Tip checkbox. */
+@Composable
+fun PanelRadioCheck(
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalPanelPalette.current
+    Canvas(modifier = modifier.size(18.tdp)) {
+        val diameter = size.minDimension
+        val center = Offset(size.width / 2f, size.height / 2f)
+        if (checked) {
+            drawCircle(
+                color = palette.accent,
+                radius = diameter / 2f,
+                center = center,
+            )
+            val path = Path().apply {
+                moveTo(size.width * 0.27f, size.height * 0.51f)
+                lineTo(size.width * 0.43f, size.height * 0.67f)
+                lineTo(size.width * 0.74f, size.height * 0.35f)
+            }
+            drawPath(
+                path = path,
+                color = palette.onAccent,
+                style = Stroke(
+                    width = diameter * 0.11f,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                ),
+            )
+        } else {
+            val stroke = diameter * 0.08f
+            drawCircle(
+                color = palette.primary,
+                radius = (diameter * 0.90f - stroke) / 2f,
+                center = center,
+                style = Stroke(width = stroke),
+            )
+        }
+    }
+}
+
+/** Standard dialog toggle row (`42` raw dp height, `20` raw dp H padding, `38 × 20` raw dp pill switch). */
+@Composable
+fun PanelToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    canFocus: Boolean = true,
+) {
+    val palette = LocalPanelPalette.current
+    var focused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(42.tdp)
+            .background(if (focused) palette.panelBackgroundSelected else Color.Transparent)
+            .onFocusChanged { focused = it.isFocused }
+            .focusable(enabled = canFocus)
+            .onKeyEvent { event ->
+                val native = event.nativeKeyEvent
+                if (native.action == AndroidKeyEvent.ACTION_UP && isConfirmKey(native.keyCode)) {
+                    onCheckedChange(!checked)
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Switch,
+                onClick = { onCheckedChange(!checked) },
+            )
+            .padding(horizontal = 20.tdp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            color = palette.primary,
+            fontSize = 13.tsp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(12.tdp))
+
+        val pillShape = RoundedCornerShape(10.tdp)
+        val trackMod = if (checked) {
+            Modifier
+                .size(width = 38.tdp, height = 20.tdp)
+                .clip(pillShape)
+                .background(palette.accent, pillShape)
+        } else {
+            Modifier
+                .size(width = 38.tdp, height = 20.tdp)
+                .clip(pillShape)
+                .background(palette.fourth, pillShape)
+                .border(1.dp, palette.tertiary, pillShape)
+        }
+
+        Box(
+            modifier = trackMod.padding(2.tdp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(16.tdp)
+                    .clip(CircleShape)
+                    .background(if (checked) palette.onAccent else palette.secondary),
+            )
+        }
+    }
+}
+
+/** Standard dialog segmented pill row (`42` raw dp height, `20` raw dp H padding). */
+@Composable
+fun <T> PanelSegmentedRow(
+    label: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    canFocus: Boolean = true,
+) {
+    val palette = LocalPanelPalette.current
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(42.tdp)
+            .padding(horizontal = 20.tdp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            color = palette.primary,
+            fontSize = 13.tsp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(12.tdp))
+
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.tdp))
+                .background(palette.fourth)
+                .padding(2.tdp),
+            horizontalArrangement = Arrangement.spacedBy(2.tdp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEach { (optionValue, optionLabel) ->
+                val isSelected = optionValue == selected
+                var pillFocused by remember { mutableStateOf(false) }
+                val interactionSource = remember { MutableInteractionSource() }
+                val pillShape = RoundedCornerShape(8.tdp)
+
+                val pillBg = when {
+                    isSelected -> palette.accent
+                    pillFocused -> palette.panelBackgroundSelected
+                    else -> Color.Transparent
+                }
+                val textColor = if (isSelected) palette.onAccent else palette.secondary
+
+                Box(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(pillBg)
+                        .then(
+                            if (pillFocused && !isSelected) {
+                                Modifier.border(1.dp, palette.accent, pillShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .onFocusChanged { pillFocused = it.isFocused }
+                        .focusable(enabled = canFocus)
+                        .onKeyEvent { event ->
+                            val native = event.nativeKeyEvent
+                            if (native.action == AndroidKeyEvent.ACTION_UP && isConfirmKey(native.keyCode)) {
+                                onSelect(optionValue)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(optionValue) },
+                        )
+                        .padding(horizontal = 9.tdp, vertical = 4.tdp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = optionLabel,
+                        color = textColor,
+                        fontSize = 11.tsp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}

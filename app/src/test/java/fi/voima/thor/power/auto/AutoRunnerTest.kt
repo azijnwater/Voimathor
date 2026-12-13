@@ -1,0 +1,312 @@
+package fi.voima.thor.power.auto
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.GpuTable
+import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.device.RefreshRates
+import fi.voima.thor.power.engine.AutoOutput
+import fi.voima.thor.power.engine.FakeLoop
+import fi.voima.thor.power.engine.FakePort
+import fi.voima.thor.power.engine.FakeWakeLock
+import fi.voima.thor.power.engine.PowerEngine
+import fi.voima.thor.power.engine.Readings
+import fi.voima.thor.power.store.FrameShare
+import fi.voima.thor.power.store.GameMode
+import fi.voima.thor.power.store.GameSettings
+import fi.voima.thor.power.store.PowerSettings
+import fi.voima.thor.power.store.PowerStore
+import fi.voima.thor.power.store.Priority
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+class FakeHost : AutoHost {
+    var game: String? = null
+    var table: GpuTable? = GpuTable("/gpu", (0 until 9).map { 900_000_000L - it * 75_000_000L })
+    val outputs = mutableListOf<AutoOutput?>()
+    private var tickListener: (Readings) -> Unit = {}
+    private var stopListener: () -> Unit = {}
+
+    val last: AutoOutput? get() = outputs.last()
+
+    fun tick(r: Readings = Readings(cpuC = 60, gpuC = 60)) = tickListener(r)
+    fun stop() = stopListener()
+
+    override fun setAuto(output: AutoOutput?) {
+        outputs += output
+    }
+    override fun game() = game
+    override fun gpu() = table
+    override fun onTick(listener: (Readings) -> Unit) {
+        tickListener = listener
+    }
+    override fun onStop(listener: () -> Unit) {
+        stopListener = listener
+    }
+}
+
+class FakeIo : AutoIo {
+    /** The window for a target fps; on target with no late frames by default. */
+    var window: (Int) -> FrameWindow? = { FrameWindow(it.toLong(), it.toDouble(), 0) }
+    var gpuBusy = "50 %"
+    var ps: String? = null
+    val frameCalls = mutableListOf<Triple<String, Int, Int>>()
+    val shells = mutableListOf<String>()
+    var stops = 0
+    private var reads = 0L
+
+    override fun frames(pkg: String, targetFps: Int, refreshHz: Int): FrameWindow? {
+        frameCalls += Triple(pkg, targetFps, refreshHz)
+        return window(targetFps)
+    }
+    override fun framesStop() {
+        stops++
+    }
+    override fun read(paths: List<String>): List<String> {
+        reads++
+        return paths.map { if (it == "/proc/stat") "cpu  1 1 1 1\ncpu0 ${reads * 20} 0 0 ${reads * 80}\ncpu7 ${reads * 30} 0 0 ${reads * 70}" else gpuBusy }
+    }
+    override fun shell(command: String): String? {
+        shells += command
+        return ps
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+class AutoRunnerTest {
+    private val pkg = "com.studio.game"
+    private val host = FakeHost()
+    private val io = FakeIo()
+    private var settings = PowerSettings()
+    private var rates: RefreshRates? = RefreshRates("120.0", "120.0")
+    private var clock = 0L
+    private val memory = AutoMemory(InMemoryStorage())
+    private val display = object : MainDisplay {
+        override fun modesHz() = listOf(60f, 120f)
+        override fun currentHz() = 60f
+    }
+    private val runner = AutoRunner(host, io, { settings }, { rates }, display, memory, { clock }).also { it.attach() }
+
+    private fun tick(n: Int = 1) = repeat(n) {
+        host.tick()
+        clock += 1_000
+    }
+
+    @Test fun aGameInFrontWithAutoStartsASessionAndLeavingEndsIt() {
+        tick()
+        assertTrue("no game, no session", host.outputs.isEmpty())
+
+        host.game = pkg
+        tick()
+        assertEquals(AutoOutput(pkg, 0, false, 120), host.last)
+        assertEquals(Triple(pkg, 120, 120), io.frameCalls.last())
+        val status = runner.status.value!!
+        assertEquals(120, status.target.fps)
+        assertEquals(900, status.gpuMhz)
+        assertEquals(pkg, status.key)
+
+        host.game = null
+        tick()
+        assertNull(host.last)
+        assertEquals(1, io.stops)
+        assertNull(runner.status.value)
+    }
+
+    @Test fun aModeChangeEndsTheSession() {
+        host.game = pkg
+        tick()
+        settings = settings.copy(mode = PowerMode.MAX)
+        tick()
+        assertNull(host.last)
+        assertEquals(1, io.stops)
+        val count = host.outputs.size
+        tick(3)
+        assertEquals(count, host.outputs.size)
+    }
+
+    @Test fun theHostStoppingEndsTheSession() {
+        host.game = pkg
+        tick()
+        host.stop()
+        assertNull(host.last)
+        assertEquals(1, io.stops)
+        host.stop()
+        assertEquals("ending twice does nothing", 1, io.stops)
+    }
+
+    @Test fun theSessionStepsTheControllerAndFeedsTheEngine() {
+        host.game = pkg
+        tick(5)
+        assertEquals(1, host.last!!.gpuLevel)
+        assertEquals(1, runner.status.value!!.gpuLevel)
+        assertEquals(825, runner.status.value!!.gpuMhz)
+    }
+
+    @Test fun aRefreshChangeReResolvesTheShareWithinThreeSeconds() {
+        settings = settings.copy(frameShare = FrameShare.HALF)
+        host.game = pkg
+        tick()
+        assertEquals(60, host.last!!.frameFps)
+        rates = RefreshRates("60.0", "60.0")
+        tick(2)
+        assertEquals("read only every 3 s", 60, host.last!!.frameFps)
+        tick()
+        assertEquals(30, host.last!!.frameFps)
+        assertEquals(Triple(pkg, 30, 60), io.frameCalls.last())
+        assertEquals(30, runner.status.value!!.target.fps)
+    }
+
+    @Test fun aSavedShareNotOfferedRunsAsTheNearestFaster() {
+        settings = settings.copy(frameShare = FrameShare.THIRD)
+        rates = RefreshRates("60.0", "60.0")
+        host.game = pkg
+        tick()
+        assertEquals(30, host.last!!.frameFps)
+        assertEquals("Half (30)", runner.status.value!!.target.label)
+    }
+
+    @Test fun aShareChangeAppliesAtTheNextTick() {
+        host.game = pkg
+        tick()
+        settings = settings.copy(frameShare = FrameShare.QUARTER)
+        tick()
+        assertEquals(30, host.last!!.frameFps)
+    }
+
+    @Test fun anUnreadableRateUsesTheCurrentModeThenHolds60() {
+        rates = null
+        host.game = pkg
+        tick()
+        assertEquals("display 0's current mode", 60, host.last!!.frameFps)
+    }
+
+    @Test fun theGameIdentityKeysTheSessionAndAChangeStartsANewOne() {
+        io.ps = "/opt/wine/bin/wine steam.exe -silent\tSteamLaunch AppId=111 -- C:\\Game\\game.exe"
+        host.game = pkg
+        tick()
+        assertEquals("$pkg#steam:111", runner.status.value!!.key)
+        assertEquals(listOf(AutoRunner.IDENTITY_COMMAND), io.shells)
+
+        io.ps = "Z:\\games\\Hades.exe"
+        tick(29)
+        assertEquals("$pkg#steam:111", runner.status.value!!.key)
+        assertEquals(0, io.stops)
+        tick()
+        assertEquals("$pkg#exe:Hades.exe", runner.status.value!!.key)
+        assertEquals(2, io.shells.size)
+        assertEquals(1, io.stops)
+        assertTrue("the old session's output was cleared", host.outputs.contains(null))
+        assertEquals(pkg, host.last!!.pkg)
+    }
+
+    @Test fun theSameIdentityKeepsTheSession() {
+        io.ps = "SteamLaunch AppId=111"
+        host.game = pkg
+        tick(31)
+        assertEquals(0, io.stops)
+        assertFalse(host.outputs.contains(null))
+    }
+
+    @Test fun aGamesOwnSettingsWinOverTheGlobalOnes() {
+        settings = PowerSettings(
+            mode = PowerMode.MAX,
+            perGame = true,
+            games = mapOf(pkg to GameSettings(pkg, mode = GameMode.Of(PowerMode.AUTO), share = FrameShare.HALF, priority = Priority.SMOOTH, park = false)),
+        )
+        host.game = pkg
+        tick(11)
+        assertEquals(60, host.last!!.frameFps)
+        assertEquals("Smooth waits 12 ticks", 0, host.last!!.gpuLevel)
+        tick()
+        assertEquals(1, host.last!!.gpuLevel)
+        tick(30)
+        assertFalse("park is off for this game", host.last!!.parkBig)
+    }
+
+    @Test fun theGlobalParkParksAfterTwentyTicks() {
+        io.gpuBusy = "86 %"
+        host.game = pkg
+        tick(19)
+        assertFalse(host.last!!.parkBig)
+        tick()
+        assertTrue(host.last!!.parkBig)
+        assertTrue(runner.status.value!!.parked)
+    }
+
+    @Test fun aGameWithItsOwnNonAutoModeGetsNoSession() {
+        settings = PowerSettings(perGame = true, games = mapOf(pkg to GameSettings(pkg, mode = GameMode.Stock)))
+        host.game = pkg
+        tick(3)
+        assertTrue(host.outputs.isEmpty())
+    }
+
+    @Test fun perGameOffIgnoresTheGamesOwnSettings() {
+        settings = PowerSettings(perGame = false, games = mapOf(pkg to GameSettings(pkg, mode = GameMode.Of(PowerMode.MAX))))
+        host.game = pkg
+        tick()
+        assertEquals(120, host.last!!.frameFps)
+    }
+
+    @Test fun notRenderingShowsInTheStatus() {
+        io.window = { null }
+        host.game = pkg
+        tick()
+        assertTrue(runner.status.value!!.notRendering)
+    }
+
+    @Test fun aRememberedGameStartsOneLevelAboveItsLevel() {
+        memory.remember(pkg, 120, 4)
+        host.game = pkg
+        tick()
+        assertEquals(3, host.last!!.gpuLevel)
+    }
+
+    @Test fun anEarlyMissForgetsTheRememberedLevel() {
+        memory.remember(pkg, 120, 4)
+        io.window = { FrameWindow(it.toLong(), it.toDouble(), 5) }
+        host.game = pkg
+        tick()
+        assertNull(memory.level(pkg, 120))
+    }
+
+    @Test fun theSessionEndRemembersWhatHeldForSixtyTicks() {
+        io.gpuBusy = "86 %"
+        host.game = pkg
+        tick(60)
+        host.game = null
+        tick()
+        assertEquals(0, memory.level(pkg, 120))
+    }
+
+    @Test fun runsOnTheEngineLoopAndEndsWhenTheScreenGoesOff() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val store = PowerStore(context.getSharedPreferences(PowerStore.FILE, Context.MODE_PRIVATE))
+        val port = FakePort()
+        val loop = FakeLoop()
+        val engine = PowerEngine(store, port, port.fs, { Readings(cpuC = 60, gpuC = 60) }, loop, FakeWakeLock())
+        val io = FakeIo()
+        val runner = AutoRunner(EngineHost(engine), io, { store.value }, { rates }, display, AutoMemory(InMemoryStorage()), { loop.now })
+        runner.attach()
+        engine.start(run = true, screenOn = true)
+        loop.runReady()
+        port.up(1)
+        loop.runReady()
+        engine.setGame(pkg)
+        loop.advance(1_000)
+        loop.runReady()
+        assertEquals(mapOf(pkg to 120), engine.desired.value!!.frameCaps)
+        assertEquals(pkg, runner.status.value!!.pkg)
+
+        engine.setScreen(false)
+        loop.runReady()
+        assertNull(runner.status.value)
+        assertEquals(1, io.stops)
+        assertEquals(emptyMap<String, Int>(), engine.desired.value!!.frameCaps)
+    }
+}

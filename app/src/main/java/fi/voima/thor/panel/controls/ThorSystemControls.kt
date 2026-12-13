@@ -1,0 +1,1224 @@
+package fi.voima.thor.panel.controls
+
+import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
+import android.media.AudioManager
+import android.media.MediaRouter
+import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
+import fi.voima.thor.core.Thor
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+enum class ControllerStyle(val modeValue: Int, val flipButtonLayout: Int, val noCreateGamepadLayout: Int) {
+    XBOX(modeValue = 0, flipButtonLayout = 1, noCreateGamepadLayout = 0),
+    ODIN(modeValue = 1, flipButtonLayout = 0, noCreateGamepadLayout = 0),
+    DISABLED(modeValue = 2, flipButtonLayout = 0, noCreateGamepadLayout = 1),
+    ;
+
+    companion object {
+        fun fromModeValue(value: Int): ControllerStyle = entries.firstOrNull { it.modeValue == value } ?: ODIN
+    }
+}
+
+enum class TriggerMode(val value: Int) {
+    ANALOG(0),
+    DIGITAL(1),
+    BOTH(2),
+    ;
+
+    companion object {
+        fun fromValue(value: Int): TriggerMode = entries.firstOrNull { it.value == value } ?: BOTH
+    }
+}
+
+data class RunningAppProcess(
+    val packageName: String,
+    val importance: Int,
+    val isSystemOrPersistent: Boolean,
+)
+
+data class ClearMemoryResult(
+    val killedCount: Int,
+    val availableRamGbFormatted: String,
+)
+
+data class ThorControlState(
+    val displayMode: Int = ThorSystemControls.DISPLAY_MODE_DUAL,
+    val focusLock: Int = ThorSystemControls.FOCUS_LOCK_AUTO,
+    val systemKeyFocusLock: Int = 0,
+    val touchLock: Boolean = false,
+    val topBrightness: Int = 50,
+    val bottomBrightness: Int = 50,
+    val dualBrightness: Int = ThorSystemControls.DEFAULT_DUAL_BRIGHTNESS,
+    val isDualBrightnessActive: Boolean = false,
+    val primaryVolume: Int = 50,
+    val secondaryVolume: Int = 50,
+    val dualVolume: Int = 50,
+    val isDualVolumeActive: Boolean = false,
+    val stockLightsOn: Boolean = true,
+    val stockLightsBrightness: Int = 50,
+    val wifiEnabled: Boolean = false,
+    val bluetoothEnabled: Boolean = false,
+    val dndEnabled: Boolean = false,
+    val airplaneModeEnabled: Boolean = false,
+    val screenCast: ScreenCastInfo = ScreenCastInfo(active = false),
+    val controllerStyle: ControllerStyle = ControllerStyle.ODIN,
+    val chargingSeparation: Boolean = false,
+    val vibrationEnabled: Boolean = true,
+    val forceLandscape: Boolean = true,
+    val triggerMode: TriggerMode = TriggerMode.BOTH,
+    val chargeLimit80: Boolean = false,
+    val gamepadMouseMode: Boolean = false,
+    val keyMapperEnabled: Boolean = true,
+    val keepScreenOn: Boolean = false,
+    val preventAccidentalHome: Boolean = true,
+)
+
+/**
+ * Platform gateway abstracting Android system services, ContentResolver, and broadcasts so
+ * [ThorSystemControls] can be thoroughly unit-tested on the JVM.
+ */
+interface ThorPlatformGateway {
+    fun getIntSetting(namespace: SettingsNamespace, key: String, defaultValue: Int): Int
+    fun getFloatSetting(namespace: SettingsNamespace, key: String, defaultValue: Float): Float
+    fun getStringSetting(namespace: SettingsNamespace, key: String): String?
+    fun putIntSettingDirect(namespace: SettingsNamespace, key: String, value: Int): Boolean
+    fun putFloatSettingDirect(namespace: SettingsNamespace, key: String, value: Float): Boolean
+    fun putStringSettingDirect(namespace: SettingsNamespace, key: String, value: String): Boolean
+
+    fun getSystemPropertyReflection(key: String): String?
+
+    fun isInteractive(): Boolean
+    fun isKeyguardLocked(): Boolean
+
+    fun getDisplayBrightnessInfoReflection(displayId: Int): DisplayBrightnessInfo?
+    fun setDisplayBrightnessReflection(displayId: Int, linear: Float, temporary: Boolean): Boolean
+
+    fun getMusicVolumeRange(): Pair<Int, Int>
+    fun getMusicVolume(): Int
+    fun setMusicVolume(step: Int)
+
+    fun sendTargetedBroadcast(action: String, targetPackage: String, extraKey: String, extraValue: Boolean)
+
+    fun isWifiEnabledDirect(): Boolean?
+    fun setWifiEnabledDirect(enabled: Boolean): Boolean
+    fun isBluetoothEnabledDirect(): Boolean?
+    fun setBluetoothEnabledDirect(enabled: Boolean): Boolean
+    fun isDndEnabledDirect(): Boolean?
+    fun getMediaRouterCastInfo(): ScreenCastInfo?
+    fun unselectMediaRouterCast()
+
+    fun getRunningProcesses(): List<RunningAppProcess>
+    fun getHomePackage(): String?
+    fun killBackgroundProcesses(packageName: String)
+    fun getAvailableRamBytes(): Long
+}
+
+class AndroidThorPlatformGateway(
+    private val context: Context,
+) : ThorPlatformGateway {
+    private val app = context.applicationContext
+    private val resolver = app.contentResolver
+    private val powerManager = app.getSystemService(PowerManager::class.java)
+    private val keyguardManager = app.getSystemService(KeyguardManager::class.java)
+    private val displayManager = app.getSystemService(DisplayManager::class.java)
+    private val audioManager = app.getSystemService(AudioManager::class.java)
+    private val wifiManager = app.getSystemService(WifiManager::class.java)
+    private val bluetoothManager = app.getSystemService(BluetoothManager::class.java)
+    private val notificationManager = app.getSystemService(NotificationManager::class.java)
+    private val activityManager = app.getSystemService(ActivityManager::class.java)
+    private val mediaRouter = app.getSystemService(MediaRouter::class.java)
+
+    override fun getIntSetting(namespace: SettingsNamespace, key: String, defaultValue: Int): Int {
+        return runCatching {
+            when (namespace) {
+                SettingsNamespace.SYSTEM -> Settings.System.getInt(resolver, key, defaultValue)
+                SettingsNamespace.GLOBAL -> Settings.Global.getInt(resolver, key, defaultValue)
+                SettingsNamespace.SECURE -> Settings.Secure.getInt(resolver, key, defaultValue)
+            }
+        }.getOrDefault(defaultValue)
+    }
+
+    override fun getFloatSetting(namespace: SettingsNamespace, key: String, defaultValue: Float): Float {
+        return runCatching {
+            when (namespace) {
+                SettingsNamespace.SYSTEM -> Settings.System.getFloat(resolver, key, defaultValue)
+                SettingsNamespace.GLOBAL -> Settings.Global.getFloat(resolver, key, defaultValue)
+                SettingsNamespace.SECURE -> Settings.Secure.getFloat(resolver, key, defaultValue)
+            }
+        }.getOrDefault(defaultValue)
+    }
+
+    override fun getStringSetting(namespace: SettingsNamespace, key: String): String? {
+        return runCatching {
+            when (namespace) {
+                SettingsNamespace.SYSTEM -> Settings.System.getString(resolver, key)
+                SettingsNamespace.GLOBAL -> Settings.Global.getString(resolver, key)
+                SettingsNamespace.SECURE -> Settings.Secure.getString(resolver, key)
+            }
+        }.getOrNull()
+    }
+
+    override fun putIntSettingDirect(namespace: SettingsNamespace, key: String, value: Int): Boolean {
+        return runCatching {
+            when (namespace) {
+                SettingsNamespace.SYSTEM -> Settings.System.putInt(resolver, key, value)
+                SettingsNamespace.GLOBAL -> Settings.Global.putInt(resolver, key, value)
+                SettingsNamespace.SECURE -> Settings.Secure.putInt(resolver, key, value)
+            }
+        }.getOrDefault(false)
+    }
+
+    override fun putFloatSettingDirect(namespace: SettingsNamespace, key: String, value: Float): Boolean {
+        return runCatching {
+            when (namespace) {
+                SettingsNamespace.SYSTEM -> Settings.System.putFloat(resolver, key, value)
+                SettingsNamespace.GLOBAL -> Settings.Global.putFloat(resolver, key, value)
+                SettingsNamespace.SECURE -> Settings.Secure.putFloat(resolver, key, value)
+            }
+        }.getOrDefault(false)
+    }
+
+    override fun putStringSettingDirect(namespace: SettingsNamespace, key: String, value: String): Boolean {
+        return runCatching {
+            when (namespace) {
+                SettingsNamespace.SYSTEM -> Settings.System.putString(resolver, key, value)
+                SettingsNamespace.GLOBAL -> Settings.Global.putString(resolver, key, value)
+                SettingsNamespace.SECURE -> Settings.Secure.putString(resolver, key, value)
+            }
+        }.getOrDefault(false)
+    }
+
+    override fun getSystemPropertyReflection(key: String): String? {
+        return runCatching {
+            val clazz = Class.forName("android.os.SystemProperties")
+            val get = clazz.getMethod("get", String::class.java, String::class.java)
+            (get.invoke(null, key, "") as? String)?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    override fun isInteractive(): Boolean = runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
+
+    override fun isKeyguardLocked(): Boolean = runCatching { keyguardManager?.isKeyguardLocked ?: false }.getOrDefault(false)
+
+    override fun getDisplayBrightnessInfoReflection(displayId: Int): DisplayBrightnessInfo? {
+        return runCatching {
+            val display = displayManager?.getDisplay(displayId) ?: return null
+            val info = display.javaClass.getMethod("getBrightnessInfo").invoke(display) ?: return null
+            val cls = info.javaClass
+            val brightness = cls.getField("brightness").getFloat(info)
+            val min = cls.getField("brightnessMinimum").getFloat(info)
+            val max = cls.getField("brightnessMaximum").getFloat(info)
+            val adjusted = runCatching { cls.getField("adjustedBrightness").getFloat(info) }.getOrDefault(brightness)
+            DisplayBrightnessInfo(brightness = brightness, min = min, max = max, adjustedBrightness = adjusted)
+        }.getOrNull()
+    }
+
+    override fun setDisplayBrightnessReflection(displayId: Int, linear: Float, temporary: Boolean): Boolean {
+        val dm = displayManager ?: return false
+        val methodName = if (temporary) "setTemporaryBrightness" else "setBrightness"
+        return runCatching {
+            val method = dm.javaClass.getMethod(methodName, Int::class.javaPrimitiveType, Float::class.javaPrimitiveType)
+            method.invoke(dm, displayId, linear)
+            true
+        }.getOrDefault(false)
+    }
+
+    override fun getMusicVolumeRange(): Pair<Int, Int> {
+        val am = audioManager ?: return 0 to 15
+        val min = runCatching { am.getStreamMinVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(0)
+        val max = runCatching { am.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(15)
+        return min to max.coerceAtLeast(min + 1)
+    }
+
+    override fun getMusicVolume(): Int {
+        return runCatching { audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 7 }.getOrDefault(7)
+    }
+
+    override fun setMusicVolume(step: Int) {
+        runCatching { audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0) }
+    }
+
+    override fun sendTargetedBroadcast(
+        action: String,
+        targetPackage: String,
+        extraKey: String,
+        extraValue: Boolean,
+    ) {
+        val intent = Intent(action)
+            .setPackage(targetPackage)
+            .putExtra(extraKey, extraValue)
+        runCatching { app.sendBroadcast(intent) }
+    }
+
+    override fun isWifiEnabledDirect(): Boolean? = runCatching { wifiManager?.isWifiEnabled }.getOrNull()
+
+    @Suppress("DEPRECATION")
+    override fun setWifiEnabledDirect(enabled: Boolean): Boolean {
+        return runCatching { wifiManager?.setWifiEnabled(enabled) ?: false }.getOrDefault(false)
+    }
+
+    override fun isBluetoothEnabledDirect(): Boolean? = runCatching { bluetoothManager?.adapter?.isEnabled }.getOrNull()
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    override fun setBluetoothEnabledDirect(enabled: Boolean): Boolean {
+        val adapter = bluetoothManager?.adapter ?: return false
+        return runCatching { if (enabled) adapter.enable() else adapter.disable() }.getOrDefault(false)
+    }
+
+    override fun isDndEnabledDirect(): Boolean? {
+        return runCatching {
+            notificationManager?.let { it.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL }
+        }.getOrNull()
+    }
+
+    override fun getMediaRouterCastInfo(): ScreenCastInfo? {
+        val mr = mediaRouter ?: return null
+        return runCatching {
+            val route = mr.getSelectedRoute(ROUTE_TYPE_REMOTE_DISPLAY) ?: return null
+            if (route == mr.defaultRoute) return ScreenCastInfo(active = false)
+            val connecting = runCatching {
+                route.javaClass.getMethod("isConnecting").invoke(route) as? Boolean ?: false
+            }.getOrDefault(false)
+            ScreenCastInfo(
+                active = true,
+                connecting = connecting,
+                deviceName = route.name?.toString(),
+            )
+        }.getOrNull()
+    }
+
+    override fun unselectMediaRouterCast() {
+        runCatching {
+            mediaRouter?.selectRoute(ROUTE_TYPE_REMOTE_DISPLAY, mediaRouter.defaultRoute)
+        }
+    }
+
+    override fun getRunningProcesses(): List<RunningAppProcess> {
+        val am = activityManager ?: return emptyList()
+        val pm = app.packageManager
+        val list = runCatching { am.runningAppProcesses }.getOrNull().orEmpty()
+        return list.flatMap { proc ->
+            proc.pkgList.orEmpty().map { pkg ->
+                val flags = runCatching { pm.getApplicationInfo(pkg, 0).flags }.getOrDefault(0)
+                val isSys = (flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP or ApplicationInfo.FLAG_PERSISTENT)) != 0
+                RunningAppProcess(
+                    packageName = pkg,
+                    importance = proc.importance,
+                    isSystemOrPersistent = isSys,
+                )
+            }
+        }
+    }
+
+    override fun getHomePackage(): String? {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        return runCatching {
+            app.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        }.getOrNull()
+    }
+
+    override fun killBackgroundProcesses(packageName: String) {
+        runCatching { activityManager?.killBackgroundProcesses(packageName) }
+    }
+
+    override fun getAvailableRamBytes(): Long {
+        val am = activityManager ?: return 0L
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        return info.availMem
+    }
+
+    companion object {
+        const val ROUTE_TYPE_REMOTE_DISPLAY = 4
+    }
+}
+
+/**
+ * Testable controller for the Thor's Android 13 hardware and OS controls the panel uses.
+ */
+class ThorSystemControls(
+    private val platform: ThorPlatformGateway,
+    private val backend: PrivilegedControlBackend,
+    private val prefs: PanelPrefs,
+    private val clockMs: () -> Long = SystemClock::elapsedRealtime,
+) {
+    private val _state = MutableStateFlow(ThorControlState())
+    val state: StateFlow<ThorControlState> = _state.asStateFlow()
+
+    private var topBrightnessInitialized = false
+    private var bottomBrightnessInitialized = false
+    private var pendingTopLinear: Float? = null
+    private var pendingBottomLinear: Float? = null
+    private var isDraggingBrightness = false
+    private var lastSelfBrightnessWriteMs = Long.MIN_VALUE / 2
+    private var castDisconnectUntilMs = Long.MIN_VALUE / 2
+
+    init {
+        refreshAll()
+    }
+
+    /** Refreshes all control states from the OS/hardware. */
+    fun refreshAll() {
+        val mode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
+        val focusLock = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
+        val keyFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
+        val touchProp = readSystemProperty(PROP_TEMP_DISABLED_TOUCH)
+        val touchLock = mode == DISPLAY_MODE_DUAL && touchProp == TOUCH_DISABLE_BOTTOM
+
+        val dualBright = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_BRIGHTNESS_LEVEL, DEFAULT_DUAL_BRIGHTNESS).coerceIn(0, 100)
+        val topBright = readDisplayBrightnessPercent(Thor.TOP_DISPLAY, mode)
+        val bottomBright = readDisplayBrightnessPercent(Thor.BOTTOM_DISPLAY, mode)
+        val dualBrightActive = prefs.dualBrightnessActive && topBright == bottomBright && topBright == dualBright
+
+        val primaryVol = readPrimaryVolumePercent(_state.value.primaryVolume)
+        val secondaryVol = readSecondaryVolumePercent(_state.value.secondaryVolume)
+        val dualVol = prefs.dualVolumePercent.coerceIn(0, 100)
+        val dualVolActive = prefs.dualVolumeActive
+
+        val stockLightsOn = readStockLightsEnabled()
+        val stockLightsBright = readStockLightsBrightness(_state.value.stockLightsBrightness)
+
+        val wifi = platform.isWifiEnabledDirect()
+            ?: (platform.getIntSetting(SettingsNamespace.GLOBAL, Settings.Global.WIFI_ON, 0) != 0)
+        val bt = platform.isBluetoothEnabledDirect()
+            ?: (platform.getIntSetting(SettingsNamespace.GLOBAL, Settings.Global.BLUETOOTH_ON, 0) != 0)
+        val dnd = platform.isDndEnabledDirect()
+            ?: (platform.getIntSetting(SettingsNamespace.GLOBAL, KEY_ZEN_MODE, 0) != 0)
+        val airplane = platform.getIntSetting(SettingsNamespace.GLOBAL, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
+        val cast = readScreenCastInfo()
+
+        val controllerStyle = ControllerStyle.fromModeValue(
+            platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_TEMP_ABXY_LAYOUT_MODE, ControllerStyle.ODIN.modeValue),
+        )
+        val chargingSep = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_IS_CHARGING_SEPARATION, 0) == 1
+        val vibration = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_VIBRATE_ON, 1) == 1
+        val forceLandscape = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_FORCE_LANDSCAPE, 1) == 1
+        val triggerMode = TriggerMode.fromValue(
+            platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_TRIGGER_INPUT_MODE, TriggerMode.BOTH.value),
+        )
+        val chargeLimit80 = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_PERCENT_80_CHARGE_LIMIT, 0) == 1
+        val mouseMode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_GLOBAL_GAMEPAD_TO_MOUSE_MODE, 0) == 1
+        val keyMapper = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_KEY_ADAPTER_ENABLE, 1) == 1
+        val keepScreenOn = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_KEEP_SCREEN_ON, 0) == 1
+        val preventHome = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_PREVENT_PRESS_HOME_ACCIDENTALLY, 1) == 1
+
+        _state.value = ThorControlState(
+            displayMode = mode,
+            focusLock = focusLock,
+            systemKeyFocusLock = keyFocus,
+            touchLock = touchLock,
+            topBrightness = topBright,
+            bottomBrightness = bottomBright,
+            dualBrightness = dualBright,
+            isDualBrightnessActive = dualBrightActive,
+            primaryVolume = primaryVol,
+            secondaryVolume = secondaryVol,
+            dualVolume = dualVol,
+            isDualVolumeActive = dualVolActive,
+            stockLightsOn = stockLightsOn,
+            stockLightsBrightness = stockLightsBright,
+            wifiEnabled = wifi,
+            bluetoothEnabled = bt,
+            dndEnabled = dnd,
+            airplaneModeEnabled = airplane,
+            screenCast = cast,
+            controllerStyle = controllerStyle,
+            chargingSeparation = chargingSep,
+            vibrationEnabled = vibration,
+            forceLandscape = forceLandscape,
+            triggerMode = triggerMode,
+            chargeLimit80 = chargeLimit80,
+            gamepadMouseMode = mouseMode,
+            keyMapperEnabled = keyMapper,
+            keepScreenOn = keepScreenOn,
+            preventAccidentalHome = preventHome,
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Display Mode, Focus Lock, Touch Lock, IME Pin Mode, Swap Screens
+    // -------------------------------------------------------------------------
+
+    fun setDisplayMode(targetMode: Int) {
+        val clamped = targetMode.coerceIn(DISPLAY_MODE_DUAL, DISPLAY_MODE_BOTTOM_ONLY)
+        val prevMode = _state.value.displayMode
+
+        if (prevMode == DISPLAY_MODE_DUAL && clamped != DISPLAY_MODE_DUAL) {
+            // Leaving Dual mode -> save focus lock, key-focus flag, and vendor IME pin mode.
+            val curFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, _state.value.focusLock)
+            val curKeyFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, _state.value.systemKeyFocusLock)
+            prefs.savedDualScreenFocusLock = curFocus
+            prefs.savedEnableSystemKeyFocusLock = curKeyFocus
+            prefs.singleScreenFocusOverrideActive = true
+
+            val curImePin = backend.getImePinMode()
+            if (curImePin >= 0) {
+                prefs.savedDualScreenImePinMode = curImePin
+                if (curImePin > 0) {
+                    backend.setImePinMode(0)
+                }
+            }
+
+            // Lock focus to active screen, clear touch lock, disable touch on blanked screen.
+            writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, clamped)
+            writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 1)
+            val touchProp = if (clamped == DISPLAY_MODE_TOP_ONLY) TOUCH_DISABLE_BOTTOM else TOUCH_DISABLE_TOP
+            backend.setSystemProperty(PROP_TEMP_DISABLED_TOUCH, touchProp)
+            writeIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, clamped)
+
+            _state.update {
+                it.copy(
+                    displayMode = clamped,
+                    focusLock = clamped,
+                    systemKeyFocusLock = 1,
+                    touchLock = false,
+                )
+            }
+        } else if (prevMode != DISPLAY_MODE_DUAL && clamped == DISPLAY_MODE_DUAL) {
+            // Returning to Dual mode -> restore saved focus lock, key-focus flag, and IME pin mode.
+            val restoredFocus = prefs.savedDualScreenFocusLock
+            val restoredKeyFocus = prefs.savedEnableSystemKeyFocusLock
+            prefs.singleScreenFocusOverrideActive = false
+
+            writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, restoredFocus)
+            writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, restoredKeyFocus)
+
+            val savedImePin = prefs.savedDualScreenImePinMode
+            if (savedImePin >= 0 && !platform.isKeyguardLocked()) {
+                backend.setImePinMode(savedImePin)
+                prefs.savedDualScreenImePinMode = -1
+            }
+
+            val touchLockActive = _state.value.touchLock
+            backend.setSystemProperty(PROP_TEMP_DISABLED_TOUCH, if (touchLockActive) TOUCH_DISABLE_BOTTOM else TOUCH_ENABLE_BOTH)
+            writeIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
+
+            _state.update {
+                it.copy(
+                    displayMode = DISPLAY_MODE_DUAL,
+                    focusLock = restoredFocus,
+                    systemKeyFocusLock = restoredKeyFocus,
+                )
+            }
+            flushPendingBrightnessForUnblankedDisplays(prevMode, DISPLAY_MODE_DUAL)
+        } else if (prevMode != clamped) {
+            // Switching between Top Only (1) and Bottom Only (2).
+            writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, clamped)
+            writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 1)
+            val touchProp = if (clamped == DISPLAY_MODE_TOP_ONLY) TOUCH_DISABLE_BOTTOM else TOUCH_DISABLE_TOP
+            backend.setSystemProperty(PROP_TEMP_DISABLED_TOUCH, touchProp)
+            writeIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, clamped)
+
+            _state.update {
+                it.copy(
+                    displayMode = clamped,
+                    focusLock = clamped,
+                    systemKeyFocusLock = 1,
+                    touchLock = false,
+                )
+            }
+            flushPendingBrightnessForUnblankedDisplays(prevMode, clamped)
+        }
+    }
+
+    fun setFocusLock(lockMode: Int, systemKeyFocusLock: Int = if (lockMode == FOCUS_LOCK_AUTO) 0 else 1) {
+        val clamped = lockMode.coerceIn(FOCUS_LOCK_AUTO, FOCUS_LOCK_BOTTOM)
+        val keyFlag = if (systemKeyFocusLock != 0) 1 else 0
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, clamped)
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, keyFlag)
+        if (_state.value.displayMode == DISPLAY_MODE_DUAL) {
+            prefs.savedDualScreenFocusLock = clamped
+            prefs.savedEnableSystemKeyFocusLock = keyFlag
+        }
+        _state.update { it.copy(focusLock = clamped, systemKeyFocusLock = keyFlag) }
+    }
+
+    fun setTouchLock(locked: Boolean) {
+        if (_state.value.displayMode != DISPLAY_MODE_DUAL) {
+            _state.update { it.copy(touchLock = false) }
+            return
+        }
+        val value = if (locked) TOUCH_DISABLE_BOTTOM else TOUCH_ENABLE_BOTH
+        backend.setSystemProperty(PROP_TEMP_DISABLED_TOUCH, value)
+        _state.update { it.copy(touchLock = locked) }
+    }
+
+    /**
+     * Called on `ACTION_SCREEN_OFF`, `ACTION_SHUTDOWN`, `REBOOT`, or when Keyguard locks.
+     * Saves the live unlocked vendor IME pin mode and temporarily sets it to `0` so lockscreen
+     * PIN entry works on the top screen.
+     */
+    fun saveAndClearImePinForLockOrShutdown(bootCount: Int = readBootCount()) {
+        val live = backend.getImePinMode()
+        if (live > 0) {
+            prefs.lastUnlockedImePinMode = live
+            prefs.lastImePinBootCount = bootCount
+            prefs.keyguardSavedImePinMode = live
+            backend.setImePinMode(0)
+        } else if (live == 0 && !platform.isKeyguardLocked()) {
+            prefs.lastUnlockedImePinMode = 0
+            prefs.lastImePinBootCount = bootCount
+        }
+    }
+
+    /**
+     * Called on `ACTION_USER_PRESENT`, non-Keyguard `ACTION_SCREEN_ON`, or fresh boot.
+     * Restores any deferred Dual-screen, Keyguard, or reboot-saved IME pin mode.
+     */
+    fun restoreImePinOnUnlock(bootCount: Int = readBootCount()) {
+        if (platform.isKeyguardLocked()) return
+
+        // 1. Deferred Dual-mode restore takes precedence if returning to Dual mode while locked.
+        val deferredDual = prefs.savedDualScreenImePinMode
+        if (_state.value.displayMode == DISPLAY_MODE_DUAL && deferredDual >= 0) {
+            backend.setImePinMode(deferredDual)
+            prefs.savedDualScreenImePinMode = -1
+            prefs.keyguardSavedImePinMode = -1
+            prefs.lastUnlockedImePinMode = deferredDual
+            prefs.lastImePinBootCount = bootCount
+            return
+        }
+
+        // 2. Keyguard lock restore.
+        val keyguardSaved = prefs.keyguardSavedImePinMode
+        if (keyguardSaved > 0) {
+            backend.setImePinMode(keyguardSaved)
+            prefs.keyguardSavedImePinMode = -1
+            prefs.lastImePinBootCount = bootCount
+            return
+        }
+
+        // 3. Fresh boot restore (`BOOT_COUNT` changed since last unlocked save).
+        val lastBoot = prefs.lastImePinBootCount
+        val lastUnlocked = prefs.lastUnlockedImePinMode
+        if (lastBoot >= 0 && bootCount != lastBoot && lastUnlocked > 0) {
+            backend.setImePinMode(lastUnlocked)
+            prefs.lastImePinBootCount = bootCount
+        }
+    }
+
+    fun swapScreens(): Boolean = backend.swapDisplayTasks()
+
+    // -------------------------------------------------------------------------
+    // Brightness (Top, Bottom, Dual)
+    // -------------------------------------------------------------------------
+
+    fun setTopBrightness(percent: Int, temporary: Boolean = false) {
+        val clamped = percent.coerceIn(0, 100)
+        isDraggingBrightness = temporary
+        lastSelfBrightnessWriteMs = clockMs()
+        topBrightnessInitialized = true
+
+        applyDisplayBrightness(Thor.TOP_DISPLAY, clamped, temporary)
+
+        _state.update { prev ->
+            val diverged = clamped != prev.bottomBrightness || clamped != prev.dualBrightness
+            val dualActive = if (diverged) false else prev.isDualBrightnessActive
+            if (dualActive != prev.isDualBrightnessActive) {
+                prefs.dualBrightnessActive = dualActive
+            }
+            prev.copy(topBrightness = clamped, isDualBrightnessActive = dualActive)
+        }
+    }
+
+    fun setBottomBrightness(percent: Int, temporary: Boolean = false) {
+        val clamped = percent.coerceIn(0, 100)
+        isDraggingBrightness = temporary
+        lastSelfBrightnessWriteMs = clockMs()
+        bottomBrightnessInitialized = true
+
+        applyDisplayBrightness(Thor.BOTTOM_DISPLAY, clamped, temporary)
+
+        _state.update { prev ->
+            val diverged = clamped != prev.topBrightness || clamped != prev.dualBrightness
+            val dualActive = if (diverged) false else prev.isDualBrightnessActive
+            if (dualActive != prev.isDualBrightnessActive) {
+                prefs.dualBrightnessActive = dualActive
+            }
+            prev.copy(bottomBrightness = clamped, isDualBrightnessActive = dualActive)
+        }
+    }
+
+    fun setDualBrightness(percent: Int, temporary: Boolean = false) {
+        val clamped = percent.coerceIn(0, 100)
+        isDraggingBrightness = temporary
+        lastSelfBrightnessWriteMs = clockMs()
+        topBrightnessInitialized = true
+        bottomBrightnessInitialized = true
+
+        applyDisplayBrightness(Thor.TOP_DISPLAY, clamped, temporary)
+        applyDisplayBrightness(Thor.BOTTOM_DISPLAY, clamped, temporary)
+
+        if (!temporary) {
+            writeIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_BRIGHTNESS_LEVEL, clamped)
+        }
+        prefs.dualBrightnessActive = true
+        _state.update {
+            it.copy(
+                topBrightness = clamped,
+                bottomBrightness = clamped,
+                dualBrightness = clamped,
+                isDualBrightnessActive = true,
+            )
+        }
+    }
+
+    /**
+     * Handles an external `DisplayManager.DisplayListener.onDisplayChanged` brightness callback.
+     * Suppresses self-echoes during dragging and within [SELF_ECHO_GRACE_MS] (250 ms) of the last
+     * self write, and tracks Android Quick Settings' live `adjustedBrightness` on Display 0.
+     */
+    fun onExternalDisplayBrightnessChanged(displayId: Int) {
+        if (isDraggingBrightness) return
+        if (clockMs() - lastSelfBrightnessWriteMs < SELF_ECHO_GRACE_MS) return
+        if (!platform.isInteractive()) return
+
+        val mode = _state.value.displayMode
+        if (isDisplayBlanked(displayId, mode)) return
+
+        val info = queryBrightnessInfo(displayId)
+        val useValue = if (displayId == Thor.TOP_DISPLAY && abs(info.adjustedBrightness - info.brightness) > ADJUSTED_BRIGHTNESS_DELTA) {
+            info.adjustedBrightness
+        } else {
+            info.brightness
+        }
+        val pct = linearToPercent(useValue, info.min, info.max)
+
+        _state.update { prev ->
+            when (displayId) {
+                Thor.TOP_DISPLAY -> {
+                    topBrightnessInitialized = true
+                    val diverged = pct != prev.bottomBrightness || pct != prev.dualBrightness
+                    val dualActive = if (diverged) false else prev.isDualBrightnessActive
+                    if (dualActive != prev.isDualBrightnessActive) prefs.dualBrightnessActive = dualActive
+                    prev.copy(topBrightness = pct, isDualBrightnessActive = dualActive)
+                }
+                Thor.BOTTOM_DISPLAY -> {
+                    bottomBrightnessInitialized = true
+                    val diverged = pct != prev.topBrightness || pct != prev.dualBrightness
+                    val dualActive = if (diverged) false else prev.isDualBrightnessActive
+                    if (dualActive != prev.isDualBrightnessActive) prefs.dualBrightnessActive = dualActive
+                    prev.copy(bottomBrightness = pct, isDualBrightnessActive = dualActive)
+                }
+                else -> prev
+            }
+        }
+    }
+
+    private fun applyDisplayBrightness(displayId: Int, percent: Int, temporary: Boolean) {
+        val info = queryBrightnessInfo(displayId)
+        val linear = percentToLinear(percent, info.min, info.max)
+
+        if (isDisplayBlanked(displayId, _state.value.displayMode)) {
+            if (displayId == Thor.TOP_DISPLAY) {
+                pendingTopLinear = linear
+            } else if (displayId == Thor.BOTTOM_DISPLAY) {
+                pendingBottomLinear = linear
+            }
+            if (!temporary) {
+                backend.updateSavedDisplayBrightness(displayId, linear)
+            }
+            return
+        }
+
+        val helperOk = if (temporary) {
+            backend.setTemporaryDisplayBrightness(displayId, linear)
+        } else {
+            backend.setDisplayBrightness(displayId, linear)
+        }
+        if (helperOk) return
+
+        val reflectionOk = platform.setDisplayBrightnessReflection(displayId, linear, temporary)
+        if (reflectionOk) return
+
+        if (!temporary && displayId == Thor.TOP_DISPLAY) {
+            val formatted = String.format(Locale.US, "%.6f", linear)
+            backend.runShellCommand("cmd display set-brightness $formatted")
+        }
+    }
+
+    private fun flushPendingBrightnessForUnblankedDisplays(prevMode: Int, newMode: Int) {
+        if (isDisplayBlanked(Thor.TOP_DISPLAY, prevMode) && !isDisplayBlanked(Thor.TOP_DISPLAY, newMode)) {
+            pendingTopLinear?.let { linear ->
+                pendingTopLinear = null
+                if (!backend.setDisplayBrightness(Thor.TOP_DISPLAY, linear)) {
+                    platform.setDisplayBrightnessReflection(Thor.TOP_DISPLAY, linear, temporary = false)
+                }
+            }
+        }
+        if (isDisplayBlanked(Thor.BOTTOM_DISPLAY, prevMode) && !isDisplayBlanked(Thor.BOTTOM_DISPLAY, newMode)) {
+            pendingBottomLinear?.let { linear ->
+                pendingBottomLinear = null
+                if (!backend.setDisplayBrightness(Thor.BOTTOM_DISPLAY, linear)) {
+                    platform.setDisplayBrightnessReflection(Thor.BOTTOM_DISPLAY, linear, temporary = false)
+                }
+            }
+        }
+    }
+
+    private fun readDisplayBrightnessPercent(displayId: Int, displayMode: Int): Int {
+        val cached = if (displayId == Thor.TOP_DISPLAY) _state.value.topBrightness else _state.value.bottomBrightness
+        val initialized = if (displayId == Thor.TOP_DISPLAY) topBrightnessInitialized else bottomBrightnessInitialized
+
+        if (!platform.isInteractive() || isDisplayBlanked(displayId, displayMode)) {
+            return if (initialized) cached else 50
+        }
+
+        val info = queryBrightnessInfo(displayId)
+        val pct = linearToPercent(info.brightness, info.min, info.max)
+        if (displayId == Thor.TOP_DISPLAY) topBrightnessInitialized = true
+        if (displayId == Thor.BOTTOM_DISPLAY) bottomBrightnessInitialized = true
+        return pct
+    }
+
+    private fun queryBrightnessInfo(displayId: Int): DisplayBrightnessInfo {
+        backend.getDisplayBrightnessInfo(displayId)?.let { return it }
+        platform.getDisplayBrightnessInfoReflection(displayId)?.let { return it }
+        if (displayId == Thor.TOP_DISPLAY) {
+            val raw = platform.getIntSetting(SettingsNamespace.SYSTEM, Settings.System.SCREEN_BRIGHTNESS, 128)
+            val linear = (raw / 255f).coerceIn(0f, 1f)
+            return DisplayBrightnessInfo(brightness = linear, min = 0f, max = 1f, adjustedBrightness = linear)
+        }
+        return DisplayBrightnessInfo(brightness = 0.5f, min = 0f, max = 1f, adjustedBrightness = 0.5f)
+    }
+
+    // -------------------------------------------------------------------------
+    // Volume (Primary, Secondary, Dual)
+    // -------------------------------------------------------------------------
+
+    fun setPrimaryVolume(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        val (min, max) = platform.getMusicVolumeRange()
+        val step = percentToStep(clamped, min, max)
+        platform.setMusicVolume(step)
+        prefs.dualVolumeActive = false
+        _state.update { it.copy(primaryVolume = clamped, isDualVolumeActive = false) }
+    }
+
+    fun setSecondaryVolume(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        val step = percentToStep(clamped, 0, SECONDARY_VOLUME_MAX)
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_SECONDARY_SCREEN_VOLUME_LEVEL, step)
+        prefs.dualVolumeActive = false
+        _state.update { it.copy(secondaryVolume = clamped, isDualVolumeActive = false) }
+    }
+
+    fun setDualVolume(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        val (min, max) = platform.getMusicVolumeRange()
+        platform.setMusicVolume(percentToStep(clamped, min, max))
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_SECONDARY_SCREEN_VOLUME_LEVEL, percentToStep(clamped, 0, SECONDARY_VOLUME_MAX))
+        prefs.dualVolumePercent = clamped
+        prefs.dualVolumeActive = true
+        _state.update {
+            it.copy(
+                primaryVolume = clamped,
+                secondaryVolume = clamped,
+                dualVolume = clamped,
+                isDualVolumeActive = true,
+            )
+        }
+    }
+
+    fun onExternalVolumeChanged() {
+        val primary = readPrimaryVolumePercent(_state.value.primaryVolume)
+        val secondary = readSecondaryVolumePercent(_state.value.secondaryVolume)
+        prefs.dualVolumeActive = false
+        _state.update {
+            it.copy(
+                primaryVolume = primary,
+                secondaryVolume = secondary,
+                isDualVolumeActive = false,
+            )
+        }
+    }
+
+    private fun readPrimaryVolumePercent(cachedPercent: Int): Int {
+        val (min, max) = platform.getMusicVolumeRange()
+        val hwStep = platform.getMusicVolume().coerceIn(min, max)
+        if (percentToStep(cachedPercent, min, max) == hwStep) return cachedPercent
+        return stepToPercent(hwStep, min, max)
+    }
+
+    private fun readSecondaryVolumePercent(cachedPercent: Int): Int {
+        val hwStep = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SECONDARY_SCREEN_VOLUME_LEVEL, DEFAULT_SECONDARY_VOLUME)
+            .coerceIn(0, SECONDARY_VOLUME_MAX)
+        if (percentToStep(cachedPercent, 0, SECONDARY_VOLUME_MAX) == hwStep) return cachedPercent
+        return stepToPercent(hwStep, 0, SECONDARY_VOLUME_MAX)
+    }
+
+    // -------------------------------------------------------------------------
+    // Stick / Ambient Lights (stock fallback path)
+    // -------------------------------------------------------------------------
+
+    fun readStockLightsEnabled(): Boolean {
+        val liveProp = readSystemProperty(PROP_LIGHT_CURR_IS_SHOW)?.trim()?.lowercase(Locale.US)
+        return when (liveProp) {
+            "true", "1" -> true
+            "false", "0" -> false
+            else -> {
+                val setting = platform.getStringSetting(SettingsNamespace.SYSTEM, KEY_JOYSTICK_LIGHT_ENABLED) ?: "1,1"
+                setting.split(',').any { it.trim() == "1" }
+            }
+        }
+    }
+
+    fun setStockLightsEnabled(enabled: Boolean) {
+        platform.sendTargetedBroadcast(
+            action = ACTION_LIGHT_ADJ,
+            targetPackage = PACKAGE_SYSTEMUI,
+            extraKey = EXTRA_IS_SHOW,
+            extraValue = enabled,
+        )
+        writeStringSetting(SettingsNamespace.SYSTEM, KEY_JOYSTICK_LIGHT_ENABLED, if (enabled) "1,1" else "0,0")
+        _state.update { it.copy(stockLightsOn = enabled) }
+    }
+
+    fun toggleStockLights(): Boolean {
+        val next = !readStockLightsEnabled()
+        setStockLightsEnabled(next)
+        return next
+    }
+
+    fun readStockLightsBrightness(cachedPercent: Int = _state.value.stockLightsBrightness): Int {
+        val ratio = platform.getFloatSetting(SettingsNamespace.SYSTEM, KEY_LED_LIGHT_BRIGHTNESS_PERCENT, 0.5f)
+            .coerceIn(0f, 1f)
+        val rawPercent = (ratio * 100f).roundToInt().coerceIn(0, 100)
+        // 1% hysteresis on read to prevent rounding jitter.
+        return if (abs(rawPercent - cachedPercent) <= 1) cachedPercent else rawPercent
+    }
+
+    fun setStockLightsBrightness(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        writeFloatSetting(SettingsNamespace.SYSTEM, KEY_LED_LIGHT_BRIGHTNESS_PERCENT, clamped / 100f)
+        _state.update { it.copy(stockLightsBrightness = clamped) }
+    }
+
+    // -------------------------------------------------------------------------
+    // Connectivity & Android System Toggles
+    // -------------------------------------------------------------------------
+
+    fun setWifiEnabled(enabled: Boolean) {
+        if (!platform.setWifiEnabledDirect(enabled)) {
+            backend.setWifiEnabled(enabled)
+        }
+        _state.update { it.copy(wifiEnabled = enabled) }
+    }
+
+    fun setBluetoothEnabled(enabled: Boolean) {
+        if (!platform.setBluetoothEnabledDirect(enabled)) {
+            backend.setBluetoothEnabled(enabled)
+        }
+        _state.update { it.copy(bluetoothEnabled = enabled) }
+    }
+
+    fun setDoNotDisturb(enabled: Boolean) {
+        writeIntSetting(SettingsNamespace.GLOBAL, KEY_ZEN_MODE, if (enabled) 1 else 0)
+        backend.setDoNotDisturb(enabled)
+        _state.update { it.copy(dndEnabled = enabled) }
+    }
+
+    fun setAirplaneMode(enabled: Boolean) {
+        writeIntSetting(SettingsNamespace.GLOBAL, Settings.Global.AIRPLANE_MODE_ON, if (enabled) 1 else 0)
+        backend.setAirplaneMode(enabled)
+        _state.update { it.copy(airplaneModeEnabled = enabled) }
+    }
+
+    fun readScreenCastInfo(): ScreenCastInfo {
+        if (clockMs() < castDisconnectUntilMs) {
+            return ScreenCastInfo(active = false)
+        }
+        val helper = backend.getScreenCastInfo()
+        val router = platform.getMediaRouterCastInfo()
+        val active = (helper?.active == true) || (router?.active == true)
+        val connecting = (helper?.connecting == true) || (router?.connecting == true)
+        val name = helper?.deviceName?.takeIf { it.isNotBlank() } ?: router?.deviceName?.takeIf { it.isNotBlank() }
+        return ScreenCastInfo(active = active, connecting = connecting, deviceName = name)
+    }
+
+    fun disconnectScreenCast() {
+        castDisconnectUntilMs = clockMs() + CAST_SETTLE_WINDOW_MS
+        platform.unselectMediaRouterCast()
+        backend.disconnectScreenCast()
+        _state.update { it.copy(screenCast = ScreenCastInfo(active = false)) }
+    }
+
+    // -------------------------------------------------------------------------
+    // Clean Memory, Controller Style, Charging Separation, Thor Toggles
+    // -------------------------------------------------------------------------
+
+    fun clearMemory(): ClearMemoryResult {
+        val homePkg = platform.getHomePackage()
+        val protected = buildSet {
+            addAll(PROTECTED_PACKAGES)
+            if (!homePkg.isNullOrBlank()) add(homePkg)
+        }
+
+        val candidates = platform.getRunningProcesses()
+            .asSequence()
+            .filter { it.importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND }
+            .filter { !it.isSystemOrPersistent }
+            .map { it.packageName }
+            .filter { it.isNotBlank() && it !in protected }
+            .distinct()
+            .toList()
+
+        for (pkg in candidates) {
+            platform.killBackgroundProcesses(pkg)
+            backend.forceStopPackage(pkg)
+        }
+
+        val availGb = platform.getAvailableRamBytes().toDouble() / 1_000_000_000.0
+        val formatted = String.format(Locale.US, "%.1f GB", availGb)
+        return ClearMemoryResult(killedCount = candidates.size, availableRamGbFormatted = formatted)
+    }
+
+    fun setControllerStyle(style: ControllerStyle) {
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_TEMP_ABXY_LAYOUT_MODE, style.modeValue)
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_FLIP_BUTTON_LAYOUT, style.flipButtonLayout)
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_NO_CREATE_GAMEPAD_BUTTON_LAYOUT, style.noCreateGamepadLayout)
+        _state.update { it.copy(controllerStyle = style) }
+    }
+
+    fun setChargingSeparation(enabled: Boolean) {
+        val wasEnabled = _state.value.chargingSeparation
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_IS_CHARGING_SEPARATION, if (enabled) 1 else 0)
+
+        if (enabled && !wasEnabled) {
+            val currentLimit = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_CHARGING_LIMIT_POWER_LIMIT, 0)
+            if (currentLimit != 0) {
+                prefs.savedChargingPowerLimit = currentLimit
+                prefs.chargingSeparation9vOverrideActive = true
+                writeIntSetting(SettingsNamespace.SYSTEM, KEY_CHARGING_LIMIT_POWER_LIMIT, 0)
+            }
+        } else if (!enabled && wasEnabled) {
+            if (prefs.chargingSeparation9vOverrideActive) {
+                val restoreValue = prefs.savedChargingPowerLimit
+                prefs.chargingSeparation9vOverrideActive = false
+                writeIntSetting(SettingsNamespace.SYSTEM, KEY_CHARGING_LIMIT_POWER_LIMIT, restoreValue)
+            }
+        }
+
+        _state.update { it.copy(chargingSeparation = enabled) }
+    }
+
+    /**
+     * Called when `Settings.System["charging_limit_power_limit"]` changes externally while
+     * Charging Separation is active — cancels any pending 9V power-limit restore.
+     */
+    fun onExternalChargingPowerLimitChanged() {
+        if (_state.value.chargingSeparation && prefs.chargingSeparation9vOverrideActive) {
+            prefs.chargingSeparation9vOverrideActive = false
+        }
+    }
+
+    fun setVibrationEnabled(enabled: Boolean) {
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_VIBRATE_ON, if (enabled) 1 else 0)
+        _state.update { it.copy(vibrationEnabled = enabled) }
+    }
+
+    fun setForceLandscape(enabled: Boolean) {
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_FORCE_LANDSCAPE, if (enabled) 1 else 0)
+        _state.update { it.copy(forceLandscape = enabled) }
+    }
+
+    fun setTriggerMode(mode: TriggerMode) {
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_TRIGGER_INPUT_MODE, mode.value)
+        _state.update { it.copy(triggerMode = mode) }
+    }
+
+    fun setChargeLimit80(enabled: Boolean) {
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_PERCENT_80_CHARGE_LIMIT, if (enabled) 1 else 0)
+        _state.update { it.copy(chargeLimit80 = enabled) }
+    }
+
+    fun setGamepadMouseMode(enabled: Boolean) {
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_GLOBAL_GAMEPAD_TO_MOUSE_MODE, if (enabled) 1 else 0)
+        _state.update { it.copy(gamepadMouseMode = enabled) }
+    }
+
+    fun setKeyMapperEnabled(enabled: Boolean) {
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_KEY_ADAPTER_ENABLE, if (enabled) 1 else 0)
+        _state.update { it.copy(keyMapperEnabled = enabled) }
+    }
+
+    fun setKeepScreenOn(enabled: Boolean) {
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_KEEP_SCREEN_ON, if (enabled) 1 else 0)
+        _state.update { it.copy(keepScreenOn = enabled) }
+    }
+
+    fun setPreventAccidentalHome(enabled: Boolean) {
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_PREVENT_PRESS_HOME_ACCIDENTALLY, if (enabled) 1 else 0)
+        _state.update { it.copy(preventAccidentalHome = enabled) }
+    }
+
+    fun clearAllTasks(): Boolean = backend.clearRecentTasks()
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private fun readBootCount(): Int {
+        return platform.getIntSetting(SettingsNamespace.GLOBAL, Settings.Global.BOOT_COUNT, 0)
+    }
+
+    private fun readSystemProperty(key: String): String? {
+        return platform.getSystemPropertyReflection(key) ?: backend.getSystemProperty(key)
+    }
+
+    private fun writeIntSetting(namespace: SettingsNamespace, key: String, value: Int): Boolean {
+        if (platform.putIntSettingDirect(namespace, key, value)) return true
+        return backend.putSetting(namespace, key, value.toString())
+    }
+
+    private fun writeFloatSetting(namespace: SettingsNamespace, key: String, value: Float): Boolean {
+        if (platform.putFloatSettingDirect(namespace, key, value)) return true
+        return backend.putSetting(namespace, key, value.toString())
+    }
+
+    private fun writeStringSetting(namespace: SettingsNamespace, key: String, value: String): Boolean {
+        if (platform.putStringSettingDirect(namespace, key, value)) return true
+        return backend.putSetting(namespace, key, value)
+    }
+
+    companion object {
+        const val DISPLAY_MODE_DUAL = 0
+        const val DISPLAY_MODE_TOP_ONLY = 1
+        const val DISPLAY_MODE_BOTTOM_ONLY = 2
+
+        const val FOCUS_LOCK_AUTO = 0
+        const val FOCUS_LOCK_TOP = 1
+        const val FOCUS_LOCK_BOTTOM = 2
+
+        const val DEFAULT_DUAL_BRIGHTNESS = 55
+        const val DEFAULT_SECONDARY_VOLUME = 7
+        const val SECONDARY_VOLUME_MAX = 15
+
+        const val EVENT_FLAG_DISPLAY_BRIGHTNESS = 8L
+        const val SELF_ECHO_GRACE_MS = 250L
+        const val ADJUSTED_BRIGHTNESS_DELTA = 0.005f
+        const val CAST_SETTLE_WINDOW_MS = 350L
+
+        const val KEY_DUAL_SCREEN_DISPLAY_MODE = "dual_screen_display_mode"
+        const val KEY_SCREEN_FOCUS_LOCK = "screen_focus_lock"
+        const val KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK = "enable_system_key_focus_lock"
+        const val KEY_DUAL_SCREEN_BRIGHTNESS_LEVEL = "dual_screen_brightness_level"
+        const val KEY_SECONDARY_SCREEN_VOLUME_LEVEL = "secondary_screen_volume_level"
+        const val KEY_SECONDARY_SCREEN_VOLUME_HEADPHONES = "secondary_screen_volume_level_for_headphones"
+        const val KEY_JOYSTICK_LIGHT_ENABLED = "joystick_light_enabled"
+        const val KEY_LED_LIGHT_BRIGHTNESS_PERCENT = "led_light_brightness_percent"
+        const val KEY_TEMP_ABXY_LAYOUT_MODE = "temp_abxy_layout_mode"
+        const val KEY_FLIP_BUTTON_LAYOUT = "flip_button_layout"
+        const val KEY_NO_CREATE_GAMEPAD_BUTTON_LAYOUT = "no_create_gamepad_button_layout"
+        const val KEY_IS_CHARGING_SEPARATION = "is_charging_separation"
+        const val KEY_CHARGING_LIMIT_POWER_LIMIT = "charging_limit_power_limit"
+        const val KEY_VIBRATE_ON = "vibrate_on"
+        const val KEY_FORCE_LANDSCAPE = "force_landscape"
+        const val KEY_TRIGGER_INPUT_MODE = "trigger_input_mode"
+        const val KEY_PERCENT_80_CHARGE_LIMIT = "percent_80_charge_limit"
+        const val KEY_GLOBAL_GAMEPAD_TO_MOUSE_MODE = "global_gamepad_to_mouse_mode"
+        const val KEY_KEY_ADAPTER_ENABLE = "key_adapter_enable"
+        const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        const val KEY_PREVENT_PRESS_HOME_ACCIDENTALLY = "prevent_press_home_accidentally"
+        const val KEY_ZEN_MODE = "zen_mode"
+
+        const val PROP_TEMP_DISABLED_TOUCH = "sys.temp.disabled.touch"
+        const val PROP_LIGHT_CURR_IS_SHOW = "sys.light.curr.is.show"
+        const val TOUCH_ENABLE_BOTH = "0,0"
+        const val TOUCH_DISABLE_BOTTOM = "0,1"
+        const val TOUCH_DISABLE_TOP = "1,0"
+
+        const val ACTION_LIGHT_ADJ = "com.ro.external.request.light.adj.action"
+        const val PACKAGE_SYSTEMUI = "com.android.systemui"
+        const val EXTRA_IS_SHOW = "isShow"
+
+        val PROTECTED_PACKAGES: Set<String> = setOf(
+            "fi.voima.thor",
+            "com.android.systemui",
+            "com.android.launcher3",
+            "com.odin.dualscreen.assistant",
+            "com.odin.gameassistant",
+            "com.odin.mapping",
+            "com.odin.settings",
+        )
+
+        /**
+         * On stock-assistant restore, `screen_focus_lock` and `enable_system_key_focus_lock` must
+         * only be reset to `0` if `dual_screen_display_mode` was a single-screen mode (`1` or `2`),
+         * preserving the owner's Dual-mode focus choice across crashes/updates.
+         */
+        fun shouldResetFocusLockOnStockRestore(displayMode: Int): Boolean {
+            return displayMode == DISPLAY_MODE_TOP_ONLY || displayMode == DISPLAY_MODE_BOTTOM_ONLY
+        }
+
+        fun isDisplayBlanked(displayId: Int, displayMode: Int): Boolean {
+            return (displayId == Thor.TOP_DISPLAY && displayMode == DISPLAY_MODE_BOTTOM_ONLY) ||
+                (displayId == Thor.BOTTOM_DISPLAY && displayMode == DISPLAY_MODE_TOP_ONLY)
+        }
+
+        fun linearToPercent(value: Float, min: Float, max: Float): Int {
+            val span = max - min
+            if (span <= 0f) return 50
+            return (((value - min) / span) * 100f).roundToInt().coerceIn(0, 100)
+        }
+
+        fun percentToLinear(percent: Int, min: Float, max: Float): Float {
+            val p = percent.coerceIn(0, 100)
+            return (min + (p / 100f) * (max - min)).coerceIn(0f, 1f)
+        }
+
+        fun percentToStep(percent: Int, min: Int, max: Int): Int {
+            val span = (max - min).coerceAtLeast(1)
+            return (min + (percent.coerceIn(0, 100) / 100f) * span).roundToInt().coerceIn(min, max)
+        }
+
+        fun stepToPercent(step: Int, min: Int, max: Int): Int {
+            val span = (max - min).coerceAtLeast(1)
+            return (((step.coerceIn(min, max) - min).toFloat() / span) * 100f).roundToInt().coerceIn(0, 100)
+        }
+
+        /**
+         * Registers a [DisplayManager.DisplayListener] using Android 13's hidden 3-arg
+         * `registerDisplayListener(listener, handler, EVENT_FLAG_DISPLAY_BRIGHTNESS = 8L)`,
+         * falling back to the public 2-arg overload if unavailable.
+         */
+        fun registerBrightnessDisplayListener(
+            displayManager: DisplayManager,
+            listener: DisplayManager.DisplayListener,
+            handler: Handler?,
+        ) {
+            val usedHidden = runCatching {
+                val method = displayManager.javaClass.getMethod(
+                    "registerDisplayListener",
+                    DisplayManager.DisplayListener::class.java,
+                    Handler::class.java,
+                    Long::class.javaPrimitiveType,
+                )
+                method.invoke(displayManager, listener, handler, EVENT_FLAG_DISPLAY_BRIGHTNESS)
+                true
+            }.getOrDefault(false)
+            if (!usedHidden) {
+                displayManager.registerDisplayListener(listener, handler)
+            }
+        }
+    }
+}

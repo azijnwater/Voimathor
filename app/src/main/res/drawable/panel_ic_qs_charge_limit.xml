@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Top terminal nub -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.5,2h5a1,1 0 0,1 1,1v1.2h-7V3a1,1 0 0,1 1,-1z" />
+    <!-- Upright battery outline -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.9"
+        android:strokeLineJoin="round"
+        android:pathData="M7.5,5h9a2,2 0 0,1 2,2v13a2,2 0 0,1 -2,2h-9a2,2 0 0,1 -2,-2V7a2,2 0 0,1 2,-2z" />
+    <!-- Lower 80% filled region with centered shield cutout (evenOdd) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M7.4,9.2h9.2v10.4a0.8,0.8 0 0,1 -0.8,0.8H8.2a0.8,0.8 0 0,1 -0.8,-0.8V9.2zM12,11.2l-3.1,1.2v2.4c0,2.1 1.3,3.8 3.1,4.5 1.8,-0.7 3.1,-2.4 3.1,-4.5v-2.4L12,11.2z" />
+</vector>

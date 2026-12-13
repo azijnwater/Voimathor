@@ -1,0 +1,201 @@
+package fi.voima.thor.power.store
+
+import android.content.Context
+import android.content.SharedPreferences
+import fi.voima.thor.power.device.CustomGovernor
+import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.device.Limits
+import fi.voima.thor.power.device.PowerMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
+
+/**
+ * Power's own store, the SharedPreferences file `voima_power`: every setting, the per-game entries and saved setups
+ * (JSON strings), and the ledger. Setters only store; applying is the engine's job.
+ */
+class PowerStore(private val prefs: SharedPreferences) {
+    private val _state = MutableStateFlow(read())
+    val state: StateFlow<PowerSettings> = _state.asStateFlow()
+    val value: PowerSettings get() = _state.value
+
+    @Volatile var ledger: Ledger = PowerJson.ledger(prefs.getString(K_LEDGER, null))
+        private set
+
+    @Synchronized fun update(transform: (PowerSettings) -> PowerSettings) {
+        val next = transform(_state.value).normalized()
+        if (next == _state.value) return
+        write(next)
+        _state.value = next
+    }
+
+    fun setManage(on: Boolean) = update { it.copy(manage = on) }
+    fun setMode(mode: PowerMode) = update { it.copy(mode = mode) }
+    fun setFrameShare(share: FrameShare) = update { it.copy(frameShare = share) }
+    fun setPriority(priority: Priority) = update { it.copy(priority = priority) }
+    fun setPark(on: Boolean) = update { it.copy(park = on) }
+    fun setCustomLimits(limits: Limits) = update { it.copy(customLimits = limits) }
+    fun setCustomCpu(policy: Int, khz: Int) = update { it.copy(customLimits = it.customLimits.copy(cpuKhz = it.customLimits.cpuKhz + (policy to khz))) }
+    fun setCustomGpu(khz: Int?) = update { it.copy(customLimits = it.customLimits.copy(gpuKhz = khz)) }
+    fun setCustomGovernor(governor: CustomGovernor) = update { it.copy(customGovernor = governor) }
+    fun setLowerClocksAsleep(on: Boolean) = update { it.copy(lowerClocksAsleep = on) }
+    fun setFanMode(mode: FanMode?) = update { it.copy(fanMode = mode, fanSliderOn = false) }
+    fun setFanStyle(style: FanStyle) = update { it.copy(fanStyle = style, fanSliderOn = false) }
+    fun setFanCurve(points: List<FanPoint>) = update { it.copy(fanCurve = points, fanSliderOn = false) }
+    fun setFanShift(percent: Int) = update { it.copy(fanShift = percent, fanSliderOn = false) }
+    fun setHoldTemp(tempC: Int) = update { it.copy(holdTempC = tempC, fanSliderOn = false) }
+
+    /** The panel's slider: Custom with a flat curve at [percent]; the value is kept for the slider. */
+    fun setFanSlider(percent: Int) = update { it.copy(fanMode = FanMode.CUSTOM, fanSlider = percent, fanSliderOn = true) }
+    fun setPerGame(on: Boolean) = update { it.copy(perGame = on) }
+    fun setBanner(on: Boolean) = update { it.copy(banner = on) }
+    fun setOverlay(on: Boolean) = update { it.copy(overlay = on) }
+    fun setOverlayElements(elements: Set<OverlayElement>) = update { it.copy(overlayElements = elements) }
+    fun setOverlayLayout(layout: OverlayLayout) = update { it.copy(overlayLayout = layout) }
+    fun setOverlaySize(percent: Int) = update { it.copy(overlaySize = percent) }
+    fun setOverlayOpacity(percent: Int) = update { it.copy(overlayOpacity = percent) }
+    fun setOverlayPosition(position: OverlayPosition?) = update { it.copy(overlayPosition = position) }
+    fun setQuickMenu(on: Boolean) = update { it.copy(quickMenu = on) }
+    fun setShortcut(codes: List<Int>) = update { it.copy(shortcut = codes) }
+    fun setQuickMenuScope(scope: QuickMenuScope) = update { it.copy(quickMenuScope = scope) }
+
+    /** Saves [game] over its package's entry; an entry with every field at Default is removed. */
+    fun saveGame(game: GameSettings) = update { it.copy(games = it.games + (game.pkg to game)) }
+    fun removeGame(pkg: String) = update { it.copy(games = it.games - pkg) }
+
+    fun createSetup(name: String, limits: Limits): SavedSetup {
+        val setup = SavedSetup(UUID.randomUUID().toString(), name, limits.cpuKhz, limits.gpuKhz)
+        update { it.copy(setups = it.setups + setup) }
+        return setup
+    }
+
+    fun updateSetup(setup: SavedSetup) = update { s -> s.copy(setups = s.setups.map { if (it.id == setup.id) setup else it }) }
+
+    /** Also clears the selection and turns games that used it back to Default. */
+    fun deleteSetup(id: String) = update { s -> s.copy(setups = s.setups.filterNot { it.id == id }) }
+    fun deleteAllSetups() = update { it.copy(setups = emptyList()) }
+
+    /** Null selects none; an id that isn't saved selects none. */
+    fun selectSetup(id: String?) = update { it.copy(selectedSetup = id) }
+
+    /** Changes the ledger and writes it to disk before returning, so it is saved before the change it records. */
+    @Synchronized fun editLedger(transform: (Ledger) -> Ledger): Ledger {
+        val next = transform(ledger)
+        if (next != ledger) {
+            prefs.edit().putString(K_LEDGER, PowerJson.ledger(next)).commit()
+            ledger = next
+        }
+        return next
+    }
+
+    private fun write(s: PowerSettings) {
+        prefs.edit()
+            .putInt(K_SCHEMA, 1)
+            .putBoolean("manage", s.manage)
+            .putString("mode", s.mode.name)
+            .putString("frame_share", s.frameShare.name)
+            .putString("priority", s.priority.name)
+            .putBoolean("park", s.park)
+            .putString("custom_cpu", s.customLimits.cpuKhz.toSortedMap().entries.joinToString(",") { "${it.key}:${it.value}" })
+            .putOrRemove("custom_gpu", s.customLimits.gpuKhz)
+            .putString("custom_governor", s.customGovernor.name)
+            .putString("selected_setup", s.selectedSetup)
+            .putBoolean("lower_clocks_asleep", s.lowerClocksAsleep)
+            .putOrRemove("fan_mode", s.fanMode?.value)
+            .putString("fan_style", s.fanStyle.name)
+            .putString("fan_curve", PowerJson.curve(s.fanCurve))
+            .putInt("fan_shift", s.fanShift)
+            .putInt("hold_temp", s.holdTempC)
+            .putInt("fan_slider", s.fanSlider)
+            .putBoolean("fan_slider_on", s.fanSliderOn)
+            .putBoolean("per_game", s.perGame)
+            .putBoolean("banner", s.banner)
+            .putBoolean("overlay", s.overlay)
+            .putString("overlay_elements", s.overlayElements.joinToString(",") { it.name })
+            .putString("overlay_layout", s.overlayLayout.name)
+            .putInt("overlay_size", s.overlaySize)
+            .putInt("overlay_opacity", s.overlayOpacity)
+            .putOrRemove("overlay_x", s.overlayPosition?.x)
+            .putOrRemove("overlay_y", s.overlayPosition?.y)
+            .putBoolean("quick_menu", s.quickMenu)
+            .putString("shortcut", s.shortcut.joinToString(","))
+            .putString("quick_menu_scope", s.quickMenuScope.name)
+            .putString("games", PowerJson.games(s.games.values))
+            .putString("setups", PowerJson.setups(s.setups))
+            .apply()
+    }
+
+    private fun read(): PowerSettings {
+        val d = PowerSettings()
+        fun str(key: String) = prefs.getString(key, null)
+        fun int(key: String) = if (prefs.contains(key)) prefs.getInt(key, 0) else null
+        return PowerSettings(
+            manage = prefs.getBoolean("manage", d.manage),
+            mode = str("mode")?.let { enumOrNull<PowerMode>(it) } ?: d.mode,
+            frameShare = str("frame_share")?.let { enumOrNull<FrameShare>(it) } ?: d.frameShare,
+            priority = str("priority")?.let { enumOrNull<Priority>(it) } ?: d.priority,
+            park = prefs.getBoolean("park", d.park),
+            customLimits = Limits(
+                cpuKhz = str("custom_cpu").orEmpty().split(',').mapNotNull { pair ->
+                    val id = pair.substringBefore(':').toIntOrNull()
+                    val khz = pair.substringAfter(':', "").toIntOrNull()
+                    if (id != null && khz != null) id to khz else null
+                }.toMap(),
+                gpuKhz = int("custom_gpu"),
+            ),
+            customGovernor = str("custom_governor")?.let { enumOrNull<CustomGovernor>(it) } ?: d.customGovernor,
+            selectedSetup = str("selected_setup"),
+            lowerClocksAsleep = prefs.getBoolean("lower_clocks_asleep", d.lowerClocksAsleep),
+            fanMode = int("fan_mode")?.let { FanMode.of(it) },
+            fanStyle = str("fan_style")?.let { enumOrNull<FanStyle>(it) } ?: d.fanStyle,
+            fanCurve = str("fan_curve")?.let { PowerJson.curve(it) } ?: d.fanCurve,
+            fanShift = int("fan_shift") ?: d.fanShift,
+            holdTempC = int("hold_temp") ?: d.holdTempC,
+            fanSlider = int("fan_slider") ?: d.fanSlider,
+            fanSliderOn = prefs.getBoolean("fan_slider_on", d.fanSliderOn),
+            perGame = prefs.getBoolean("per_game", d.perGame),
+            banner = prefs.getBoolean("banner", d.banner),
+            overlay = prefs.getBoolean("overlay", d.overlay),
+            overlayElements = str("overlay_elements")?.split(',')?.mapNotNull { enumOrNull<OverlayElement>(it) }?.toSet()
+                ?: d.overlayElements,
+            overlayLayout = str("overlay_layout")?.let { enumOrNull<OverlayLayout>(it) } ?: d.overlayLayout,
+            overlaySize = int("overlay_size") ?: d.overlaySize,
+            overlayOpacity = int("overlay_opacity") ?: d.overlayOpacity,
+            overlayPosition = int("overlay_x")?.let { x -> int("overlay_y")?.let { y -> OverlayPosition(x, y) } },
+            quickMenu = prefs.getBoolean("quick_menu", d.quickMenu),
+            shortcut = str("shortcut").orEmpty().split(',').mapNotNull { it.toIntOrNull() },
+            quickMenuScope = str("quick_menu_scope")?.let { enumOrNull<QuickMenuScope>(it) } ?: d.quickMenuScope,
+            games = PowerJson.games(str("games")).associateBy { it.pkg },
+            setups = PowerJson.setups(str("setups")),
+        ).normalized()
+    }
+
+    /** The Quick Settings tile is in the owner's tile set (the tile service hears when it is added or removed). */
+    var tileAdded: Boolean
+        get() = prefs.getBoolean(K_TILE_ADDED, false)
+        set(value) {
+            prefs.edit().putBoolean(K_TILE_ADDED, value).apply()
+        }
+
+    /** f2fs `lifetime_write_kbytes` of /data when power first started after setup (the Device page's baseline). */
+    var writesBaselineKb: Long?
+        get() = if (prefs.contains(K_WRITES_BASELINE)) prefs.getLong(K_WRITES_BASELINE, 0) else null
+        set(value) {
+            prefs.edit().apply { if (value == null) remove(K_WRITES_BASELINE) else putLong(K_WRITES_BASELINE, value) }.apply()
+        }
+
+    private fun SharedPreferences.Editor.putOrRemove(key: String, value: Int?) =
+        if (value == null) remove(key) else putInt(key, value)
+
+    companion object {
+        const val FILE = "voima_power"
+        private const val K_SCHEMA = "schema"
+        private const val K_LEDGER = "ledger"
+        private const val K_TILE_ADDED = "tile_added"
+        private const val K_WRITES_BASELINE = "writes_baseline_kb"
+
+        fun open(context: Context): PowerStore =
+            PowerStore(context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE))
+    }
+}

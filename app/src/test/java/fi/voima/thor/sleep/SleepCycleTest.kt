@@ -1,0 +1,432 @@
+package fi.voima.thor.sleep
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class FakeSwitch(var on: Boolean?, private val store: MemoryStore, private val item: Item) : Switch {
+    var failSets = 0
+    val sets = mutableListOf<Boolean>()
+    override fun read() = on
+    override fun set(on: Boolean): Boolean {
+        sets += on
+        // The record must hold this thing before sleep changes it (restores are exempt: the entry is still there).
+        assertTrue("$item changed before it was recorded", item in store.state.changes)
+        if (failSets > 0) { failSets--; return false }
+        this.on = on
+        return true
+    }
+}
+
+class MemoryStore : CycleStore {
+    var state = CycleState()
+    override fun load() = state
+    override fun save(state: CycleState) { this.state = state }
+}
+
+private class FakeTimer : DelayTimer {
+    val scheduled = mutableListOf<Pair<Long, DelayKind>>()
+    var cancels = 0
+    override fun schedule(ms: Long, kind: DelayKind) { scheduled += ms to kind }
+    override fun cancel() { cancels++ }
+}
+
+private class Rig(
+    var settings: SleepSettings = SleepSettings(enabled = true, wifiOff = true, bluetoothOff = true),
+    val store: MemoryStore = MemoryStore(),
+    wifiOn: Boolean? = true,
+    bluetoothOn: Boolean? = true,
+    saverOn: Boolean? = false,
+) : SleepDevice {
+    var screen = true
+    var plugged = false
+    val wifi = FakeSwitch(wifiOn, store, Item.WIFI)
+    val bluetooth = FakeSwitch(bluetoothOn, store, Item.BLUETOOTH)
+    val saver = FakeSwitch(saverOn, store, Item.BATTERY_SAVER)
+    val timer = FakeTimer()
+    val log = mutableListOf<Pair<LogKind, List<String>>>()
+    var paused = 0L
+    var conditionFailures = emptyList<String>()
+    var falseWake = false
+    var sleepHooks = 0
+    var wakeHooks = 0
+    lateinit var cycle: SleepCycle
+
+    init { restart() }
+
+    override fun screenOn() = screen
+    override fun pluggedIn() = plugged
+
+    /** A new process over the same persisted record and the same device. */
+    fun restart(): SleepCycle {
+        val steps = object : SleepSteps {
+            override fun conditionFailures() = conditionFailures
+            override fun isFalseWake() = falseWake
+        }
+        cycle = SleepCycle(
+            { settings }, this, SleepSwitches(wifi, bluetooth, saver), CycleRecord(store), timer,
+            { kind, steps -> log += kind to steps }, { paused += it }, steps,
+        )
+        cycle.onSleepStarted = { sleepHooks++ }
+        cycle.onRealWake = { wakeHooks++ }
+        return cycle
+    }
+
+    fun sleep() { screen = false; cycle.screenOff() }
+    fun wake() { screen = true; cycle.screenOn() }
+    fun lastLog() = log.last()
+}
+
+class SleepCycleTest {
+    @Test fun delayZeroTurnsThingsOffAtOnceAndWakeGivesThemBack() {
+        val r = Rig()
+        r.cycle.start()
+        r.sleep()
+        assertEquals(false, r.wifi.on)
+        assertEquals(false, r.bluetooth.on)
+        assertTrue(r.timer.scheduled.isEmpty())
+        assertEquals(setOf(Item.WIFI, Item.BLUETOOTH), r.store.state.changes.keys)
+        assertEquals(LogKind.SLEEP, r.lastLog().first)
+
+        r.wake()
+        assertEquals(true, r.wifi.on)
+        assertEquals(true, r.bluetooth.on)
+        assertEquals(CycleState(), r.store.state)
+        assertEquals(LogKind.WAKE to listOf("Bluetooth back on", "Wi-Fi back on"), r.lastLog())
+    }
+
+    @Test fun shortDelayWaitsAndLongDelayUsesTheAlarm() {
+        for ((ms, kind) in listOf(3_000L to DelayKind.WAIT, 30_000L to DelayKind.WAIT, 60_000L to DelayKind.ALARM)) {
+            val r = Rig(SleepSettings(enabled = true, wifiOff = true, delayMs = ms))
+            r.cycle.start()
+            r.sleep()
+            assertEquals(listOf(ms to kind), r.timer.scheduled)
+            assertEquals("nothing changes during the delay", true, r.wifi.on)
+            r.cycle.delayDue()
+            assertEquals(false, r.wifi.on)
+        }
+    }
+
+    @Test fun realWakeDuringTheDelayCancelsItAndNothingChanges() {
+        val r = Rig(SleepSettings(enabled = true, wifiOff = true, delayMs = 10_000))
+        r.cycle.start()
+        r.sleep()
+        r.wake()
+        assertEquals(1, r.timer.cancels)
+        r.cycle.delayDue()
+        assertEquals(true, r.wifi.on)
+        assertTrue(r.wifi.sets.isEmpty())
+        assertEquals(0, r.sleepHooks)
+        assertEquals(1, r.wakeHooks)
+        assertEquals(CycleState(), r.store.state)
+    }
+
+    @Test fun thingsAlreadyAsWantedAreNotRecordedOrGivenBack() {
+        val r = Rig(wifiOn = false, bluetoothOn = false)
+        r.cycle.start()
+        r.sleep()
+        r.wake()
+        assertEquals(false, r.wifi.on)
+        assertEquals(false, r.bluetooth.on)
+        assertTrue(r.wifi.sets.isEmpty() && r.bluetooth.sets.isEmpty())
+        assertTrue(r.store.state.changes.isEmpty())
+    }
+
+    @Test fun anUnconfirmedChangeThatNeverLandedIsDroppedAtWake() {
+        val r = Rig()
+        r.wifi.failSets = 1
+        r.cycle.start()
+        r.sleep()
+        assertEquals(true, r.wifi.on)
+        assertEquals(setOf(Item.WIFI, Item.BLUETOOTH), r.store.state.changes.keys)
+        assertTrue("Wi-Fi could not be turned off" in r.lastLog().second)
+        r.wake()
+        assertEquals("Wi-Fi is still on, so it isn't set again", listOf(false), r.wifi.sets)
+        assertTrue("Wi-Fi already on" in r.lastLog().second)
+        assertEquals(CycleState(), r.store.state)
+    }
+
+    @Test fun anUnconfirmedChangeThatLandsLateIsGivenBackAtWake() {
+        val r = Rig(SleepSettings(enabled = true, wifiOff = true))
+        r.wifi.failSets = 1
+        r.cycle.start()
+        r.sleep()
+        // The root call timed out, but the radio went off afterwards.
+        r.wifi.on = false
+        r.wake()
+        assertEquals(true, r.wifi.on)
+        assertEquals(CycleState(), r.store.state)
+    }
+
+    @Test fun restoreRetriesThenLeavesAPendingRestoreThatTheNextWakeRetries() {
+        val r = Rig(SleepSettings(enabled = true, wifiOff = true))
+        r.cycle.start()
+        r.sleep()
+        r.wifi.failSets = 3
+        r.wake()
+        assertEquals(listOf(false, true, true, true), r.wifi.sets)
+        assertEquals(2 * SleepCycle.RESTORE_GAP_MS, r.paused)
+        assertEquals(listOf(Item.WIFI), r.cycle.state.pending)
+        assertTrue("Not given back: Wi-Fi" in r.lastLog().second)
+
+        r.sleep()
+        assertEquals("pending entry keeps the earlier state", Change(Change.ON, Change.OFF), r.store.state.changes[Item.WIFI])
+        r.wake()
+        assertEquals(true, r.wifi.on)
+        assertTrue(r.cycle.state.pending.isEmpty())
+    }
+
+    @Test fun somethingTheOwnerChangedDuringSleepIsLeftAlone() {
+        val r = Rig()
+        r.cycle.start()
+        r.sleep()
+        r.wifi.on = true // turned back on by hand before the wake restore
+        r.bluetooth.on = null // unreadable: still given back
+        r.wake()
+        assertEquals(listOf(false), r.wifi.sets)
+        assertEquals(listOf(false, true), r.bluetooth.sets)
+        assertTrue(r.store.state.changes.isEmpty())
+    }
+
+    @Test fun restoreIsIdempotent() {
+        val r = Rig()
+        r.cycle.start()
+        r.sleep()
+        r.wifi.on = true // a crash after Wi-Fi was given back but before its entry was removed
+        r.wake()
+        r.wake()
+        assertEquals(listOf(false), r.wifi.sets)
+        assertEquals(listOf(false, true), r.bluetooth.sets)
+        assertEquals(CycleState(), r.store.state)
+    }
+
+    @Test fun restartWithARecordAndTheScreenOnRestoresAndLogsRecovery() {
+        val r = Rig()
+        r.cycle.start()
+        r.sleep()
+        r.screen = true // the process died; the Thor woke while it was gone
+        r.restart().start()
+        assertEquals(true, r.wifi.on)
+        assertEquals(CycleState(), r.store.state)
+        assertEquals(LogKind.RECOVERY, r.lastLog().first)
+        assertEquals(1, r.wakeHooks)
+    }
+
+    @Test fun restartWithARecordAndTheScreenOffWaitsForTheWake() {
+        val r = Rig()
+        r.cycle.start()
+        r.sleep()
+        val sets = r.wifi.sets.size
+        r.restart().start()
+        r.cycle.screenOff()
+        assertEquals(sets, r.wifi.sets.size)
+        assertTrue(r.timer.scheduled.isEmpty())
+        assertEquals(1, r.sleepHooks)
+        r.wake()
+        assertEquals(true, r.wifi.on)
+    }
+
+    @Test fun restartWithNoRecordAndTheScreenOffCountsTheDelayFromNow() {
+        val r = Rig(SleepSettings(enabled = true, wifiOff = true, delayMs = 120_000))
+        r.screen = false
+        r.cycle.start()
+        assertEquals(listOf(120_000L to DelayKind.ALARM), r.timer.scheduled)
+    }
+
+    @Test fun afterARebootThingsAlreadyBackAreDropped() {
+        val r = Rig()
+        r.cycle.start()
+        r.sleep()
+        r.wifi.on = true
+        r.bluetooth.on = true
+        r.screen = true
+        r.restart().start()
+        assertEquals(1, r.wifi.sets.size)
+        assertEquals(CycleState(), r.store.state)
+    }
+
+    @Test fun manageSleepOffRestoresARecordNowAndCancelsADelay() {
+        val r = Rig()
+        r.cycle.start()
+        r.sleep()
+        r.screen = true
+        r.cycle.stop()
+        assertEquals(true, r.wifi.on)
+        assertEquals(CycleState(), r.store.state)
+        assertEquals(LogKind.RECOVERY, r.lastLog().first)
+
+        val d = Rig(SleepSettings(enabled = true, wifiOff = true, delayMs = 5_000))
+        d.cycle.start()
+        d.sleep()
+        d.cycle.stop()
+        d.cycle.delayDue()
+        assertEquals(1, d.timer.cancels)
+        assertTrue(d.wifi.sets.isEmpty())
+        d.cycle.screenOff()
+        assertTrue("stopped: screen events do nothing", d.wifi.sets.isEmpty())
+    }
+
+    @Test fun batterySaverFollowsThePowerCable() {
+        val r = Rig(SleepSettings(enabled = true, batterySaverOn = true))
+        r.plugged = true
+        r.cycle.start()
+        r.sleep()
+        assertEquals(false, r.saver.on)
+        assertTrue("Battery Saver not turned on: charging" in r.lastLog().second)
+
+        r.plugged = false
+        r.cycle.powerDisconnected()
+        assertEquals(true, r.saver.on)
+        assertEquals(Change(Change.OFF, Change.ON), r.store.state.changes[Item.BATTERY_SAVER])
+
+        r.plugged = true
+        r.cycle.powerConnected()
+        assertEquals(false, r.saver.on)
+        assertTrue(r.store.state.changes.isEmpty())
+
+        r.plugged = false
+        r.cycle.powerDisconnected()
+        assertEquals(true, r.saver.on)
+        r.wake()
+        assertEquals(false, r.saver.on)
+        r.cycle.powerDisconnected()
+        assertEquals("awake: unplugging changes nothing", false, r.saver.on)
+    }
+
+    @Test fun batterySaverOnWhenUnpluggedAtSleep() {
+        val r = Rig(SleepSettings(enabled = true, batterySaverOn = true))
+        r.cycle.start()
+        r.sleep()
+        assertEquals(true, r.saver.on)
+        r.wake()
+        assertEquals(false, r.saver.on)
+    }
+
+    @Test fun aDelayThatEndsDuringAFalseWakeStartsAgainAtTheNextScreenOff() {
+        val r = Rig(SleepSettings(enabled = true, wifiOff = true, delayMs = 10_000))
+        r.cycle.start()
+        r.sleep()
+        // The lid is closed; a button press turns the screen on just as the delay ends.
+        r.falseWake = true
+        r.screen = true
+        r.cycle.delayDue()
+        r.cycle.screenOn()
+        r.sleep()
+        assertEquals(listOf(10_000L to DelayKind.WAIT, 10_000L to DelayKind.WAIT), r.timer.scheduled)
+        r.cycle.delayDue()
+        assertEquals(false, r.wifi.on)
+    }
+
+    @Test fun turningSleepOffDuringACycleEndsItForTheWakeHook() {
+        val r = Rig()
+        r.cycle.start()
+        r.sleep()
+        assertEquals(1, r.sleepHooks)
+        r.screen = true
+        r.cycle.stop()
+        assertEquals("the lower-clocks profile lifts", 1, r.wakeHooks)
+        assertEquals(true, r.wifi.on)
+
+        r.cycle.start()
+        r.cycle.stop()
+        assertEquals("no cycle, no hook", 1, r.wakeHooks)
+    }
+
+    @Test fun hooksFireOnlyWhenTheCycleStartsAndOnEveryRealWake() {
+        val r = Rig()
+        r.cycle.start()
+        r.conditionFailures = listOf("Charging")
+        r.sleep()
+        assertEquals(0, r.sleepHooks)
+        assertTrue(r.wifi.sets.isEmpty())
+        assertEquals(LogKind.SLEEP to listOf("Sleep skipped", "Charging"), r.lastLog())
+        r.wake()
+        assertEquals(1, r.wakeHooks)
+
+        r.conditionFailures = emptyList()
+        r.sleep()
+        assertEquals(1, r.sleepHooks)
+        r.falseWake = true
+        r.wake()
+        assertEquals("false wake: no hook", 1, r.wakeHooks)
+        assertEquals("false wake: nothing given back", false, r.wifi.on)
+        r.sleep()
+        assertEquals("already active: nothing applied twice", 1, r.sleepHooks)
+        r.falseWake = false
+        r.wake()
+        assertEquals(2, r.wakeHooks)
+        assertEquals(true, r.wifi.on)
+    }
+
+    @Test fun broadcastsThatDisagreeWithTheScreenAreIgnored() {
+        val r = Rig()
+        r.cycle.start()
+        r.cycle.screenOff() // screen is still on
+        assertTrue(r.wifi.sets.isEmpty())
+        r.sleep()
+        r.cycle.screenOn() // screen is still off
+        assertEquals(false, r.wifi.on)
+    }
+
+    @Test fun dismissForgetsAPendingRestore() {
+        val r = Rig()
+        r.cycle.start()
+        r.sleep()
+        r.wifi.failSets = 3
+        r.wake()
+        r.cycle.forgetPendingRestore()
+        assertEquals(CycleState(), r.store.state)
+        assertEquals(LogKind.RECOVERY, r.lastLog().first)
+    }
+
+    @Test fun unreadableStateIsLeftAlone() {
+        val r = Rig(wifiOn = null)
+        r.cycle.start()
+        r.sleep()
+        assertTrue(r.wifi.sets.isEmpty())
+        assertFalse(Item.WIFI in r.store.state.changes)
+        assertNull(r.wifi.on)
+    }
+}
+
+class CycleStoreCodecTest {
+    @Test fun recordSurvivesEncoding() {
+        val state = CycleState(
+            active = true,
+            changes = mapOf(Item.WIFI to Change(Change.ON, Change.OFF), Item.BASICSYNC to Change("auto", "stopped")),
+        )
+        assertEquals(state, PrefsCycleStore.decode(PrefsCycleStore.encode(state)))
+        assertEquals(CycleState(), PrefsCycleStore.decode(null))
+        assertEquals(
+            CycleState(changes = mapOf(Item.WIFI to Change(Change.ON, Change.OFF))),
+            PrefsCycleStore.decode("garbage\nNOPE on off\nWIFI on off"),
+        )
+    }
+}
+
+class RootSwitchTest {
+    @Test fun setWaitsForTheChangeToShow() {
+        var on = false
+        var polls = 0
+        val commands = mutableListOf<String>()
+        val s = RootSwitch({ commands += it; Result.success(null) }, { polls++; if (polls >= 3) on = true; on }, { "cmd x $it" }, {})
+        assertTrue(s.set(true))
+        assertEquals(listOf("cmd x true"), commands)
+    }
+
+    @Test fun setFailsWhenTheCommandFailsOrNeverShows() {
+        assertFalse(RootSwitch({ Result.failure(IllegalStateException()) }, { true }, { "c" }, {}).set(true))
+        var waited = 0L
+        assertFalse(RootSwitch({ Result.success(null) }, { false }, { "c" }, { waited += it }).set(true))
+        assertEquals(RootSwitch.CONFIRM_MS, waited)
+    }
+
+    @Test fun batterySaverConfirmsThroughTheLowPowerSetting() {
+        val shell = fi.voima.thor.core.root.RootExec {
+            Result.success(if (it == "settings get global low_power") "1" else null)
+        }
+        assertTrue(RootSwitch(shell, { false }, { "cmd power set-mode 1" }, {}, confirm = { shell.readFlag("settings get global low_power") }).set(true))
+    }
+}

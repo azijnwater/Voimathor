@@ -1,0 +1,141 @@
+package fi.voima.thor.panel.controls
+
+import android.content.SharedPreferences
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class PanelPrefsTest {
+
+    /** Minimal in-memory SharedPreferences for pure JVM testing of CE/DE mirroring. */
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val map = linkedMapOf<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = LinkedHashMap(map)
+        override fun getString(key: String?, defValue: String?): String? = map[key] as? String ?: defValue
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            (map[key] as? Set<String>)?.toMutableSet() ?: defValues
+        override fun getInt(key: String?, defValue: Int): Int = map[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = map[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = map[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = map[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = map.containsKey(key)
+
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = linkedMapOf<String, Any?>()
+            private val removals = mutableSetOf<String>()
+            private var clearAll = false
+
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply {
+                if (key != null) pending[key] = values?.toSet()
+            }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) removals.add(key) }
+            override fun clear() = apply { clearAll = true }
+
+            override fun commit(): Boolean {
+                apply()
+                return true
+            }
+
+            override fun apply() {
+                if (clearAll) map.clear()
+                removals.forEach { map.remove(it) }
+                pending.forEach { (k, v) ->
+                    if (v == null) map.remove(k) else map[k] = v
+                }
+            }
+        }
+
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+    }
+
+    @Test
+    fun `unlocked writes mirror to both CE and DE storage`() {
+        val ce = InMemorySharedPreferences()
+        val de = InMemorySharedPreferences()
+        val prefs = PanelPrefs(
+            ceProvider = { ce },
+            deProvider = { de },
+            isUserUnlocked = { true },
+        )
+
+        prefs.putInt("overlay_blur_percent", 45)
+        prefs.putBoolean("temp_fahrenheit", true)
+
+        assertEquals(45, ce.getInt("overlay_blur_percent", -1))
+        assertEquals(45, de.getInt("overlay_blur_percent", -1))
+        assertTrue(ce.getBoolean("temp_fahrenheit", false))
+        assertTrue(de.getBoolean("temp_fahrenheit", false))
+    }
+
+    @Test
+    fun `locked writes go to DE and merge into CE on unlock`() {
+        val ce = InMemorySharedPreferences()
+        val de = InMemorySharedPreferences()
+        var unlocked = true
+
+        val prefs = PanelPrefs(
+            ceProvider = {
+                if (!unlocked) throw IllegalStateException("CE unavailable before unlock")
+                ce
+            },
+            deProvider = { de },
+            isUserUnlocked = { unlocked },
+        )
+
+        // Seed an unlocked value first.
+        prefs.putInt("saved_dual_screen_focus_lock", 1)
+        prefs.putString("temp_key", "remove_me")
+
+        // Lock device (Direct Boot).
+        unlocked = false
+        prefs.putInt("saved_dual_screen_focus_lock", 2)
+        prefs.putBoolean("accurate_game_fps", false)
+        prefs.remove("temp_key")
+
+        // CE must still hold the pre-lock values while locked.
+        assertEquals(1, ce.getInt("saved_dual_screen_focus_lock", -1))
+        assertTrue(ce.contains("temp_key"))
+
+        // Reading while locked sees DE values.
+        assertEquals(2, prefs.getInt("saved_dual_screen_focus_lock", -1))
+        assertFalse(prefs.getBoolean("accurate_game_fps", true))
+        assertFalse(prefs.contains("temp_key"))
+
+        // Unlock -> dirty DE keys merge into CE and dirty flag clears.
+        unlocked = true
+        prefs.onUserUnlocked()
+
+        assertEquals(2, ce.getInt("saved_dual_screen_focus_lock", -1))
+        assertFalse(ce.getBoolean("accurate_game_fps", true))
+        assertFalse(ce.contains("temp_key"))
+        assertEquals(2, de.getInt("saved_dual_screen_focus_lock", -1))
+    }
+
+    @Test
+    fun `writeAsync executes mutations in strict FIFO order`() {
+        val ce = InMemorySharedPreferences()
+        val de = InMemorySharedPreferences()
+        val prefs = PanelPrefs(ceProvider = { ce }, deProvider = { de }, isUserUnlocked = { true })
+
+        val order = mutableListOf<Int>()
+        val latch = CountDownLatch(1)
+        for (i in 1..10) {
+            prefs.writeAsync { order.add(i) }
+        }
+        prefs.writeAsync { latch.countDown() }
+
+        assertTrue(latch.await(3, TimeUnit.SECONDS))
+        assertEquals((1..10).toList(), order)
+    }
+}

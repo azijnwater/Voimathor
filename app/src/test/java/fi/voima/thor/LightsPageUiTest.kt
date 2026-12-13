@@ -1,0 +1,246 @@
+package fi.voima.thor
+
+import android.content.Context
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.core.VoimaCore
+import fi.voima.thor.lights.LightsUiFakes
+import fi.voima.thor.lights.Presets
+import fi.voima.thor.lights.Rgb
+import fi.voima.thor.ui.AppShell
+import fi.voima.thor.ui.Dest
+import fi.voima.thor.ui.lights.LightsPage
+import fi.voima.thor.ui.lights.Hsv
+import fi.voima.thor.ui.lights.quickPicks
+import fi.voima.thor.lights.Effect
+import fi.voima.thor.lights.LightSettings
+import fi.voima.thor.lights.Look
+import fi.voima.thor.lights.Preset
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import fi.voima.thor.ui.theme.VoimaTheme
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * The Lights page with the D-pad and A/B (lights.md section 9): the colour picker, the brightness slider and the
+ * preset chips. No native
+ * graphics here, so focus holds.
+ */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
+class LightsPageUiTest {
+    @get:Rule val rule = createComposeRule()
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+
+    @After fun tearDown() = LightsUiFakes.uninstall()
+
+    private fun show() {
+        // Hosted as AppShell hosts it: in a scrolling column, so a focused row scrolls into view.
+        rule.setContent { VoimaTheme { Column(Modifier.verticalScroll(rememberScrollState())) { LightsPage() } } }
+        rule.waitForIdle()
+    }
+
+    private fun key(k: Key) {
+        rule.onNode(isFocused()).performKeyInput { pressKey(k) }
+        rule.waitForIdle()
+    }
+
+    private fun field() = rule.onNodeWithContentDescription("Colour field")
+    private fun left() = rule.runOnIdle { lights.settings.look.left }
+    private lateinit var lights: LightsUiFakes.Installed
+
+    private fun open(row: String) {
+        lights = LightsUiFakes.install(ctx)
+        show()
+        rule.onNodeWithText(row).requestFocus()
+        key(Key.DirectionCenter)
+    }
+
+    @Test fun theFieldsCursorMovesWithTheDpadTheStickFollowsAndAKeeps() {
+        open("Left")
+        // Opens on the left stick's colour, #00E6FF: hue 186°, whiteness 0.
+        field().assertIsFocused()
+        rule.onNodeWithContentDescription("Now #00E6FF").assertExists()
+        repeat(2) { key(Key.DirectionRight) }
+        assertEquals(Rgb.hsv(196.0, 1.0, 1.0), left())
+        key(Key.DirectionDown)
+        assertEquals("the stick follows each move", Rgb.hsv(196.0, 0.95, 1.0), left())
+        rule.onNodeWithContentDescription("Now ${Rgb.hsv(196.0, 0.95, 1.0).hex}").assertExists()
+        rule.onNodeWithContentDescription("Before #00E6FF").assertExists()
+
+        key(Key.DirectionCenter)
+        field().assertDoesNotExist()
+        rule.onNodeWithText("Left").assertIsFocused()
+        assertEquals(Rgb.hsv(196.0, 0.95, 1.0), left())
+        // The right stick was never touched.
+        rule.runOnIdle { assertEquals(LightsUiFakes.MINE.right, lights.settings.look.right) }
+    }
+
+    @Test fun bPutsBackTheColourFromBeforeThePickerOpened() {
+        open("Right")
+        repeat(3) { key(Key.DirectionLeft) }
+        rule.runOnIdle { assertTrue(lights.settings.look.right != LightsUiFakes.MINE.right) }
+        key(Key.ButtonB)
+        field().assertDoesNotExist()
+        rule.onNodeWithText("Right").assertIsFocused()
+        rule.runOnIdle { assertEquals(LightsUiFakes.MINE.right, lights.settings.look.right) }
+    }
+
+    @Test fun upFromTheFieldReachesTheShadeAndTheQuickPicks() {
+        open("Left")
+        key(Key.DirectionUp)
+        rule.onNodeWithText("Shade").assertIsFocused()
+        assertEquals("leaving the field changes nothing", LightsUiFakes.MINE.left, left())
+        repeat(2) { key(Key.DirectionLeft) }
+        assertEquals(Rgb.hsv(186.0, 1.0, 0.9), left())
+        key(Key.DirectionUp)
+        rule.onNode(isFocused()).assertExists()
+        // A quick pick is chosen and kept with one press, at its exact colour.
+        rule.onNodeWithContentDescription("Orange").requestFocus()
+        key(Key.DirectionCenter)
+        assertEquals(Rgb.parse("#FF5A00"), left())
+        field().assertDoesNotExist()
+    }
+
+    @Test fun theQuickPicksAreTheOwnersColoursThenTheBasics() {
+        val picks = quickPicks(listOf(Preset("mine", Presets.MY_COLOURS, LightsUiFakes.MINE), Preset("b", "Rainbow", Look(effect = Effect.CYCLE))))
+        assertEquals(listOf("My colours left", "My colours right"), picks.take(2).map { it.first })
+        // Cyan and Blue are the owner's colours already; Rainbow has no colours of its own.
+        assertEquals(listOf("Red", "Orange", "Yellow", "Green", "Violet", "Magenta", "White", "Off"), picks.drop(2).map { it.first })
+    }
+
+    @Test fun offLightsAtTheFirstMove() {
+        assertEquals(Hsv(0, 0, 0), Hsv.of(Rgb.OFF))
+        assertEquals(Rgb.hsv(5.0, 1.0, 1.0), Hsv.of(Rgb.OFF).turn(5).rgb)
+        assertEquals(Hsv(355, 0, 100), Hsv(0, 0, 100).turn(-5))
+    }
+
+    @Test fun theBrightnessSliderStepsByFiveAndTheSticksFollow() {
+        val lights = LightsUiFakes.install(ctx)
+        show()
+        rule.onNodeWithText("Brightness").requestFocus()
+        repeat(3) { key(Key.DirectionLeft) }
+        rule.runOnIdle { assertEquals("0.85", lights.sys.keys[LightSettings.KEY_BRIGHTNESS]) }
+        rule.onNodeWithText("85 %").assertExists()
+        key(Key.DirectionRight)
+        rule.runOnIdle { assertEquals("0.9", lights.sys.keys[LightSettings.KEY_BRIGHTNESS]) }
+        repeat(3) { key(Key.DirectionRight) }
+        rule.runOnIdle { assertEquals("1.0", lights.sys.keys[LightSettings.KEY_BRIGHTNESS]) }
+    }
+
+    @Test fun theBrightnessSliderFollowsTouch() {
+        val lights = LightsUiFakes.install(ctx)
+        show()
+        // The track's left end: the row ends with the value (58 dp) after the 200 dp track.
+        rule.onNodeWithText("Brightness").performTouchInput {
+            val x = width - with(this) { (58 + 200 - 4).dp.toPx() }
+            down(Offset(x, centerY))
+            moveTo(Offset(x + with(this) { 100.dp.toPx() }, centerY))
+            up()
+        }
+        rule.runOnIdle {
+            val percent = (lights.sys.keys[LightSettings.KEY_BRIGHTNESS]!!.toDouble() * 100).toInt()
+            assertTrue("dragged to the middle: $percent", percent in 40..60)
+        }
+    }
+
+    @Test fun presetChipsPickWithAAndMarkTheSelectedOne() {
+        val lights = LightsUiFakes.install(ctx, manage = false)
+        show()
+        rule.onNodeWithText(Presets.MY_COLOURS).assertIsSelected()
+        rule.onNodeWithText("Custom").assertDoesNotExist()
+
+        rule.onNodeWithText(Presets.MY_COLOURS).requestFocus()
+        key(Key.DirectionRight)
+        rule.onNodeWithText("Thor blue").assertIsFocused()
+        key(Key.DirectionRight)
+        rule.onNodeWithText("Ice").assertIsFocused()
+        key(Key.DirectionCenter)
+        rule.runOnIdle {
+            // Picking a preset is the owner asking for a look: Manage lights goes on.
+            assertTrue(lights.settings.manage)
+            assertEquals(Presets.BUILT_INS.first { it.name == "Ice" }.look, lights.settings.look)
+        }
+        rule.onNodeWithText("Ice").assertIsSelected()
+        rule.onNodeWithText(Presets.MY_COLOURS).assertIsNotSelected()
+
+        // A look no preset has leads with a selected Custom chip.
+        rule.onNodeWithText("Colour").requestFocus()
+        key(Key.DirectionCenter)
+        rule.onNodeWithContentDescription("Violet").requestFocus()
+        key(Key.DirectionCenter)
+        rule.onNodeWithText("Custom").assertIsSelected()
+        rule.onNodeWithText("Ice").assertIsNotSelected()
+    }
+
+    @Test fun saveAsPresetAddsAChipAndPresetsSubPageRenamesAndDeletes() {
+        val lights = LightsUiFakes.install(ctx)
+        // A static look no preset has (an animated one would keep the clock from ever idling here).
+        lights.core.setLeft(Rgb.parse("#A000FF")!!)
+        show()
+        rule.onNodeWithText("Custom").assertIsSelected()
+        rule.onNodeWithText("Save as preset").requestFocus()
+        key(Key.DirectionCenter)
+        rule.onNodeWithText("Preset 1").assertIsSelected()
+
+        rule.onNodeWithText("Edit presets").requestFocus()
+        key(Key.DirectionCenter)
+        rule.onAllNodesWithText("Rename")[1].requestFocus()
+        key(Key.DirectionCenter)
+        rule.onNode(hasSetTextAction()).performTextReplacement("Night")
+        rule.onNodeWithText("Save name").requestFocus()
+        key(Key.DirectionCenter)
+        rule.runOnIdle { assertEquals(listOf(Presets.MY_COLOURS, "Night"), lights.settings.presets.map { it.name }) }
+        rule.onAllNodesWithText("Delete for good")[1].requestFocus()
+        key(Key.DirectionCenter)
+        rule.runOnIdle { assertEquals(listOf(Presets.MY_COLOURS), lights.settings.presets.map { it.name }) }
+        // Built-ins are listed with no actions.
+        rule.onNodeWithText("Temperature").assertExists()
+        rule.onAllNodesWithText("Delete for good").assertCountEquals(1)
+    }
+
+    @Test fun theOpenLightsExtraSelectsTheLightsPage() {
+        LightsUiFakes.install(ctx)
+        rule.setContent { VoimaTheme { AppShell(VoimaCore.get(LocalContext.current), openLights = 1) {} } }
+        rule.waitForIdle()
+        rule.onNodeWithText("Manage lights").assertExists()
+    }
+
+    @Test fun dpadRightFromTheRailLandsOnManageLights() {
+        LightsUiFakes.install(ctx)
+        rule.setContent { VoimaTheme { AppShell(VoimaCore.get(LocalContext.current), start = Dest.LIGHTS) {} } }
+        rule.waitForIdle()
+        key(Key.DirectionRight)
+        rule.onNodeWithText("Manage lights").assertIsFocused()
+    }
+}

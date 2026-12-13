@@ -1,0 +1,98 @@
+package fi.voima.thor.sleep
+
+import android.content.Context
+import android.content.Intent
+import android.os.BatteryManager
+import android.os.Looper
+import android.os.PowerManager
+import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.core.root.BinderTransport
+import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.core.root.RootTransport
+import fi.voima.thor.core.root.RootExec
+import fi.voima.thor.core.settings.VoimaSettings
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.util.Collections
+
+/** The facade as the app wires it: the clock hooks reach the app, and nothing runs before setup is finished. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class VoimaSleepTest {
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+    private val power = ctx.getSystemService(PowerManager::class.java)
+    private val calls: MutableList<Pair<String, Context>> = Collections.synchronizedList(mutableListOf())
+    private val appSleep = VoimaSleep.onSleepStarted
+    private val appWake = VoimaSleep.onRealWake
+
+    @Before fun setUp() {
+        RootClient.shared.transport = RootTransport { null }
+        VoimaSettings.resetForTest()
+        shadowOf(power).setIsInteractive(true)
+        @Suppress("DEPRECATION")
+        ctx.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).putExtra(BatteryManager.EXTRA_LEVEL, 80).putExtra(BatteryManager.EXTRA_SCALE, 100),
+        )
+    }
+
+    @After fun tearDown() {
+        VoimaSleep.onSleepStarted = appSleep
+        VoimaSleep.onRealWake = appWake
+        RootClient.shared.transport = BinderTransport
+        VoimaSettings.resetForTest()
+    }
+
+    @Test fun theAppRegistersTheClockHooks() {
+        // VoimaApp.onCreate ran for this test's application.
+        assertNotNull(appSleep)
+        assertNotNull(appWake)
+    }
+
+    @Test fun hooksFireWithTheApplicationOnlyOnceSetupIsFinished() {
+        VoimaSleep.onSleepStarted = { calls += "sleep" to it }
+        VoimaSleep.onRealWake = { calls += "wake" to it }
+
+        // Before setup the switch only stores the choice: a screen-off does nothing.
+        assertEquals(null, VoimaSleep.setEnabled(ctx, true))
+        VoimaSleep.start(ctx)
+        screen(on = false)
+        screen(on = true)
+        settle { false }
+        assertTrue(calls.toString(), calls.isEmpty())
+
+        VoimaSettings.get(ctx).update { it.copy(onboardingDone = true) }
+        VoimaSleep.start(ctx)
+        settle { false }
+        screen(on = false)
+        settle { calls.any { it.first == "sleep" } }
+        screen(on = true)
+        settle { calls.any { it.first == "wake" } }
+
+        assertEquals(listOf("sleep", "wake"), calls.map { it.first })
+        calls.forEach { assertSame(ctx.applicationContext, it.second) }
+    }
+
+    private fun screen(on: Boolean) {
+        shadowOf(power).setIsInteractive(on)
+        ctx.sendBroadcast(Intent(if (on) Intent.ACTION_SCREEN_ON else Intent.ACTION_SCREEN_OFF))
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    /** Runs the main looper until [done] or about a second has passed; the cycle runs on its own threads. */
+    private fun settle(done: () -> Boolean) {
+        repeat(50) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (done()) return
+            Thread.sleep(20)
+        }
+    }
+}

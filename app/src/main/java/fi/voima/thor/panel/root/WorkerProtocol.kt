@@ -1,0 +1,55 @@
+package fi.voima.thor.panel.root
+
+import android.os.IBinder
+
+/**
+ * Shared Binder transaction contract between [PanelWorkerMain] (UID 0 `app_process`)
+ * and [PanelWorkerClient] (in-app client).
+ */
+object WorkerProtocol {
+    const val DESCRIPTOR: String = "fi.voima.thor.panel.root.IPanelWorker"
+    const val PROTOCOL_VERSION: Int = 1
+
+    const val TX_PING: Int = IBinder.FIRST_CALL_TRANSACTION + 0
+    const val TX_REGISTER_CLIENT: Int = IBinder.FIRST_CALL_TRANSACTION + 1
+    const val TX_SET_INTERACTIVE: Int = IBinder.FIRST_CALL_TRANSACTION + 2
+    const val TX_SHUTDOWN: Int = IBinder.FIRST_CALL_TRANSACTION + 3
+
+    const val TX_SET_BRIGHTNESS: Int = IBinder.FIRST_CALL_TRANSACTION + 10
+    const val TX_GET_BRIGHTNESS: Int = IBinder.FIRST_CALL_TRANSACTION + 11
+    const val TX_GET_PIN_SCREEN_MODE: Int = IBinder.FIRST_CALL_TRANSACTION + 12
+    const val TX_SET_PIN_SCREEN_MODE: Int = IBinder.FIRST_CALL_TRANSACTION + 13
+
+    const val TX_SET_TOP_SCREEN_BLANKED: Int = IBinder.FIRST_CALL_TRANSACTION + 14
+    const val TX_SET_BOTTOM_SCREEN_BLANKED: Int = IBinder.FIRST_CALL_TRANSACTION + 15
+    const val TX_WINDOW_SESSION_TRANSACT: Int = IBinder.FIRST_CALL_TRANSACTION + 16
+
+    const val TX_SWAP_DISPLAY_TASKS: Int = IBinder.FIRST_CALL_TRANSACTION + 17
+    const val TX_CLEAR_ALL_RECENT_TASKS: Int = IBinder.FIRST_CALL_TRANSACTION + 18
+
+    const val TX_SET_FPS_TRACKING_ACTIVE: Int = IBinder.FIRST_CALL_TRANSACTION + 19
+    const val TX_GET_GAME_FPS: Int = IBinder.FIRST_CALL_TRANSACTION + 20
+
+    const val TX_CAPTURE_SCREENSHOT: Int = IBinder.FIRST_CALL_TRANSACTION + 21
+
+    const val TX_GET_SCREEN_CAST_STATE: Int = IBinder.FIRST_CALL_TRANSACTION + 22
+    const val TX_DISCONNECT_SCREEN_CAST: Int = IBinder.FIRST_CALL_TRANSACTION + 23
+
+    const val TX_START_SCREEN_RECORD: Int = IBinder.FIRST_CALL_TRANSACTION + 24
+    const val TX_STOP_SCREEN_RECORD: Int = IBinder.FIRST_CALL_TRANSACTION + 25
+    const val TX_GET_SCREEN_RECORD_STATE: Int = IBinder.FIRST_CALL_TRANSACTION + 26
+}
+
+data class ScreenRecordState(
+    val recording: Boolean = false,
+    val targetMode: Int = RECORD_TARGET_TOP,
+    val elapsedMs: Long = 0L,
+    val outputPath: String? = null,
+    val lastStopReason: String? = null,
+) {
+    companion object {
+        const val RECORD_TARGET_TOP: Int = 0
+        const val RECORD_TARGET_BOTTOM: Int = 1
+        const val RECORD_TARGET_BOTH: Int = 2
+    }
+}

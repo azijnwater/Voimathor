@@ -1,0 +1,306 @@
+package fi.voima.thor.core.helper
+
+import fi.voima.thor.power.device.FakeThor
+import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.HandBackState
+import fi.voima.thor.power.device.InputDeviceList
+import fi.voima.thor.power.device.Step
+import fi.voima.thor.power.device.TimeStats
+import fi.voima.thor.power.helper.DumpsysProcess
+import fi.voima.thor.power.helper.FirstOf
+import fi.voima.thor.power.helper.FrameReader
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+
+class WireTest {
+    @Test fun everyRequestRoundTrips() {
+        val requests = listOf(
+            Request.Ping,
+            Request.Read(listOf("/proc/stat", "/sys/a b\tc")),
+            Request.Apply(
+                listOf(
+                    Step.Write("/sys/x", "1", "666", "444"),
+                    Step.Write("/sys/y", "walt"),
+                    Step.Shell("device_config put game_overlay com.a.b 'mode=2,fps=60'"),
+                    Step.ExpectFile("/sys/x", "1"),
+                    Step.ExpectOutput("settings get system fan_mode", "4"),
+                ),
+            ),
+            Request.Shell("echo 'a\\b'\nls"),
+            Request.Fan(12_500),
+            Request.Fan(null),
+            Request.Ledger(HandBackState()),
+            Request.Ledger(
+                HandBackState(
+                    governors = mapOf(0 to "walt", 7 to "schedutil"),
+                    framePackages = setOf("com.a.game", "org.b.emu"),
+                    fanDriven = true,
+                ),
+            ),
+            Request.Shortcut(setOf(314, 315)),
+            Request.Shortcut(emptySet()),
+            Request.Capture(true),
+            Request.Capture(false),
+            Request.Frames("com.example.game", 60, 120),
+            Request.FramesStop,
+        )
+        for (r in requests) {
+            val line = r.encode()
+            assertTrue("one line: $line", '\n' !in line)
+            assertEquals(r, Request.decode(line))
+        }
+    }
+
+    @Test fun nullsAndEscapesSurvive() {
+        val fields = listOf("a\\b", null, "", "\\N", "t\tn\nr\r")
+        assertEquals(fields, Wire.fields(Wire.line(fields)))
+    }
+
+    @Test fun pushesAreNotReplies() {
+        assertEquals(HelperPush.Combo, HelperPush.decode(HelperPush.Combo.encode()))
+        assertEquals(HelperPush.Chord(listOf(315, 314)), HelperPush.decode(HelperPush.Chord(listOf(315, 314)).encode()))
+        assertEquals(HelperPush.Chord(emptyList()), HelperPush.decode(HelperPush.Chord(emptyList()).encode()))
+        assertNull(HelperPush.decode(Wire.ok("pong")))
+        assertNull(HelperPush.decode(Wire.err("bad")))
+    }
+}
+
+class DispatchTest {
+    private val device = FakeDevice()
+    private val helper = Helper(device, { null }, FakeClock().now, quietLights(), noInput)
+
+    private fun fields(reply: String) = Wire.fields(reply)
+
+    @Test fun readsFilesFromTheTreeWithEmptyForMissing() {
+        device.fs.files["/proc/stat"] = "cpu0 1 2 3 4\ncpu1 5 6 7 8\n"
+        val reply = fields(helper.handle(Request.Read(listOf("/sys/devices/system/cpu/online", "/nope", "/proc/stat")).encode()))
+        assertEquals(listOf("ok", "0-7", "", "cpu0 1 2 3 4\ncpu1 5 6 7 8"), reply)
+        assertTrue(device.log.isEmpty())
+    }
+
+    @Test fun appliesStepsWithModesAndReportsReadBack() {
+        val max = "${FakeThor.CPUFREQ}/policy0/scaling_max_freq"
+        device.outputs = { if (it == "settings get system fan_mode") ShellResult(0, "6") else ShellResult(1, null) }
+        val steps = listOf(
+            Step.Write(max, "1612800", "666", "444"),
+            Step.Shell("cmd game mode performance com.a.b"),
+            Step.ExpectFile(max, "1612800"),
+            Step.ExpectFile(max, "2016000"),
+            Step.ExpectOutput("settings get system fan_mode", "4"),
+        )
+        val outcomes = fields(helper.handle(Request.Apply(steps).encode())).drop(1).map(StepOutcome::parse)
+        assertEquals(
+            listOf(
+                StepOutcome(true),
+                StepOutcome(false),
+                StepOutcome(true, "1612800"),
+                StepOutcome(false, "1612800"),
+                StepOutcome(false, "6"),
+            ),
+            outcomes,
+        )
+        assertEquals(
+            listOf("chmod 666 $max", "write $max 1612800", "chmod 444 $max", "sh cmd game mode performance com.a.b", "sh settings get system fan_mode"),
+            device.log,
+        )
+        assertEquals("444", device.modes[max])
+    }
+
+    @Test fun failedWriteStillRestoresTheMode() {
+        device.readOnly += "/sys/x"
+        val reply = helper.handle(Request.Apply(listOf(Step.Write("/sys/x", "1", "666", "444"))).encode())
+        assertEquals(listOf(StepOutcome(false)), fields(reply).drop(1).map(StepOutcome::parse))
+        assertEquals("444", device.modes["/sys/x"])
+    }
+
+    @Test fun shellRepliesWithTheFirstLine() {
+        device.outputs = { ShellResult(0, "QCS8550") }
+        assertEquals(listOf("ok", "QCS8550"), fields(helper.handle(Request.Shell("getprop ro.soc.model").encode())))
+        device.outputs = { ShellResult(0, null) }
+        assertEquals(listOf("ok", null), fields(helper.handle(Request.Shell("true").encode())))
+    }
+
+    @Test fun badRequestsGetAnError() {
+        assertEquals("err", fields(helper.handle("nonsense")).first())
+        assertEquals("err", fields(helper.handle("fan\tlots")).first())
+        assertEquals("err", fields(helper.handle("apply\tW\t/x")).first())
+        assertEquals(listOf("ok", "pong"), fields(helper.handle("ping")))
+    }
+}
+
+class FrameReaderTest {
+    private val dump = """
+        displayRefreshRate = 120 fps
+        presentToPresent histogram is as below:
+        8ms=120 16ms=60
+        layerName = SurfaceView[com.example.game/com.example.game.MainActivity](BLAST)#812
+        packageName = com.example.game
+        totalFrames = 60
+        present2present histogram is as below:
+        16ms=50 17ms=6 25ms=4
+    """.trimIndent()
+
+    @Test fun enablesOnceClearsEachReadAndStops() {
+        val calls = mutableListOf<List<String>>()
+        val reader = FrameReader { args -> calls += args; if (args == TimeStats.DUMP_ARGS) dump else "" }
+        val w = reader.read("com.example.game", 60, 120)!!
+        assertEquals(60L, w.frames)
+        assertEquals(4L, w.late)
+        assertEquals(60_000.0 / (16 * 50 + 17 * 6 + 25 * 4), w.fps, 1e-9)
+        reader.read("com.example.game", 60, 120)
+        assertNull(reader.read("com.other.game", 60, 120))
+        reader.stop()
+        reader.stop()
+        val enable = listOf("--timestats", "-enable")
+        val clear = listOf("--timestats", "-clear")
+        assertEquals(
+            listOf(enable, TimeStats.DUMP_ARGS, clear, TimeStats.DUMP_ARGS, clear, TimeStats.DUMP_ARGS, clear, listOf("--timestats", "-disable", "-clear")),
+            calls,
+        )
+    }
+
+    @Test fun fallsBackWhenTheBinderCallFails() {
+        val process = mutableListOf<String>()
+        val surface = FirstOf({ null }, DumpsysProcess { cmd -> process += cmd; dump })
+        assertEquals(60L, FrameReader(surface).read("com.example.game", 60, 120)!!.frames)
+        assertEquals(TimeStats.DUMP, process[1])
+    }
+
+    @Test fun framesReplyRoundTrips() {
+        val w = FrameWindow(60, 59.5, 2)
+        assertEquals(w, FrameCodec.parse(Wire.fields(Wire.ok(FrameCodec.fields(w))).drop(1)))
+        assertNull(FrameCodec.parse(Wire.fields(Wire.ok(FrameCodec.fields(null))).drop(1)))
+    }
+}
+
+/** The helper on piped streams: replies in order, a push in between, and hand-back when the app goes away. */
+class ConnectionTest {
+    private val device = FakeDevice().apply {
+        fs.files[InputDeviceList.PATH] = """
+            I: Bus=0003 Vendor=0000 Product=0000 Version=0000
+            N: Name="Thor Gamepad"
+            H: Handlers=event5 js0
+            B: KEY=7fff000000000000 0 0 0 0
+        """.trimIndent()
+    }
+    private val pad = PipedOutputStream()
+    private val padIn = PipedInputStream(pad, 4096)
+    private val helper = Helper(device, { null }, FakeClock().now, quietLights()) { node ->
+        assertEquals("/dev/input/event5", node)
+        padIn
+    }
+
+    private val toHelper = PipedOutputStream()
+    private val helperIn = PipedInputStream(toHelper, 65536)
+    private val fromHelper = PipedInputStream(65536)
+    private val helperOut = PipedOutputStream(fromHelper)
+    private val replies = fromHelper.bufferedReader()
+
+    private fun send(r: Request) {
+        toHelper.write((r.encode() + "\n").toByteArray())
+        toHelper.flush()
+    }
+
+    private fun startServing(): java.util.concurrent.Future<List<StepOutcome>> =
+        java.util.concurrent.Executors.newSingleThreadExecutor().submit<List<StepOutcome>> { helper.serve(helperIn, helperOut) }
+
+    @Test fun repliesInOrderWithAPushBetween() {
+        val serving = startServing()
+        send(Request.Ping)
+        assertEquals(Wire.ok("pong"), replies.readLine())
+        send(Request.Shortcut(setOf(314, 315)))
+        assertEquals(Wire.ok(), replies.readLine())
+
+        pad.write(records(key(314, 1), syn(), key(315, 1), syn()))
+        pad.flush()
+        assertEquals(HelperPush.Combo.encode(), replies.readLine())
+        send(Request.Read(listOf("/sys/devices/system/cpu/possible")))
+        assertEquals(Wire.ok("0-7"), replies.readLine())
+
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        pad.close()
+    }
+
+    @Test fun handsBackWithTheLastLedgerWhenTheAppGoesAway() {
+        device.fs.files["/sys/devices/system/cpu/online"] = "0-6"
+        val serving = startServing()
+        send(Request.Ledger(HandBackState(framePackages = setOf("com.old.game"))))
+        assertEquals(Wire.ok(), replies.readLine())
+        send(Request.Ledger(HandBackState(framePackages = setOf("com.a.game", "org.b.emu"), governors = mapOf(0 to "schedutil"))))
+        assertEquals(Wire.ok(), replies.readLine())
+        toHelper.close()
+        val outcomes = serving.get(5, TimeUnit.SECONDS)
+
+        val writes = device.writes()
+        assertEquals("write /sys/devices/system/cpu/cpu7/online 1", writes.first())
+        val policy0 = "${FakeThor.CPUFREQ}/policy0"
+        assertTrue("write $policy0/scaling_max_freq 2016000" in writes)
+        assertTrue("write $policy0/scaling_governor schedutil" in writes)
+        assertTrue("write ${FakeThor.CPUFREQ}/policy7/scaling_max_freq ${FakeThor.BIG.last()}" in writes)
+        assertTrue("write /sys/class/kgsl/kgsl-3d0/max_pwrlevel 0" in writes)
+        assertEquals("644", device.modes["$policy0/scaling_max_freq"])
+        val cmds = device.commands()
+        for (pkg in listOf("com.a.game", "org.b.emu")) {
+            assertTrue("cmd game reset $pkg" in cmds)
+            assertTrue("device_config delete game_overlay $pkg" in cmds)
+        }
+        assertTrue(cmds.none { "com.old.game" in it })
+        assertTrue("fan untouched", cmds.none { "fan_mode" in it })
+        assertTrue(outcomes.isNotEmpty())
+    }
+
+    @Test fun releaseHandsPowerBackOnceAndRepliesWithWhatItPutBack() {
+        device.outputs = { c -> ShellResult(if (c == "cmd game reset com.a.game") 1 else 0, null) }
+        val serving = startServing()
+        send(Request.Ledger(HandBackState(governors = mapOf(0 to "performance"), framePackages = setOf("com.a.game", "org.b.emu"))))
+        assertEquals(Wire.ok(), replies.readLine())
+        send(Request.Release(HelperOwner.POWER))
+        val restored = HandBackState(governors = mapOf(0 to "performance"), framePackages = setOf("org.b.emu"))
+        assertEquals(Wire.ok(LedgerCodec.fields(restored)), replies.readLine())
+        assertEquals("performance", device.fs.read("${FakeThor.CPUFREQ}/policy0/scaling_governor"))
+
+        val before = device.log.size
+        toHelper.close()
+        assertEquals(emptyList<StepOutcome>(), serving.get(5, TimeUnit.SECONDS))
+        assertEquals("closing doesn't hand back again", before, device.log.size)
+    }
+
+    @Test fun handBackSetsSmartWhenTheFanWasDriven() {
+        val serving = startServing()
+        send(Request.Ledger(HandBackState(fanDriven = true)))
+        assertEquals(Wire.ok(), replies.readLine())
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        val cmds = device.commands()
+        assertEquals(
+            listOf("settings put system fan_mode 1", "settings put system fan_mode 4", "settings put system is_quick_set_performance_and_fan_enable 1", "settings get system fan_mode"),
+            cmds.filter { "fan" in it },
+        )
+    }
+
+    @Test fun keeperDrivingCountsAsDriven() {
+        val serving = startServing()
+        send(Request.Fan(25_000))
+        assertEquals(Wire.ok(), replies.readLine())
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        assertTrue(device.commands().contains("settings put system fan_mode 4"))
+    }
+
+    @Test(expected = TimeoutException::class) fun servesUntilTheConnectionCloses() {
+        val serving = startServing()
+        try {
+            serving.get(300, TimeUnit.MILLISECONDS)
+        } finally {
+            toHelper.close()
+            serving.get(5, TimeUnit.SECONDS)
+        }
+    }
+}

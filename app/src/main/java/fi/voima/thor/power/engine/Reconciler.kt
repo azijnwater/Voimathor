@@ -1,0 +1,237 @@
+package fi.voima.thor.power.engine
+
+import fi.voima.thor.power.device.Caps
+import fi.voima.thor.power.device.CpuPolicy
+import fi.voima.thor.power.device.FrameCap
+import fi.voima.thor.power.device.HandBackState
+import fi.voima.thor.power.device.PowerPlans
+import fi.voima.thor.power.device.ThorLayout
+import fi.voima.thor.power.store.Ledger
+import fi.voima.thor.power.store.PowerStore
+
+/**
+ * The store's ledger, saved before each change and copied to the helper whenever what a hand-back may put back
+ * changes. While the screen is off that leaves out the fan, since any `fan_mode` write turns it on (section 8).
+ */
+internal class LedgerBook(private val store: PowerStore, private val port: PowerPort, private val screenOn: () -> Boolean) {
+    val value: Ledger get() = store.ledger
+
+    /** What a hand-back run now puts back. */
+    fun handBackState(): HandBackState = store.ledger.handBackState().let { if (screenOn()) it else it.copy(fanDriven = false) }
+
+    fun edit(transform: (Ledger) -> Ledger) {
+        val before = handBackState()
+        store.editLedger(transform)
+        val after = handBackState()
+        if (after != before) port.ledger(after)
+    }
+
+    fun push() = port.ledger(handBackState())
+}
+
+/** Problems by source; the text shown is the first one set. */
+internal class Problems(private val changed: (String?) -> Unit) {
+    private val bySource = linkedMapOf<String, String>()
+
+    fun set(source: String, text: String?) {
+        val before = current()
+        if (text == null) bySource.remove(source) else bySource[source] = text
+        if (current() != before) changed(current())
+    }
+
+    fun current(): String? = bySource.values.firstOrNull()
+}
+
+/**
+ * Brings CPU, GPU, cores and frame caps to what is desired, sending only what differs from what it last applied. A value
+ * that doesn't read back is tried once more on the next tick, then reported.
+ */
+internal class Reconciler(
+    private val port: PowerPort,
+    private val ledger: LedgerBook,
+    private val problems: Problems,
+) {
+    private sealed interface Key {
+        data class Gov(val policy: Int) : Key
+        data class Cap(val policy: Int) : Key
+        data object Gpu : Key
+    }
+
+    private var stock = false
+    private val applied = mutableMapOf<Key, String>()
+    private var offline = emptySet<Int>()
+    private val attempted = mutableMapOf<Key, String>()
+    private val failures = mutableMapOf<Key, Int>()
+    private val gaveUp = mutableMapOf<Key, String>()
+    private val frames = mutableMapOf<String, Int>()
+
+    /** Packages whose frame-cap clear failed on this connection: they stay in the ledger for the next hand-back. */
+    private val clearFailed = mutableSetOf<String>()
+
+    /** Nothing is known to be applied (a new helper connection, or after a hand-back). */
+    fun forget() {
+        stock = false
+        applied.clear()
+        offline = emptySet()
+        attempted.clear()
+        failures.clear()
+        gaveUp.clear()
+        frames.clear()
+        clearFailed.clear()
+        problems.set(SOURCE, null)
+    }
+
+    fun sync(want: Desired, tables: Tables, fromTick: Boolean) {
+        when (val t = want.tuning) {
+            Tuning.Stock -> if (!stock) stockTuning(tables)
+            is Tuning.Tuned -> tune(t, tables, fromTick)
+        }
+        syncFrames(want.frameCaps)
+    }
+
+    /** Re-reads the caps and governors power wrote; a value the vendor daemon changed is written again on the next sync. */
+    fun verify(tables: Tables) {
+        if (stock || applied.isEmpty()) return
+        val keys = applied.keys.filter { k -> policyOf(k, tables)?.let { !it.allOffline() } ?: true }
+        val paths = keys.map { path(it, tables) }
+        val values = port.read(paths).getOrNull() ?: return
+        keys.zip(values).forEach { (k, v) -> if (applied[k] != v) applied.remove(k) }
+    }
+
+    private fun stockTuning(tables: Tables) {
+        val state = HandBackState(governors = ledger.value.governors)
+        val plan = PowerPlans.handBack(tables.policies, tables.gpu, tables.possible, state)
+        val outcomes = port.apply(plan).getOrNull() ?: return
+        ledger.edit { it.handedBack(PowerPlans.restored(state, tables.policies, plan, outcomes.map { o -> o.ok })) }
+        stock = true
+        applied.clear()
+        offline = emptySet()
+        failures.clear()
+        gaveUp.clear()
+        problems.set(SOURCE, null)
+    }
+
+    private fun CpuPolicy.allOffline() = cpus.all { it in offline }
+
+    private fun tune(want: Tuning.Tuned, tables: Tables, fromTick: Boolean) {
+        stock = false
+        val bringOnline = offline - want.offline
+        val takeOffline = want.offline - offline
+        for (p in tables.policies) {
+            if (p.cpus.any { it in bringOnline }) {
+                applied.remove(Key.Gov(p.id))
+                applied.remove(Key.Cap(p.id))
+            }
+        }
+        val writable = tables.policies.filterNot { p -> p.cpus.all { it in want.offline } }
+        fun wanted(k: Key, value: String?): Boolean {
+            if (value == null || applied[k] == value) return false
+            if (attempted[k] != value) failures.remove(k)
+            if (gaveUp[k] == value) return false
+            return fromTick || (failures[k] ?: 0) == 0
+        }
+        val governors = writable.mapNotNull { p -> want.governors[p.id]?.takeIf { wanted(Key.Gov(p.id), it) }?.let { p.id to it } }.toMap()
+        val caps = writable.mapNotNull { p -> want.cpuKhz[p.id]?.takeIf { wanted(Key.Cap(p.id), it.toString()) }?.let { p.id to it } }.toMap()
+        val gpu = tables.gpu?.takeIf { wanted(Key.Gpu, want.gpuLevel?.toString()) }
+        if (governors.isEmpty() && caps.isEmpty() && gpu == null && bringOnline.isEmpty() && takeOffline.isEmpty()) return
+
+        val byId = tables.policies.associateBy { it.id }
+        val readPaths = governors.keys.map { "${byId.getValue(it).dir}/scaling_governor" } + caps.keys.map { "${byId.getValue(it).dir}/scaling_min_freq" }
+        val read = if (readPaths.isEmpty()) emptyList() else port.read(readPaths).getOrNull() ?: return
+        val before = governors.keys.zip(read.take(governors.size)).toMap()
+        val mins = caps.keys.zip(read.drop(governors.size)).mapNotNull { (id, v) -> v.toIntOrNull()?.let { id to it } }.toMap()
+
+        ledger.edit { l ->
+            val withGov = before.entries.fold(l) { acc, (id, v) -> if (v.isEmpty()) acc else acc.governor(id, v) }
+            takeOffline.fold(withGov) { acc, cpu -> acc.offline(cpu) }
+        }
+        val capsToWrite = Caps(caps, gpu?.let { want.gpuLevel })
+        val steps = bringOnline.sorted().map { PowerPlans.coreOnline(it, true) } +
+            PowerPlans.apply(tables.policies, gpu, capsToWrite, governors, mins, takeOffline)
+        val checks = PowerPlans.readBack(tables.policies, gpu, capsToWrite, governors)
+        caps.forEach { (id, v) -> attempted[Key.Cap(id)] = v.toString() }
+        governors.forEach { (id, v) -> attempted[Key.Gov(id)] = v }
+        if (gpu != null) attempted[Key.Gpu] = want.gpuLevel.toString()
+
+        val outcomes = port.apply(steps + checks).getOrNull() ?: return
+        val coreOutcomes = outcomes.take(bringOnline.size) + outcomes.subList(steps.size - takeOffline.size, steps.size)
+        val cores = bringOnline.sorted() + takeOffline.sorted()
+        cores.zip(coreOutcomes).forEach { (cpu, o) ->
+            if (!o.ok) return@forEach
+            offline = if (cpu in takeOffline) offline + cpu else offline - cpu
+        }
+        if (bringOnline.any { it !in offline }) ledger.edit { l -> bringOnline.filter { it !in offline }.fold(l) { acc, cpu -> acc.online(cpu) } }
+
+        checks.zip(outcomes.takeLast(checks.size)).forEach { (check, o) ->
+            val k = keyOf(check.path, tables) ?: return@forEach
+            if (o.ok) {
+                applied[k] = check.value
+                failures.remove(k)
+                gaveUp.remove(k)
+            } else {
+                val n = (failures[k] ?: 0) + 1
+                failures[k] = n
+                if (n >= 2) gaveUp[k] = check.value
+            }
+        }
+        report(tables)
+    }
+
+    private fun report(tables: Tables) {
+        val names = gaveUp.keys.mapNotNull { k ->
+            when (k) {
+                Key.Gpu -> "GPU"
+                is Key.Gov -> tables.policies.firstOrNull { it.id == k.policy }?.let(::clusterName)
+                is Key.Cap -> tables.policies.firstOrNull { it.id == k.policy }?.let(::clusterName)
+            }
+        }.distinct()
+        problems.set(SOURCE, if (names.isEmpty()) null else "Could not set the limits: " + names.joinToString(", "))
+    }
+
+    private fun syncFrames(want: Map<String, Int>) {
+        for (pkg in (frames.keys + ledger.value.framePackages).filter { it !in want && it !in clearFailed }) {
+            val outcomes = port.apply(FrameCap.clear(pkg)).getOrNull() ?: continue
+            frames.remove(pkg)
+            if (outcomes.all { it.ok }) ledger.edit { it.frameCapCleared(pkg) } else clearFailed += pkg
+        }
+        for ((pkg, fps) in want) {
+            if (frames[pkg] == fps) continue
+            clearFailed -= pkg
+            ledger.edit { it.frameCap(pkg) }
+            if (port.apply(FrameCap.set(pkg, fps)).getOrNull()?.all { it.ok } == true) frames[pkg] = fps
+        }
+    }
+
+    private fun policyOf(k: Key, tables: Tables): CpuPolicy? = when (k) {
+        is Key.Gov -> tables.policies.firstOrNull { it.id == k.policy }
+        is Key.Cap -> tables.policies.firstOrNull { it.id == k.policy }
+        Key.Gpu -> null
+    }
+
+    private fun path(k: Key, tables: Tables): String = when (k) {
+        is Key.Gov -> "${policyOf(k, tables)!!.dir}/scaling_governor"
+        is Key.Cap -> "${policyOf(k, tables)!!.dir}/scaling_max_freq"
+        Key.Gpu -> "${tables.gpu!!.dir}/max_pwrlevel"
+    }
+
+    private fun keyOf(path: String, tables: Tables): Key? {
+        tables.gpu?.let { if (path == "${it.dir}/max_pwrlevel") return Key.Gpu }
+        val p = tables.policies.firstOrNull { path.startsWith(it.dir + "/") } ?: return null
+        return when (path.substringAfterLast('/')) {
+            "scaling_governor" -> Key.Gov(p.id)
+            "scaling_max_freq" -> Key.Cap(p.id)
+            else -> null
+        }
+    }
+
+    companion object {
+        const val SOURCE = "limits"
+
+        fun clusterName(p: CpuPolicy): String = when {
+            ThorLayout.BIG_CPU in p.cpus -> "big cores"
+            0 in p.cpus -> "small cores"
+            else -> "middle cores"
+        }
+    }
+}
+

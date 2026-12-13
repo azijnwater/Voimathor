@@ -1,0 +1,120 @@
+package fi.voima.thor.power.facade
+
+import fi.voima.thor.R
+import fi.voima.thor.panel.host.PerformanceOption
+import fi.voima.thor.panel.host.PowerPanelContract
+import fi.voima.thor.panel.host.PowerPanelDelegate
+import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.overlay.PowerOverlays
+import fi.voima.thor.power.overlay.QuickMenu
+import fi.voima.thor.power.store.GameMode
+import fi.voima.thor.power.store.PowerSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+
+/** Section 12's ids for the bottom-screen panel. */
+object PanelIds {
+    const val BALANCED = 0
+    const val AUTO = 1
+    const val MAX = 2
+    const val SAVER = 3
+    const val CUSTOM = 4
+    /** Stock has no panel option, so the panel shows none picked. */
+    const val NONE = -1
+
+    fun modeId(mode: PowerMode): Int = when (mode) {
+        PowerMode.AUTO -> AUTO
+        PowerMode.MAX -> MAX
+        PowerMode.BALANCED -> BALANCED
+        PowerMode.BATTERY_SAVER -> SAVER
+        PowerMode.CUSTOM -> CUSTOM
+    }
+
+    /** A game's own mode: a saved setup shows as Custom. */
+    fun modeId(mode: GameMode): Int = when (mode) {
+        is GameMode.Of -> modeId(mode.mode)
+        is GameMode.Setup -> CUSTOM
+        GameMode.Stock -> NONE
+    }
+
+    fun mode(id: Int): PowerMode? = when (id) {
+        AUTO -> PowerMode.AUTO
+        MAX -> PowerMode.MAX
+        BALANCED -> PowerMode.BALANCED
+        SAVER -> PowerMode.BATTERY_SAVER
+        CUSTOM -> PowerMode.CUSTOM
+        else -> null
+    }
+
+    /** The store's fan mode, or the vendor's `fan_mode` while power doesn't manage the fan (Smart when unknown). */
+    fun fanId(s: PowerSettings, vendor: Int?): Int = s.fanMode?.value ?: vendor ?: FanMode.SMART.value
+
+    fun fanMode(id: Int): FanMode? = FanMode.of(id)
+}
+
+/**
+ * The bottom-screen panel's Performance and Fan controls, over the facade. With a game in front, Performance shows and
+ * changes what the quick menu does under its scope (section 10); fan is always global.
+ */
+class PanelDelegate(
+    private val core: PowerCore,
+    vendorFan: Flow<Int?>,
+    scope: CoroutineScope,
+) : PowerPanelDelegate {
+    override val performanceMode: StateFlow<Int> = core.state.map(::modeId)
+        .stateIn(scope, SharingStarted.Eagerly, modeId(core.state.value))
+
+    override val fanMode: StateFlow<Int> = combine(core.state, vendorFan) { st, v -> PanelIds.fanId(st.settings, v) }
+        .stateIn(scope, SharingStarted.Eagerly, PanelIds.fanId(core.state.value.settings, null))
+
+    override val fanSpeed: StateFlow<Int> = core.state.map { it.settings.fanSlider }
+        .stateIn(scope, SharingStarted.Eagerly, core.state.value.settings.fanSlider)
+
+    override val performanceOptions: List<PerformanceOption> = OPTIONS
+
+    override fun setPerformanceMode(mode: Int) {
+        val m = PanelIds.mode(mode) ?: return
+        val st = core.state.value
+        val writes = PowerOverlays.writesTo(core)
+        QuickMenu.modeWrites(st.settings, st.game, m).forEach(writes::apply)
+    }
+
+    private fun modeId(st: PowerState): Int = PanelIds.modeId(QuickMenu.scopedMode(st.settings, st.game))
+
+    /** The panel shows Custom with its speed slider, so picking Custom there runs the slider's speed, not the curve. */
+    override fun setFanMode(mode: Int) {
+        when (val m = PanelIds.fanMode(mode)) {
+            null -> Unit
+            FanMode.CUSTOM -> core.setFanSlider(core.state.value.settings.fanSlider)
+            else -> core.setFanMode(m)
+        }
+    }
+
+    override fun setCustomFanSpeed(speed: Int) = core.setFanSlider(speed)
+
+    /** Makes the panel use this delegate. */
+    fun install() {
+        PowerPanelContract.install(this)
+    }
+
+    /** Puts the panel back on its own controls, if this delegate is the one installed. */
+    fun uninstall() {
+        PowerPanelContract.uninstall(this)
+    }
+
+    companion object {
+        val OPTIONS = listOf(
+            PerformanceOption(PanelIds.AUTO, "Auto", R.drawable.panel_ic_qs_performance),
+            PerformanceOption(PanelIds.MAX, "Max", R.drawable.panel_ic_height_performance_mode),
+            PerformanceOption(PanelIds.BALANCED, "Balanced", R.drawable.panel_ic_performance_mode),
+            PerformanceOption(PanelIds.SAVER, "Battery saver", R.drawable.panel_ic_normal_mode),
+            PerformanceOption(PanelIds.CUSTOM, "Custom", 0),
+        )
+    }
+}

@@ -1,0 +1,13 @@
+<resources>
+    <!-- System bars match the app's page colour (Voima.Surface) with dark icons, so they read as part of the page
+         rather than a frame around it. -->
+    <style name="Theme.Voima" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/surface</item>
+        <item name="android:statusBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:navigationBarDividerColor">@color/surface</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+    <color name="surface">#E4E5EA</color>
+</resources>

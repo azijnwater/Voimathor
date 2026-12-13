@@ -1,0 +1,88 @@
+package fi.voima.thor.panel.service
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.core.Thor
+import fi.voima.thor.panel.overlay.PanelOverlayHost
+import fi.voima.thor.panel.root.PanelPrivilegedBridge
+import fi.voima.thor.panel.ui.ThorPanelCallbacks
+import fi.voima.thor.panel.ui.ThorPanelUiState
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDisplayManager
+import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class PanelOverlayHostHideTest {
+
+    private val visibility = mutableListOf<Boolean>()
+    private lateinit var host: PanelOverlayHost
+
+    @Before
+    fun setUp() {
+        var id = 0
+        while (id < Thor.BOTTOM_DISPLAY) id = ShadowDisplayManager.addDisplay("w1240dp-h1080dp")
+        assertEquals(Thor.BOTTOM_DISPLAY, id)
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        host = PanelOverlayHost(
+            context = ctx,
+            bridge = PanelPrivilegedBridge(ctx),
+            uiState = MutableStateFlow(ThorPanelUiState()),
+            callbacks = ThorPanelCallbacks(),
+            onVisibilityChanged = { visibility += it },
+        )
+        host.show(blurPercent = 0, backgroundTransparencyPercent = 0, dualModeTouchLocked = false, immediate = true)
+        assertTrue(host.isShowing)
+    }
+
+    // A ComposeView left attached registers as a Compose root for the whole test JVM and keeps later
+    // Compose UI tests from ever going idle.
+    @After
+    fun tearDown() {
+        host.hide(immediate = true)
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        assertFalse(host.isShowing)
+    }
+
+    @Test
+    fun secondAnimatedHideDuringExitStillDetaches() {
+        host.hide()
+        host.hide()
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+
+        assertFalse(host.isShowing)
+        assertEquals(listOf(true, false), visibility)
+    }
+
+    @Test
+    fun immediateHideDuringExitDetachesOnce() {
+        host.hide()
+        host.hide(immediate = true)
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+
+        assertFalse(host.isShowing)
+        assertEquals(listOf(true, false), visibility)
+    }
+
+    @Test
+    fun showAfterDetachShowsAgain() {
+        host.hide()
+        host.hide()
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        host.show(blurPercent = 0, backgroundTransparencyPercent = 0, dualModeTouchLocked = false, immediate = true)
+
+        assertTrue(host.isShowing)
+        assertEquals(listOf(true, false, true), visibility)
+    }
+}

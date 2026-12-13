@@ -1,0 +1,488 @@
+package fi.voima.thor.lights
+
+import android.content.SharedPreferences
+import fi.voima.thor.core.Problem
+import fi.voima.thor.core.ProblemLog
+import fi.voima.thor.core.helper.HelperStatus
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+/** The shared hardware values as read now (section 3); null is absent or unreadable. */
+data class Hardware(val sticks: String? = null, val colour: String? = null, val brightness: String? = null) {
+    /** Section 5: the sticks are off only when the switch key reads `0,0`. */
+    val sticksOn: Boolean get() = sticks?.filterNot { it.isWhitespace() } != STICKS_OFF
+
+    /** 1 to 100; 100 when unreadable. */
+    val brightnessPercent: Int get() = brightness?.trim()?.toDoubleOrNull()?.let { (it * 100).roundToInt().coerceIn(1, 100) } ?: 100
+
+    companion object {
+        const val STICKS_ON = "1,1"
+        const val STICKS_OFF = "0,0"
+
+        /** The brightness key's value for [percent]: a fraction, `0.8`, `1.0`. */
+        fun brightnessValue(percent: Int): String = (percent.coerceIn(1, 100) / 100.0).toString()
+    }
+}
+
+/** The app's own access to the lights: reads without root and the colour key's observer. */
+interface LightsDevice {
+    fun read(): Hardware
+
+    /** Watch the colour key or stop; a change calls [LightsCore.keyChanged]. The other two keys are always watched. */
+    fun watchColour(on: Boolean)
+}
+
+/** The root helper as lights use it. Calls block; make them from the lights loop. */
+interface LightsHelper {
+    fun start()
+    fun stop()
+
+    /** A helper is connected, whichever owner holds it: shared writes may go through it. */
+    fun connected(): Boolean
+    fun look(look: Look, startMs: Long, beat: Boolean): Result<Unit>
+    fun inputs(batteryPercent: Int, charging: Boolean): Result<Unit>
+    fun stopPlaying(): Result<Unit>
+    fun put(key: String, value: String?): Result<Unit>
+    fun ledger(ledger: LightsLedger): Result<Unit>
+}
+
+/** A `Settings.System` write through `RootClient`, for when no helper runs. A null value deletes the key. */
+fun interface RootSettings {
+    fun put(key: String, value: String?): Boolean
+}
+
+/** The lights loop: every task on one thread, in order. */
+interface LightsLoop {
+    fun post(task: () -> Unit) {
+        schedule(0, task)
+    }
+
+    /** Returns a cancel function. */
+    fun schedule(delayMs: Long, task: () -> Unit): () -> Unit
+}
+
+class ExecutorLightsLoop : LightsLoop {
+    private val executor = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "lights-loop").apply { isDaemon = true } }
+
+    override fun schedule(delayMs: Long, task: () -> Unit): () -> Unit {
+        val f = executor.schedule({ runCatching(task) }, delayMs, TimeUnit.MILLISECONDS)
+        return { f.cancel(false) }
+    }
+}
+
+/** Section 14's snapshot: everything the page, the wizard step and the panel show. */
+data class LightsState(
+    val supported: Boolean,
+    val settings: LightsSettings,
+    val hardware: Hardware,
+    /** Section 5's look in effect and why. */
+    val inEffect: InEffect,
+    val helper: HelperStatus,
+    val problem: String?,
+    /** The playing look's start time on `SystemClock.elapsedRealtime()`, so the preview runs in phase; null: none plays. */
+    val lookStartMs: Long? = null,
+) {
+    val manage: Boolean get() = settings.manage
+    val sticksOn: Boolean get() = hardware.sticksOn
+    val brightness: Int get() = hardware.brightnessPercent
+    val look: Look get() = settings.look
+
+    /** Null is Custom. */
+    val selected: Preset? get() = settings.selected
+    val presets: List<Preset> get() = Presets.all(settings.presets)
+    val helperUp: Boolean get() = helper is HelperStatus.Up
+}
+
+/**
+ * The lights loop's logic (sections 5 to 7): decides what the helper plays, keeps the ledger, pauses a moving look
+ * while the screen is off, writes the shared hardware values, and hands back. Setters store and post; everything
+ * else runs on [loop]. Nothing runs until [start] or [startForSetup].
+ */
+class LightsCore(
+    val store: LightsStore,
+    private val device: LightsDevice,
+    private val helper: LightsHelper,
+    private val root: RootSettings,
+    private val loop: LightsLoop,
+    /** `SystemClock.elapsedRealtime()`, the clock a look's start time is on. */
+    private val now: () -> Long,
+    private val supported: Boolean,
+    private val setupDone: () -> Boolean,
+    private val wallClock: () -> Long = System::currentTimeMillis,
+) {
+    private val _state = MutableStateFlow(LightsState(supported, store.value, Hardware(), InEffect.ThorsOwn, HelperStatus.Stopped, null))
+    val state: StateFlow<LightsState> = _state.asStateFlow()
+    val problems = ProblemLog()
+
+    // ---- Loop state: touched on the loop only. ---------------------------------------------------------------------
+
+    /** [start] or [startForSetup] ran. */
+    @Volatile var started = false
+        private set
+    private var forSetup = false
+    private var holding = false
+    private var helperStatus: HelperStatus = HelperStatus.Stopped
+    private var screenOn = true
+    private var battery = 100
+    private var charging = false
+    private var hardware = Hardware()
+    private var inEffect: InEffect = InEffect.ThorsOwn
+    private var problem: String? = null
+
+    /** What the player plays now; null while it plays nothing. */
+    private data class Sent(val look: Look, val beat: Boolean, val startMs: Long)
+    private var sent: Sent? = null
+    private var sentInputs: Pair<Int, Boolean>? = null
+    private var sentLedger: LightsLedger? = null
+    private var watchingColour = false
+    private var cancelRewrite: (() -> Unit)? = null
+
+    private var lastBrightnessAt = Long.MIN_VALUE / 2
+    private var pendingBrightness: String? = null
+    private var cancelBrightness: (() -> Unit)? = null
+
+    // ---- Called from anywhere. -------------------------------------------------------------------------------------
+
+    /**
+     * Section 11, once: while `voima_lights` holds nothing, moves power's light settings over from [power] (read
+     * only) with the device's values now. Call it before anything writes the store. Null when there was nothing to do.
+     */
+    fun moveOver(power: SharedPreferences): Moved? {
+        if (!supported) return null
+        val now = device.read()
+        val moved = store.migrateOnce(power, DeviceLights(now.colour, now.brightness)) ?: return null
+        // Power wrote its own brightness for Battery, Heat and Manual; the owner's goes back, until a write lands.
+        if (moved.writeBrightness != null) {
+            loop.post {
+                brightnessBack()
+                apply()
+            }
+        }
+        return moved
+    }
+
+    /** Runs lights once setup is finished; before, only a pending hand-back. Safe to call repeatedly. */
+    fun start() = loop.post {
+        if (!supported) return@post
+        if (!started) {
+            started = true
+            if (!holding && !store.ledger.isEmpty) settleLeftLedger()
+            brightnessBack()
+        }
+        apply()
+    }
+
+    /** Runs lights before setup is finished, for the wizard's step (section 8). */
+    fun startForSetup() = loop.post {
+        forSetup = true
+        start()
+    }
+
+    fun setManage(on: Boolean) = stored { store.setManage(on) }
+    fun setEffect(effect: Effect) = stored { store.setEffect(effect) }
+    fun setColours(same: Boolean) = stored { store.setColours(same) }
+    fun setLeft(rgb: Rgb) = stored { store.setLeft(rgb) }
+    fun setRight(rgb: Rgb) = stored { store.setRight(rgb) }
+    fun setSpeed(speed: Speed) = stored { store.setSpeed(speed) }
+    fun setWhileCharging(rule: ChargingRule) = stored { store.setWhileCharging(rule) }
+
+    /** Copies the preset's look and turns Manage lights on; false when [id] isn't a preset. */
+    fun pick(id: String): Boolean = store.pick(id).also { if (it) loop.post(::apply) }
+
+    /** Null at [Presets.MAX_OWN]. */
+    fun saveAsPreset(): Preset? = store.saveAsPreset().also { loop.post(::apply) }
+    fun rename(id: String, name: String) = stored { store.rename(id, name) }
+    fun delete(id: String) = stored { store.delete(id) }
+
+    /** Reads the hardware again and publishes; also how the state gets its first reading before [start]. */
+    fun refresh() = loop.post(::apply)
+
+    /**
+     * Reads the hardware again and hands [then] the fresh state with the colour the Thor shows on its own: the
+     * ledger's colour from before lights wrote one, else the colour key now. Runs on the loop.
+     */
+    fun refresh(then: (state: LightsState, thorsOwn: String?) -> Unit) = loop.post {
+        apply()
+        val l = store.ledger
+        then(_state.value, if (l.colourRecorded) l.colourBefore else hardware.colour)
+    }
+
+    /** Stores at once, on the caller's thread, so the page reads its change back; applies on the loop. */
+    private inline fun stored(change: () -> Unit) {
+        change()
+        loop.post(::apply)
+    }
+
+    /** Shared hardware value; works in every state, Manage lights or not. */
+    fun setSticks(on: Boolean) = loop.post {
+        put(LightSettings.KEY_ENABLED, if (on) Hardware.STICKS_ON else Hardware.STICKS_OFF)
+        apply()
+    }
+
+    /** Shared hardware value. Without a helper, at most [BRIGHTNESS_PER_S] writes a second, and the last value always lands. */
+    fun setBrightness(percent: Int) = loop.post { brightness(Hardware.brightnessValue(percent)) }
+
+    /**
+     * The wizard's Skip (section 8): after every change posted before it, puts back [was]'s Manage lights, look, switch
+     * key and brightness. A brightness write still waiting for its turn is dropped first, so none lands after.
+     */
+    fun restore(was: LightsState) = loop.post {
+        cancelBrightness?.invoke()
+        cancelBrightness = null
+        pendingBrightness = null
+        store.update { it.copy(manage = was.manage, look = was.look) }
+        hardware = device.read()
+        if (hardware.sticks != was.hardware.sticks && was.hardware.sticks != null) put(LightSettings.KEY_ENABLED, was.hardware.sticks)
+        val before = was.hardware.brightness
+        if (before != null && !LightsMigration.sameNumber(before, hardware.brightness)) brightness(before)
+        apply()
+    }
+
+    fun setScreen(on: Boolean) = loop.post { screen(on) }
+
+    /** The sticky battery broadcast's level and plug state. */
+    fun setBattery(percent: Int, plugged: Boolean) = loop.post {
+        if (percent == battery && plugged == charging) return@post
+        battery = percent
+        charging = plugged
+        apply()
+    }
+
+    fun helperChanged(status: HelperStatus) = loop.post {
+        val reconnected = status is HelperStatus.Up && status != helperStatus
+        helperStatus = status
+        if (reconnected) {
+            // A new helper knows nothing: send the ledger, the inputs and the look again.
+            sent = null
+            sentInputs = null
+            sentLedger = null
+        }
+        if (status is HelperStatus.NotRunning) problem("Lights need root, which is not answering")
+        if (reconnected) brightnessBack()
+        apply()
+    }
+
+    /** One of the three keys changed; [key] is a [LightSettings] key. */
+    fun keyChanged(key: String) = loop.post {
+        if (key == LightSettings.KEY_COLOR) colourChanged() else apply()
+    }
+
+    // ---- On the loop. ----------------------------------------------------------------------------------------------
+
+    private val runnable: Boolean get() = started && (setupDone() || forSetup)
+
+    /** Converges the helper, the observer and the state on the settings, the screen and the inputs. Idempotent. */
+    private fun apply() {
+        if (!supported) return publish()
+        hardware = device.read()
+        val s = store.value
+        // Not started yet (or before setup): the Thor shows its own colours, unless the sticks are off.
+        val want = runnable && s.manage
+        if (!want) {
+            if (holding) handBack()
+            inEffect = InEffect.of(hardware.sticksOn, manage = false, charging, s.look)
+            return publish()
+        }
+        if (!holding) {
+            holding = true
+            helper.start()
+        }
+        inEffect = InEffect.of(hardware.sticksOn, manage = true, charging, s.look)
+        if (helperStatus is HelperStatus.Up) play(force = false)
+        publish()
+    }
+
+    /** Sends the ledger, the inputs and the look in effect, each only when it changed unless [force]. */
+    private fun play(force: Boolean) {
+        sendLedger()
+        if (sentInputs != battery to charging) {
+            if (helper.inputs(battery, charging).isSuccess) sentInputs = battery to charging
+        }
+        val e = inEffect
+        // Screen off: a moving look stops on its frame, so nothing ticks; a still one stays as written (section 6).
+        if (e !is InEffect.Playing || !screenOn && fixedColour() == null) {
+            if (sent != null) {
+                helper.stopPlaying()
+                sent = null
+            }
+            watchColour(false)
+            return
+        }
+        // Section 7: the colour before the first colour write of this managed period, saved before the write.
+        if (!store.ledger.colourRecorded) {
+            store.editLedger { it.colour(hardware.colour) }
+            sendLedger()
+        }
+        val before = sent
+        // The phase carries over a colour or speed change; a new effect or the beat starts it again.
+        val startMs = if (before != null && before.look.effect == e.look.effect && before.beat == e.beat) before.startMs else now()
+        val next = Sent(e.look, e.beat, startMs)
+        if (force || next != before) {
+            helper.look(next.look, next.startMs, next.beat)
+                .onSuccess { sent = next; problem = null }
+                .onFailure { problem("Could not send the look: ${it.message}") }
+        }
+        watchColour(fixedColour() != null)
+    }
+
+    /** The colour key's value Lights keeps while [effect] holds still and the app knows it; null while it moves. */
+    private fun fixedColour(effect: InEffect = inEffect): String? {
+        val e = effect as? InEffect.Playing ?: return null
+        if (e.beat) return null
+        val inputs = Inputs(battery, charging, Heat.steady(0.0))
+        return when (e.look.effect) {
+            Effect.STATIC -> e.look.colours.keyValue
+            Effect.BATTERY -> if (Effects.animated(e.look, inputs, 0)) null else Effects.frame(e.look, inputs, 0).keyValue
+            // Breathe and Cycle move; Temperature's colour is read in the helper, which writes it again itself.
+            Effect.BREATHE, Effect.CYCLE, Effect.TEMPERATURE -> null
+        }
+    }
+
+    /** Section 6: a colour Lights didn't write is written over after [REWRITE_MS]. */
+    private fun colourChanged() {
+        val keep = fixedColour() ?: return
+        if (!watchingColour) return
+        val now = StickPair.parse(device.read().colour)
+        if (now == StickPair.parse(keep)) return
+        cancelRewrite?.invoke()
+        cancelRewrite = loop.schedule(REWRITE_MS) {
+            cancelRewrite = null
+            if (fixedColour() != null && helperStatus is HelperStatus.Up) play(force = true)
+        }
+    }
+
+    private fun watchColour(on: Boolean) {
+        if (on == watchingColour) return
+        watchingColour = on
+        if (!on) {
+            cancelRewrite?.invoke()
+            cancelRewrite = null
+        }
+        device.watchColour(on)
+    }
+
+    /**
+     * Section 7's start rule, for a ledger a dead process left. The colour key says what happened while Voimathor was
+     * stopped: it shows the ledger's colour (the helper handed back), the still look's colour (nobody handed back), or
+     * something else (the owner or the vendor changed it since). Only the second is put back; the others clear the
+     * ledger, so the owner's colour stands and the next managed period records it. A moving look's last frame is
+     * unknown, so with one the colour is put back unless the key shows the ledger's colour.
+     */
+    private fun settleLeftLedger() {
+        val key = device.read().colour
+        val l = store.ledger
+        val ours = fixedColour(InEffect.of(sticksOn = true, manage = true, charging, store.value.look))
+        when {
+            l.colourRecorded && sameColour(key, l.colourBefore) -> store.editLedger { it.handedBack() }
+            ours != null && !sameColour(key, ours) -> store.editLedger { it.handedBack() }
+            else -> handBack()
+        }
+    }
+
+    /** Section 11's brightness from before power, while the key still shows what power left; kept until it lands. */
+    private fun brightnessBack() {
+        val back = store.brightnessBack ?: return
+        if (!LightsMigration.sameNumber(back.over, device.read().brightness)) {
+            // Something else set it since: that choice stands.
+            store.setBrightnessBack(null)
+        } else if (put(LightSettings.KEY_BRIGHTNESS, back.value)) {
+            store.setBrightnessBack(null)
+        }
+    }
+
+    private fun sendLedger() {
+        val l = store.ledger
+        if (l == sentLedger || helperStatus !is HelperStatus.Up) return
+        if (helper.ledger(l).isSuccess) sentLedger = l
+    }
+
+    /** Section 6: the firmware turns the sticks off with the screen; lights only pause a moving look meanwhile. */
+    private fun screen(on: Boolean) {
+        if (on == screenOn) return
+        screenOn = on
+        apply()
+    }
+
+    /**
+     * Section 7: stop playing, put back the colour, clear the ledger, let go of the helper. A failed write keeps the
+     * ledger, so the helper's own hand-back or the next start tries again.
+     */
+    private fun handBack() {
+        if (helper.connected()) helper.stopPlaying()
+        sent = null
+        watchColour(false)
+        val l = store.ledger
+        val ok = !l.colourRecorded || put(LightSettings.KEY_COLOR, l.colourBefore)
+        if (ok) {
+            store.editLedger { it.handedBack() }
+            sendLedger()
+        } else {
+            problem("Could not put back the Thor's colours")
+        }
+        if (holding) {
+            holding = false
+            helper.stop()
+        }
+        sentInputs = null
+        sentLedger = null
+        hardware = device.read()
+    }
+
+    /** Through the helper when one is connected, else (or when it fails) one `RootClient` call. */
+    private fun put(key: String, value: String?): Boolean {
+        val ok = helper.connected() && helper.put(key, value).isSuccess || root.put(key, value)
+        if (!ok) problem("Could not write $key")
+        return ok
+    }
+
+    private fun brightness(value: String) {
+        if (helper.connected()) {
+            cancelBrightness?.invoke()
+            cancelBrightness = null
+            put(LightSettings.KEY_BRIGHTNESS, value)
+            return apply()
+        }
+        val wait = lastBrightnessAt + BRIGHTNESS_GAP_MS - now()
+        if (wait <= 0 && cancelBrightness == null) {
+            lastBrightnessAt = now()
+            put(LightSettings.KEY_BRIGHTNESS, value)
+            return apply()
+        }
+        pendingBrightness = value
+        if (cancelBrightness == null) {
+            cancelBrightness = loop.schedule(wait.coerceAtLeast(0)) {
+                cancelBrightness = null
+                lastBrightnessAt = now()
+                pendingBrightness?.let { put(LightSettings.KEY_BRIGHTNESS, it) }
+                pendingBrightness = null
+                apply()
+            }
+        }
+    }
+
+    private fun problem(text: String) {
+        problem = text
+        problems.add(Problem(wallClock(), text))
+    }
+
+    private fun publish() {
+        _state.value = LightsState(supported, store.value, hardware, inEffect, helperStatus, problem, sent?.startMs)
+    }
+
+    companion object {
+        /** The same two stick colours (any case), or the same raw value when either doesn't parse. */
+        internal fun sameColour(a: String?, b: String?): Boolean {
+            val x = StickPair.parse(a)
+            val y = StickPair.parse(b)
+            return if (x != null && y != null) x == y else a?.trim() == b?.trim()
+        }
+
+        const val REWRITE_MS = 300L
+        const val BRIGHTNESS_PER_S = 4
+        const val BRIGHTNESS_GAP_MS = 1_000L / BRIGHTNESS_PER_S
+    }
+}

@@ -1,0 +1,95 @@
+package fi.voima.thor.power.auto
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Where the memory's JSON text is kept. */
+interface MemoryStorage {
+    fun load(): String?
+    fun save(json: String)
+}
+
+class InMemoryStorage(var text: String? = null) : MemoryStorage {
+    override fun load() = text
+    override fun save(json: String) {
+        text = json
+    }
+}
+
+/** The SharedPreferences file `voima_power_auto`. */
+class PrefsMemoryStorage(private val prefs: SharedPreferences) : MemoryStorage {
+    constructor(context: Context) : this(context.getSharedPreferences(FILE, Context.MODE_PRIVATE))
+
+    override fun load(): String? = prefs.getString(KEY, null)
+    override fun save(json: String) {
+        prefs.edit().putString(KEY, json).apply()
+    }
+
+    companion object {
+        const val FILE = "voima_power_auto"
+        const val KEY = "levels"
+    }
+}
+
+/**
+ * Section 6's memory: per game key and target fps, the slowest GPU level that held the target for 60 ticks.
+ * Keeps the [limit] most recently used keys.
+ */
+class AutoMemory(private val storage: MemoryStorage, private val limit: Int = LIMIT) {
+    private val entries: LinkedHashMap<String, MutableMap<Int, Int>> = load()
+
+    @Synchronized fun level(key: String, fps: Int): Int? = entries[key]?.get(fps)
+
+    /** The level a new session starts at: one faster than the remembered one, or the top (0) when unknown. */
+    @Synchronized fun startLevel(key: String, fps: Int): Int = level(key, fps)?.let { (it - 1).coerceAtLeast(0) } ?: 0
+
+    @Synchronized fun remember(key: String, fps: Int, level: Int) {
+        val levels = entries.remove(key) ?: mutableMapOf()
+        levels[fps] = level
+        entries[key] = levels
+        while (entries.size > limit) entries.remove(entries.keys.first())
+        save()
+    }
+
+    @Synchronized fun forget(key: String, fps: Int) {
+        val levels = entries[key] ?: return
+        if (levels.remove(fps) == null) return
+        if (levels.isEmpty()) entries.remove(key)
+        save()
+    }
+
+    @Synchronized fun keys(): List<String> = entries.keys.toList()
+
+    private fun save() {
+        val root = JSONObject()
+        val order = JSONArray()
+        for ((key, levels) in entries) {
+            order.put(key)
+            root.put(key, JSONObject().apply { levels.forEach { (fps, level) -> put(fps.toString(), level) } })
+        }
+        storage.save(JSONObject().put(ORDER, order).put(LEVELS, root).toString())
+    }
+
+    private fun load(): LinkedHashMap<String, MutableMap<Int, Int>> {
+        val out = LinkedHashMap<String, MutableMap<Int, Int>>()
+        val json = storage.load()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return out
+        val order = json.optJSONArray(ORDER) ?: return out
+        val levels = json.optJSONObject(LEVELS) ?: return out
+        for (i in 0 until order.length()) {
+            val key = order.optString(i)
+            val obj = levels.optJSONObject(key) ?: continue
+            val map = mutableMapOf<Int, Int>()
+            obj.keys().forEach { fps -> fps.toIntOrNull()?.let { f -> map[f] = obj.optInt(fps) } }
+            if (map.isNotEmpty()) out[key] = map
+        }
+        return out
+    }
+
+    companion object {
+        const val LIMIT = 100
+        private const val ORDER = "order"
+        private const val LEVELS = "levels"
+    }
+}

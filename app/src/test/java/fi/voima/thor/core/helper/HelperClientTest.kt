@@ -1,0 +1,184 @@
+package fi.voima.thor.core.helper
+
+import fi.voima.thor.power.device.InputDeviceList
+import fi.voima.thor.power.device.Step
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
+import java.util.concurrent.ConcurrentLinkedQueue
+
+/** Both directions of one connection. [kill] is the helper dying. */
+class PipeLink : HelperLink {
+    private val toHelper = PipedOutputStream()
+    val helperIn = PipedInputStream(toHelper, 65536)
+    val helperOut = PipedOutputStream()
+    override val input = PipedInputStream(helperOut, 65536)
+    override val output = toHelper
+    @Volatile var closed = false
+
+    override fun close() {
+        closed = true
+        runCatching { toHelper.close() }
+        runCatching { input.close() }
+    }
+
+    fun kill() = helperOut.close()
+}
+
+class HelperClientTest {
+    private val clock = FakeClock()
+    private val tasks = ConcurrentLinkedQueue<Pair<Long, () -> Unit>>()
+    private val links = mutableListOf<PipeLink>()
+    private var connectWorks = true
+    private val connector = HelperConnector { if (connectWorks) PipeLink().also { links += it } else null }
+
+    private fun client(timeoutMs: Long = HelperClient.REPLY_TIMEOUT_MS) =
+        HelperClient(connector, clock.now, { delay, task -> tasks += delay to task }, timeoutMs)
+
+    /** Runs the next scheduled task after advancing the clock by its delay. Waits for one to appear. */
+    private fun runNext(): Long {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (tasks.isEmpty()) {
+            check(System.currentTimeMillis() < deadline) { "nothing was scheduled" }
+            Thread.sleep(5)
+        }
+        val (delay, task) = tasks.remove()
+        clock.ms += delay
+        task()
+        return delay
+    }
+
+    private fun awaitStatus(c: HelperClient, want: HelperStatus) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (c.status(HelperOwner.POWER).value != want) {
+            check(System.currentTimeMillis() < deadline) { "status ${c.status(HelperOwner.POWER).value}, wanted $want" }
+            Thread.sleep(5)
+        }
+    }
+
+    @Test fun reconnectsTwoSecondsAfterTheHelperDies() {
+        val c = client()
+        c.start(HelperOwner.POWER)
+        assertEquals(HelperStatus.Starting, c.status(HelperOwner.POWER).value)
+        assertEquals(0L, runNext())
+        assertEquals(HelperStatus.Up(1), c.status(HelperOwner.POWER).value)
+        links.last().kill()
+        assertEquals(ReconnectRule.RETRY_MS, runNext())
+        assertEquals(HelperStatus.Up(2), c.status(HelperOwner.POWER).value)
+    }
+
+    @Test fun givesUpAfterThreeFailuresInAMinuteUntilAskedAgain() {
+        val c = client()
+        c.start(HelperOwner.POWER)
+        runNext()
+        links.last().kill()
+        runNext()
+        links.last().kill()
+        runNext()
+        links.last().kill()
+        awaitStatus(c, HelperStatus.NotRunning(HelperClient.NOT_RUNNING))
+        Thread.sleep(50)
+        assertTrue(tasks.isEmpty())
+        assertTrue(c.ping().exceptionOrNull()!!.message == HelperClient.NOT_RUNNING)
+
+        c.start(HelperOwner.POWER)
+        assertEquals(0L, runNext())
+        assertEquals(HelperStatus.Up(4), c.status(HelperOwner.POWER).value)
+    }
+
+    @Test fun failedStartsCountToo() {
+        connectWorks = false
+        val c = client()
+        c.start(HelperOwner.POWER)
+        runNext()
+        runNext()
+        runNext()
+        assertEquals(HelperStatus.NotRunning(HelperClient.NOT_RUNNING), c.status(HelperOwner.POWER).value)
+        assertTrue(tasks.isEmpty())
+    }
+
+    @Test fun failuresSpreadOverMoreThanAMinuteKeepRetrying() {
+        val c = client()
+        c.start(HelperOwner.POWER)
+        runNext()
+        repeat(5) {
+            clock.ms += 40_000
+            links.last().kill()
+            assertEquals(ReconnectRule.RETRY_MS, runNext())
+        }
+        assertEquals(HelperStatus.Up(6), c.status(HelperOwner.POWER).value)
+    }
+
+    @Test fun stopClosesTheLinkAndDoesNotReconnect() {
+        val c = client(timeoutMs = 200)
+        c.start(HelperOwner.POWER)
+        runNext()
+        c.stop(HelperOwner.POWER)
+        assertTrue(links.last().closed)
+        assertEquals(HelperStatus.Stopped, c.status(HelperOwner.POWER).value)
+        Thread.sleep(50)
+        assertTrue(tasks.isEmpty())
+    }
+
+    @Test fun talksToARealHelperAndSeesPushes() {
+        val device = FakeDevice().apply {
+            fs.files[InputDeviceList.PATH] = "H: Handlers=event3\nB: KEY=7fff000000000000 0 0 0 0\n"
+        }
+        val pad = PipedOutputStream()
+        val padIn = PipedInputStream(pad, 4096)
+        val helper = Helper(device, { null }, FakeClock().now, quietLights()) { padIn }
+        val c = client()
+        c.start(HelperOwner.POWER)
+        runNext()
+        val link = links.last()
+        val serving = Thread { helper.serve(link.helperIn, link.helperOut) }.apply { start() }
+
+        assertTrue(c.ping().isSuccess)
+        assertEquals(listOf("0-7", ""), c.read(listOf("/sys/devices/system/cpu/possible", "/missing")).getOrThrow())
+        assertEquals(listOf(StepOutcome(true), StepOutcome(true, "1")), c.apply(listOf(Step.Write("/sys/x", "1"), Step.ExpectFile("/sys/x", "1"))).getOrThrow())
+        assertTrue(c.shortcut(setOf(314, 315)).isSuccess)
+
+        runBlocking {
+            val combo = async(start = CoroutineStart.UNDISPATCHED) { c.pushes.first() }
+            pad.write(records(key(314, 1), key(315, 1)))
+            pad.flush()
+            assertEquals(HelperPush.Combo, withTimeout(5_000) { combo.await() })
+        }
+        assertTrue(c.frames("com.example.game", 60, 120).getOrThrow() == null)
+
+        c.stop(HelperOwner.POWER)
+        serving.join(5_000)
+        assertTrue(device.writes().contains("write /sys/devices/system/cpu/cpu7/online 1"))
+        pad.close()
+    }
+
+    @Test fun aLateReplyIsDroppedSoLaterRepliesStayInOrder() {
+        val c = client(timeoutMs = 200)
+        c.start(HelperOwner.POWER)
+        runNext()
+        val link = links.last()
+        val requests = link.helperIn.bufferedReader()
+        assertTrue(c.ping().isFailure)
+        assertEquals("ping", requests.readLine())
+
+        val reply = { line: String ->
+            link.helperOut.write((line + "\n").toByteArray())
+            link.helperOut.flush()
+        }
+        reply(Wire.ok("pong"))
+        val responder = Thread {
+            assertEquals("sh\tid -u", requests.readLine())
+            reply(Wire.ok("0"))
+        }.apply { start() }
+        assertEquals("0", c.shell("id -u").getOrThrow())
+        responder.join()
+        c.stop(HelperOwner.POWER)
+    }
+}

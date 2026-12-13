@@ -1,0 +1,111 @@
+package fi.voima.thor.sleep
+
+import fi.voima.thor.core.Conflict
+import android.content.Context
+import fi.voima.thor.core.settings.VoimaSettings
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Section 14: everything the app calls. The Sleep page, setup's Sleep step, Home, the Access card, `VoimaService`,
+ * and the debug receiver use this object and nothing else in the package.
+ *
+ * Calls marked "blocks" wait on root, other apps or BasicSync (up to about 2 s): call them off the main thread.
+ */
+object VoimaSleep {
+    @Volatile private var instance: SleepHost? = null
+    @Volatile private var instanceApp: Context? = null
+
+    /** Called once a cycle passes its conditions ("Lower clocks while asleep": `VoimaPower.onSleepStarted`). */
+    @Volatile var onSleepStarted: ((Context) -> Unit)? = null
+
+    /** Called on every real wake (`VoimaPower.onRealWake`). */
+    @Volatile var onRealWake: ((Context) -> Unit)? = null
+
+    /**
+     * One host per application. The application never changes in the app process; under Robolectric each test gets a
+     * new one, and a host built on the previous one would carry its settings over.
+     */
+    private fun host(context: Context): SleepHost {
+        val app = context.applicationContext
+        instance?.takeIf { instanceApp === app }?.let { return it }
+        return synchronized(this) {
+            instance?.takeIf { instanceApp === app } ?: SleepHost(app).also { h ->
+                instance?.shutdown()
+                h.cycle.onSleepStarted = { onSleepStarted?.invoke(app) }
+                h.cycle.onRealWake = { onRealWake?.invoke(app) }
+                instance = h
+                instanceApp = app
+            }
+        }
+    }
+
+    private fun control(context: Context) = host(context).control
+
+    // ---- Start ----------------------------------------------------------------------------------------------------
+
+    /** Safe to call repeatedly. Does nothing until setup is finished, no other sleep app is installed and Manage sleep is on. */
+    fun start(context: Context) = host(context).start()
+
+    /** Another sleep app is installed and enabled. */
+    fun standaloneInstalled(context: Context): Boolean = Conflict.SLEEP.installed(context)
+
+    /** Setup is finished and no other sleep app is installed. */
+    fun ready(context: Context): Boolean =
+        VoimaSettings.get(context).value.onboardingDone && !standaloneInstalled(context)
+
+    // ---- Settings -------------------------------------------------------------------------------------------------
+
+    fun settings(context: Context): StateFlow<SleepSettings> = host(context).store.state
+
+    /** Null, or why Manage sleep can't be turned on. */
+    fun setEnabled(context: Context, on: Boolean): String? = control(context).setEnabled(on)
+    fun setWifiOff(context: Context, on: Boolean) = control(context).setWifiOff(on)
+    fun setBluetoothOff(context: Context, on: Boolean) = control(context).setBluetoothOff(on)
+    fun setBatterySaverOn(context: Context, on: Boolean) = control(context).setBatterySaverOn(on)
+
+    /** False when the delay needs the exact-alarm permission and it is missing; nothing is stored then. */
+    fun setDelay(context: Context, ms: Long): Boolean = control(context).setDelay(ms)
+
+    fun setBatteryCondition(context: Context, on: Boolean) = control(context).setBatteryCondition(on)
+    fun setBatteryBelow(context: Context, percent: Int) = control(context).setBatteryBelow(percent)
+    fun setNotChargingOnly(context: Context, on: Boolean) = control(context).setNotChargingOnly(on)
+    fun setTimeCondition(context: Context, on: Boolean) = control(context).setTimeCondition(on)
+    fun setFrom(context: Context, minute: Int) = control(context).setFrom(minute)
+    fun setUntil(context: Context, minute: Int) = control(context).setUntil(minute)
+
+    fun setLidProtection(context: Context, on: Boolean): LidChange = control(context).setLidProtection(on)
+    fun setLidCharge(context: Context, on: Boolean) = control(context).setLidCharge(on)
+
+    /** Blocks. Null, or why it can't be turned on. */
+    fun setSyncthing(context: Context, on: Boolean): String? = control(context).setSyncthing(on)
+    fun setSyncthingPackage(context: Context, packageName: String) = control(context).setSyncthingPackage(packageName)
+
+    /** Blocks. Null, or why it can't be turned on. Turning it off also turns the sync option off. */
+    fun setBasicSync(context: Context, on: Boolean): String? = control(context).setBasicSync(on)
+
+    /** Blocks. Null, or why it can't be turned on. */
+    fun setSyncAroundSleep(context: Context, on: Boolean): String? = control(context).setSyncAroundSleep(on)
+
+    // ---- Status ---------------------------------------------------------------------------------------------------
+
+    /** Blocks. The page polls it every 3 s. */
+    fun status(context: Context): SleepStatus = host(context).status()
+
+    /** The Sleep page became visible: BasicSync's state receiver is kept registered and its last state cleared. */
+    fun pageShown(context: Context) = host(context).pageShown()
+    fun pageHidden(context: Context) = host(context).pageHidden()
+
+    // ---- Actions --------------------------------------------------------------------------------------------------
+
+    fun forgetPendingRestore(context: Context) = host(context).forgetPendingRestore()
+    fun clearBatteryHistory(context: Context) = host(context).sessions.clear()
+
+    /** Blocks. The "Copy diagnostics" text. */
+    fun diagnostics(context: Context): String = host(context).diagnostics()
+
+    /** Home: "On", "Off", "On, restore pending" or "Off: another sleep app is installed". */
+    fun summary(context: Context): String = control(context).summary()
+
+    /** From [SleepAlarmReceiver]; returns before the delay step runs. */
+    internal fun alarmFired(context: Context) = host(context).alarmFired()
+}

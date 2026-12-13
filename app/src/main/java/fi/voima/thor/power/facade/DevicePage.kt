@@ -1,0 +1,281 @@
+package fi.voima.thor.power.facade
+
+import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.device.SysFs
+import fi.voima.thor.power.device.ThorLayout
+import fi.voima.thor.power.engine.Tables
+import fi.voima.thor.power.store.PowerSettings
+import java.util.Locale
+import kotlin.math.roundToInt
+
+enum class BatteryHealth(val text: String) { HEALTHY("Healthy"), SOME_WEAR("Some wear"), WORN("Worn") }
+
+data class BatteryReport(
+    /** `charge_full` over `charge_full_design`. */
+    val healthPercent: Int?,
+    val designMah: Int?,
+    val cycles: Int?,
+    val tempC: Double?,
+) {
+    val health: BatteryHealth? get() = healthPercent?.let {
+        when {
+            it >= 80 -> BatteryHealth.HEALTHY
+            it >= 60 -> BatteryHealth.SOME_WEAR
+            else -> BatteryHealth.WORN
+        }
+    }
+    val healthText: String get() = health?.text ?: "Health not reported"
+    val designText: String get() = designMah?.let { "$it mAh" } ?: NOT_REPORTED
+    val cyclesText: String get() = cycles?.toString() ?: NOT_REPORTED
+    val tempText: String get() = tempC?.let { "%.1f °C".format(Locale.US, it) } ?: NOT_REPORTED
+}
+
+data class StorageReport(
+    /** UFS `life_time_estimation_a` and `_b`: 1 means 0 to 10 % of rated life used, each step 10 %, 11 past it. */
+    val wearA: Int?,
+    val wearB: Int?,
+    /** f2fs writes to /data since the baseline; null when either reading is missing. */
+    val writtenKb: Long?,
+) {
+    /** The more worn of the two estimates. */
+    val wear: Int? get() = listOfNotNull(wearA, wearB).maxOrNull()
+    val wearText: String get() = when (val w = wear) {
+        null -> "Wear not reported"
+        11 -> "Past its rated life"
+        else -> "${(w - 1) * 10} to ${w * 10} % used"
+    }
+    val writtenText: String get() = writtenKb?.let { bytes(it * 1024) } ?: NOT_REPORTED
+}
+
+enum class ChargeState { UNPLUGGED, ON_CHARGER, CHARGING, FULL }
+
+data class ChargingReport(val state: ChargeState, val wattsIn: Double?, val usbSpeed: String?) {
+    val text: String get() = when (state) {
+        ChargeState.UNPLUGGED -> "Not plugged in"
+        ChargeState.ON_CHARGER -> "On the charger"
+        ChargeState.FULL -> "Full"
+        ChargeState.CHARGING -> wattsIn?.let { "Charging, %.1f W".format(Locale.US, it) } ?: "Charging"
+    }
+    val portText: String get() = usbSpeed?.let { "USB-C, $it" } ?: NOT_REPORTED
+}
+
+data class DisplayReport(val id: Int, val name: String, val width: Int, val height: Int, val refreshHz: List<Int>) {
+    val resolutionText: String get() = "$width × $height"
+    val refreshText: String get() = if (refreshHz.isEmpty()) NOT_REPORTED else refreshHz.joinToString(" / ") + " Hz"
+}
+
+data class CoolingReport(
+    /** Power's fan mode while it manages the fan, else the vendor's `fan_mode`. */
+    val fanMode: FanMode?,
+    val managed: Boolean,
+    val fanPercent: Int? = null,
+    val cpuC: Int? = null,
+    val gpuC: Int? = null,
+) {
+    val fanModeText: String get() = when (fanMode) {
+        null -> NOT_REPORTED
+        FanMode.OFF -> "Off"
+        FanMode.SILENT -> "Silent"
+        FanMode.SMART -> "Smart"
+        FanMode.SPORT -> "Sport"
+        FanMode.CUSTOM -> "Custom"
+    }
+    val fanSpeedText: String get() = fanPercent?.let { "$it %" } ?: NOT_REPORTED
+    val cpuText: String get() = cpuC?.let { "$it °C" } ?: NOT_REPORTED
+    val gpuText: String get() = gpuC?.let { "$it °C" } ?: NOT_REPORTED
+}
+
+data class ClusterSpec(val policy: Int, val cores: Int, val topMhz: Int)
+
+data class SpecSheet(
+    val socModel: String?,
+    val socName: String?,
+    val clusters: List<ClusterSpec>,
+    val gpuModel: String?,
+    val gpuMaxMhz: Int?,
+    val ramBytes: Long?,
+    val storageVendor: String?,
+    val storageModel: String?,
+    val storageBytes: Long?,
+    val android: String,
+) {
+    val socText: String get() = listOfNotNull(socModel, socName).distinct().joinToString(", ").ifEmpty { NOT_REPORTED }
+    val clustersText: List<String> get() = clusters.map { "${it.cores} × ${it.topMhz} MHz" }
+    val gpuText: String get() = listOfNotNull(gpuModel, gpuMaxMhz?.let { "$it MHz" }).joinToString(", ").ifEmpty { NOT_REPORTED }
+    val ramText: String get() = ramBytes?.let { "${(it / GIB).roundToInt()} GB" } ?: NOT_REPORTED
+    val storageText: String get() = listOfNotNull(
+        listOfNotNull(storageVendor, storageModel).joinToString(" ").ifEmpty { null },
+        storageBytes?.let { bytes(it) },
+    ).joinToString(", ").ifEmpty { NOT_REPORTED }
+}
+
+/** Section 13's readings. The live rows (battery temperature, charging, cooling) refresh every 2 s. */
+data class DeviceReport(
+    val battery: BatteryReport,
+    val storage: StorageReport,
+    val charging: ChargingReport,
+    val displays: List<DisplayReport>,
+    val cooling: CoolingReport,
+    val spec: SpecSheet,
+) {
+    fun withSample(s: PowerSample): DeviceReport =
+        copy(cooling = cooling.copy(fanPercent = s.fanPercent, cpuC = s.cpuC, gpuC = s.gpuC))
+}
+
+const val NOT_REPORTED = "Not reported"
+private const val GIB = 1024.0 * 1024 * 1024
+
+/** Bytes as GB (decimal, as storage is sold), MB below 1 GB, TB from 1000 GB. */
+fun bytes(n: Long): String = when {
+    n >= 1e12 -> "%.2f TB".format(Locale.US, n / 1e12)
+    n >= 1e9 -> "%.1f GB".format(Locale.US, n / 1e9)
+    else -> "${(n / 1e6).roundToInt()} MB"
+}
+
+/** The battery as the sticky `ACTION_BATTERY_CHANGED` intent and `CURRENT_NOW` report it. */
+data class BatteryFacts(
+    val plugged: Boolean,
+    val full: Boolean,
+    val tempC: Double?,
+    val currentUa: Int?,
+    val voltageMv: Int?,
+)
+
+/** What the Device page asks Android. */
+interface DeviceAndroid {
+    fun battery(): BatteryFacts?
+    fun displays(): List<DisplayReport>
+    /** `Build.SOC_MODEL`. */
+    fun socModel(): String?
+    fun prop(name: String): String?
+    fun ramBytes(): Long?
+    fun android(): String
+    /** The vendor's `fan_mode` setting. */
+    fun vendorFanMode(): Int?
+    /** The app's own `/proc/self/mounts`. */
+    fun mounts(): String?
+}
+
+/** f2fs's write counter for the partition mounted on /data. */
+object DataWrites {
+    const val F2FS = "/sys/fs/f2fs"
+
+    /** The block device's name (such as `dm-45`) of the last f2fs mount on `/data` in [mounts]. */
+    fun device(mounts: String): String? = mounts.lineSequence()
+        .map { it.trim().split(WS) }
+        .lastOrNull { it.size >= 3 && it[1] == "/data" && it[2] == "f2fs" }
+        ?.get(0)?.substringAfterLast('/')?.ifEmpty { null }
+
+    fun path(mounts: String): String? = device(mounts)?.let { "$F2FS/$it/lifetime_write_kbytes" }
+
+    private val WS = Regex("\\s+")
+}
+
+/**
+ * Fills [DeviceReport] from [fs] (the helper's reads when it is up, else direct) and [android]. [baselineKb] is the
+ * write counter saved when power first started after setup.
+ */
+class DeviceReader(
+    private val fs: SysFs,
+    private val android: DeviceAndroid,
+    private val settings: () -> PowerSettings,
+    private val tables: () -> Tables?,
+    private val baselineKb: () -> Long?,
+) {
+    fun full(): DeviceReport = DeviceReport(
+        battery = battery(),
+        storage = StorageReport(wear("a"), wear("b"), writtenKb()),
+        charging = charging(),
+        displays = android.displays(),
+        cooling = cooling(),
+        spec = spec(),
+    )
+
+    /** [r] with its live rows read again. */
+    fun live(r: DeviceReport): DeviceReport =
+        r.copy(battery = r.battery.copy(tempC = android.battery()?.tempC), charging = charging(), cooling = cooling())
+
+    /** The f2fs write counter of /data now, in kB. */
+    fun lifetimeWriteKb(): Long? = android.mounts()?.let { DataWrites.path(it) }?.let { fs.read(it)?.toLongOrNull() }
+
+    private fun battery(): BatteryReport {
+        val full = long("$BATTERY/charge_full")
+        val design = designUah(long("$BATTERY/charge_full_design"), full)
+        return BatteryReport(
+            healthPercent = if (full != null && design != null && design > 0) (full * 100.0 / design).roundToInt() else null,
+            designMah = design?.let { (it / 1000).toInt() },
+            cycles = long("$BATTERY/cycle_count")?.toInt(),
+            tempC = android.battery()?.tempC,
+        )
+    }
+
+    private fun wear(which: String): Int? = fs.list(PLATFORM_SOC).filter { it.endsWith(".ufshc") }.sorted().firstNotNullOfOrNull { dir ->
+        fs.read("$PLATFORM_SOC/$dir/health_descriptor/life_time_estimation_$which")
+            ?.let { runCatching { Integer.decode(it) }.getOrNull() }
+            ?.takeIf { it in 1..11 }
+    }
+
+    private fun writtenKb(): Long? {
+        val now = lifetimeWriteKb() ?: return null
+        val base = baselineKb() ?: return null
+        return (now - base).takeIf { it >= 0 }
+    }
+
+    private fun charging(): ChargingReport {
+        val b = android.battery()
+        val speed = fs.list(UDC).sorted().firstNotNullOfOrNull { fs.read("$UDC/$it/maximum_speed")?.ifEmpty { null } }
+        if (b == null || !b.plugged) return ChargingReport(ChargeState.UNPLUGGED, null, speed)
+        val (watts, charging) = BatteryNow(null, b.currentUa, b.voltageMv, b.plugged).power()
+        val state = when {
+            b.full -> ChargeState.FULL
+            charging -> ChargeState.CHARGING
+            else -> ChargeState.ON_CHARGER
+        }
+        return ChargingReport(state, watts.takeIf { state == ChargeState.CHARGING }, speed)
+    }
+
+    private fun cooling(): CoolingReport {
+        val own = settings().fanMode
+        return CoolingReport(own ?: android.vendorFanMode()?.let { FanMode.of(it) }, managed = own != null)
+    }
+
+    private fun spec(): SpecSheet {
+        val policies = tables()?.policies ?: ThorLayout.policies(fs)
+        val gpuDir = ThorLayout.gpu(fs)?.dir ?: ThorLayout.GPU
+        val gpuMax = fs.read("$gpuDir/max_clock_mhz")?.toIntOrNull()
+            ?: tables()?.gpu?.let { it.khz(0) / 1000 }
+        return SpecSheet(
+            socModel = android.socModel()?.ifBlank { null },
+            socName = android.prop(SOC_NAME_PROP)?.ifBlank { null },
+            clusters = policies.map { ClusterSpec(it.id, it.cpus.size, it.top / 1000) },
+            gpuModel = fs.read("$gpuDir/gpu_model")?.ifEmpty { null },
+            gpuMaxMhz = gpuMax,
+            ramBytes = android.ramBytes(),
+            storageVendor = fs.read("$UFS_LUN/device/vendor")?.ifEmpty { null },
+            storageModel = fs.read("$UFS_LUN/device/model")?.ifEmpty { null },
+            storageBytes = long("$UFS_LUN/size")?.let { it * SECTOR },
+            android = android.android(),
+        )
+    }
+
+    private fun long(path: String): Long? = fs.read(path)?.toLongOrNull()
+
+    companion object {
+        const val BATTERY = "/sys/class/power_supply/battery"
+        const val PLATFORM_SOC = "/sys/devices/platform/soc"
+        const val UDC = "/sys/class/udc"
+        const val UFS_LUN = "/sys/block/sda"
+        const val SOC_NAME_PROP = "ro.vendor.qti.soc_name"
+        private const val SECTOR = 512L
+
+        /**
+         * The design capacity in µAh. Some firmware reports it a tenth too small; a value under 1 000 000 whose tenfold
+         * is within 30 % of `charge_full` is taken as that (the same rule as the sleep page).
+         */
+        fun designUah(raw: Long?, full: Long?): Long? {
+            if (raw == null || raw <= 0) return null
+            val scaled = full != null && raw < 1_000_000 && raw * 10.0 in full * 0.7..full * 1.3
+            return if (scaled) raw * 10 else raw
+        }
+    }
+}
