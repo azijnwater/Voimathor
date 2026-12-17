@@ -17,8 +17,7 @@
 </div>
 
 Voimathor replaces the Thor's stock bottom panel and takes care of everything around it: how hard the Thor works, how
-loud the fan gets, what happens while the screen is off, and how the stick lights glow. One app, one setup, and a seal
-called Voima ("power" in Finnish) to walk you through it.
+loud the fan gets, what happens while the screen is off, and how the stick lights glow. One app, one setup, and Voima to walk you through it.
 
 ## Why bother
 
