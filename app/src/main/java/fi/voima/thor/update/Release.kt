@@ -1,5 +1,6 @@
 package fi.voima.thor.update
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** A release version, `major.minor.patch`. Tags are `v1.2.3`; anything else is not a release the updater uses. */
@@ -20,14 +21,52 @@ data class Version(val major: Int, val minor: Int, val patch: Int) : Comparable<
 /** The APK attached to a release. [apiUrl] downloads it; [sha256] is GitHub's digest, when given. */
 data class ReleaseApk(val name: String, val size: Long, val sha256: String?, val apiUrl: String)
 
-data class Release(val version: Version, val apk: ReleaseApk)
+/**
+ * A published release. [prerelease] marks a nightly (GitHub pre-release); full releases are normal releases. [notes]
+ * is the release's text. A nightly may carry [stableRebuild]. [toStable] marks a release whose [apk] is that rebuild:
+ * installing it goes back from a nightly to this full release.
+ */
+data class Release(
+    val version: Version,
+    val apk: ReleaseApk,
+    val prerelease: Boolean = false,
+    val notes: String = "",
+    val stableRebuild: StableRebuild? = null,
+    val toStable: Boolean = false,
+) {
+    /** The download's file name, without `.apk`. */
+    val key: String get() = if (toStable) "$version$STABLE_SUFFIX" else "$version"
+}
+
+/** The newest full release at [version], rebuilt with its nightly's version code, so the nightly can update to it. */
+data class StableRebuild(val version: Version, val apk: ReleaseApk)
+
+/** `Voimathor-1.0.1-stable.apk`: a nightly's [StableRebuild]. */
+const val STABLE_SUFFIX = "-stable"
+private val REBUILD_NAME = Regex("""Voimathor-(\d{1,3}\.\d{1,3}\.\d{1,3})$STABLE_SUFFIX\.apk""", RegexOption.IGNORE_CASE)
+
+/** Release notes are shown in a dialog; longer ones are cut. */
+private const val MAX_NOTES = 4000
+
+/** Which releases the updater follows. Stable: full releases only. Nightly: every release, nightlies included. */
+enum class UpdateChannel(val key: String, val label: String, val detail: String) {
+    STABLE("stable", "Stable", "Full releases only."),
+    NIGHTLY("nightly", "Nightly", "Nightly builds and full releases.");
+
+    /** Whether this channel installs [release]. */
+    fun takes(release: Release): Boolean = this == NIGHTLY || !release.prerelease
+
+    companion object {
+        fun of(key: String?): UpdateChannel = entries.firstOrNull { it.key == key } ?: STABLE
+    }
+}
 
 /** Why an update could not go ahead, with what fixes it. */
 enum class UpdateProblem(val title: String, val fix: String) {
     OFFLINE("Can't reach GitHub", "Check Wi-Fi, then Check now."),
     RATE_LIMITED("GitHub is limiting requests", "Try again in an hour."),
     NO_RELEASE("No release published yet", "Check again later."),
-    BAD_RELEASE("The latest release can't be installed", "The next nightly replaces it. Check again later."),
+    BAD_RELEASE("The latest release can't be installed", "A newer release replaces it. Check again later."),
     BAD_DOWNLOAD("The download didn't match the release", "Check now to download it again."),
     WRONG_KEY("The release is signed with a different key", "Android only installs updates signed with the key of the installed app. Back up your settings in System > Backup & reset, uninstall this copy, then install the release."),
     INSTALL_FAILED("Install failed", "Check now to try again."),
@@ -36,25 +75,78 @@ enum class UpdateProblem(val title: String, val fix: String) {
 class UpdateFailure(val problem: UpdateProblem, val detail: String? = null) : Exception(detail ?: problem.title)
 
 /**
- * Reads GitHub's "latest release" JSON. The release's tag must be a [Version] and it must carry an uploaded `.apk`
- * asset; otherwise [UpdateProblem.BAD_RELEASE].
+ * Reads GitHub's release list (`/releases`, newest first) and returns the highest-versioned release, nightlies included,
+ * or null when there is none. Drafts and tags that are not vX.Y.Z are skipped. The chosen release must carry an APK;
+ * otherwise [UpdateProblem.BAD_RELEASE].
  */
-fun parseRelease(json: String): Release {
-    val o = JSONObject(json)
+fun newestRelease(json: String): Release? {
+    val list = JSONArray(json)
+    return (0 until list.length()).map { list.getJSONObject(it) }
+        .filter { !it.optBoolean("draft") }
+        .mapNotNull { o -> Version.parse(o.optString("tag_name"))?.let { it to o } }
+        .maxByOrNull { it.first }
+        ?.let { parseRelease(it.second) }
+}
+
+/**
+ * What a check offers: a release above the installed version, never a lower one (Android can't downgrade without an
+ * uninstall, which loses the settings). On Stable with a nightly above the newest full release installed, [own] (the
+ * installed nightly's release) may carry that full release rebuilt with the nightly's version code: that is offered,
+ * unless [switchLater] (its settings format differs). Without a rebuild it stays put until a full release passes it.
+ */
+fun offer(installed: Version, channel: UpdateChannel, newest: Release?, own: Release? = null, switchLater: Boolean = false): UpdateState = when {
+    newest == null -> UpdateState.Failed(UpdateProblem.NO_RELEASE)
+    newest.version > installed -> UpdateState.Available(newest)
+    newest.version < installed && channel == UpdateChannel.STABLE -> {
+        val rebuild = own?.stableRebuild?.takeIf { it.version == newest.version }
+        when {
+            rebuild == null -> UpdateState.AheadOfStable(installed)
+            switchLater -> UpdateState.SwitchLater(installed, newest.version)
+            else -> UpdateState.Available(newest.copy(apk = rebuild.apk, toStable = true))
+        }
+    }
+    else -> UpdateState.UpToDate
+}
+
+/**
+ * Reads one release's JSON, as `/releases/latest` returns it or as an entry of `/releases`. The tag must be a
+ * [Version] and the release must carry an uploaded `.apk` asset; otherwise [UpdateProblem.BAD_RELEASE].
+ */
+fun parseRelease(json: String): Release = parseRelease(JSONObject(json))
+
+private fun parseRelease(o: JSONObject): Release {
     val tag = o.optString("tag_name")
     val version = Version.parse(tag) ?: throw UpdateFailure(UpdateProblem.BAD_RELEASE, "Tag \"$tag\" is not vX.Y.Z.")
     val assets = o.optJSONArray("assets")
-    val apk = (0 until (assets?.length() ?: 0)).map { assets!!.getJSONObject(it) }.firstOrNull {
+    val apks = (0 until (assets?.length() ?: 0)).map { assets!!.getJSONObject(it) }.filter {
         it.optString("name").endsWith(".apk", ignoreCase = true) && it.optString("state", "uploaded") == "uploaded"
-    } ?: throw UpdateFailure(UpdateProblem.BAD_RELEASE, "Release $tag has no APK.")
-    val digest = if (apk.isNull("digest")) null else apk.optString("digest")
+    }
+    val (rebuilds, own) = apks.partition { REBUILD_NAME.matches(it.optString("name")) }
+    val apk = own.firstOrNull() ?: throw UpdateFailure(UpdateProblem.BAD_RELEASE, "Release $tag has no APK.")
+    val rebuild = rebuilds.firstOrNull()?.let { a ->
+        StableRebuild(Version.parse(REBUILD_NAME.matchEntire(a.getString("name"))!!.groupValues[1])!!, releaseApk(a))
+    }
     return Release(
         version,
-        ReleaseApk(
-            name = apk.getString("name"),
-            size = apk.getLong("size"),
-            sha256 = digest?.takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")?.lowercase(),
-            apiUrl = apk.getString("url"),
-        ),
+        releaseApk(apk),
+        prerelease = o.optBoolean("prerelease"),
+        notes = releaseNotes(if (o.isNull("body")) "" else o.optString("body")),
+        stableRebuild = rebuild,
     )
+}
+
+private fun releaseApk(a: JSONObject): ReleaseApk {
+    val digest = if (a.isNull("digest")) null else a.optString("digest")
+    return ReleaseApk(
+        name = a.getString("name"),
+        size = a.getLong("size"),
+        sha256 = digest?.takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")?.lowercase(),
+        apiUrl = a.getString("url"),
+    )
+}
+
+/** A release's text as the dialog shows it: plain line ends, no blank runs, and cut when very long. */
+internal fun releaseNotes(body: String): String {
+    val text = body.replace("\r\n", "\n").replace('\r', '\n').trim().replace(Regex("\n{3,}"), "\n\n")
+    return if (text.length <= MAX_NOTES) text else text.take(MAX_NOTES).substringBeforeLast('\n').trimEnd() + "\n…"
 }

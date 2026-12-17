@@ -1,5 +1,6 @@
 package fi.voima.thor.power.engine
 
+import fi.voima.thor.core.helper.StepOutcome
 import fi.voima.thor.power.device.Caps
 import fi.voima.thor.power.device.CpuPolicy
 import fi.voima.thor.power.device.FrameCap
@@ -29,22 +30,30 @@ internal class LedgerBook(private val store: PowerStore, private val port: Power
     fun push() = port.ledger(handBackState())
 }
 
-/** Problems by source; the text shown is the first one set. */
-internal class Problems(private val changed: (String?) -> Unit) {
-    private val bySource = linkedMapOf<String, String>()
+/**
+ * Problems by source; the text shown is the first one set. A problem may carry a [detail] for diagnostics (what was
+ * asked and read back), which [changed] gets alongside the text.
+ */
+internal class Problems(private val changed: (text: String?, detail: String?) -> Unit) {
+    private val bySource = linkedMapOf<String, Pair<String, String?>>()
 
-    fun set(source: String, text: String?) {
-        val before = current()
-        if (text == null) bySource.remove(source) else bySource[source] = text
-        if (current() != before) changed(current())
+    fun set(source: String, text: String?, detail: String? = null) {
+        val before = first()
+        if (text == null) bySource.remove(source) else bySource[source] = text to detail
+        val after = first()
+        if (after != before) changed(after?.first, after?.second)
     }
 
-    fun current(): String? = bySource.values.firstOrNull()
+    fun current(): String? = first()?.first
+
+    private fun first() = bySource.values.firstOrNull()
 }
 
 /**
  * Brings CPU, GPU, cores and frame caps to what is desired, sending only what differs from what it last applied. A value
- * that doesn't read back is tried once more on the next tick, then reported.
+ * that doesn't read back is tried once more on the next tick, then reported; a reported value is tried again after
+ * [RETRY_MS], and clears as soon as the file reads it. Read-backs that fail within [PERF_SETTLE_MS] of power changing
+ * AYN's performance mode don't count, since the vendor daemon reacts to that change for a few seconds.
  */
 internal class Reconciler(
     private val port: PowerPort,
@@ -52,6 +61,7 @@ internal class Reconciler(
     private val problems: Problems,
     /** AYN's raw `performance_mode`, read through the ContentResolver; null when unknown. */
     private val vendorPerfMode: () -> Int? = { null },
+    private val now: () -> Long = { 0L },
 ) {
     private sealed interface Key {
         data class Gov(val policy: Int) : Key
@@ -65,6 +75,11 @@ internal class Reconciler(
     private val attempted = mutableMapOf<Key, String>()
     private val failures = mutableMapOf<Key, Int>()
     private val gaveUp = mutableMapOf<Key, String>()
+    private val gaveUpAt = mutableMapOf<Key, Long>()
+
+    /** The last failed read-back per key: what the file read, and for a cap the cluster's min after it. */
+    private val readBack = mutableMapOf<Key, String>()
+    private var settleUntil: Long? = null
     private val frames = mutableMapOf<String, Int>()
 
     /** Packages whose frame-cap clear failed on this connection: they stay in the ledger for the next hand-back. */
@@ -77,10 +92,17 @@ internal class Reconciler(
         offline = emptySet()
         attempted.clear()
         failures.clear()
-        gaveUp.clear()
+        clearGaveUp()
+        settleUntil = null
         frames.clear()
         clearFailed.clear()
         problems.set(SOURCE, null)
+    }
+
+    private fun clearGaveUp() {
+        gaveUp.clear()
+        gaveUpAt.clear()
+        readBack.clear()
     }
 
     fun sync(want: Desired, tables: Tables, fromTick: Boolean) {
@@ -93,37 +115,40 @@ internal class Reconciler(
 
     /**
      * Re-reads the caps and governors power wrote, and each capped cluster's min; a value the vendor daemon changed, or
-     * a min it raised off the bottom, is written again on the next sync.
+     * a min it raised off the bottom, is written again on the next sync. Also re-reads the values it gave up on: one
+     * the file now holds counts as applied, and its problem clears.
      */
     fun verify(tables: Tables) {
-        if (stock || applied.isEmpty()) return
-        val keys = ArrayList<Key>(applied.size)
-        val paths = ArrayList<String>(applied.size)
-        val minKeys = ArrayList<Pair<Key, CpuPolicy>>()
-        for (k in applied.keys) {
-            val policy = policyOf(k, tables)
-            if (policy != null && policy.allOffline()) continue
-            keys.add(k)
-            paths.add(
-                when (k) {
-                    is Key.Gov -> "${policy!!.dir}/scaling_governor"
-                    is Key.Cap -> "${policy!!.dir}/scaling_max_freq"
-                    Key.Gpu -> "${tables.gpu!!.dir}/max_pwrlevel"
-                },
-            )
-            if (k is Key.Cap) minKeys.add(k to policy!!)
-        }
+        if (stock || (applied.isEmpty() && gaveUp.isEmpty())) return
+        val checked = applied.keys.filterNot { tables.offline(it) }
+        val healing = gaveUp.keys.filterNot { tables.offline(it) }
+        val keys = checked + healing
         if (keys.isEmpty()) return
-        val values = port.read(paths + minKeys.map { "${it.second.dir}/scaling_min_freq" }).getOrNull() ?: return
-        val count = minOf(keys.size, values.size)
-        for (i in 0 until count) {
-            val k = keys[i]
-            if (applied[k] != values[i]) applied.remove(k)
-        }
+        val minKeys = checked.filterIsInstance<Key.Cap>().map { it to policyOf(it, tables)!! }
+        val values = port.read(keys.map { path(it, tables) } + minKeys.map { "${it.second.dir}/scaling_min_freq" }).getOrNull() ?: return
+        checked.forEachIndexed { i, k -> values.getOrNull(i)?.let { if (applied[k] != it) applied.remove(k) } }
         minKeys.forEachIndexed { i, (k, policy) ->
             val min = values.getOrNull(keys.size + i)?.trim()?.toIntOrNull() ?: return@forEachIndexed
             if (min > policy.bottom) applied.remove(k)
         }
+        var healed = false
+        healing.forEachIndexed { i, k ->
+            val v = gaveUp.getValue(k)
+            if (values.getOrNull(checked.size + i) != v) return@forEachIndexed
+            applied[k] = v
+            forgetFailure(k)
+            healed = true
+        }
+        if (healed) report(tables)
+    }
+
+    private fun Tables.offline(k: Key) = policyOf(k, this)?.allOffline() == true
+
+    private fun forgetFailure(k: Key) {
+        failures.remove(k)
+        gaveUp.remove(k)
+        gaveUpAt.remove(k)
+        readBack.remove(k)
     }
 
     private fun stockTuning(tables: Tables) {
@@ -135,7 +160,7 @@ internal class Reconciler(
         applied.clear()
         offline = emptySet()
         failures.clear()
-        gaveUp.clear()
+        clearGaveUp()
         problems.set(SOURCE, null)
     }
 
@@ -143,11 +168,14 @@ internal class Reconciler(
 
     /** Holds AYN's performance mode at Standard, recording the old value first, so the vendor doesn't pin the mins. */
     private fun holdStandardPerfMode() {
-        val now = vendorPerfMode() ?: return
-        if (now == PowerPlans.PERF_STANDARD) return
-        ledger.edit { it.perfMode(now) }
+        val mode = vendorPerfMode() ?: return
+        if (mode == PowerPlans.PERF_STANDARD) return
+        ledger.edit { it.perfMode(mode) }
         port.apply(listOf(PowerPlans.perfMode(PowerPlans.PERF_STANDARD)))
+        settleUntil = now() + PERF_SETTLE_MS
     }
+
+    private fun settling(): Boolean = settleUntil?.let { now() < it } == true
 
     private fun tune(want: Tuning.Tuned, tables: Tables, fromTick: Boolean) {
         stock = false
@@ -164,7 +192,7 @@ internal class Reconciler(
         fun wanted(k: Key, value: String?): Boolean {
             if (value == null || applied[k] == value) return false
             if (attempted[k] != value) failures.remove(k)
-            if (gaveUp[k] == value) return false
+            if (gaveUp[k] == value) return fromTick && now() - (gaveUpAt[k] ?: 0L) >= RETRY_MS
             return fromTick || (failures[k] ?: 0) == 0
         }
         val governors = writable.mapNotNull { p -> want.governors[p.id]?.takeIf { wanted(Key.Gov(p.id), it) }?.let { p.id to it } }.toMap()
@@ -199,19 +227,36 @@ internal class Reconciler(
         }
         if (bringOnline.any { it !in offline }) ledger.edit { l -> bringOnline.filter { it !in offline }.fold(l) { acc, cpu -> acc.online(cpu) } }
 
+        val settling = settling()
+        val failed = mutableListOf<Pair<Key, StepOutcome>>()
         checks.zip(outcomes.takeLast(checks.size)).forEach { (check, o) ->
             val k = keyOf(check.path, tables) ?: return@forEach
             if (o.ok) {
                 applied[k] = check.value
-                failures.remove(k)
-                gaveUp.remove(k)
-            } else {
+                forgetFailure(k)
+            } else if (!settling) {
                 val n = (failures[k] ?: 0) + 1
                 failures[k] = n
-                if (n >= 2) gaveUp[k] = check.value
+                if (n >= 2) {
+                    gaveUp[k] = check.value
+                    gaveUpAt[k] = now()
+                    failed += k to o
+                }
             }
         }
+        recordReadBack(failed, tables)
         report(tables)
+    }
+
+    /** Keeps what each given-up check read, and for a cap the cluster's min, for the problem's detail. */
+    private fun recordReadBack(failed: List<Pair<Key, StepOutcome>>, tables: Tables) {
+        if (failed.isEmpty()) return
+        val caps = failed.map { it.first }.filterIsInstance<Key.Cap>()
+        val mins = port.read(caps.map { "${policyOf(it, tables)!!.dir}/scaling_min_freq" }).getOrNull()?.let { caps.zip(it).toMap() }.orEmpty()
+        failed.forEach { (k, o) ->
+            val read = o.actual?.trim()?.ifEmpty { null } ?: "unreadable"
+            readBack[k] = mins[k]?.trim()?.ifEmpty { null }?.let { "$read, min $it" } ?: read
+        }
     }
 
     private fun report(tables: Tables) {
@@ -222,7 +267,16 @@ internal class Reconciler(
                 is Key.Cap -> tables.policies.firstOrNull { it.id == k.policy }?.let(::clusterName)
             }
         }.distinct()
-        problems.set(SOURCE, if (names.isEmpty()) null else "Could not set the limits: " + names.joinToString(", "))
+        if (names.isEmpty()) return problems.set(SOURCE, null)
+        val detail = gaveUp.entries.joinToString("\n") { (k, asked) ->
+            val what = when (k) {
+                Key.Gpu -> "GPU max_pwrlevel"
+                is Key.Gov -> "policy${k.policy} governor"
+                is Key.Cap -> "policy${k.policy} max"
+            }
+            "$what: asked $asked, read ${readBack[k] ?: "unknown"}"
+        }
+        problems.set(SOURCE, "Could not set the limits: " + names.joinToString(", "), detail)
     }
 
     private fun syncFrames(want: Map<String, Int>) {
@@ -263,6 +317,12 @@ internal class Reconciler(
 
     companion object {
         const val SOURCE = "limits"
+
+        /** How long after a given-up value power tries it again. */
+        const val RETRY_MS = 30_000L
+
+        /** How long after power changes AYN's performance mode a failed read-back doesn't count. */
+        const val PERF_SETTLE_MS = 5_000L
 
         fun clusterName(p: CpuPolicy): String = when {
             ThorLayout.BIG_CPU in p.cpus -> "big cores"

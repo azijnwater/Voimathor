@@ -66,13 +66,36 @@ class ScreenshotTest {
 
     private fun shootUpdates(name: String, state: fi.voima.thor.update.UpdateState) = shootContent(name) {
         androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(fi.voima.thor.ui.theme.Voima.Surface).padding(16.dp)) {
-            fi.voima.thor.ui.screens.UpdatesSection(fi.voima.thor.update.Version(0, 1, 0), state, true, {}, {})
+            fi.voima.thor.ui.screens.UpdatesSection(fi.voima.thor.update.Version(0, 1, 0), state, true, fi.voima.thor.update.UpdateChannel.STABLE, {}, {}, {}, {})
         }
     }
 
     /** About > Updates in a debug build, and while a download runs. */
     @Test fun updatesDebug() = shootUpdates("updates_debug", fi.voima.thor.update.UpdateState.Off)
     @Test fun updatesDownloading() = shootUpdates("updates_downloading", fi.voima.thor.update.UpdateState.Downloading(release, 450))
+    @Test fun updatesAheadOfStable() = shootUpdates("updates_ahead_of_stable", fi.voima.thor.update.UpdateState.AheadOfStable(fi.voima.thor.update.Version(1, 0, 3)))
+    @Test fun updatesBackToStable() = shootUpdates(
+        "updates_back_to_stable",
+        fi.voima.thor.update.UpdateState.Available(release.copy(toStable = true)),
+    )
+    /** The confirm before an install, with release notes, and the way back to Stable. */
+    @Test fun updateDialog() = shootContent("update_dialog") {
+        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(fi.voima.thor.ui.theme.Voima.Surface).padding(24.dp)) {
+            fi.voima.thor.ui.screens.UpdateCard(
+                release.copy(notes = "- Fan curve follows the board sensor\n- Calmer update prompts\n- Lights keep their colour after sleep"),
+                "Cancel", true, androidx.compose.ui.focus.FocusRequester(), {}, {},
+            )
+        }
+    }
+    @Test fun updateDialogBackToStable() = shootContent("update_dialog_back_to_stable") {
+        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(fi.voima.thor.ui.theme.Voima.Surface).padding(24.dp)) {
+            fi.voima.thor.ui.screens.UpdateCard(release.copy(toStable = true), "Later", false, androidx.compose.ui.focus.FocusRequester(), {}, {})
+        }
+    }
+    @Test fun updatesSwitchLater() = shootUpdates(
+        "updates_switch_later",
+        fi.voima.thor.update.UpdateState.SwitchLater(fi.voima.thor.update.Version(1, 0, 3), fi.voima.thor.update.Version(1, 0, 2)),
+    )
 
     /** The toggle editor, full screen at the Thor's top-screen size as on the device. */
     @Test fun panelToggles() = shootContent("panel_toggles") {

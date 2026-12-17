@@ -8,34 +8,48 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.os.PowerManager
+import android.util.Log
 import fi.voima.thor.BuildConfig
 import fi.voima.thor.core.TopScreen
 import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.core.settings.AppConfigBackup
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import java.io.File
 
 /**
- * Keeps Voimathor at the latest GitHub release. Every [TICK_MS] under the app's foreground service it checks (when the
- * app has just started, after a failure, and once a day), downloads a newer release, verifies it (size, SHA-256, package, version code, signing key) and installs it
- * when [installNow] allows. Installing replaces the running app; Android then sends MY_PACKAGE_REPLACED and
- * BootReceiver starts the services again.
+ * Keeps Voimathor at the newest GitHub release of its [channel]. Every [TICK_MS] under the app's foreground service it
+ * checks (when the app has just started, after a failure, and once a day). With auto-update on it downloads a newer
+ * release and verifies it (size, SHA-256, package, version, signing key). It never installs on its own: a downloaded
+ * release is [waiting] for the user's [install], asked in Voimathor's window or, when that is closed, by a
+ * notification. Installing replaces the running app; Android then sends MY_PACKAGE_REPLACED and BootReceiver starts the
+ * services again.
  *
- * Debug builds never check, download or install: they are installed over ADB for testing, and a nightly must not
- * replace them.
+ * On Stable with a nightly installed above the newest full release, a nightly that carries that release rebuilt with
+ * its own version code offers it as a way back ([Release.toStable]), when the settings format is the same.
+ *
+ * Debug builds never check, download or install ([enabled] is false): they are installed over ADB for testing, and a
+ * nightly must not replace them.
  */
-class Updater private constructor(private val app: Context) {
+class Updater internal constructor(
+    private val app: Context,
+    private val github: ReleaseSource = GitHubReleases(BuildConfig.UPDATE_API, BuildConfig.UPDATE_REPO, "Voimathor/${BuildConfig.VERSION_NAME}"),
+    private val enabled: Boolean = !BuildConfig.DEBUG,
+    private val device: UpdaterDevice = AndroidUpdaterDevice(app),
+) {
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val github = GitHubReleases(BuildConfig.UPDATE_REPO, "Voimathor/${BuildConfig.VERSION_NAME}")
     private val dir = File(app.cacheDir, "updates")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val busy = Mutex()
@@ -43,18 +57,46 @@ class Updater private constructor(private val app: Context) {
 
     val installed: Version = Version.parse(BuildConfig.VERSION_NAME) ?: Version(0, 0, 0)
 
-    private val _state = MutableStateFlow<UpdateState>(if (BuildConfig.DEBUG) UpdateState.Off else UpdateState.Idle)
+    private val _state = MutableStateFlow<UpdateState>(if (enabled) UpdateState.Idle else UpdateState.Off)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
+
+    init {
+        scope.launch { _state.collect { Log.i(TAG, "state ${it::class.simpleName}") } }
+    }
 
     private val _autoUpdate = MutableStateFlow(prefs.getBoolean(KEY_AUTO, true))
     val autoUpdate: StateFlow<Boolean> = _autoUpdate.asStateFlow()
 
-    /** True while Voimathor's window is resumed; the schedule does not install then. */
+    private val _channel = MutableStateFlow(UpdateChannel.of(prefs.getString(KEY_CHANNEL, null)))
+    val channel: StateFlow<UpdateChannel> = _channel.asStateFlow()
+
+    private val _snooze = MutableStateFlow(prefs.getString(KEY_SNOOZE, null)?.let { Snooze(it, prefs.getLong(KEY_SNOOZE_UNTIL, 0)) })
+
+    /** The release waiting for the user's Install, or null. The window asks about it; so does the notification. */
+    val waiting: StateFlow<Release?> = combine(_state, _channel, _snooze) { s, c, z -> askFor(s, c, z, System.currentTimeMillis()) }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** The [Release.key] the notification is posted for. */
+    @Volatile private var posted: String? = null
+
+    init {
+        // Once nothing waits (installed, snoozed, replaced by a check), the notification goes too.
+        scope.launch {
+            waiting.collect { w ->
+                if (w?.key != posted) {
+                    posted = null
+                    UpdateNotice.cancel(app)
+                }
+            }
+        }
+    }
+
+    /** True while Voimathor's window is resumed; the notification is not posted then. */
     @Volatile var windowOpen = false
 
     /** Starts the schedule once. */
     fun start() = synchronized(this) {
-        if (BuildConfig.DEBUG || loop?.isActive == true) return@synchronized
+        if (!enabled || loop?.isActive == true) return@synchronized
         loop = scope.launch {
             removeOldDownloads()
             while (isActive) {
@@ -69,34 +111,67 @@ class Updater private constructor(private val app: Context) {
         _autoUpdate.value = on
     }
 
-    /** Clears persisted updater preferences and restores default auto-update state. */
+    /** Switches the channel and checks it right away, after any download or install that is running. */
+    fun setChannel(channel: UpdateChannel) {
+        prefs.edit().putString(KEY_CHANNEL, channel.key).apply()
+        if (_channel.value == channel) return
+        _channel.value = channel
+        if (enabled) scope.launch { exclusive(wait = true) { check() } }
+    }
+
+    /** Clears persisted updater preferences and restores the defaults (auto-update on, Stable). */
     fun resetToDefaults() {
         prefs.edit().clear().commit()
         _autoUpdate.value = true
+        _snooze.value = null
+        setChannel(UpdateChannel.STABLE)
     }
 
-    /** The Updates row's button. Update and Install run now, whatever is open. */
-    fun act(action: UpdateAction) {
-        if (BuildConfig.DEBUG) return
+    /** The Updates row's Check now. Skipped while a check, download or install runs. */
+    fun checkNow() {
+        if (!enabled) return
+        scope.launch { exclusive { check() } }
+    }
+
+    /**
+     * The user's Install (or Update, or Switch), confirmed in the window or the notification: installs what is offered
+     * or downloaded, whatever is open. It waits for a download that is running.
+     */
+    fun install() {
+        if (!enabled) return
         scope.launch {
-            exclusive {
-                when (action) {
-                    UpdateAction.CHECK -> check()
-                    UpdateAction.UPDATE, UpdateAction.INSTALL -> when (val s = _state.value) {
-                        is UpdateState.Available -> if (fetch(s.release)) install(s.release, byUser = true)
-                        is UpdateState.Ready -> install(s.release, byUser = true)
-                        else -> Unit
-                    }
+            exclusive(wait = true) {
+                // The notification can outlive the process: a fresh one has not checked yet.
+                if (_state.value.let { it is UpdateState.Idle || it is UpdateState.Failed }) check()
+                when (val s = _state.value) {
+                    is UpdateState.Available -> if (fetch(s.release, confirmed = true)) install(s.release)
+                    is UpdateState.Ready -> install(s.release)
+                    else -> Unit
                 }
             }
         }
     }
 
-    private suspend fun exclusive(block: suspend () -> Unit) {
-        if (!busy.tryLock()) return
+    /** The user's Later: neither the window nor the notification asks about this release until the next day's check. */
+    fun later() {
+        val release = askFor(_state.value, _channel.value, null, System.currentTimeMillis())
+        UpdateNotice.cancel(app)
+        if (release == null) return
+        val snooze = Snooze(release.key, System.currentTimeMillis() + CHECK_INTERVAL_MS)
+        prefs.edit().putString(KEY_SNOOZE, snooze.key).putLong(KEY_SNOOZE_UNTIL, snooze.untilMs).apply()
+        _snooze.value = snooze
+    }
+
+    /** Runs [block] alone. Without [wait] it is skipped while something else runs. */
+    private suspend fun exclusive(wait: Boolean = false, block: suspend () -> Unit) {
+        if (wait) busy.lock() else if (!busy.tryLock()) {
+            Log.i(TAG, "busy, skipped")
+            return
+        }
         try {
             block()
         } catch (t: Throwable) {
+            Log.w(TAG, "failed", t)
             _state.value = UpdateState.Failed(UpdateProblem.INSTALL_FAILED, t.message)
         } finally {
             busy.unlock()
@@ -110,17 +185,30 @@ class Updater private constructor(private val app: Context) {
             if (s !is UpdateState.Installing) check()
         }
         if (!_autoUpdate.value) return
-        val available = _state.value as? UpdateState.Available
-        if (available != null && available.release.version.toString() != prefs.getString(KEY_REJECTED, null)) fetch(available.release)
-        (_state.value as? UpdateState.Ready)?.let { install(it.release, byUser = false) }
+        val available = (_state.value as? UpdateState.Available)?.release
+        if (available != null && available.key != prefs.getString(KEY_REJECTED, null)) fetch(available, confirmed = false)
+        notifyWhenIdle()
+    }
+
+    /** Posts the notification for what is waiting, once, at a moment that interrupts nothing. */
+    private fun notifyWhenIdle() {
+        val ask = askFor(_state.value, _channel.value, _snooze.value, System.currentTimeMillis()) ?: return
+        if (ask.key == posted) return
+        if (!notifyNow(_autoUpdate.value, device.screenOn(), windowOpen, device.top())) return
+        Log.i(TAG, "notify ${ask.key}")
+        UpdateNotice.post(app, ask)
+        posted = ask.key
     }
 
     private fun check() {
         _state.value = UpdateState.Checking
         _state.value = try {
-            val release = github.latest()
+            val channel = _channel.value
+            val newest = github.newest(channel)
+            // The installed nightly's own release may carry a way back to Stable.
+            val own = if (channel == UpdateChannel.STABLE && newest != null && newest.version < installed) ownRelease() else null
             prefs.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
-            if (release.version > installed) UpdateState.Available(release) else UpdateState.UpToDate
+            offer(installed, channel, newest, own, switchLater = prefs.getString(KEY_SWITCH_LATER, null) == installed.toString())
         } catch (f: UpdateFailure) {
             UpdateState.Failed(f.problem, f.detail)
         } catch (e: org.json.JSONException) {
@@ -128,9 +216,23 @@ class Updater private constructor(private val app: Context) {
         }
     }
 
-    /** Downloads and verifies [release]. True when it is Ready. */
-    private fun fetch(release: Release): Boolean {
-        val file = File(dir, "${release.version}.apk")
+    /** The installed version's release, or null when it is missing or unreadable (then there is no way back). */
+    private fun ownRelease(): Release? = try {
+        github.release(installed)
+    } catch (f: UpdateFailure) {
+        if (f.problem == UpdateProblem.BAD_RELEASE) null else throw f
+    } catch (_: org.json.JSONException) {
+        null
+    }
+
+    private fun fileFor(release: Release) = File(dir, "${release.key}.apk")
+
+    /**
+     * Downloads and verifies [release]. True when it can install. Unless the user already [confirmed] it, it is then
+     * Ready and waits for them.
+     */
+    private fun fetch(release: Release, confirmed: Boolean): Boolean {
+        val file = fileFor(release)
         _state.value = UpdateState.Downloading(release, 0)
         var shownPercent = -1L
         return try {
@@ -141,77 +243,51 @@ class Updater private constructor(private val app: Context) {
                     _state.value = UpdateState.Downloading(release, bytes)
                 }
             }
-            verify(file)
-            _state.value = UpdateState.Ready(release)
+            verify(file, release)
+            if (!confirmed) _state.value = UpdateState.Ready(release)
             true
         } catch (f: UpdateFailure) {
             if (f.problem == UpdateProblem.WRONG_KEY || f.problem == UpdateProblem.BAD_RELEASE) {
                 file.delete()
                 // Don't download a release that can never install again on every tick.
-                prefs.edit().putString(KEY_REJECTED, release.version.toString()).apply()
+                prefs.edit().putString(KEY_REJECTED, release.key).apply()
             }
             _state.value = UpdateState.Failed(f.problem, f.detail)
+            false
+        } catch (_: SettingsFormatDiffers) {
+            file.delete()
+            prefs.edit().putString(KEY_SWITCH_LATER, installed.toString()).apply()
+            _state.value = UpdateState.SwitchLater(installed, release.version)
             false
         }
     }
 
-    /** The APK must be this app, newer, and signed with the installed app's key (Android refuses it otherwise). */
-    private fun verify(file: File) {
-        val pm = app.packageManager
-        val flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
-        val apk = pm.getPackageArchiveInfo(file.path, flags)
-            ?: run { file.delete(); throw UpdateFailure(UpdateProblem.BAD_DOWNLOAD, "The file is not an APK.") }
+    /**
+     * The APK must be this app at [release]'s version, one Android installs over this one ([takesVersion]), signed with
+     * the installed app's key. A way back to Stable must also store its settings in the installed build's format.
+     */
+    private fun verify(file: File, release: Release) {
+        val apk = device.readApk(file) ?: run { file.delete(); throw UpdateFailure(UpdateProblem.BAD_DOWNLOAD, "The file is not an APK.") }
         if (apk.packageName != app.packageName) throw UpdateFailure(UpdateProblem.BAD_RELEASE, "The APK is ${apk.packageName}.")
-        val mine = pm.getPackageInfo(app.packageName, flags)
-        if (apk.longVersionCode <= mine.longVersionCode) {
-            throw UpdateFailure(UpdateProblem.BAD_RELEASE, "Its version code ${apk.longVersionCode} is not above ${mine.longVersionCode}.")
+        if (Version.parse(apk.versionName) != release.version) {
+            throw UpdateFailure(UpdateProblem.BAD_RELEASE, "The APK is version ${apk.versionName}, not ${release.version}.")
         }
-        val theirs = apk.signingInfo?.let { it.apkContentsSigners.orEmpty().toList() + it.signingCertificateHistory.orEmpty() }.orEmpty()
-        val ours = mine.signingInfo?.apkContentsSigners.orEmpty().toList()
-        if (!signedBySameKey(ours, theirs)) throw UpdateFailure(UpdateProblem.WRONG_KEY)
+        val code = BuildConfig.VERSION_CODE.toLong()
+        if (!takesVersion(apk.versionCode, apk.versionName, code, BuildConfig.VERSION_NAME)) {
+            throw UpdateFailure(UpdateProblem.BAD_RELEASE, "Its version code ${apk.versionCode} is not above $code.")
+        }
+        if (!apk.sameKey) throw UpdateFailure(UpdateProblem.WRONG_KEY)
+        if (release.toStable && apk.settingsFormat != BuildConfig.SETTINGS_FORMAT) throw SettingsFormatDiffers()
     }
 
-    private fun install(release: Release, byUser: Boolean) {
-        val allowed = byUser || installNow(
-            byUser = false,
-            autoUpdate = _autoUpdate.value,
-            screenOn = app.getSystemService(PowerManager::class.java).isInteractive,
-            appWindowOpen = windowOpen,
-            top = topApp(),
-        )
-        if (!allowed) return
+    private fun install(release: Release) {
+        Log.i(TAG, "install ${release.key}")
         _state.value = UpdateState.Installing(release)
-        // With root the install needs no prompt: allow "install unknown apps" for Voimathor, and the session below
-        // updates the app itself without user action. Without root Android shows its installer prompt.
-        if (!app.packageManager.canRequestPackageInstalls()) RootClient.shared.run("appops set ${app.packageName} REQUEST_INSTALL_PACKAGES allow")
-        commit(File(dir, "${release.version}.apk"))
-    }
-
-    private fun topApp(): TopApp = TopScreen.app(app).fold(
-        onSuccess = { pkg -> if (pkg == null) TopApp.None else TopApp.Open(pkg) },
-        onFailure = { TopApp.Unknown },
-    )
-
-    private fun commit(file: File) {
-        val installer = app.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(app.packageName)
-            setSize(file.length())
-            setInstallReason(PackageManager.INSTALL_REASON_USER)
-            setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-        }
-        val id = installer.createSession(params)
-        installer.openSession(id).use { session ->
-            session.openWrite("base.apk", 0, file.length()).use { out ->
-                file.inputStream().use { it.copyTo(out, 256 * 1024) }
-                session.fsync(out)
-            }
-            val result = PendingIntent.getBroadcast(
-                app, id, Intent(app, InstallResultReceiver::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-            )
-            session.commit(result.intentSender)
-        }
+        // Going back to Stable keeps the settings; a copy is saved first all the same.
+        if (release.toStable) AppConfigBackup.saveCopy(app, "before-switch")
+        // The window closes with the old app; MY_PACKAGE_REPLACED opens it again when it was open (reopenIfAsked).
+        prefs.edit().putLong(KEY_REOPEN, if (windowOpen) System.currentTimeMillis() else 0L).commit()
+        device.commit(fileFor(release))
     }
 
     internal fun installFailed(message: String?) {
@@ -220,7 +296,7 @@ class Updater private constructor(private val app: Context) {
 
     private fun removeOldDownloads() {
         dir.listFiles()?.forEach { f ->
-            val v = Version.parse(f.name.removeSuffix(".part").removeSuffix(".apk"))
+            val v = Version.parse(f.name.removeSuffix(".part").removeSuffix(".apk").removeSuffix(STABLE_SUFFIX))
             if (f.name.endsWith(".part") || v == null || v <= installed) f.delete()
         }
     }
@@ -228,10 +304,19 @@ class Updater private constructor(private val app: Context) {
     companion object {
         const val CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
         private const val TICK_MS = 15 * 60 * 1000L
+        private const val TAG = "VoimaUpdate"
         private const val PREFS = "voima_update"
         private const val KEY_AUTO = "autoUpdate"
         private const val KEY_LAST_CHECK = "lastCheck"
         private const val KEY_REJECTED = "rejectedVersion"
+        private const val KEY_CHANNEL = "channel"
+        private const val KEY_SNOOZE = "snoozed"
+        private const val KEY_SNOOZE_UNTIL = "snoozedUntil"
+        /** The installed version whose way back to Stable has another settings format. */
+        private const val KEY_SWITCH_LATER = "switchLater"
+
+        /** The APK meta-data holding [BuildConfig.SETTINGS_FORMAT] (AndroidManifest.xml). */
+        const val SETTINGS_FORMAT_META = "fi.voima.thor.SETTINGS_FORMAT"
 
         @Volatile private var instance: Updater? = null
         @Volatile private var instanceApp: Context? = null
@@ -257,10 +342,105 @@ class Updater private constructor(private val app: Context) {
             app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         }
 
+        private const val KEY_REOPEN = "reopenAfterInstall"
+
+        /** How long after an install started an update still reopens the window. */
+        private const val REOPEN_WITHIN_MS = 5 * 60_000L
+
+        /**
+         * After an update installed while Voimathor's window was open, opens it again (the install closed it), once.
+         * Called on MY_PACKAGE_REPLACED; Voimathor may start an activity from there since it can draw over other apps.
+         */
+        fun reopenIfAsked(context: Context) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val at = prefs.getLong(KEY_REOPEN, 0L)
+            if (at == 0L) return
+            prefs.edit().remove(KEY_REOPEN).apply()
+            if (System.currentTimeMillis() - at !in 0..REOPEN_WITHIN_MS) return
+            Log.i(TAG, "reopening after the update")
+            runCatching {
+                context.startActivity(
+                    Intent(context, fi.voima.thor.ui.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.onFailure { Log.w(TAG, "could not reopen", it) }
+        }
+
         /** Every signer of the installed app is a signer of the candidate, now or in its rotation history. */
         internal fun signedBySameKey(installed: List<Signature>, candidate: List<Signature>): Boolean =
             installed.isNotEmpty() && installed.all { it in candidate }
     }
+}
+
+/** A way back to Stable whose settings format is not the installed one's. */
+private class SettingsFormatDiffers : Exception()
+
+/** What the updater reads from a downloaded APK. [sameKey]: signed with the installed app's key. */
+internal data class ApkFacts(
+    val packageName: String,
+    val versionCode: Long,
+    val versionName: String,
+    val settingsFormat: Int?,
+    val sameKey: Boolean,
+)
+
+/** The device side of updating: reading an APK, installing it, and whether now is a quiet moment. */
+internal interface UpdaterDevice {
+    fun readApk(file: File): ApkFacts?
+    fun commit(file: File)
+    fun screenOn(): Boolean
+    fun top(): TopApp
+}
+
+internal class AndroidUpdaterDevice(private val app: Context) : UpdaterDevice {
+    override fun readApk(file: File): ApkFacts? {
+        val pm = app.packageManager
+        val signing = PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+        val apk = pm.getPackageArchiveInfo(file.path, PackageManager.PackageInfoFlags.of(signing or PackageManager.GET_META_DATA.toLong()))
+            ?: return null
+        val mine = pm.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(signing))
+        val theirs = apk.signingInfo?.let { it.apkContentsSigners.orEmpty().toList() + it.signingCertificateHistory.orEmpty() }.orEmpty()
+        val ours = mine.signingInfo?.apkContentsSigners.orEmpty().toList()
+        val meta = apk.applicationInfo?.metaData
+        return ApkFacts(
+            packageName = apk.packageName,
+            versionCode = apk.longVersionCode,
+            versionName = apk.versionName.orEmpty(),
+            settingsFormat = meta?.takeIf { it.containsKey(Updater.SETTINGS_FORMAT_META) }?.getInt(Updater.SETTINGS_FORMAT_META),
+            sameKey = Updater.signedBySameKey(ours, theirs),
+        )
+    }
+
+    override fun commit(file: File) {
+        // With root the install needs no prompt: allow "install unknown apps" for Voimathor, and the session below
+        // updates the app itself without user action. Without root Android shows its installer prompt.
+        if (!app.packageManager.canRequestPackageInstalls()) RootClient.shared.run("appops set ${app.packageName} REQUEST_INSTALL_PACKAGES allow")
+        val installer = app.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(app.packageName)
+            setSize(file.length())
+            setInstallReason(PackageManager.INSTALL_REASON_USER)
+            setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        }
+        val id = installer.createSession(params)
+        installer.openSession(id).use { session ->
+            session.openWrite("base.apk", 0, file.length()).use { out ->
+                file.inputStream().use { it.copyTo(out, 256 * 1024) }
+                session.fsync(out)
+            }
+            val result = PendingIntent.getBroadcast(
+                app, id, Intent(app, InstallResultReceiver::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            )
+            session.commit(result.intentSender)
+        }
+    }
+
+    override fun screenOn(): Boolean = app.getSystemService(PowerManager::class.java).isInteractive
+
+    override fun top(): TopApp = TopScreen.app(app).fold(
+        onSuccess = { pkg -> if (pkg == null) TopApp.None else TopApp.Open(pkg) },
+        onFailure = { TopApp.Unknown },
+    )
 }
 
 /** The result of an install session. On success the app has already been replaced and restarted. */

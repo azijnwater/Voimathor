@@ -55,6 +55,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Voima">
 
+        <!-- The stored settings' format (app/build.gradle.kts). The updater reads it from a downloaded APK. -->
+        <meta-data
+            android:name="fi.voima.thor.SETTINGS_FORMAT"
+            android:value="${settingsFormat}" />
+
         <!-- The Thor's recents "Clear all" (and swiping a card away) force-stops the app, which kills the services
              that listen for the AYN button. Out of recents, nothing there can stop it; the header X closes it. -->
         <activity
@@ -120,6 +125,11 @@
 
         <receiver
             android:name=".update.InstallResultReceiver"
+            android:exported="false" />
+
+        <!-- The update notification's Install and Later. -->
+        <receiver
+            android:name=".update.UpdateNoticeReceiver"
             android:exported="false" />
 
         <!-- Sleep's delay alarm. Only the app's own PendingIntent reaches it. -->

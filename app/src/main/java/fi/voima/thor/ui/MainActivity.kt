@@ -68,6 +68,7 @@ import fi.voima.thor.ui.screens.CaptureScreen
 import fi.voima.thor.ui.screens.HomeScreen
 import fi.voima.thor.ui.screens.PowerScreen
 import fi.voima.thor.ui.screens.SystemScreen
+import fi.voima.thor.ui.screens.UpdatePrompt
 import fi.voima.thor.ui.lights.LightsPage
 import fi.voima.thor.ui.sleep.SleepPage
 import fi.voima.thor.ui.setup.SetupWizard
@@ -91,6 +92,9 @@ class MainActivity : ComponentActivity() {
     /** Bumped when the panel asks for the Sleep page. */
     private val openSleep = mutableStateOf(0)
 
+    /** Counts the times Voimathor is opened (created, or brought back by a new intent); the update prompt asks once per open. */
+    private val opens = mutableStateOf(0)
+
     private fun handle(intent: android.content.Intent?) {
         if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_ASSISTANT_SETTINGS, false) == true) openAssistantSettings.value++
         if (intent?.action == android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES ||
@@ -105,6 +109,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        opens.value++
         handle(intent)
     }
 
@@ -138,20 +143,24 @@ class MainActivity : ComponentActivity() {
                 // Thor the wizard only says so, even when a restored backup marks setup finished.
                 if (!settings.onboardingDone || !Thor.supported()) SetupWizard(core) { rerun = false; backToSystem = false }
                 else if (rerun) SetupWizard(core, exit = leaveRerun, finished = leaveRerun)
-                else AppShell(
-                    core, openAssistantSettings.value,
-                    start = if (backToSystem) Dest.SYSTEM else Dest.HOME,
-                    openPower = openPower.value,
-                    openFan = openFan.value,
-                    openLights = openLights.value,
-                    openSleep = openSleep.value,
-                    rerunSetup = { rerun = true },
-                    onResetAll = {
-                        rerun = false
-                        backToSystem = false
-                        AppConfigResetter.resetAll(this@MainActivity)
-                    },
-                )
+                else {
+                    AppShell(
+                        core, openAssistantSettings.value,
+                        start = if (backToSystem) Dest.SYSTEM else Dest.HOME,
+                        openPower = openPower.value,
+                        openFan = openFan.value,
+                        openLights = openLights.value,
+                        openSleep = openSleep.value,
+                        rerunSetup = { rerun = true },
+                        onResetAll = {
+                            rerun = false
+                            backToSystem = false
+                            AppConfigResetter.resetAll(this@MainActivity)
+                        },
+                    )
+                    // Never over the setup wizard.
+                    UpdatePrompt(opens.value)
+                }
             }
         }
     }

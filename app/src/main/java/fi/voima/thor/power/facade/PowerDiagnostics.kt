@@ -64,6 +64,8 @@ data class DiagnosticsData(
     val ledger: Ledger,
     val now: DeviceNow?,
     val problems: List<Problem>,
+    /** What lies behind the problem now, one line per value that didn't take. */
+    val problemDetail: String? = null,
 )
 
 /** Section 18's "Copy diagnostics" text. */
@@ -87,6 +89,7 @@ object PowerDiagnostics {
         line("Mode in effect", mode(st.modeInEffect))
         line("Why", st.source?.name?.lowercase() ?: "not running")
         line("Problem now", st.problem ?: "none")
+        if (st.problem != null) d.problemDetail?.lines()?.forEach { append("  ").append(it).append('\n') }
 
         section("Settings")
         line("Manage power", onOff(s.manage))
@@ -179,7 +182,10 @@ object PowerDiagnostics {
 
         section("Last ${ProblemLog.LIMIT} problems")
         if (d.problems.isEmpty()) append("None\n")
-        d.problems.forEach { append(time(it.at)).append(' ').append(it.text).append('\n') }
+        d.problems.forEach { p ->
+            append(time(p.at)).append(' ').append(p.text).append('\n')
+            p.detail?.lines()?.forEach { append("  ").append(it).append('\n') }
+        }
     }
 
     private fun helper(h: HelperStatus) = when (h) {

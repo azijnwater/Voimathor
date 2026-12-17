@@ -118,6 +118,73 @@ class PowerEngineTest {
         assertNull(engine.problem.value)
     }
 
+    @Test fun aGivenUpLimitReportsWhatWasReadBack() {
+        store.setMode(PowerMode.BALANCED)
+        port.stuck += "$p7/scaling_max_freq"
+        port.fs.files["$p7/scaling_min_freq"] = FakeThor.BIG.first().toString()
+        port.fs.files["$p7/scaling_max_freq"] = FakeThor.BIG.last().toString()
+        running()
+        tick()
+        val asked = port.writes("$p7/scaling_max_freq").last()
+        val read = FakeThor.BIG.last()
+        val min = FakeThor.BIG.first()
+        assertEquals("Could not set the limits: big cores", engine.problem.value)
+        assertEquals("policy7 max: asked $asked, read $read, min $min", engine.problemDetail.value)
+    }
+
+    @Test fun aGivenUpLimitClearsOnceTheFileReadsIt() {
+        store.setMode(PowerMode.BALANCED)
+        port.stuck += "$p7/scaling_max_freq"
+        running()
+        tick()
+        assertEquals("Could not set the limits: big cores", engine.problem.value)
+        val writes = port.writes("$p7/scaling_max_freq")
+        port.fs.files["$p7/scaling_max_freq"] = writes.last()
+        tick()
+        assertNull(engine.problem.value)
+        assertNull(engine.problemDetail.value)
+        assertEquals("no write was needed", writes.size, port.writes("$p7/scaling_max_freq").size)
+    }
+
+    @Test fun aGivenUpLimitIsTriedAgainAfterABackoff() {
+        store.setMode(PowerMode.BALANCED)
+        port.stuck += "$p7/scaling_max_freq"
+        running()
+        tick()
+        assertEquals(2, port.writes("$p7/scaling_max_freq").size)
+        repeat(28) { tick() }
+        assertEquals(2, port.writes("$p7/scaling_max_freq").size)
+        port.stuck.clear()
+        tick()
+        tick()
+        assertEquals(3, port.writes("$p7/scaling_max_freq").size)
+        assertNull(engine.problem.value)
+    }
+
+    @Test fun failedReadBacksRightAfterAPerfModeChangeDoNotReport() {
+        // The vendor daemon reacts to performance_mode for a few seconds; a cap that doesn't take meanwhile isn't an error.
+        port.settings["performance_mode"] = "2"
+        store.setMode(PowerMode.BALANCED)
+        port.stuck += "$p7/scaling_max_freq"
+        running()
+        repeat(4) { tick() }
+        assertNull(engine.problem.value)
+        assertTrue(port.writes("$p7/scaling_max_freq").size >= 4)
+        port.stuck.clear()
+        tick()
+        assertNull(engine.problem.value)
+        assertEquals(port.writes("$p7/scaling_max_freq").last(), port.fs.read("$p7/scaling_max_freq")!!.trim())
+    }
+
+    @Test fun limitsThatStillFailAfterThePerfModeSettlesReport() {
+        port.settings["performance_mode"] = "2"
+        store.setMode(PowerMode.BALANCED)
+        port.stuck += "$p7/scaling_max_freq"
+        running()
+        repeat(8) { tick() }
+        assertEquals("Could not set the limits: big cores", engine.problem.value)
+    }
+
     @Test fun writesAgainWhenTheVendorChangesACap() {
         store.setMode(PowerMode.BALANCED)
         running()
@@ -212,6 +279,33 @@ class PowerEngineTest {
         assertEquals(store.ledger.handBackState(), port.pushes.last())
         assertEquals(listOf("walt"), port.writes("$p0/scaling_governor"))
         assertEquals(listOf("1612800"), port.writes("$p0/scaling_max_freq"))
+    }
+
+    @Test fun aRestartThatTunesKeepsAynStandardAndItsLedgerEntry() {
+        store.editLedger { it.perfMode(2).governor(0, "schedutil") }
+        port.settings["performance_mode"] = "0"
+        store.setMode(PowerMode.BALANCED)
+        running()
+        tick()
+        assertTrue(port.commands().none { it == "settings put system performance_mode 2" })
+        assertEquals("0", port.settings["performance_mode"])
+        assertEquals(2, store.ledger.perfModeBefore)
+        assertEquals(2, port.pushes.last().perfModeBefore)
+        assertNull(engine.problem.value)
+        engine.setRun(false)
+        loop.runReady()
+        assertEquals("letting go still puts it back", "2", port.settings["performance_mode"])
+    }
+
+    @Test fun aRestartIntoStockPutsTheAynModeBack() {
+        store.editLedger { it.perfMode(2) }
+        port.settings["performance_mode"] = "0"
+        store.setPerGame(true)
+        store.saveGame(GameSettings(game, mode = GameMode.Stock))
+        engine.setGame(game)
+        running()
+        assertEquals("2", port.settings["performance_mode"])
+        assertNull(store.ledger.perfModeBefore)
     }
 
     @Test fun startHandsBackFirstWhenTheLedgerIsDirty() {

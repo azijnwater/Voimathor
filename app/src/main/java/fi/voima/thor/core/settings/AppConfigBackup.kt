@@ -39,10 +39,13 @@ import fi.voima.thor.replay.ReplayQuality
 import fi.voima.thor.replay.ReplaySettings
 import fi.voima.thor.sleep.SleepSettings
 import fi.voima.thor.sleep.VoimaSleep
+import fi.voima.thor.update.UpdateChannel
 import fi.voima.thor.update.Updater
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 /** Outcome of importing a Voimathor configuration backup JSON file. */
@@ -71,7 +74,7 @@ object AppConfigBackup {
             put("format", FORMAT)
             put("schemaVersion", SCHEMA_VERSION)
             put("core", exportCore(VoimaSettings.get(app).value))
-            put("updater", exportUpdater(Updater.get(app).autoUpdate.value))
+            put("updater", exportUpdater(Updater.get(app)))
             put("panel", exportPanel(PanelRuntime.get(app)))
             put("power", exportPower(VoimaPower.of(app).store.value))
             put("sleep", exportSleep(VoimaSleep.settings(app).value))
@@ -79,6 +82,20 @@ object AppConfigBackup {
             put("replay", exportReplay(ReplaySettings.get(app).value))
         }
         return root.toString(2)
+    }
+
+    /**
+     * Writes [exportJson] to `files/backups/<prefix>-<time>.json` in app storage and keeps the newest [keep] copies with
+     * that prefix. The updater saves one before going back from a nightly to Stable.
+     */
+    fun saveCopy(context: Context, prefix: String, keep: Int = 3, now: LocalDateTime = LocalDateTime.now()): File {
+        val dir = File(context.applicationContext.filesDir, "backups").apply { mkdirs() }
+        val file = File(dir, "$prefix-${now.format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.json")
+        file.writeText(exportJson(context))
+        // The time stamp sorts as text.
+        dir.listFiles { f -> f.name.startsWith("$prefix-") && f.name.endsWith(".json") }.orEmpty()
+            .sortedByDescending { it.name }.drop(keep).forEach { it.delete() }
+        return file
     }
 
     /**
@@ -96,6 +113,7 @@ object AppConfigBackup {
 
         // 2. Updater
         Updater.get(app).setAutoUpdate(parsed.autoUpdate)
+        Updater.get(app).setChannel(parsed.updateChannel)
 
         // 3. Panel (PanelPrefs mirrors every write to both CE and DE; PanelLayoutStore writes DE)
         applyPanel(PanelRuntime.get(app), parsed.panel)
@@ -128,8 +146,9 @@ object AppConfigBackup {
         put("stopWifiDebugLog", s.stopWifiDebugLog)
     }
 
-    private fun exportUpdater(autoUpdate: Boolean) = JSONObject().apply {
-        put("autoUpdate", autoUpdate)
+    private fun exportUpdater(updater: Updater) = JSONObject().apply {
+        put("autoUpdate", updater.autoUpdate.value)
+        put("channel", updater.channel.value.key)
     }
 
     private fun exportPanel(runtime: PanelRuntime): JSONObject {
@@ -302,6 +321,7 @@ object AppConfigBackup {
     private data class ParsedBackup(
         val stopWifiDebugLog: Boolean,
         val autoUpdate: Boolean,
+        val updateChannel: UpdateChannel,
         val panel: PanelBackup,
         val power: PowerSettings,
         val sleep: SleepSettings,
@@ -335,6 +355,7 @@ object AppConfigBackup {
         ParsedBackup(
             stopWifiDebugLog = coreObj.optBoolean("stopWifiDebugLog", false),
             autoUpdate = updaterObj?.optBoolean("autoUpdate", true) ?: true,
+            updateChannel = UpdateChannel.of(updaterObj?.optString("channel")),
             panel = parsePanel(panelObj),
             power = parsePower(powerObj),
             sleep = parseSleep(sleepObj),

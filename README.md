@@ -9,15 +9,19 @@
 [![Latest release](https://img.shields.io/github/v/release/azijnwater/Voimathor?label=release&color=4A8FF0)](https://github.com/azijnwater/Voimathor/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-4A8FF0)](LICENSE)
 [![Platform: AYN Thor](https://img.shields.io/badge/platform-AYN%20Thor-4A8FF0)](#questions)
+[![Downloads](https://img.shields.io/github/downloads/azijnwater/Voimathor/total?label=downloads&color=4A8FF0)](https://github.com/azijnwater/Voimathor/releases)
 
-### [Download Voimathor](https://github.com/azijnwater/Voimathor/releases/latest)
+[![Download Stable](https://img.shields.io/badge/Download-Stable-4A8FF0?style=for-the-badge)](https://github.com/azijnwater/Voimathor/releases/latest)
+&nbsp;
+[![Download Nightly](https://img.shields.io/badge/Download-Nightly-6B7280?style=for-the-badge)](https://github.com/azijnwater/Voimathor/releases)
 
 <img src="docs/images/hero.png" width="760" alt="A white AYN Thor playing Silksong at 60 FPS with Voimathor's panel on the bottom screen, and Voima the seal beside it">
 
 </div>
 
 Voimathor replaces the Thor's stock bottom panel and takes care of everything around it: how hard the Thor works, how
-loud the fan gets, what happens while the screen is off, and how the stick lights glow. One app, one setup, and Voima to walk you through it.
+loud the fan gets, what happens while the screen is off, and how the stick lights glow. One app, one setup, and Voima to
+walk you through it.
 
 ## Why bother
 
@@ -143,12 +147,17 @@ The full reports, with every reading and the scripts that took them, are in [doc
 
 ## Install
 
-1. Download the APK from the [latest release](https://github.com/azijnwater/Voimathor/releases/latest).
+1. Download the APK: [Stable](https://github.com/azijnwater/Voimathor/releases/latest) or
+   [Nightly](https://github.com/azijnwater/Voimathor/releases).
 2. Install it on your Thor.
 3. Open Voimathor and let Voima show you around.
 
-Updates come by themselves: Voimathor checks this page once a day and, if you let it, installs new versions while
-you're not playing. You can also update by hand from About.
+**Stable or Nightly?** Stable builds are tested on a Thor before they go out. Nightly builds get new features and
+fixes first, and may have rough edges. Pick either in About > Updates and switch whenever you like; your settings
+come along.
+
+Updates come by themselves: Voimathor checks once a day and, if you let it, installs new versions while you're not
+playing. You can also update by hand from About.
 
 ## Questions
 

@@ -98,6 +98,7 @@ class BootReceiver : BroadcastReceiver() {
                 // Direct-Boot-aware panel now and the rest at unlock, never touching credential storage while locked.
                 if (isUnlocked(context)) {
                     startUnlocked(context)
+                    Updater.reopenIfAsked(context)
                 } else {
                     if (DirectBootOnboarding.isDone(context)) Assistant.startDirectBoot(context)
                     startAtUnlock(context.applicationContext)

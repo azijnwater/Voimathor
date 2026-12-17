@@ -76,6 +76,18 @@ class PowerDiagnosticsTest {
         }
     }
 
+    @Test fun aProblemsDetailShowsWhatWasAskedAndReadBack() {
+        val detail = "policy3 max: asked 2803200, read 2016000, min 2803200\npolicy7 max: asked 3187200, read 2419200"
+        engine.problemDetail.value = detail
+        engine.problem.value = "Could not set the limits: middle cores, big cores"
+        val text = core.diagnosticsText()
+        val expected = "Problem now: Could not set the limits: middle cores, big cores\n" +
+            "  policy3 max: asked 2803200, read 2016000, min 2803200\n  policy7 max: asked 3187200, read 2419200\n"
+        assertTrue("missing status detail in:\n$text", expected in text)
+        val log = text.substringAfter("== Last 20 problems ==\n")
+        assertTrue(log, " Could not set the limits: middle cores, big cores\n  policy3 max: asked 2803200" in log)
+    }
+
     @Test fun keepsTheLast20Problems() {
         for (i in 1..25) {
             clock = i * 1_000L

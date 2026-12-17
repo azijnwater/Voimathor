@@ -36,6 +36,7 @@ import org.robolectric.RobolectricTestRunner
 class FakeEngine : EngineControl {
     override val desired = MutableStateFlow<Desired?>(null)
     override val problem = MutableStateFlow<String?>(null)
+    override val problemDetail = MutableStateFlow<String?>(null)
     val calls = mutableListOf<String>()
     override fun start(run: Boolean, screenOn: Boolean) {
         calls += "start $run $screenOn"

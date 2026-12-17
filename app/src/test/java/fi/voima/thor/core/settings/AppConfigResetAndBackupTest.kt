@@ -49,6 +49,7 @@ import fi.voima.thor.sleep.VoimaSleep
 import fi.voima.thor.ui.setup.PanelFirstRun
 import fi.voima.thor.ui.setup.seedStarterTilesIfFresh
 import fi.voima.thor.core.VoimaCore
+import fi.voima.thor.update.UpdateChannel
 import fi.voima.thor.update.Updater
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -128,6 +129,19 @@ class AppConfigResetAndBackupTest {
 
         // Updater
         assertTrue(Updater.get(ctx).autoUpdate.value)
+        assertEquals(UpdateChannel.STABLE, Updater.get(ctx).channel.value)
+    }
+
+    @Test
+    fun saveCopyWritesAValidBackupAndKeepsTheNewestThree() {
+        val dir = java.io.File(ctx.filesDir, "backups")
+        dir.deleteRecursively()
+        val start = java.time.LocalDateTime.of(2026, 12, 17, 9, 0, 0)
+        val files = (0L until 5L).map { AppConfigBackup.saveCopy(ctx, "before-switch", now = start.plusMinutes(it)) }
+        assertEquals("before-switch-20261217-090000.json", files.first().name)
+        val kept = dir.listFiles().orEmpty().map { it.name }.sorted()
+        assertEquals(files.takeLast(3).map { it.name }, kept)
+        assertEquals(ConfigImportResult.Success, AppConfigBackup.validate(files.last().readText()))
     }
 
     @Test
@@ -136,6 +150,7 @@ class AppConfigResetAndBackupTest {
 
         val expectedCore = VoimaSettings.get(ctx).value
         val expectedUpdater = Updater.get(ctx).autoUpdate.value
+        val expectedChannel = Updater.get(ctx).channel.value
         val runtime = PanelRuntime.get(ctx)
         val expectedLayout = runtime.layout.value
         val expectedTilesOrder = runtime.prefs.getString(PanelPrefs.KEY_QUICK_TILE_ORDER)
@@ -168,6 +183,7 @@ class AppConfigResetAndBackupTest {
         assertTrue(VoimaSettings.get(ctx).value.onboardingDone)
         assertEquals(expectedCore.stopWifiDebugLog, VoimaSettings.get(ctx).value.stopWifiDebugLog)
         assertEquals(expectedUpdater, Updater.get(ctx).autoUpdate.value)
+        assertEquals(expectedChannel, Updater.get(ctx).channel.value)
 
         // Panel layout & CE+DE prefs restored
         assertEquals(expectedLayout, runtime.layout.value)
@@ -402,5 +418,6 @@ class AppConfigResetAndBackupTest {
         }
 
         Updater.get(ctx).setAutoUpdate(false)
+        Updater.get(ctx).setChannel(UpdateChannel.NIGHTLY)
     }
 }

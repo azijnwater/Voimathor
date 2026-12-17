@@ -29,9 +29,12 @@ class PowerEngine(
     now: () -> Long = { System.nanoTime() / 1_000_000 },
     log: (String) -> Unit = {},
 ) {
-    private val problems = Problems { _problem.value = it }
+    private val problems = Problems { text, detail ->
+        _problemDetail.value = detail
+        _problem.value = text
+    }
     private val ledger = LedgerBook(store, port) { screenOn }
-    private val reconciler = Reconciler(port, ledger, problems, vendorPerfMode)
+    private val reconciler = Reconciler(port, ledger, problems, vendorPerfMode, now)
     private val fan = FanDriver(port, ledger, problems, loop, wakeLock, { screenOn }, vendorFanMode, now, log)
     private val tickListeners = mutableListOf<(Readings) -> Unit>()
     private val stopListeners = mutableListOf<() -> Unit>()
@@ -53,6 +56,11 @@ class PowerEngine(
 
     /** The last problem text for the Performance tab, or null. */
     val problem: StateFlow<String?> = _problem.asStateFlow()
+
+    private val _problemDetail = MutableStateFlow<String?>(null)
+
+    /** What lies behind [problem], for diagnostics (asked and read-back values); null when it has none. */
+    val problemDetail: StateFlow<String?> = _problemDetail.asStateFlow()
 
     private val _desired = MutableStateFlow<Desired?>(null)
 
@@ -194,7 +202,9 @@ class PowerEngine(
         ledger.push()
         if (firstConnection) {
             firstConnection = false
-            if (!ledger.value.isEmpty) handBack(t)
+            // When power tunes right away it holds Standard anyway: putting AYN's old performance mode back first
+            // would only make the vendor daemon re-pin the mins while the caps are being written.
+            if (!ledger.value.isEmpty) handBack(t, keepPerfMode = desire(inputs(), t)?.tuning is Tuning.Tuned)
         }
         forgetApplied()
         sync(fromTick = false)
@@ -257,10 +267,13 @@ class PowerEngine(
         stopListeners.forEach { it() }
     }
 
-    /** Section 5's hand-back of everything the ledger says power changed; what didn't go back stays in the ledger. */
-    private fun handBack(t: Tables) {
+    /**
+     * Section 5's hand-back of everything the ledger says power changed; what didn't go back stays in the ledger.
+     * [keepPerfMode] leaves AYN's performance mode as it is, and in the ledger.
+     */
+    private fun handBack(t: Tables, keepPerfMode: Boolean) {
         port.fan(null)
-        val state = ledger.handBackState()
+        val state = ledger.handBackState().let { if (keepPerfMode) it.copy(perfModeBefore = null) else it }
         val plan = PowerPlans.handBack(t.policies, t.gpu, t.possible, state)
         val outcomes = port.apply(plan).getOrNull() ?: return
         ledger.edit { it.handedBack(PowerPlans.restored(state, t.policies, plan, outcomes.map { o -> o.ok })) }

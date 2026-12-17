@@ -1,3 +1,4 @@
+import java.net.URI
 import java.util.Properties
 
 plugins {
@@ -9,10 +10,27 @@ plugins {
 // The one version number, in gradle.properties. The version code follows from it, so a higher version is always a
 // higher code (Android refuses an update with a lower code): 1.2.3 -> 1_002_003.
 val voimaVersion: String = providers.gradleProperty("voimathor.version").get()
-val voimaVersionCode: Int = voimaVersion.split('.').map { it.toInt() }.let { (major, minor, patch) ->
+val voimaDerivedCode: Int = voimaVersion.split('.').map { it.toInt() }.let { (major, minor, patch) ->
     require(minor < 1000 && patch < 1000) { "voimathor.version parts must be below 1000" }
     major * 1_000_000 + minor * 1_000 + patch
 }
+
+// voimathor.versionCode raises the code above the derived one. Publishing a nightly uses it to rebuild the newest full
+// release with the nightly's code, so a nightly installs that release as an update (Android takes an equal code).
+val voimaVersionCode: Int = providers.gradleProperty("voimathor.versionCode").orNull?.let { text ->
+    val code = requireNotNull(text.toIntOrNull()?.takeIf { it > 0 }) { "voimathor.versionCode '$text' is not a positive number" }
+    require(code >= voimaDerivedCode) { "voimathor.versionCode $code is below $voimaDerivedCode, the code of $voimaVersion" }
+    code
+} ?: voimaDerivedCode
+
+// The format of the stored settings. Raise it with any change to a stored format that an older build can't read: the
+// updater only goes back from a nightly to a stable build of the same format. The APK carries it as meta-data.
+val settingsFormat = 1
+
+// The GitHub API the updater asks. A local test server for the updater sets it to an http:// address; then that one
+// host may be reached without TLS. Normal builds keep api.github.com and no cleartext.
+val updateApi: String = providers.gradleProperty("voimathor.updateApi").getOrElse("https://api.github.com").trimEnd('/')
+val updateMockHost: String? = updateApi.takeIf { it.startsWith("http://") }?.let { URI(it).host }
 
 // The release key lives outside the repository (see docs/RELEASING.md). Every build is signed with it when it is
 // present, so debug builds installed over ADB and releases installed by the updater can replace each other.
@@ -43,6 +61,9 @@ android {
         versionName = voimaVersion
         ndk { abiFilters += "arm64-v8a" }
         buildConfigField("String", "UPDATE_REPO", "\"azijnwater/Voimathor\"")
+        buildConfigField("String", "UPDATE_API", "\"$updateApi\"")
+        buildConfigField("int", "SETTINGS_FORMAT", "$settingsFormat")
+        manifestPlaceholders["settingsFormat"] = settingsFormat
     }
 
     signingConfigs {
@@ -86,6 +107,44 @@ android {
         // Voimathor launches its native panel daemon from nativeLibraryDir, so libs must be extracted.
         jniLibs.useLegacyPackaging = true
     }
+}
+
+// The update test build: a manifest overlay and network security config allowing cleartext to the mock host only.
+abstract class UpdateMockNetworkConfig : DefaultTask() {
+    @get:Input abstract val host: Property<String>
+    @get:OutputDirectory abstract val res: DirectoryProperty
+    @get:OutputFile abstract val manifest: RegularFileProperty
+
+    @TaskAction fun write() {
+        res.file("xml/update_mock_network.xml").get().asFile.apply { parentFile.mkdirs() }.writeText(
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <network-security-config>
+                <domain-config cleartextTrafficPermitted="true">
+                    <domain includeSubdomains="false">${host.get()}</domain>
+                </domain-config>
+            </network-security-config>
+            """.trimIndent() + "\n",
+        )
+        manifest.get().asFile.writeText(
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                <application android:networkSecurityConfig="@xml/update_mock_network" />
+            </manifest>
+            """.trimIndent() + "\n",
+        )
+    }
+}
+
+if (updateMockHost != null) androidComponents.onVariants { variant ->
+    val task = tasks.register<UpdateMockNetworkConfig>("${variant.name}UpdateMockNetworkConfig") {
+        host.set(updateMockHost)
+        res.set(layout.buildDirectory.dir("generated/updateMock/${variant.name}/res"))
+        manifest.set(layout.buildDirectory.file("generated/updateMock/${variant.name}/AndroidManifest.xml"))
+    }
+    variant.sources.res?.addGeneratedSourceDirectory(task, UpdateMockNetworkConfig::res)
+    variant.sources.manifests.addGeneratedManifestFile(task, UpdateMockNetworkConfig::manifest)
 }
 
 kotlin {

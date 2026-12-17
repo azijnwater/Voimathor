@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 interface EngineControl {
     val desired: StateFlow<Desired?>
     val problem: StateFlow<String?>
+    val problemDetail: StateFlow<String?> get() = NO_DETAIL
     val autoFan: StateFlow<AutoTier?> get() = NO_AUTO_FAN
     fun start(run: Boolean, screenOn: Boolean)
     fun setRun(run: Boolean)
@@ -54,10 +55,12 @@ interface EngineControl {
 }
 
 private val NO_AUTO_FAN: StateFlow<AutoTier?> = MutableStateFlow(null)
+private val NO_DETAIL: StateFlow<String?> = MutableStateFlow(null)
 
 class EngineControlOf(private val engine: PowerEngine) : EngineControl {
     override val desired get() = engine.desired
     override val problem get() = engine.problem
+    override val problemDetail get() = engine.problemDetail
     override val autoFan get() = engine.autoFan
     override fun start(run: Boolean, screenOn: Boolean) {
         engine.start(run, screenOn)
@@ -122,7 +125,7 @@ class PowerCore(
     private val problems = ProblemLog()
 
     init {
-        scope.launch { engine.problem.collect { text -> text?.let { problems.add(Problem(clock(), it)) } } }
+        scope.launch { engine.problem.collect { text -> text?.let { problems.add(Problem(clock(), it, engine.problemDetail.value)) } } }
     }
 
     private val blocked = MutableStateFlow(env.blocked())
@@ -411,6 +414,7 @@ class PowerCore(
                 ledger = store.ledger,
                 now = reads?.now(st.tables),
                 problems = problems.all(),
+                problemDetail = engine.problemDetail.value,
             ),
         )
     }
