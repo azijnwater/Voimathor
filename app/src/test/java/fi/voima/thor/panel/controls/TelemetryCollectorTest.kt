@@ -21,8 +21,18 @@ class TelemetryCollectorTest {
         var surfaceFlingerFlips: Long? = null
         var systemMemory: SystemMemoryBytes? = null
         var nowMs: Long = 0L
+        val batchCalls = mutableListOf<List<String>>()
+        val singleCalls = mutableListOf<String>()
 
-        override fun readFile(path: String): String? = files[path]
+        override fun readFile(path: String): String? {
+            singleCalls += path
+            return files[path]
+        }
+
+        override fun readFiles(paths: List<String>): List<String?> {
+            batchCalls += paths
+            return paths.map { files[it] }
+        }
         override fun readFanSpeedPercentage(): Float = fanSpeedRatio
         override fun readPerGameFps(): Float? = perGameFps
         override fun readSurfaceFlingerFlips(): Long? = surfaceFlingerFlips
@@ -48,34 +58,24 @@ class TelemetryCollectorTest {
     }
 
     @Test
-    fun `CPU and GPU frequency parsing and formatting`() {
-        val cpuHigh = TelemetryParsers.parseCpuFreqKhz("3187200\n")!!
-        assertEquals(3.1872f, cpuHigh.first, 0.0001f)
-        assertEquals("3.19 GHz", cpuHigh.second)
-
-        val cpuLow = TelemetryParsers.parseCpuFreqKhz("844800")!!
-        assertEquals(0.8448f, cpuLow.first, 0.0001f)
-        assertEquals("844.80 MHz", cpuLow.second)
-
-        val gpuMhz = TelemetryParsers.parseGpuFreqHz("680000000\n")!!
-        assertEquals(680f, gpuMhz.first, 0.01f)
-        assertEquals("680.00 MHz", gpuMhz.second)
-
-        val gpuGhz = TelemetryParsers.parseGpuFreqHz("1000000000")!!
-        assertEquals(1000f, gpuGhz.first, 0.01f)
-        assertEquals("1.00 GHz", gpuGhz.second)
+    fun `CPU and GPU frequencies parse to MHz`() {
+        assertEquals(3187.2f, TelemetryParsers.parseCpuFreqKhz("3187200\n")!!, 0.01f)
+        assertEquals(844.8f, TelemetryParsers.parseCpuFreqKhz("844800")!!, 0.01f)
+        assertEquals(680f, TelemetryParsers.parseGpuFreqHz("680000000\n")!!, 0.01f)
+        assertEquals(1000f, TelemetryParsers.parseGpuFreqHz("1000000000")!!, 0.01f)
+        assertNull(TelemetryParsers.parseCpuFreqKhz("-1"))
     }
 
     @Test
     fun `battery power computes watts rounded to 2 decimals and clamped to -20 to 25 W`() {
-        // 2.5 A (2_500_000 uA) * 4.0 V (4_000_000 uV) = 10.00 W
-        assertEquals(10.0f, TelemetryParsers.computeBatteryPowerWatts("2500000", "4000000")!!, 0.001f)
-        // Charging (negative current): -3.2 A * 4.2 V = -13.44 W
-        assertEquals(-13.44f, TelemetryParsers.computeBatteryPowerWatts("-3200000", "4200000")!!, 0.001f)
+        // Discharging (the Thor reports negative current): 2.5 A * 4.0 V = 10.00 W drawn
+        assertEquals(10.0f, TelemetryParsers.computeBatteryPowerWatts("-2500000", "4000000")!!, 0.001f)
+        // Charging (positive current): 3.2 A * 4.2 V = -13.44 W, shown as Charging
+        assertEquals(-13.44f, TelemetryParsers.computeBatteryPowerWatts("3200000", "4200000")!!, 0.001f)
         // Clamped upper bound
-        assertEquals(25.0f, TelemetryParsers.computeBatteryPowerWatts("10000000", "4500000")!!, 0.001f)
+        assertEquals(25.0f, TelemetryParsers.computeBatteryPowerWatts("-10000000", "4500000")!!, 0.001f)
         // Clamped lower bound
-        assertEquals(-20.0f, TelemetryParsers.computeBatteryPowerWatts("-10000000", "4500000")!!, 0.001f)
+        assertEquals(-20.0f, TelemetryParsers.computeBatteryPowerWatts("10000000", "4500000")!!, 0.001f)
     }
 
     @Test
@@ -146,7 +146,7 @@ class TelemetryCollectorTest {
             files[TelemetryParsers.CPU7_INFO_MAX_FREQ] = "3187200"
             files[TelemetryParsers.GPU_CUR_FREQ] = "525000000"
             files[TelemetryParsers.GPU_MAX_FREQ] = "680000000"
-            files[TelemetryParsers.BATTERY_CURRENT_NOW] = "1500000"
+            files[TelemetryParsers.BATTERY_CURRENT_NOW] = "-1500000"
             files[TelemetryParsers.BATTERY_VOLTAGE_NOW] = "4000000"
             files[TelemetryParsers.PROC_MEMINFO] = "MemTotal: 10000000 kB\nMemAvailable: 5000000 kB\n"
             systemMemory = SystemMemoryBytes(11_520_000_000L, 5_000_000_000L)
@@ -164,7 +164,7 @@ class TelemetryCollectorTest {
         // Accurate FPS polls immediately with no initial delay.
         runCurrent()
         assertEquals(120, collector.snapshot.value.fps)
-        assertEquals(0f, collector.snapshot.value.cpuCurFreqGhz, 0.001f)
+        assertEquals(0f, collector.snapshot.value.cpuCurFreqMhz, 0.001f)
 
         // Hardware metrics run after 500 ms initial delay.
         advanceTimeBy(500L)
@@ -172,7 +172,7 @@ class TelemetryCollectorTest {
         val snap = collector.snapshot.value
         assertEquals(61.2f, snap.cpuTempC, 0.01f)
         assertEquals(65, snap.fanPercent)
-        assertEquals(2.4f, snap.cpuCurFreqGhz, 0.01f)
+        assertEquals(2400f, snap.cpuCurFreqMhz, 0.5f)
         assertEquals(525f, snap.gpuCurFreqMhz, 0.1f)
         assertEquals(6.0f, snap.powerWatts, 0.01f)
         assertEquals(6.0f, snap.ramUsedGb, 0.01f)
@@ -183,7 +183,7 @@ class TelemetryCollectorTest {
         assertFalse(collector.isRunning)
         val stopped = collector.snapshot.value
         assertEquals(0, stopped.fps)
-        assertEquals(0f, stopped.cpuCurFreqGhz, 0.001f)
+        assertEquals(0f, stopped.cpuCurFreqMhz, 0.001f)
         assertEquals(0f, stopped.gpuCurFreqMhz, 0.001f)
         assertEquals(0f, stopped.powerWatts, 0.001f)
         assertEquals(0f, stopped.ramUsedGb, 0.001f)
@@ -217,5 +217,69 @@ class TelemetryCollectorTest {
         assertEquals(60, collector.snapshot.value.fps)
 
         collector.stop()
+    }
+
+    @Test
+    fun `transient null thermal zone type does not permanently disable CPU temperature`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val ds = FakeTelemetryDataSource().apply {
+            files[TelemetryParsers.THERMAL_ZONE_48_TEMP] = "58500"
+        }
+        val collector = TelemetryCollector(ds, scope = this, ioDispatcher = dispatcher)
+
+        // First poll: thermal_zone48/type returns null (daemon not yet connected).
+        collector.pollHardwareMetricsOnce(useScalingFreq = false)
+        assertEquals(0f, collector.snapshot.value.cpuTempC, 0.01f)
+
+        // Next poll: daemon is ready and returns CPU thermal type.
+        ds.files[TelemetryParsers.THERMAL_ZONE_48_TYPE] = "cpuss-0-usr"
+        collector.pollHardwareMetricsOnce(useScalingFreq = false)
+        assertEquals(58.5f, collector.snapshot.value.cpuTempC, 0.01f)
+    }
+
+    @Test
+    fun `CPU gauge shows the clock under the LMh limit and the requested clock without one`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val ds = FakeTelemetryDataSource().apply {
+            files[TelemetryParsers.CPU7_SCALING_CUR_FREQ] = "2956800"
+            files[TelemetryParsers.CPU7_SCALING_MAX_FREQ] = "3187200"
+            files[TelemetryParsers.CPU7_DCVSH_FREQ_LIMIT] = "2092800"
+        }
+        val collector = TelemetryCollector(ds, scope = this, ioDispatcher = dispatcher)
+        collector.pollHardwareMetricsOnce(useScalingFreq = true)
+        assertEquals(2092.8f, collector.snapshot.value.cpuCurFreqMhz, 0.01f)
+        ds.files.remove(TelemetryParsers.CPU7_DCVSH_FREQ_LIMIT)
+        collector.pollHardwareMetricsOnce(useScalingFreq = true)
+        assertEquals(2956.8f, collector.snapshot.value.cpuCurFreqMhz, 0.01f)
+    }
+
+    @Test
+    fun `hardware metrics poll reads all sysfs and procfs nodes in one batched call`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val ds = FakeTelemetryDataSource().apply {
+            files[TelemetryParsers.THERMAL_ZONE_48_TYPE] = "cpuss-0-usr"
+            files[TelemetryParsers.THERMAL_ZONE_48_TEMP] = "61200"
+            files[TelemetryParsers.CPU7_INFO_CUR_FREQ] = "2400000"
+            files[TelemetryParsers.CPU7_INFO_MAX_FREQ] = "3187200"
+            files[TelemetryParsers.GPU_CUR_FREQ] = "525000000"
+            files[TelemetryParsers.GPU_MAX_FREQ] = "680000000"
+            files[TelemetryParsers.BATTERY_CURRENT_NOW] = "-1500000"
+            files[TelemetryParsers.BATTERY_VOLTAGE_NOW] = "4000000"
+            files[TelemetryParsers.PROC_MEMINFO] = "MemTotal: 10000000 kB\nMemAvailable: 5000000 kB\n"
+            systemMemory = SystemMemoryBytes(11_520_000_000L, 5_000_000_000L)
+        }
+        val collector = TelemetryCollector(ds, scope = this, ioDispatcher = dispatcher)
+
+        // First poll includes thermal_zone48/type + temp + 8 metrics in 1 batch, 0 individual reads.
+        collector.pollHardwareMetricsOnce(useScalingFreq = false)
+        assertEquals(1, ds.batchCalls.size)
+        assertEquals(10, ds.batchCalls[0].size)
+        assertTrue(ds.singleCalls.isEmpty())
+
+        // Subsequent poll skips thermal_zone48/type -> 9 paths in 1 batch, 0 individual reads.
+        collector.pollHardwareMetricsOnce(useScalingFreq = false)
+        assertEquals(2, ds.batchCalls.size)
+        assertEquals(9, ds.batchCalls[1].size)
+        assertTrue(ds.singleCalls.isEmpty())
     }
 }

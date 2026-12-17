@@ -52,7 +52,7 @@ class DevicePageTest {
         assertEquals("Healthy", b.healthText)
         assertEquals("5000 mAh", b.designText)
         assertEquals("143", b.cyclesText)
-        assertEquals("31.5 °C", b.tempText)
+        assertEquals("31.5°C", b.tempText)
 
         battery(4_000_000, 5_000_000)
         assertEquals(BatteryHealth.HEALTHY, reader.full().battery.health)
@@ -81,9 +81,9 @@ class DevicePageTest {
         assertEquals("Wear not reported", reader.full().storage.wearText)
         val dir = "${DeviceReader.PLATFORM_SOC}/1d84000.ufshc/health_descriptor"
         fs.files["$dir/life_time_estimation_a"] = "0x01\n"
-        assertEquals("0 to 10 % used", reader.full().storage.wearText)
+        assertEquals("0 to 10% used", reader.full().storage.wearText)
         fs.files["$dir/life_time_estimation_b"] = "0x03\n"
-        assertEquals("20 to 30 % used", reader.full().storage.wearText)
+        assertEquals("20 to 30% used", reader.full().storage.wearText)
         fs.files["$dir/life_time_estimation_b"] = "0x0B\n"
         assertEquals("Past its rated life", reader.full().storage.wearText)
         fs.files["$dir/life_time_estimation_a"] = "0x00\n"
@@ -124,7 +124,7 @@ class DevicePageTest {
         android.battery = BatteryFacts(plugged = true, full = false, tempC = 30.0, currentUa = 2_000_000, voltageMv = 9_000)
         c = reader.full().charging
         assertEquals(ChargeState.CHARGING, c.state)
-        assertEquals("Charging, 18.0 W", c.text)
+        assertEquals("Charging 18.0 W", c.text)
 
         android.battery = BatteryFacts(plugged = true, full = false, tempC = 30.0, currentUa = -300_000, voltageMv = 4_200)
         assertEquals("On the charger", reader.full().charging.text)
@@ -141,23 +141,24 @@ class DevicePageTest {
         android.battery = BatteryFacts(plugged = true, full = false, tempC = 36.0, currentUa = 1_000_000, voltageMv = 5_000)
         android.vendorFan = 5
         val next = reader.live(first)
-        assertEquals("36.0 °C", next.battery.tempText)
-        assertEquals("Charging, 5.0 W", next.charging.text)
-        assertEquals("Sport", next.cooling.fanModeText)
+        assertEquals("36.0°C", next.battery.tempText)
+        assertEquals("Charging 5.0 W", next.charging.text)
+        assertEquals("Performance", next.cooling.fanModeText)
         assertEquals(first.spec, next.spec)
     }
 
     @Test fun coolingFromTheStoreOrTheVendorAndTheSample() {
         var c = reader.full().cooling
-        assertEquals("Smart", c.fanModeText)
+        // The vendor's Smart (4) reads as Auto, the profile it migrates to.
+        assertEquals("Auto", c.fanModeText)
         assertEquals(false, c.managed)
         settings = PowerSettings(fanMode = FanMode.CUSTOM)
         c = reader.full().withSample(PowerSample(fanPercent = 45, cpuC = 61, gpuC = 55)).cooling
         assertEquals("Custom", c.fanModeText)
         assertEquals(true, c.managed)
-        assertEquals("45 %", c.fanSpeedText)
-        assertEquals("61 °C", c.cpuText)
-        assertEquals("55 °C", c.gpuText)
+        assertEquals("45%", c.fanSpeedText)
+        assertEquals("61°C", c.cpuText)
+        assertEquals("55°C", c.gpuText)
         settings = PowerSettings()
         android.vendorFan = null
         assertEquals(NOT_REPORTED, reader.full().cooling.fanModeText)

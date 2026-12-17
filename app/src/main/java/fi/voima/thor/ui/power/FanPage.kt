@@ -2,26 +2,48 @@ package fi.voima.thor.ui.power
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.engine.AutoTier
+import fi.voima.thor.power.engine.FanProfiles
 import fi.voima.thor.power.engine.FanSpeed
 import fi.voima.thor.power.facade.PowerCore
 import fi.voima.thor.power.facade.PowerSample
@@ -30,6 +52,9 @@ import fi.voima.thor.power.games.Banner
 import fi.voima.thor.power.store.FanPoint
 import fi.voima.thor.power.store.FanStyle
 import fi.voima.thor.power.store.PowerSettings
+import fi.voima.thor.ui.celsius
+import fi.voima.thor.ui.percent
+import fi.voima.thor.ui.components.ChipShape
 import fi.voima.thor.ui.components.ChoiceChips
 import fi.voima.thor.ui.components.Metric
 import fi.voima.thor.ui.components.RowShape
@@ -39,127 +64,459 @@ import fi.voima.thor.ui.components.SmallButton
 import fi.voima.thor.ui.components.Stepper
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.focusClick
+import fi.voima.thor.ui.theme.Mono
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.delay
-
-/** The fan modes the Fan tab and the wizard offer (Off is the bottom-screen panel's only). */
-internal val FAN_MODES = listOf(FanMode.SILENT, FanMode.SMART, FanMode.SPORT, FanMode.CUSTOM)
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
- * The Fan tab: the mode, and for Custom the held temperature or the curve with its shift. The curve is edited point
- * by point with steppers, so it works with the D-pad.
+ * The Fan tab: the five profiles, live multi-sensor readings (SoC, Battery, Board, Fan), the curve the profile runs
+ * (for Auto, the tier it picked), and an interactive touch + D-pad curve editor for Custom.
  */
 @Composable
 internal fun FanPage(core: PowerCore, st: PowerState, sample: PowerSample) {
     val s = st.settings
-    Section("") {
-        ChoiceChips(FAN_MODES, s.fanMode, Banner::fanName) { core.setFanMode(it) }
+    var testSecondsLeft by remember { mutableIntStateOf(0) }
+    var testPercent by remember { mutableStateOf<Int?>(null) }
+
+    // Ensure any active fan audition stops if the user leaves the Fan tab.
+    DisposableEffect(Unit) {
+        onDispose { core.previewFan(null) }
+    }
+    LaunchedEffect(testPercent) {
+        val pct = testPercent
+        if (pct == null) {
+            core.previewFan(null)
+            testSecondsLeft = 0
+            return@LaunchedEffect
+        }
+        core.previewFan(pct)
+        for (sec in TEST_DURATION_S downTo 1) {
+            testSecondsLeft = sec
+            delay(1_000)
+        }
+        testPercent = null
+        testSecondsLeft = 0
+        core.previewFan(null)
+    }
+
+    val socC = hotter(sample.cpuC, sample.gpuC)
+    Section("Profile") {
+        ChoiceChips(FanMode.PROFILES, s.fanMode, Banner::fanName) {
+            testPercent = null
+            core.setFanMode(it)
+        }
         fanModeLine(s.fanMode)?.let { Txt(it, style = VoimaType.Muted) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Metric("Temperature", hotter(sample.cpuC, sample.gpuC)?.let { "$it °C" } ?: "-", Modifier.weight(1f))
-            Metric("Fan", sample.fanPercent?.let { "$it %" } ?: "-", Modifier.weight(1f))
+    }
+    FanNowSection(sample, socC)
+
+    val mode = s.fanMode
+    when {
+        mode == FanMode.CUSTOM -> CustomFan(
+            core = core,
+            s = s,
+            sample = sample,
+            testPercent = testPercent,
+            testSecondsLeft = testSecondsLeft,
+            onToggleTest = { pct -> testPercent = if (testPercent != null) null else pct },
+        )
+        mode == FanMode.AUTO -> {
+            val tier = st.autoFan
+            val title = tier?.let { "Auto · running ${autoTierName(it)}" } ?: "Auto"
+            PresetCurve(core, title, tier?.let(FanProfiles::curveFor), mode, sample, socC)
+        }
+        mode != null && FanProfiles.curveFor(mode) != null ->
+            PresetCurve(core, "${Banner.fanName(mode)} curve", FanProfiles.curveFor(mode), mode, sample, socC)
+        else -> Section("Profiles") {
+            Txt("Pick a profile above to drive the fan with smooth multi-sensor cooling, or keep the Thor's own.", style = VoimaType.Muted)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("Use Auto") { core.setFanMode(FanMode.AUTO) }
+            }
         }
     }
-    if (s.fanMode == FanMode.CUSTOM) CustomFan(core, s, sample)
 }
 
-/** One line for the selected vendor mode; Custom shows its own rows instead. */
+/** Four readings in one balanced row, as on the Performance tab. */
+@Composable
+private fun FanNowSection(sample: PowerSample, socC: Int?) {
+    val fanLabel = sample.fanPercent?.let { pct ->
+        when {
+            pct == 0 -> "Off"
+            sample.fanRpm != null -> "$pct% · ${sample.fanRpm}"
+            else -> percent(pct)
+        }
+    } ?: "-"
+    Section("Now") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val w = Modifier.weight(1f)
+            Metric("SoC temp", socC?.let { celsius(it) } ?: "-", w)
+            Metric("Battery", sample.batteryC?.let { celsius(it, 1) } ?: "-", w)
+            Metric("Board", sample.skinC?.let { celsius(it, 1) } ?: "-", w)
+            Metric("Fan", fanLabel, w)
+        }
+    }
+}
+
+/** A preset's read-only curve with the live target; [curve] is null while Auto hasn't picked a tier yet. */
+@Composable
+private fun PresetCurve(
+    core: PowerCore,
+    title: String,
+    curve: List<FanPoint>?,
+    mode: FanMode,
+    sample: PowerSample,
+    socC: Int?,
+) {
+    val battGuard = FanProfiles.batteryGuardFor(mode)
+    val skinGuard = FanProfiles.skinGuardFor(mode)
+    Section(title) {
+        if (curve == null) {
+            Txt("Auto picks Quiet, Balanced or Performance from the load once the fan is driven.", style = VoimaType.Muted)
+        } else {
+            val socDuty = socC?.let { FanSpeed.curve(curve, it.toDouble(), 0) }
+            val boostedByBatt = socDuty != null && FanSpeed.guardCurve(battGuard, sample.batteryC) > socDuty
+            InteractiveCurveGraph(
+                points = curve,
+                shift = 0,
+                selectedIndex = -1,
+                liveSocC = socC,
+                liveFanPercent = sample.fanPercent,
+                boostedByBattery = boostedByBatt,
+                interactive = false,
+                onSelect = {},
+                onMove = { _, _, _ -> },
+                onInsert = { _, _ -> },
+            )
+            if (socC != null && socDuty != null) {
+                val target = FanSpeed.fuse(
+                    socDuty = socDuty,
+                    batteryC = sample.batteryC,
+                    skinC = sample.skinC,
+                    rawSocC = socC,
+                    thermalStatus = sample.thermalStatus,
+                    batteryGuard = battGuard,
+                    skinGuard = skinGuard,
+                ).percent
+                val guardNote = if (boostedByBatt) " · Battery guard active" else ""
+                val targetText = if (target == 0) "off" else percent(target)
+                Txt("Now ${socC?.let { celsius(it) } ?: "-"} → target $targetText, running ${sample.fanPercent?.let { percent(it) } ?: "-"}$guardNote", style = VoimaType.Muted)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (curve != null) {
+                SecondaryButton("Customize from this") {
+                    core.setFanCurve(curve)
+                    core.setFanShift(0)
+                    core.setFanStyle(FanStyle.CURVE)
+                    core.setFanMode(FanMode.CUSTOM)
+                }
+            }
+            SecondaryButton(Banner.fanName(FanMode.STOCK)) { core.setFanMode(FanMode.STOCK) }
+        }
+    }
+}
+
+internal fun autoTierName(tier: AutoTier): String = when (tier) {
+    AutoTier.QUIET -> "Quiet"
+    AutoTier.BALANCED -> "Balanced"
+    AutoTier.PERFORMANCE -> "Performance"
+}
+
+/** One-line description for the selected fan profile. */
 internal fun fanModeLine(mode: FanMode?): String? = when (mode) {
-    FanMode.SILENT -> "Low and quiet. The Thor runs warmer."
-    FanMode.SMART -> "The Thor's own curve: quiet when idle, faster under load."
-    FanMode.SPORT -> "Fast and loud. Keeps the chip coolest."
-    null -> "Not managed: the Thor's own fan setting applies."
-    else -> null
+    FanMode.AUTO -> "Default. Quiet in menus and light games, Balanced in normal play, Performance under heavy load or docked."
+    FanMode.PERFORMANCE -> "Strong cooling for docked play and heavy loads: about 70% at 94°C, 85% only past 98°C."
+    FanMode.BALANCED -> "Everyday steady curve that stays under the fan's whine in normal play."
+    FanMode.QUIET -> "Fan off while cool, at most 36% up to 92°C; ramps higher only for safety."
+    FanMode.CUSTOM -> "Your own curve or temperature hold. Battery guard and safety floors still apply."
+    FanMode.STOCK -> "The Thor's built-in fan controller."
+    FanMode.OFF -> "Fan stays off unless the Thor gets hot, then Voimathor runs it until it cools."
+    null -> "Thor's own: the fan runs on its built-in setting."
 }
 
 @Composable
-private fun CustomFan(core: PowerCore, s: PowerSettings, sample: PowerSample) {
+private fun CustomFan(
+    core: PowerCore,
+    s: PowerSettings,
+    sample: PowerSample,
+    testPercent: Int?,
+    testSecondsLeft: Int,
+    onToggleTest: (Int) -> Unit,
+) {
     val hold = s.fanStyle == FanStyle.HOLD
-    Section("Custom") {
-        ToggleRow("Hold a temperature", hold) { core.setFanStyle(if (it) FanStyle.HOLD else FanStyle.CURVE) }
+    Section("Control style") {
+        ChoiceChips(
+            options = FanStyle.entries,
+            selected = s.fanStyle,
+            label = { if (it == FanStyle.CURVE) "Curve" else "Hold temp" },
+        ) { core.setFanStyle(it) }
         if (hold) {
             val target = rememberDebounced(s.holdTempC) { core.setHoldTemp(it) }
             Stepper(
-                "Target",
-                "${target.value} °C",
-                null,
+                "Target SoC",
+                celsius(target.value),
+                "±1.5°C deadband keeps the fan calm around target",
                 onDec = { target.value = (target.value - 1).coerceIn(HOLD_TEMPS) },
                 onInc = { target.value = (target.value + 1).coerceIn(HOLD_TEMPS) },
             )
+            ToggleRow("Battery thermal guard", s.fanBatteryGuard, "Boosts fan if battery warms past 40°C") {
+                core.setFanBatteryGuard(it)
+            }
         }
     }
     if (hold) return
-    val live = hotter(sample.cpuC, sample.gpuC)
-    CurveEditor(core, s.fanCurve, s.fanShift, live, sample.fanPercent)
-    val shift = rememberDebounced(s.fanShift) { core.setFanShift(it) }
-    Section("Curve options") {
-        Stepper(
-            "Shift curve",
-            when {
-                shift.value == 0 -> "none"
-                shift.value > 0 -> "+${shift.value} %"
-                else -> "${shift.value} %"
-            },
-            "+ cooler, − quieter",
-            onDec = { shift.value = (shift.value - SPEED_STEP).coerceIn(-MAX_SHIFT, MAX_SHIFT) },
-            onInc = { shift.value = (shift.value + SPEED_STEP).coerceIn(-MAX_SHIFT, MAX_SHIFT) },
-        )
-    }
+
+    val socC = hotter(sample.cpuC, sample.gpuC)
+    InteractiveCurveEditor(
+        core = core,
+        curve = s.fanCurve,
+        shift = s.fanShift,
+        batteryGuardOn = s.fanBatteryGuard,
+        liveSocC = socC,
+        sample = sample,
+        testPercent = testPercent,
+        testSecondsLeft = testSecondsLeft,
+        onToggleTest = onToggleTest,
+    )
 }
 
 private val HOLD_TEMPS = 60..88
 private const val SPEED_STEP = 5
 private const val MAX_SHIFT = 30
+private const val TEST_DURATION_S = 5
 
 @Composable
-private fun CurveEditor(core: PowerCore, curve: List<FanPoint>, shift: Int, liveTemp: Int?, fanPercent: Int?) {
-    // One local copy of the curve; edits persist once they have rested, and a change from elsewhere replaces it.
+private fun InteractiveCurveEditor(
+    core: PowerCore,
+    curve: List<FanPoint>,
+    shift: Int,
+    batteryGuardOn: Boolean,
+    liveSocC: Int?,
+    sample: PowerSample,
+    testPercent: Int?,
+    testSecondsLeft: Int,
+    onToggleTest: (Int) -> Unit,
+) {
     var points by remember { mutableStateOf(curve) }
-    LaunchedEffect(curve) { points = curve }
+    var selected by remember { mutableIntStateOf(1.coerceAtMost(curve.lastIndex.coerceAtLeast(0))) }
+    LaunchedEffect(curve) {
+        points = curve
+        selected = selected.coerceIn(0, curve.lastIndex.coerceAtLeast(0))
+    }
     val latest by rememberUpdatedState(curve)
     LaunchedEffect(points) {
         if (points != latest) {
-            delay(700)
+            delay(450)
             core.setFanCurve(points)
         }
     }
-    Section("Curve") {
-        CurveGraph(points, shift, liveTemp)
-        if (liveTemp != null) {
-            Txt("Now $liveTemp °C: curve ${FanSpeed.curve(points, liveTemp.toDouble(), shift)} %, fan ${fanPercent?.let { "$it %" } ?: "-"}", style = VoimaType.Muted)
+
+    val selIndex = selected.coerceIn(0, points.lastIndex.coerceAtLeast(0))
+    val selPoint = points[selIndex]
+    val battGuard = FanProfiles.batteryGuardFor(FanMode.CUSTOM, batteryGuardOn)
+    val boostedByBatt = liveSocC != null &&
+        FanSpeed.guardCurve(battGuard, sample.batteryC) > FanSpeed.curve(points, liveSocC.toDouble(), shift)
+
+    Section("Fan curve") {
+        InteractiveCurveGraph(
+            points = points,
+            shift = shift,
+            selectedIndex = selIndex,
+            liveSocC = liveSocC,
+            liveFanPercent = sample.fanPercent,
+            boostedByBattery = boostedByBatt,
+            interactive = true,
+            onSelect = { idx -> selected = idx.coerceIn(0, points.lastIndex) },
+            onMove = { idx, tempC, pct ->
+                points = FanCurveEdit.move(points, idx, tempC, pct)
+            },
+            onInsert = { tempC, pct ->
+                val (updated, insertedIdx) = FanCurveEdit.insertAt(points, tempC, pct)
+                points = updated
+                if (insertedIdx >= 0) selected = insertedIdx
+            },
+        )
+        Txt(
+            text = "Drag any dot or tap the graph to add a point; 0% turns the fan off (Zero-RPM). Use the bar below with D-pad.",
+            style = VoimaType.Muted,
+        )
+
+        // Point selector pills (P1 P2 P3 ... +) — D-pad friendly
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            points.forEachIndexed { i, p ->
+                PointPill(
+                    label = "P${i + 1} · ${p.tempC}°",
+                    selected = i == selIndex,
+                    onClick = { selected = i },
+                )
+            }
+            if (points.size < PowerSettings.CURVE_MAX_POINTS) {
+                SmallButton("+ Add") {
+                    val before = points
+                    val after = FanCurveEdit.add(before)
+                    if (after.size > before.size) {
+                        val added = after.indexOfFirst { it !in before }
+                        points = after
+                        if (added >= 0) selected = added
+                    }
+                }
+            }
         }
-        points.forEachIndexed { i, p ->
-            key(i, points.size) {
-                PointEditor(
-                    index = i,
-                    point = p,
-                    shifted = if (shift != 0) (p.percent + shift).coerceIn(PowerSettings.CURVE_SPEEDS) else null,
-                    canRemove = points.size > PowerSettings.CURVE_MIN_POINTS,
-                    onMove = { t, pct -> points = FanCurveEdit.move(points, i, t, pct) },
-                    onRemove = { points = FanCurveEdit.remove(points, i) },
+
+        // Compact single-bar selected-point inspector
+        Column(
+            modifier = Modifier.fillMaxWidth().background(Voima.Sunken, RowShape).padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val effectivePct = (selPoint.percent + shift).coerceIn(PowerSettings.CURVE_SPEEDS)
+                val shiftTag = if (shift != 0) " (shifted $effectivePct%)" else ""
+                Txt("Point ${selIndex + 1}: ${celsius(selPoint.tempC)} → ${percent(selPoint.percent)}$shiftTag", style = VoimaType.BodyStrong)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SmallButton(
+                        text = if (testPercent != null) "Stop (${testSecondsLeft}s)" else "Test ${percent(effectivePct)}",
+                        onClick = { onToggleTest(effectivePct) },
+                    )
+                    if (points.size > PowerSettings.CURVE_MIN_POINTS) {
+                        SmallButton("Remove") {
+                            points = FanCurveEdit.remove(points, selIndex)
+                            selected = (selIndex - 1).coerceAtLeast(0)
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CompactStepControl(
+                    label = "Temp",
+                    value = celsius(selPoint.tempC),
+                    modifier = Modifier.weight(1f),
+                    onDec = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC - 1, selPoint.percent) },
+                    onInc = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC + 1, selPoint.percent) },
+                )
+                CompactStepControl(
+                    label = "Fan",
+                    value = if (selPoint.percent == 0) "Off" else percent(selPoint.percent),
+                    modifier = Modifier.weight(1f),
+                    onDec = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC, PowerSettings.pointStepDown(selPoint.percent)) },
+                    onInc = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC, PowerSettings.pointStepUp(selPoint.percent)) },
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (points.size < PowerSettings.CURVE_MAX_POINTS) SecondaryButton("Add a point") { points = FanCurveEdit.add(points) }
-            SecondaryButton("Reset to default") { points = PowerSettings.DEFAULT_CURVE }
+
+        // One-tap starter preset pills
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Txt("Templates:", style = VoimaType.Label)
+            SmallButton("Performance") {
+                points = FanProfiles.PERFORMANCE_CURVE
+                selected = 1
+            }
+            SmallButton("Balanced") {
+                points = FanProfiles.BALANCED_CURVE
+                selected = 1
+            }
+            SmallButton("Quiet") {
+                points = FanProfiles.QUIET_CURVE
+                selected = 1
+            }
+        }
+    }
+
+    val shiftState = rememberDebounced(shift) { core.setFanShift(it) }
+    Section("Curve options") {
+        ToggleRow("Battery thermal guard", batteryGuardOn, "Boosts fan if battery warms past 40°C") {
+            core.setFanBatteryGuard(it)
+        }
+        Stepper(
+            "Shift curve",
+            when {
+                shiftState.value == 0 -> "none"
+                shiftState.value > 0 -> "+${percent(shiftState.value)}"
+                else -> percent(shiftState.value)
+            },
+            "+ cooler, − quieter",
+            onDec = { shiftState.value = (shiftState.value - SPEED_STEP).coerceIn(-MAX_SHIFT, MAX_SHIFT) },
+            onInc = { shiftState.value = (shiftState.value + SPEED_STEP).coerceIn(-MAX_SHIFT, MAX_SHIFT) },
+        )
+    }
+}
+
+@Composable
+private fun PointPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    val bg = if (selected) Voima.AccentFill else Voima.Sunken
+    val fg = if (selected) Voima.OnAccent else Voima.Text
+    Box(
+        modifier = Modifier
+            .clip(ChipShape)
+            .background(bg, ChipShape)
+            .focusClick(shape = ChipShape, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Txt(label, style = VoimaType.Label.copy(color = fg))
+    }
+}
+
+@Composable
+private fun CompactStepControl(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    onDec: () -> Unit,
+    onInc: () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .background(Voima.Raised, RowShape)
+            .border(1.dp, Voima.Border, RowShape)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column {
+            Txt(label, style = VoimaType.Muted)
+            Txt(value, style = VoimaType.BodyStrong.copy(fontFamily = Mono))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SmallButton("−", onClick = onDec)
+            SmallButton("+", onClick = onInc)
         }
     }
 }
 
-/** Section 3's curve rules for the editor: 2 to 8 points, 20..95 °C strictly increasing, 20..100 % in steps of 5. */
+/** Section 3's curve rules for the editor: 2 to 8 points, 20..95 °C strictly increasing, 0 or 20..100 % in steps of 5. */
 internal object FanCurveEdit {
-    /** Point [i] moved to [tempC] and [percent]; its temperature stops one degree short of its neighbours. */
+    /** Point [i] moved to [tempC] and [percent]; its temperature stops 2 °C short of its neighbours (or 1 °C if tight). */
     fun move(points: List<FanPoint>, i: Int, tempC: Int, percent: Int): List<FanPoint> {
-        val lo = (points.getOrNull(i - 1)?.tempC?.plus(1) ?: PowerSettings.CURVE_TEMPS.first)
-        val hi = (points.getOrNull(i + 1)?.tempC?.minus(1) ?: PowerSettings.CURVE_TEMPS.last)
-        val p = FanPoint(tempC.coerceIn(lo, hi), percent.coerceIn(PowerSettings.CURVE_SPEEDS))
+        if (i !in points.indices) return points
+        val prev = points.getOrNull(i - 1)?.tempC
+        val next = points.getOrNull(i + 1)?.tempC
+        val lo = prev?.let { it + 1 } ?: PowerSettings.CURVE_TEMPS.first
+        val hi = next?.let { it - 1 } ?: PowerSettings.CURVE_TEMPS.last
+        val p = FanPoint(tempC.coerceIn(lo, hi), PowerSettings.pointPercent(percent))
         return points.toMutableList().also { it[i] = p }
     }
 
     fun remove(points: List<FanPoint>, i: Int): List<FanPoint> =
-        if (points.size <= PowerSettings.CURVE_MIN_POINTS) points else points.filterIndexed { k, _ -> k != i }
+        if (points.size <= PowerSettings.CURVE_MIN_POINTS || i !in points.indices) points
+        else points.filterIndexed { k, _ -> k != i }
 
     /** A point in the middle of the widest gap, on the curve; unchanged when full or no gap is wide enough. */
     fun add(points: List<FanPoint>): List<FanPoint> {
@@ -167,71 +524,261 @@ internal object FanCurveEdit {
         val (a, b) = points.zipWithNext().maxByOrNull { (x, y) -> y.tempC - x.tempC } ?: return points
         if (b.tempC - a.tempC < 2) return points
         val t = (a.tempC + b.tempC) / 2
-        val pct = (FanSpeed.curve(points, t.toDouble(), 0) + SPEED_STEP / 2) / SPEED_STEP * SPEED_STEP
-        return (points + FanPoint(t, pct.coerceIn(PowerSettings.CURVE_SPEEDS))).sortedBy { it.tempC }
+        val pct = PowerSettings.pointPercent(FanSpeed.curve(points, t.toDouble(), 0))
+        return (points + FanPoint(t, pct)).sortedBy { it.tempC }
+    }
+
+    /** Inserts a point at ([tempC], [percent]) when space allows and no existing point is within 1 °C. Returns (curve, index). */
+    fun insertAt(points: List<FanPoint>, tempC: Int, percent: Int): Pair<List<FanPoint>, Int> {
+        if (points.size >= PowerSettings.CURVE_MAX_POINTS) return points to -1
+        val clampedT = tempC.coerceIn(PowerSettings.CURVE_TEMPS)
+        if (points.any { kotlin.math.abs(it.tempC - clampedT) < 2 }) return points to -1
+        val added = FanPoint(clampedT, PowerSettings.pointPercent(percent))
+        val sorted = (points + added).sortedBy { it.tempC }
+        return sorted to sorted.indexOf(added)
     }
 }
 
+private const val GRAPH_MIN_C = 25
+private const val GRAPH_MAX_C = 95
+private const val GRAPH_MIN_PCT = 0
+private const val GRAPH_MAX_PCT = 100
+
+/**
+ * Interactive touch + D-pad fan curve graph:
+ * - Labeled °C and % axes
+ * - Subtle quiet (≤50%), whine (≥65%), and throttle (≥85 °C) zone shading
+ * - Shaded gradient under the curve
+ * - Large draggable control nodes with a floating `"68 °C · 55%"` callout pill while dragging
+ * - Live SoC / Fan operating crosshair (+ battery guard indicator)
+ */
 @Composable
-private fun PointEditor(
-    index: Int,
-    point: FanPoint,
-    shifted: Int?,
-    canRemove: Boolean,
-    onMove: (Int, Int) -> Unit,
-    onRemove: () -> Unit,
+internal fun InteractiveCurveGraph(
+    points: List<FanPoint>,
+    shift: Int,
+    selectedIndex: Int,
+    liveSocC: Int?,
+    liveFanPercent: Int?,
+    boostedByBattery: Boolean,
+    interactive: Boolean,
+    onSelect: (Int) -> Unit,
+    onMove: (Int, Int, Int) -> Unit,
+    onInsert: (Int, Int) -> Unit,
 ) {
-    Column(
-        Modifier.fillMaxWidth().background(Voima.Sunken, RowShape).padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-            Txt("Point ${index + 1}", Modifier.weight(1f), style = VoimaType.Label)
-            if (canRemove) SmallButton("Remove", onClick = onRemove)
-        }
-        Stepper("Temperature", "${point.tempC} °C", onDec = { onMove(point.tempC - 1, point.percent) }, onInc = { onMove(point.tempC + 1, point.percent) })
-        Stepper(
-            "Fan speed",
-            "${point.percent} %",
-            shifted?.let { "With the shift: $it %" },
-            onDec = { onMove(point.tempC, point.percent - SPEED_STEP) },
-            onInc = { onMove(point.tempC, point.percent + SPEED_STEP) },
-        )
+    val textMeasurer = rememberTextMeasurer()
+    var draggingIndex by remember { mutableIntStateOf(-1) }
+    val latestPoints by rememberUpdatedState(points)
+    val latestShift by rememberUpdatedState(shift)
+
+    val axisStyle = remember { VoimaType.Muted.copy(fontSize = 10.sp, fontFamily = Mono) }
+    val pillStyle = remember { VoimaType.BodyStrong.copy(fontSize = 11.sp, color = Voima.OnAccent, fontFamily = Mono) }
+    val badgeStyle = remember { VoimaType.Label.copy(fontSize = 10.sp, color = Voima.Warn) }
+    val yAxisLabels = remember(textMeasurer, axisStyle) {
+        intArrayOf(20, 40, 60, 80, 100).map { pct -> pct to textMeasurer.measure(percent(pct), axisStyle) }
     }
-}
+    val xAxisLabels = remember(textMeasurer, axisStyle) {
+        intArrayOf(30, 45, 60, 75, 90).map { t -> t to textMeasurer.measure("${t}°", axisStyle) }
+    }
+    val batteryBadge = remember(textMeasurer, badgeStyle) { textMeasurer.measure("Battery guard", badgeStyle) }
+    val linePath = remember { Path() }
+    val fillPath = remember { Path() }
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f) }
 
-private const val GRAPH_MIN_C = 20
-private const val GRAPH_MAX_C = 100
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(220.dp)
+            .clip(RowShape)
+            .background(Voima.Sunken, RowShape)
+            .border(1.dp, Voima.Border, RowShape)
+            .pointerInput(interactive) {
+                if (!interactive) return@pointerInput
+                val padL = 36.dp.toPx()
+                val padR = 14.dp.toPx()
+                val padT = 26.dp.toPx()
+                val padB = 26.dp.toPx()
+                val hitRadius = 30.dp.toPx()
 
-/** The shifted curve with its points and the live temperature; read-only. */
-@Composable
-private fun CurveGraph(points: List<FanPoint>, shift: Int, liveTemp: Int?) {
-    Canvas(Modifier.fillMaxWidth().height(160.dp).background(Voima.Sunken, RowShape).padding(12.dp)) {
-        val w = size.width
-        val h = size.height
+                fun plotRect(): Pair<Offset, Size> {
+                    val w = (size.width - padL - padR).coerceAtLeast(1f)
+                    val h = (size.height - padT - padB).coerceAtLeast(1f)
+                    return Offset(padL, padT) to Size(w, h)
+                }
+
+                fun toOffset(t: Int, pct: Int): Offset {
+                    val (o, s) = plotRect()
+                    val x = o.x + ((t - GRAPH_MIN_C).toFloat() / (GRAPH_MAX_C - GRAPH_MIN_C)) * s.width
+                    val y = o.y + (1f - pct / 100f) * s.height
+                    return Offset(x, y)
+                }
+
+                fun fromOffset(pos: Offset): Pair<Int, Int> {
+                    val (o, s) = plotRect()
+                    val tFrac = ((pos.x - o.x) / s.width).coerceIn(0f, 1f)
+                    val pFrac = (1f - (pos.y - o.y) / s.height).coerceIn(0f, 1f)
+                    val t = (GRAPH_MIN_C + tFrac * (GRAPH_MAX_C - GRAPH_MIN_C)).roundToInt()
+                    val pct = (pFrac * 100f).roundToInt() - latestShift
+                    return t to pct
+                }
+
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pts = latestPoints
+                    val hitIdx = pts.indices.minByOrNull { i ->
+                        val p = pts[i]
+                        val effPct = (p.percent + latestShift).coerceIn(PowerSettings.CURVE_SPEEDS)
+                        val nodePos = toOffset(p.tempC, effPct)
+                        hypot(down.position.x - nodePos.x, down.position.y - nodePos.y)
+                    }?.takeIf { i ->
+                        val p = pts[i]
+                        val effPct = (p.percent + latestShift).coerceIn(PowerSettings.CURVE_SPEEDS)
+                        val nodePos = toOffset(p.tempC, effPct)
+                        hypot(down.position.x - nodePos.x, down.position.y - nodePos.y) <= hitRadius
+                    }
+
+                    if (hitIdx != null) {
+                        onSelect(hitIdx)
+                        draggingIndex = hitIdx
+                        down.consume()
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val (t, pct) = fromOffset(change.position)
+                            onMove(hitIdx, t, pct)
+                            change.consume()
+                        }
+                        draggingIndex = -1
+                    } else {
+                        // Check if this is a clean tap (no significant drag) inside the plot area → insert point
+                        val startPos = down.position
+                        var moved = false
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (hypot(change.position.x - startPos.x, change.position.y - startPos.y) > 12.dp.toPx()) {
+                                moved = true
+                            }
+                            if (!change.pressed) break
+                        }
+                        if (!moved) {
+                            val (t, pct) = fromOffset(startPos)
+                            onInsert(t, pct)
+                        }
+                    }
+                }
+            },
+    ) {
+        val padL = 36.dp.toPx()
+        val padR = 14.dp.toPx()
+        val padT = 26.dp.toPx()
+        val padB = 26.dp.toPx()
+        val w = (size.width - padL - padR).coerceAtLeast(1f)
+        val h = (size.height - padT - padB).coerceAtLeast(1f)
         val span = (GRAPH_MAX_C - GRAPH_MIN_C).toFloat()
-        fun at(t: Float, pct: Float) = Offset(((t - GRAPH_MIN_C) / span).coerceIn(0f, 1f) * w, (1f - pct / 100f).coerceIn(0f, 1f) * h)
-        for (t in GRAPH_MIN_C..GRAPH_MAX_C step 20) {
+
+        fun at(t: Float, pct: Float) = Offset(
+            x = padL + ((t - GRAPH_MIN_C) / span).coerceIn(0f, 1f) * w,
+            y = padT + (1f - (pct - GRAPH_MIN_PCT) / (GRAPH_MAX_PCT - GRAPH_MIN_PCT)).coerceIn(0f, 1f) * h,
+        )
+
+        // Subtle zone shading: Quiet (≤50%), Audible/Whine (≥65%), Throttle (≥85 °C)
+        val y50 = at(GRAPH_MIN_C.toFloat(), 50f).y
+        val y65 = at(GRAPH_MIN_C.toFloat(), 65f).y
+        val x85 = at(85f, 0f).x
+        drawRect(Voima.Ok.copy(alpha = 0.08f), Offset(padL, y50), Size(w, padT + h - y50))
+        drawRect(Voima.Warn.copy(alpha = 0.08f), Offset(padL, padT), Size(w, y65 - padT))
+        drawRect(Voima.Error.copy(alpha = 0.10f), Offset(x85, padT), Size(padL + w - x85, h))
+
+        // Grid + Y-axis labels (20%, 40%, 60%, 80%, 100%)
+        for ((pct, m) in yAxisLabels) {
+            val y = at(GRAPH_MIN_C.toFloat(), pct.toFloat()).y
+            drawLine(Voima.Border.copy(alpha = 0.7f), Offset(padL, y), Offset(padL + w, y), 1f)
+            drawText(m, topLeft = Offset((padL - m.size.width - 6.dp.toPx()).coerceAtLeast(2f), y - m.size.height / 2f))
+        }
+
+        // Grid + X-axis labels (30°, 45°, 60°, 75°, 90°)
+        for ((t, m) in xAxisLabels) {
             val x = at(t.toFloat(), 0f).x
-            drawLine(Voima.Border, Offset(x, 0f), Offset(x, h), 1f)
+            drawLine(Voima.Border.copy(alpha = 0.7f), Offset(x, padT), Offset(x, padT + h), 1f)
+            drawText(m, topLeft = Offset(x - m.size.width / 2f, padT + h + 5.dp.toPx()))
         }
-        for (p in 0..100 step 25) {
-            val y = at(GRAPH_MIN_C.toFloat(), p.toFloat()).y
-            drawLine(Voima.Border, Offset(0f, y), Offset(w, y), 1f)
-        }
-        val path = Path()
+
+        // Filled area under curve + crisp 3 dp stroke
+        linePath.reset()
+        fillPath.reset()
         for (t in GRAPH_MIN_C..GRAPH_MAX_C) {
             val o = at(t.toFloat(), FanSpeed.curve(points, t.toDouble(), shift).toFloat())
-            if (t == GRAPH_MIN_C) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
+            if (t == GRAPH_MIN_C) {
+                linePath.moveTo(o.x, o.y)
+                fillPath.moveTo(o.x, padT + h)
+                fillPath.lineTo(o.x, o.y)
+            } else {
+                linePath.lineTo(o.x, o.y)
+                fillPath.lineTo(o.x, o.y)
+            }
         }
-        drawPath(path, Voima.Accent, style = Stroke(width = 2.5.dp.toPx()))
-        points.forEach { p ->
-            drawCircle(Voima.Accent, 4.dp.toPx(), at(p.tempC.toFloat(), (p.percent + shift).coerceIn(PowerSettings.CURVE_SPEEDS).toFloat()))
+        fillPath.lineTo(padL + w, padT + h)
+        fillPath.close()
+        drawPath(
+            fillPath,
+            Brush.verticalGradient(
+                colors = listOf(Voima.Accent.copy(alpha = 0.22f), Voima.Accent.copy(alpha = 0.02f)),
+                startY = padT,
+                endY = padT + h,
+            ),
+        )
+        drawPath(linePath, Voima.Accent, style = Stroke(width = 3.dp.toPx()))
+
+        // Live operating crosshair (SoC °C, live fan %)
+        liveSocC?.let { lt ->
+            val fanY = (liveFanPercent ?: FanSpeed.curve(points, lt.toDouble(), shift)).toFloat()
+            val dot = at(lt.toFloat(), fanY)
+            val dotColor = when {
+                lt >= 85 -> Voima.Error
+                lt >= 72 -> Voima.Warn
+                else -> Voima.Ok
+            }
+            drawLine(dotColor.copy(alpha = 0.65f), Offset(dot.x, padT + h), dot, 1.5.dp.toPx(), pathEffect = dashEffect)
+            drawLine(dotColor.copy(alpha = 0.65f), Offset(padL, dot.y), dot, 1.5.dp.toPx(), pathEffect = dashEffect)
+            drawCircle(dotColor.copy(alpha = 0.22f), 10.dp.toPx(), dot)
+            drawCircle(dotColor, 5.dp.toPx(), dot)
         }
-        liveTemp?.let { lt ->
-            val o = at(lt.toFloat(), FanSpeed.curve(points, lt.toDouble(), shift).toFloat())
-            drawLine(Voima.Ok, Offset(o.x, h), o, 2f)
-            drawCircle(Voima.Ok, 5.dp.toPx(), o)
+
+        // Control nodes
+        points.forEachIndexed { i, p ->
+            val effPct = (p.percent + shift).coerceIn(PowerSettings.CURVE_SPEEDS)
+            val o = at(p.tempC.toFloat(), effPct.toFloat())
+            val isSelected = interactive && (i == selectedIndex || i == draggingIndex)
+            if (isSelected) {
+                drawCircle(Voima.Accent.copy(alpha = 0.22f), 15.dp.toPx(), o)
+            }
+            drawCircle(Voima.Raised, 7.5.dp.toPx(), o)
+            drawCircle(if (isSelected) Voima.Accent else Voima.Accent.copy(alpha = 0.85f), 5.5.dp.toPx(), o)
+        }
+
+        // Floating callout pill while dragging
+        if (draggingIndex in points.indices) {
+            val p = points[draggingIndex]
+            val effPct = (p.percent + shift).coerceIn(PowerSettings.CURVE_SPEEDS)
+            val o = at(p.tempC.toFloat(), effPct.toFloat())
+            val label = textMeasurer.measure("${celsius(p.tempC)} · ${percent(effPct)}", pillStyle)
+            val pillW = label.size.width + 16.dp.toPx()
+            val pillH = label.size.height + 8.dp.toPx()
+            val px = (o.x - pillW / 2f).coerceIn(padL, (size.width - padR - pillW).coerceAtLeast(padL))
+            val py = (o.y - pillH - 16.dp.toPx()).coerceAtLeast(4.dp.toPx())
+            drawRoundRect(
+                color = Voima.Text.copy(alpha = 0.92f),
+                topLeft = Offset(px, py),
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(pillH / 2f, pillH / 2f),
+            )
+            drawText(label, topLeft = Offset(px + 8.dp.toPx(), py + 4.dp.toPx()))
+        }
+
+        // Optional battery guard active badge in top-right
+        if (boostedByBattery) {
+            drawText(batteryBadge, topLeft = Offset(padL + w - batteryBadge.size.width - 4.dp.toPx(), 6.dp.toPx()))
         }
     }
 }

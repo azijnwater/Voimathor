@@ -9,9 +9,17 @@ import kotlinx.coroutines.flow.StateFlow
  */
 object VoimaLights {
     @Volatile private var instance: LightsHost? = null
+    @Volatile private var instanceApp: Context? = null
 
-    private fun host(context: Context): LightsHost = instance ?: synchronized(this) {
-        instance ?: LightsHost(context).also { instance = it }
+    private fun host(context: Context): LightsHost {
+        val app = context.applicationContext
+        instance?.takeIf { instanceApp === app }?.let { return it }
+        return synchronized(this) {
+            instance?.takeIf { instanceApp === app } ?: LightsHost(app).also {
+                instance = it
+                instanceApp = app
+            }
+        }
     }
 
     /** The state, setters and presets. */
@@ -32,6 +40,12 @@ object VoimaLights {
     }
 
     fun state(context: Context): StateFlow<LightsState> = of(context).state
+
+    /** Notifies stick lights whether a game is currently in the foreground. */
+    fun setInGame(context: Context, inGame: Boolean) = of(context).setInGame(inGame)
+
+    /** Triggers a brief green confirmation flash when Instant Replay saves a clip. */
+    fun onReplaySaved(context: Context) = of(context).onReplaySaved()
 
     /** Section 15's text. Reads the device and asks the helper; call it off the main thread. */
     fun diagnosticsText(context: Context): String = host(context).diagnosticsText()
@@ -63,4 +77,20 @@ object VoimaLights {
     }
 
     private const val DEBUG_SETTLE_MS = 300L
+
+    /** Resets live lights state if initialized, or clears `voima_lights` directly. */
+    fun reset(context: Context) {
+        val fake = testCore
+        if (fake != null) {
+            fake.reset()
+            return
+        }
+        val app = context.applicationContext
+        val live = instance?.takeIf { instanceApp === app }
+        if (live != null) {
+            live.core.reset()
+            return
+        }
+        app.getSharedPreferences(LightsStore.FILE, Context.MODE_PRIVATE).edit().clear().commit()
+    }
 }

@@ -183,7 +183,6 @@ std::vector<uint8_t> registerPayload() {
     appendString(p, "fi.voima.thor");
     appendString(p, "com.odin.dualscreen.assistant");
     appendU8(p, 1);
-    appendU8(p, 0);
     return p;
 }
 
@@ -360,11 +359,457 @@ void testRequestAfterWorkerExitDoesNotHang() {
     CHECK(!resumed);
 }
 
+void testRegisterAndUpdateWatchdogAcceptBothLegacyAndCompactPayloads() {
+    DaemonContext ctx;
+    ctx.wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    int sp[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sp) == 0);
+
+    auto readStatus = [](int fd) -> int32_t {
+        uint8_t hdr[12]{};
+        if (recv(fd, hdr, sizeof(hdr), 0) != sizeof(hdr)) return -999;
+        uint32_t len = readU32(hdr + 8);
+        if (len > 0) {
+            std::vector<uint8_t> body(len);
+            if (recv(fd, body.data(), len, 0) != static_cast<ssize_t>(len)) return -998;
+        }
+        return static_cast<int32_t>(readU32(hdr + 4));
+    };
+
+    // 1) Compact REGISTER_CLIENT (without trailing reserved byte) succeeds.
+    handleRequest(ctx, sp[0], true, kOpRegisterClient, 1, registerPayload());
+    CHECK(readStatus(sp[1]) == kStatusOk);
+    CHECK(ctx.controlFd == sp[0]);
+
+    // 2) Legacy REGISTER_CLIENT (with trailing reserved byte) succeeds.
+    auto legacyReg = registerPayload();
+    appendU8(legacyReg, 0);
+    handleRequest(ctx, sp[0], true, kOpRegisterClient, 2, legacyReg);
+    CHECK(readStatus(sp[1]) == kStatusOk);
+
+    // 3) REGISTER_CLIENT with extra garbage bytes fails with kStatusBadRequest.
+    auto badReg = legacyReg;
+    appendU8(badReg, 0);
+    handleRequest(ctx, sp[0], true, kOpRegisterClient, 3, badReg);
+    CHECK(readStatus(sp[1]) == kStatusBadRequest);
+
+    // 4) Compact UPDATE_WATCHDOG_STATE succeeds.
+    std::vector<uint8_t> compactUpdate;
+    appendU8(compactUpdate, 0);
+    handleRequest(ctx, sp[0], true, kOpUpdateWatchdogState, 4, compactUpdate);
+    CHECK(readStatus(sp[1]) == kStatusOk);
+    CHECK(!ctx.replaceStockPreferred);
+
+    // 5) Legacy UPDATE_WATCHDOG_STATE (with trailing reserved byte) succeeds.
+    std::vector<uint8_t> legacyUpdate;
+    appendU8(legacyUpdate, 1);
+    appendU8(legacyUpdate, 0);
+    handleRequest(ctx, sp[0], true, kOpUpdateWatchdogState, 5, legacyUpdate);
+    CHECK(readStatus(sp[1]) == kStatusOk);
+    CHECK(ctx.replaceStockPreferred);
+
+    // 6) UPDATE_WATCHDOG_STATE with extra garbage bytes fails with kStatusBadRequest.
+    auto badUpdate = legacyUpdate;
+    appendU8(badUpdate, 1);
+    handleRequest(ctx, sp[0], true, kOpUpdateWatchdogState, 6, badUpdate);
+    CHECK(readStatus(sp[1]) == kStatusBadRequest);
+
+    close(sp[0]);
+    close(sp[1]);
+    close(ctx.wakeFd);
+}
+
+void testReadFileAllowsProcMeminfoAndRejectsDisallowedPaths() {
+    DaemonContext ctx;
+    ctx.wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    int sp[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sp) == 0);
+
+    auto readResp = [](int fd, std::string& outText) -> int32_t {
+        outText.clear();
+        uint8_t hdr[12]{};
+        if (recv(fd, hdr, sizeof(hdr), 0) != sizeof(hdr)) return -999;
+        uint32_t len = readU32(hdr + 8);
+        if (len > 0) {
+            std::vector<uint8_t> body(len);
+            size_t got = 0;
+            while (got < len) {
+                ssize_t n = recv(fd, body.data() + got, len - got, 0);
+                if (n <= 0) return -998;
+                got += static_cast<size_t>(n);
+            }
+            PayloadReader r{body.data(), body.size()};
+            r.readString(outText);
+        }
+        return static_cast<int32_t>(readU32(hdr + 4));
+    };
+
+    std::string text;
+    std::vector<uint8_t> meminfoReq;
+    appendString(meminfoReq, "/proc/meminfo");
+    handleRequest(ctx, sp[0], true, kOpReadFile, 1, meminfoReq);
+    CHECK(readResp(sp[1], text) == kStatusOk);
+    CHECK(text.find("MemTotal:") != std::string::npos);
+
+    std::vector<uint8_t> versionReq;
+    appendString(versionReq, "/proc/version");
+    handleRequest(ctx, sp[0], true, kOpReadFile, 2, versionReq);
+    CHECK(readResp(sp[1], text) == kStatusForbidden);
+
+    std::vector<uint8_t> passwdReq;
+    appendString(passwdReq, "/etc/passwd");
+    handleRequest(ctx, sp[0], true, kOpReadFile, 3, passwdReq);
+    CHECK(readResp(sp[1], text) == kStatusForbidden);
+
+    close(sp[0]);
+    close(sp[1]);
+    close(ctx.wakeFd);
+}
+
+bool allowAnyPathForTest(const std::string&) { return true; }
+
+void testCachedFdReaderPreadAndLruEviction() {
+    char dirTmpl[] = "/tmp/voima_fd_cache_XXXXXX";
+    char* dirPath = mkdtemp(dirTmpl);
+    CHECK(dirPath != nullptr);
+    if (!dirPath) return;
+
+    CachedFdReader reader;
+    std::string p0 = std::string(dirPath) + "/f0";
+    {
+        int fd = open(p0.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        CHECK(fd >= 0);
+        CHECK(write(fd, "111\n", 4) == 4);
+        close(fd);
+    }
+
+    std::string out;
+    CHECK(reader.readWithValidator(p0, out, kMaxReadFileBytes, allowAnyPathForTest, true) == ReadFileResult::Ok);
+    CHECK(trimString(out) == "111");
+    CHECK(reader.size() == 1);
+
+    // Overwrite in place and re-read via cached pread(0).
+    {
+        int fd = open(p0.c_str(), O_WRONLY | O_TRUNC);
+        CHECK(fd >= 0);
+        CHECK(write(fd, "22222\n", 6) == 6);
+        close(fd);
+    }
+    CHECK(reader.readWithValidator(p0, out, kMaxReadFileBytes, allowAnyPathForTest, true) == ReadFileResult::Ok);
+    CHECK(trimString(out) == "22222");
+    CHECK(reader.size() == 1);
+
+    // Insert > kMaxCachedFds files and verify LRU cap at kMaxCachedFds (64).
+    std::vector<std::string> created{p0};
+    for (size_t i = 1; i <= kMaxCachedFds + 6; ++i) {
+        std::string p = std::string(dirPath) + "/f" + std::to_string(i);
+        int fd = open(p.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        CHECK(fd >= 0);
+        std::string val = std::to_string(i) + "\n";
+        CHECK(write(fd, val.data(), val.size()) == static_cast<ssize_t>(val.size()));
+        close(fd);
+        created.push_back(p);
+        CHECK(reader.readWithValidator(p, out, kMaxReadFileBytes, allowAnyPathForTest, true) == ReadFileResult::Ok);
+        CHECK(trimString(out) == std::to_string(i));
+    }
+    CHECK(reader.size() == kMaxCachedFds);
+
+    // Real /proc/stat via strict allowlist is truncated before intr/softirq and cached.
+    CachedFdReader strict;
+    CHECK(strict.readAllowed("/proc/stat", out, kMaxReadFileBytes) == ReadFileResult::Ok);
+    CHECK(out.find("cpu0") != std::string::npos);
+    CHECK(out.find("intr") == std::string::npos);
+    CHECK(out.find("softirq") == std::string::npos);
+    CHECK(strict.size() == 1);
+    std::string out2;
+    CHECK(strict.readAllowed("/proc/stat", out2, kMaxReadFileBytes) == ReadFileResult::Ok);
+    CHECK(out2.find("cpu0") != std::string::npos);
+    CHECK(strict.size() == 1);
+    CHECK(strict.readAllowed("/sys/../etc/passwd", out, kMaxReadFileBytes) == ReadFileResult::Forbidden);
+    CHECK(strict.readAllowed("/etc/passwd", out, kMaxReadFileBytes) == ReadFileResult::Forbidden);
+
+    reader.clear();
+    for (const auto& p : created) unlink(p.c_str());
+    rmdir(dirPath);
+}
+
+void testProcStatTruncationAndParsingHelpers() {
+    // Chunked truncation: split mid-token across chunks.
+    {
+        std::string buf;
+        size_t scanPos = 0;
+        bool sawCpu = false;
+        buf += "cpu  10 20 30 40 5 6 7 8\ncp";
+        CHECK(!truncateAfterProcStatCpuLines(buf, scanPos, sawCpu));
+        buf += "u0 1 2 3 4 5 6 7 8\nin";
+        CHECK(!truncateAfterProcStatCpuLines(buf, scanPos, sawCpu));
+        buf += "tr 999 0 0 0\nsoftirq 1 2 3\n";
+        CHECK(truncateAfterProcStatCpuLines(buf, scanPos, sawCpu));
+        CHECK(buf == "cpu  10 20 30 40 5 6 7 8\ncpu0 1 2 3 4 5 6 7 8\n");
+    }
+
+    // parseLeadingInt
+    int32_t v = -1;
+    CHECK(parseLeadingInt("43 %", v) && v == 43);
+    CHECK(parseLeadingInt("  100%", v) && v == 100);
+    CHECK(!parseLeadingInt("no-digits", v));
+
+    // parseThermalMilliC (exact ThermalZones.parseTempC rules)
+    int32_t mc = 0;
+    CHECK(parseThermalMilliC(35200, mc) && mc == 35200);
+    CHECK(parseThermalMilliC(352, mc) && mc == 35200);
+    CHECK(parseThermalMilliC(35, mc) && mc == 35000);
+    CHECK(parseThermalMilliC(-20000, mc) && mc == -20000);
+    CHECK(!parseThermalMilliC(-20001, mc));
+    CHECK(parseThermalMilliC(150000, mc) && mc == 150000);
+    CHECK(!parseThermalMilliC(150001, mc));
+    CHECK(!parseThermalMilliC(-25, mc));
+    CHECK(!parseThermalMilliC(INT32_MIN, mc));
+
+    // parseProcStatCores
+    std::string sampleStat =
+        "cpu  100 20 30 400 50 6 7 8 0 0\n"
+        "cpu0 10 2 3 40 5 6 7 8 0 0\n"
+        "cpu7 1000 0 200 3000 100 0 0 50\n"
+        "intr 12345 0 0\n"
+        "cpu9 1 1 1 1\n";
+    auto cores = parseProcStatCores(sampleStat);
+    CHECK(cores.size() == 2);
+    CHECK(cores[0].cpuId == 0 && cores[0].busy == (10 + 2 + 3 + 6 + 7 + 8) && cores[0].total == (36 + 40 + 5));
+    CHECK(cores[1].cpuId == 7 && cores[1].busy == (1000 + 0 + 200 + 0 + 0 + 50) && cores[1].total == (1250 + 3000 + 100));
+}
+
+void testReadFilesBatchSocketRoundTrip() {
+    DaemonContext ctx;
+    ctx.wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    int sp[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sp) == 0);
+
+    auto readFrame = [](int fd, int32_t& statusOut, std::vector<uint8_t>& bodyOut) -> bool {
+        uint8_t hdr[12]{};
+        if (recv(fd, hdr, sizeof(hdr), 0) != sizeof(hdr)) return false;
+        statusOut = static_cast<int32_t>(readU32(hdr + 4));
+        uint32_t len = readU32(hdr + 8);
+        bodyOut.resize(len);
+        size_t got = 0;
+        while (got < len) {
+            ssize_t n = recv(fd, bodyOut.data() + got, len - got, 0);
+            if (n <= 0) return false;
+            got += static_cast<size_t>(n);
+        }
+        return true;
+    };
+
+    std::vector<uint8_t> req;
+    appendI32(req, 4);
+    appendString(req, "/proc/meminfo");
+    appendString(req, "/etc/passwd");
+    appendString(req, "/proc/stat");
+    appendString(req, "/sys/nonexistent_voima_test_path");
+
+    handleRequest(ctx, sp[0], true, kOpReadFilesBatch, 1, req);
+    int32_t status = -999;
+    std::vector<uint8_t> body;
+    CHECK(readFrame(sp[1], status, body));
+    CHECK(status == kStatusOk);
+
+    PayloadReader r{body.data(), body.size()};
+    bool ok0 = false, ok1 = false, ok2 = false, ok3 = false;
+    std::string s0, s1, s2, s3;
+    CHECK(r.readBool(ok0) && r.readString(s0));
+    CHECK(r.readBool(ok1) && r.readString(s1));
+    CHECK(r.readBool(ok2) && r.readString(s2));
+    CHECK(r.readBool(ok3) && r.readString(s3));
+    CHECK(r.pos == r.size);
+
+    CHECK(ok0 && s0.find("MemTotal:") != std::string::npos);
+    CHECK(!ok1 && s1.empty());
+    CHECK(ok2 && s2.find("cpu0") != std::string::npos && s2.find("intr") == std::string::npos);
+    CHECK(!ok3 && s3.empty());
+
+    // Over-cap count returns kStatusBadRequest.
+    std::vector<uint8_t> badReq;
+    appendI32(badReq, kMaxBatchReadCount + 1);
+    handleRequest(ctx, sp[0], true, kOpReadFilesBatch, 2, badReq);
+    CHECK(readFrame(sp[1], status, body));
+    CHECK(status == kStatusBadRequest);
+
+    close(sp[0]);
+    close(sp[1]);
+    close(ctx.wakeFd);
+}
+
+std::unordered_map<std::string, std::string> gFakeFiles;
+
+ReadFileResult fakeReadFileOp(DaemonContext&, const std::string& path, std::string& out, size_t) {
+    auto it = gFakeFiles.find(path);
+    if (it == gFakeFiles.end()) return ReadFileResult::IoError;
+    out = it->second;
+    return ReadFileResult::Ok;
+}
+
+void testSamplePowerSocketRoundTrip() {
+    auto readFrame = [](int fd, int32_t& statusOut, std::vector<uint8_t>& bodyOut) -> bool {
+        uint8_t hdr[12]{};
+        if (recv(fd, hdr, sizeof(hdr), 0) != sizeof(hdr)) return false;
+        statusOut = static_cast<int32_t>(readU32(hdr + 4));
+        uint32_t len = readU32(hdr + 8);
+        bodyOut.resize(len);
+        size_t got = 0;
+        while (got < len) {
+            ssize_t n = recv(fd, bodyOut.data() + got, len - got, 0);
+            if (n <= 0) return false;
+            got += static_cast<size_t>(n);
+        }
+        return true;
+    };
+
+    // 1) Full fake-backed round-trip verifying every field and parsing rule.
+    {
+        gFakeFiles.clear();
+        gFakeFiles["/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"] = " 43 %\n";
+        gFakeFiles["/sys/class/thermal/thermal_zone0/temp"] = "51000\n";
+        gFakeFiles["/sys/class/thermal/thermal_zone1/temp"] = "55300\n";
+        gFakeFiles["/sys/class/thermal/thermal_zone2/temp"] = "49000\n";
+        gFakeFiles["/sys/class/thermal/thermal_zone3/temp"] = "352\n";
+        gFakeFiles["/sys/class/thermal/thermal_zone4/temp"] = "38750\n";
+        gFakeFiles["/sys/class/thermal/thermal_zone5/temp"] = "999999\n";
+        gFakeFiles["/sys/class/gpio5_pwm2/duty"] = "25000\n";
+        gFakeFiles["/proc/stat"] =
+            "cpu  100 0 200 300 10 0 0 0\n"
+            "cpu0 10 2 3 40 5 6 7 8\n"
+            "cpu7 100 0 200 300 50 0 0 10\n"
+            "intr 99999 0 0\n";
+
+        DaemonContext ctx;
+        ctx.readFileOp = fakeReadFileOp;
+        ctx.wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        int sp[2];
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sp) == 0);
+
+        std::vector<uint8_t> req;
+        appendString(req, "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage");
+        appendI32(req, 2);
+        appendString(req, "/sys/class/thermal/thermal_zone0/temp");
+        appendString(req, "/sys/class/thermal/thermal_zone1/temp");
+        appendI32(req, 1);
+        appendString(req, "/sys/class/thermal/thermal_zone2/temp");
+        appendI32(req, 1);
+        appendString(req, "/sys/class/thermal/thermal_zone3/temp");
+        appendI32(req, 2);
+        appendString(req, "/sys/class/thermal/thermal_zone4/temp");
+        appendString(req, "/sys/class/thermal/thermal_zone5/temp");
+        appendString(req, "/sys/class/gpio5_pwm2/duty");
+        appendU8(req, 1);
+
+        handleRequest(ctx, sp[0], true, kOpSamplePower, 10, req);
+        int32_t status = -999;
+        std::vector<uint8_t> body;
+        CHECK(readFrame(sp[1], status, body));
+        CHECK(status == kStatusOk);
+
+        PayloadReader r{body.data(), body.size()};
+        int32_t gpuBusy = 0, cpuC = 0, gpuC = 0, battMilliC = 0, skinMilliC = 0, fanDuty = 0, coreCount = 0;
+        CHECK(r.readI32(gpuBusy));
+        CHECK(r.readI32(cpuC));
+        CHECK(r.readI32(gpuC));
+        CHECK(r.readI32(battMilliC));
+        CHECK(r.readI32(skinMilliC));
+        CHECK(r.readI32(fanDuty));
+        CHECK(r.readI32(coreCount));
+        CHECK(gpuBusy == 43);
+        CHECK(cpuC == 55);
+        CHECK(gpuC == 49);
+        CHECK(battMilliC == 35200);
+        CHECK(skinMilliC == 38750);
+        CHECK(fanDuty == 25000);
+        CHECK(coreCount == 2);
+
+        int32_t id0 = -1, id1 = -1;
+        int64_t b0 = 0, t0 = 0, b1 = 0, t1 = 0;
+        CHECK(r.readI32(id0) && r.readI64(b0) && r.readI64(t0));
+        CHECK(r.readI32(id1) && r.readI64(b1) && r.readI64(t1));
+        CHECK(r.pos == r.size);
+        CHECK(id0 == 0 && b0 == 36 && t0 == 81);
+        CHECK(id1 == 7 && b1 == 310 && t1 == 660);
+
+        // Absent fields + readProcStat=false.
+        std::vector<uint8_t> emptyReq;
+        appendString(emptyReq, "");
+        appendI32(emptyReq, 0);
+        appendI32(emptyReq, 0);
+        appendI32(emptyReq, 0);
+        appendI32(emptyReq, 0);
+        appendString(emptyReq, "");
+        appendU8(emptyReq, 0);
+        handleRequest(ctx, sp[0], true, kOpSamplePower, 11, emptyReq);
+        CHECK(readFrame(sp[1], status, body));
+        CHECK(status == kStatusOk);
+        PayloadReader er{body.data(), body.size()};
+        CHECK(er.readI32(gpuBusy) && gpuBusy == -1);
+        CHECK(er.readI32(cpuC) && cpuC == INT32_MIN);
+        CHECK(er.readI32(gpuC) && gpuC == INT32_MIN);
+        CHECK(er.readI32(battMilliC) && battMilliC == INT32_MIN);
+        CHECK(er.readI32(skinMilliC) && skinMilliC == INT32_MIN);
+        CHECK(er.readI32(fanDuty) && fanDuty == -1);
+        CHECK(er.readI32(coreCount) && coreCount == 0);
+        CHECK(er.pos == er.size);
+
+        close(sp[0]);
+        close(sp[1]);
+        close(ctx.wakeFd);
+    }
+
+    // 2) Real host /proc/stat via default readAllowedCachedFile.
+    {
+        DaemonContext ctx;
+        ctx.wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        int sp[2];
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sp) == 0);
+
+        std::vector<uint8_t> req;
+        appendString(req, "");
+        appendI32(req, 0);
+        appendI32(req, 0);
+        appendI32(req, 0);
+        appendI32(req, 0);
+        appendString(req, "");
+        appendU8(req, 1);
+        handleRequest(ctx, sp[0], true, kOpSamplePower, 12, req);
+        int32_t status = -999;
+        std::vector<uint8_t> body;
+        CHECK(readFrame(sp[1], status, body));
+        CHECK(status == kStatusOk);
+        PayloadReader r{body.data(), body.size()};
+        int32_t skip = 0, coreCount = 0;
+        for (int i = 0; i < 6; ++i) CHECK(r.readI32(skip));
+        CHECK(r.readI32(coreCount));
+        CHECK(coreCount >= 1);
+        for (int i = 0; i < coreCount; ++i) {
+            int32_t id = -1;
+            int64_t busy = -1, total = -1;
+            CHECK(r.readI32(id) && r.readI64(busy) && r.readI64(total));
+            CHECK(id >= 0 && busy >= 0 && total >= busy);
+        }
+        CHECK(r.pos == r.size);
+
+        close(sp[0]);
+        close(sp[1]);
+        close(ctx.wakeFd);
+    }
+}
+
 }  // namespace
 
 int main() {
     testFocusLockResetNeedsCleanSingleScreenRead();
     testStaleDisconnectIgnoredAfterReRegistration();
+    testRegisterAndUpdateWatchdogAcceptBothLegacyAndCompactPayloads();
+    testReadFileAllowsProcMeminfoAndRejectsDisallowedPaths();
+    testCachedFdReaderPreadAndLruEviction();
+    testProcStatTruncationAndParsingHelpers();
+    testReadFilesBatchSocketRoundTrip();
+    testSamplePowerSocketRoundTrip();
     testRestoreCancelsInFlightSuppressAndRunsAfterIt();
     testTurningSuppressionOffResumesStockAfterInFlightSuppress();
     testResumeReportsUnverifiedFailure();

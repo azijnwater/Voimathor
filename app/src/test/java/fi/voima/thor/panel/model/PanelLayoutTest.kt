@@ -18,7 +18,7 @@ class PanelLayoutTest {
         assertTrue(layout.displayModes)
         assertTrue(layout.brightness)
         assertTrue(layout.volume)
-        assertEquals(StartPage.MODE, layout.startPage)
+        assertEquals(StartPage.SETTINGS, layout.startPage)
         assertEquals(4, layout.shownColumns)
         assertEquals(2, layout.shownRows)
         assertEquals(8, layout.perPage)
@@ -36,11 +36,11 @@ class PanelLayoutTest {
     @Test
     fun maxRowsRespectsReadoutsAndToggleNames() {
         assertEquals(2, PanelLayout(readouts = Readouts.FULL, toggleNames = true).maxRows)
-        assertEquals(3, PanelLayout(readouts = Readouts.FULL, toggleNames = false).maxRows)
+        assertEquals(3, PanelLayout(columns = 5, readouts = Readouts.FULL, toggleNames = false).maxRows)
         assertEquals(3, PanelLayout(readouts = Readouts.LINE, toggleNames = true).maxRows)
         assertEquals(3, PanelLayout(readouts = Readouts.LINE, toggleNames = false).maxRows)
         assertEquals(3, PanelLayout(readouts = Readouts.OFF, toggleNames = true).maxRows)
-        assertEquals(4, PanelLayout(readouts = Readouts.OFF, toggleNames = false).maxRows)
+        assertEquals(4, PanelLayout(columns = 5, readouts = Readouts.OFF, toggleNames = false).maxRows)
     }
 
     @Test
@@ -108,6 +108,21 @@ class PanelLayoutTest {
     }
 
     @Test
+    fun iconsOnlyTilesNeedFiveColumns() {
+        // Names off at 4 columns: names still show, and the rows stay those of named tiles.
+        val four = PanelLayout(columns = 4, toggleNames = false, readouts = Readouts.FULL)
+        assertTrue(four.namesShown)
+        assertEquals(2, four.maxRows)
+        // Names off still frees the column budget, so 5 columns beside the FPS card go icons-only.
+        val five = PanelLayout(columns = 5, toggleNames = false, fpsCard = true, readouts = Readouts.FULL)
+        assertEquals(5, five.shownColumns)
+        assertFalse(five.namesShown)
+        assertEquals(3, five.maxRows)
+        // Names on always show.
+        assertTrue(PanelLayout(columns = 7, toggleNames = true, fpsCard = false).namesShown)
+    }
+
+    @Test
     fun baseTileHeightIncludesLabelOnlyWhenShown() {
         assertEquals(
             8f + 50.5f + 29f,
@@ -128,8 +143,9 @@ class PanelLayoutTest {
         assertEquals(Readouts.LINE, Readouts.fromName("LINE"))
         assertEquals(Readouts.OFF, Readouts.fromName("OFF"))
 
-        assertEquals(StartPage.MODE, StartPage.fromName(null))
-        assertEquals(StartPage.MODE, StartPage.fromName("BOGUS"))
+        assertEquals(StartPage.SETTINGS, StartPage.fromName(null))
+        assertEquals(StartPage.SETTINGS, StartPage.fromName("BOGUS"))
+        assertEquals(StartPage.MODE, StartPage.fromName("MODE"))
         assertEquals(StartPage.SETTINGS, StartPage.fromName("SETTINGS"))
     }
 

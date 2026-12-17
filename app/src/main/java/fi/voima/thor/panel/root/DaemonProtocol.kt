@@ -40,8 +40,10 @@ object DaemonOp {
     const val GET_DIAGNOSTICS: Int = 16
     const val SHUTDOWN: Int = 17
     const val RESUME_STOCK_ASSISTANT: Int = 18
+    const val READ_FILES_BATCH: Int = 19
+    const val SAMPLE_POWER: Int = 20
 
-    fun isValid(op: Int): Boolean = op in PING..RESUME_STOCK_ASSISTANT
+    fun isValid(op: Int): Boolean = op in PING..SAMPLE_POWER
 
     fun isSlowOp(op: Int): Boolean = when (op) {
         PUT_SYSTEM_SETTING,
@@ -112,6 +114,25 @@ data class DaemonDiagnostics(
     val interactive: Boolean,
 )
 
+data class NativeCoreStat(
+    val cpuId: Int,
+    val busyJiffies: Long,
+    val totalJiffies: Long,
+)
+
+data class NativePowerSample(
+    val gpuBusy: Int?,
+    val cpuC: Int?,
+    val gpuC: Int?,
+    val battMilliC: Int?,
+    val skinMilliC: Int?,
+    val fanDuty: Int?,
+    val cores: List<NativeCoreStat>,
+) {
+    val batteryC: Double? get() = battMilliC?.let { it / 1000.0 }
+    val skinC: Double? get() = skinMilliC?.let { it / 1000.0 }
+}
+
 class PayloadWriter {
     private val out = ByteArrayOutputStream()
 
@@ -127,6 +148,13 @@ class PayloadWriter {
         out.write((value ushr 8) and 0xFF)
         out.write((value ushr 16) and 0xFF)
         out.write((value ushr 24) and 0xFF)
+        return this
+    }
+
+    fun writeI64(value: Long): PayloadWriter {
+        for (shift in 0 until 64 step 8) {
+            out.write(((value ushr shift) and 0xFFL).toInt())
+        }
         return this
     }
 
@@ -159,6 +187,16 @@ class PayloadReader(private val data: ByteArray) {
             ((data[pos + 2].toInt() and 0xFF) shl 16) or
             ((data[pos + 3].toInt() and 0xFF) shl 24)
         pos += 4
+        return v
+    }
+
+    fun readI64(): Long {
+        if (pos + 8 > data.size) throw EOFException("Truncated i64 at offset $pos")
+        var v = 0L
+        for (i in 0 until 8) {
+            v = v or ((data[pos + i].toLong() and 0xFFL) shl (i * 8))
+        }
+        pos += 8
         return v
     }
 

@@ -1,10 +1,9 @@
 package fi.voima.thor.power.engine
 
-import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.FanNodes
 import fi.voima.thor.power.device.FanPlans
 
-/** Section 8: sets vendor modes, drives Custom through the helper, and hands the fan to the vendor at screen off. */
+/** Section 8: sets Thor stock, drives every Voima mode through the helper, and hands the fan to the vendor at screen off. */
 internal class FanDriver(
     private val port: PowerPort,
     private val ledger: LedgerBook,
@@ -12,10 +11,14 @@ internal class FanDriver(
     private val loop: PowerLoop,
     private val wakeLock: WakeLock,
     private val screenOn: () -> Boolean,
+    /** The raw vendor `fan_mode` from a ContentResolver read (no process, no helper call); null when unknown. */
+    private val vendorFanMode: () -> Int? = { null },
+    private val now: () -> Long = { 0L },
+    private val log: (String) -> Unit = {},
 ) {
     private sealed interface Applied {
         data object None : Applied
-        data class Vendor(val mode: FanMode) : Applied
+        data object Stock : Applied
         data object Custom : Applied
 
         /** Custom was handed to the vendor because the screen went off. */
@@ -30,44 +33,125 @@ internal class FanDriver(
 
     /** The speed the curve or the hold last asked for, before the floors; it stands while no temperature reads. */
     private var speed: Int? = null
+    private val filter = ThermalFilter()
     private val hold = FanHold()
+    private val autoTier = AutoTierPicker()
+    private val zeroRpm = ZeroRpmGate()
+    private val guardHold = GuardHold()
+
+    /** The tier Auto runs now; null while Auto isn't driving the fan. */
+    val autoNow: AutoTier? get() = autoTier.current.takeIf { applied == Applied.Custom && lastWant is FanWant.Auto }
+    private var lastWant: FanWant? = null
+    private var cancelSpinDown: (() -> Unit)? = null
+    private var spinDownWakeHeld = false
+
+    /** When drive() last sent the duty; it resends every [REWRITE_MS] so a vendor write to the node can't stick. */
+    private var dutySentAt: Long? = null
+    private var vendorCheckedAt: Long? = null
+    private val drift = DriftGuard()
 
     fun forget() {
+        cancelScreenOffRamp()
         applied = Applied.None
         failures = 0
         gaveUpOn = null
         period = null
         duty = null
         speed = null
+        dutySentAt = null
+        vendorCheckedAt = null
+        resetControl()
+        drift.reset()
         problems.set(SOURCE, null)
+        problems.set(DRIFT_SOURCE, null)
+    }
+
+    private fun resetControl() {
+        filter.reset()
+        hold.reset()
+        autoTier.reset()
+        zeroRpm.reset()
+        guardHold.reset()
     }
 
     /** Changes are held while the screen is off: any `fan_mode` write turns the fan on. */
     fun sync(want: FanWant, readings: Readings, fromTick: Boolean) {
         if (!screenOn()) return
+        cancelScreenOffRamp()
+        lastWant = want
+        if (want !is FanWant.Auto) autoTier.reset()
+        if (want !is FanWant.Driven && drift.reset()) problems.set(DRIFT_SOURCE, null)
         when (want) {
             FanWant.Unmanaged -> if (ledger.value.fanDriven) giveBack(fromTick)
-            is FanWant.Vendor -> if (applied != Applied.Vendor(want.mode)) vendor(want, fromTick)
-            is FanWant.Custom -> {
+            FanWant.Stock -> if (applied != Applied.Stock) stock(fromTick)
+            is FanWant.Driven -> {
                 if (applied != Applied.Custom && !enterCustom(want, fromTick)) return
-                if (fromTick) drive(want, readings)
+                if (!fromTick) return
+                if (due(vendorCheckedAt, VENDOR_CHECK_MS) || drift.retryDue(now())) checkVendor()
+                drive(want, readings)
             }
         }
     }
 
     fun screenOff() {
         if (applied != Applied.Custom) return
+        cancelScreenOffRamp()
+        val p = period ?: FanNodes.PERIOD_DEFAULT
+        val currentDuty = (port.read(listOf(FanNodes.DUTY)).getOrNull()?.firstOrNull()?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+            ?: duty
+            ?: FanNodes.duty(FanSpeed.MIN, p)).coerceIn(0, p)
         port.fan(null)
         duty = null
-        port.apply(FanPlans.vendorMode(FanMode.SMART))
         applied = Applied.ScreenOff
-        wakeLock.acquire(WAKE_LOCK_MS)
-        loop.schedule(SWITCH_OFF_DELAY_MS) {
-            try {
-                if (!screenOn() && port.read(listOf(FanNodes.STATE)).getOrNull()?.firstOrNull() == "1") port.apply(FanPlans.switchOff())
-            } finally {
-                wakeLock.release()
+        if (currentDuty == 0) {
+            if (port.read(listOf(FanNodes.STATE)).getOrNull()?.firstOrNull() == "1") {
+                port.apply(FanPlans.switchOff())
             }
+            return
+        }
+        wakeLock.acquire(WAKE_LOCK_MS)
+        spinDownWakeHeld = true
+        if (port.apply(FanPlans.rampStep(currentDuty)).isFailure) {
+            releaseSpinDownWakeLock()
+            return
+        }
+        scheduleSpinDownStep(startDuty = currentDuty, stepIndex = 1)
+    }
+
+    private fun scheduleSpinDownStep(startDuty: Int, stepIndex: Int) {
+        cancelSpinDown = loop.schedule(RAMP_STEP_MS) {
+            cancelSpinDown = null
+            if (screenOn() || applied != Applied.ScreenOff) {
+                releaseSpinDownWakeLock()
+                return@schedule
+            }
+            val nextDuty = (startDuty.toLong() * (RAMP_STEPS - stepIndex) / RAMP_STEPS).toInt()
+            if (nextDuty > 0 && stepIndex < RAMP_STEPS) {
+                if (port.apply(FanPlans.rampStep(nextDuty)).isFailure) {
+                    releaseSpinDownWakeLock()
+                    return@schedule
+                }
+                scheduleSpinDownStep(startDuty, stepIndex + 1)
+            } else {
+                try {
+                    port.apply(FanPlans.switchOff())
+                } finally {
+                    releaseSpinDownWakeLock()
+                }
+            }
+        }
+    }
+
+    internal fun cancelScreenOffRamp() {
+        cancelSpinDown?.invoke()
+        cancelSpinDown = null
+        releaseSpinDownWakeLock()
+    }
+
+    private fun releaseSpinDownWakeLock() {
+        if (spinDownWakeHeld) {
+            spinDownWakeHeld = false
+            wakeLock.release()
         }
     }
 
@@ -97,15 +181,15 @@ internal class FanDriver(
         return ok
     }
 
-    private fun vendor(want: FanWant.Vendor, fromTick: Boolean) {
-        if (!allowed(want, fromTick)) return
+    private fun stock(fromTick: Boolean) {
+        if (!allowed(FanWant.Stock, fromTick)) return
         record()
         stopDriving()
-        val result = port.apply(FanPlans.vendorMode(want.mode)).getOrNull() ?: return
-        if (outcome(want, result.lastOrNull()?.ok == true)) applied = Applied.Vendor(want.mode)
+        val result = port.apply(FanPlans.vendorRaw(FanPlans.VENDOR_SMART)).getOrNull() ?: return
+        if (outcome(FanWant.Stock, result.lastOrNull()?.ok == true)) applied = Applied.Stock
     }
 
-    private fun enterCustom(want: FanWant.Custom, fromTick: Boolean): Boolean {
+    private fun enterCustom(want: FanWant.Driven, fromTick: Boolean): Boolean {
         if (!allowed(want, fromTick)) return false
         record()
         val p = period ?: port.read(listOf(FanNodes.PERIOD)).getOrNull()?.firstOrNull()?.toIntOrNull()?.takeIf { it > 0 }
@@ -117,28 +201,98 @@ internal class FanDriver(
         applied = Applied.Custom
         duty = null
         speed = null
-        hold.reset()
+        vendorCheckedAt = now()
+        resetControl()
         return true
     }
 
-    /** Without a temperature the speed stays where it was, and Android's thermal status still sets the floors. */
-    private fun drive(want: FanWant.Custom, r: Readings) {
-        val temp = r.hotterC
-        val base = when {
-            temp == null -> speed ?: FanSpeed.MIN
-            want.holdC != null -> hold.step(temp, want.holdC)
-            else -> FanSpeed.curve(want.curve, temp.toDouble(), want.shift)
+    /**
+     * Called when the vendor `fan_mode` may have changed (its ContentObserver, and every [VENDOR_CHECK_MS] from the
+     * tick as a fallback). While Voima drives the fan, anything but passthrough means something outside Voima (the
+     * vendor's linked performance/fan quick settings, most likely) took the fan back: re-enter passthrough and resend
+     * the duty, unless [DriftGuard] says to back off.
+     */
+    fun checkVendor() {
+        if (applied != Applied.Custom || !screenOn()) return
+        val want = lastWant as? FanWant.Driven ?: return
+        val t = now()
+        vendorCheckedAt = t
+        val seen = vendorFanMode() ?: return
+        if (seen == FanPlans.VENDOR_CUSTOM) {
+            if (drift.held(t)) problems.set(DRIFT_SOURCE, null)
+            return
         }
-        speed = base
-        val next = FanNodes.duty(FanSpeed.floors(base, temp, r.thermalStatus), period ?: FanNodes.PERIOD_DEFAULT)
-        if (next != duty && port.fan(next).isSuccess) duty = next
+        when (val d = drift.drifted(t)) {
+            DriftGuard.Verdict.Waiting -> return
+            is DriftGuard.Verdict.BackOff -> {
+                log("fan: fan_mode=$seen again (${d.retakes} retakes in ${DriftGuard.WINDOW_MS / 1000} s), backing off ${d.delayMs / 1000} s")
+                problems.set(DRIFT_SOURCE, "$DRIFT_PROBLEM (fan_mode $seen)")
+                return
+            }
+            DriftGuard.Verdict.Retake -> retake(want, seen, t)
+        }
     }
+
+    private fun retake(want: FanWant.Driven, seen: Int, t: Long) {
+        log("fan: fan_mode drifted to $seen while driving ${if (want is FanWant.Auto) "Auto" else "a curve"}, retaking passthrough")
+        val p = period ?: FanNodes.PERIOD_DEFAULT
+        val entry = FanPlans.entryDuty(duty ?: port.read(listOf(FanNodes.DUTY)).getOrNull()?.firstOrNull()?.trim()?.toIntOrNull(), p)
+        val ok = port.apply(FanPlans.enterCustom(entry)).getOrNull()?.lastOrNull()?.ok == true
+        if (!ok) {
+            log("fan: could not retake passthrough (fan_mode=${vendorFanMode()})")
+            return
+        }
+        val held = duty
+        if (held != null && port.fan(held).isSuccess) dutySentAt = t
+        log("fan: passthrough retaken (fan_mode was $seen), duty ${held ?: entry}")
+    }
+
+    /**
+     * Drives Voima fan profiles & Custom via multi-sensor fusion: asymmetric EMA + downward hysteresis on SoC, Auto's
+     * tier pick, Zero-RPM hysteresis, then fused with Battery Guard, Skin Guard, and safety floors, held on by
+     * [GuardHold] while a guard alone spins the fan.
+     */
+    private fun drive(want: FanWant.Driven, r: Readings) {
+        val f = filter.update(r)
+        val eff = f.effectiveSocC
+        val socDuty = when {
+            eff == null -> speed ?: FanSpeed.MIN
+            want is FanWant.Custom && want.holdC != null -> hold.step(f.socEmaC ?: eff, want.holdC, speed)
+            else -> {
+                val (curve, shift) = when (want) {
+                    is FanWant.Custom -> want.curve to want.shift
+                    is FanWant.Auto ->
+                        FanProfiles.curveFor(autoTier.update(AutoSignals(want.gaming, r.drawW, r.gpuBusy, eff, r.docked))) to 0
+                }
+                zeroRpm.apply(curve, eff, FanSpeed.curve(curve, eff, shift))
+            }
+        }
+        speed = socDuty
+        val fused = FanSpeed.fuse(
+            socDuty = socDuty,
+            batteryC = f.batteryEmaC,
+            skinC = f.skinEmaC,
+            rawSocC = r.hotterC,
+            thermalStatus = r.thermalStatus,
+            batteryGuard = want.batteryGuard,
+            skinGuard = want.skinGuard,
+        )
+        val percent = guardHold.apply(fused, want, r.hotterC, f.batteryEmaC, f.skinEmaC, r.thermalStatus)
+        val next = FanNodes.duty(percent, period ?: FanNodes.PERIOD_DEFAULT)
+        val t = now()
+        if ((next != duty || due(dutySentAt, REWRITE_MS)) && port.fan(next).isSuccess) {
+            duty = next
+            dutySentAt = t
+        }
+    }
+
+    private fun due(since: Long?, everyMs: Long) = since == null || now() - since >= everyMs
 
     private fun giveBack(fromTick: Boolean) {
         if (!allowed(FanWant.Unmanaged, fromTick)) return
         stopDriving()
-        val before = ledger.value.fanBefore?.let { FanMode.of(it) }?.takeIf { it != FanMode.CUSTOM } ?: FanMode.SMART
-        val result = port.apply(FanPlans.vendorMode(before)).getOrNull() ?: return
+        val before = ledger.value.fanBefore?.takeIf { it != FanPlans.VENDOR_CUSTOM } ?: FanPlans.VENDOR_SMART
+        val result = port.apply(FanPlans.vendorRaw(before)).getOrNull() ?: return
         if (!outcome(FanWant.Unmanaged, result.lastOrNull()?.ok == true)) return
         ledger.edit { it.fanRestored() }
         applied = Applied.None
@@ -152,7 +306,80 @@ internal class FanDriver(
     companion object {
         const val SOURCE = "fan"
         const val PROBLEM = "Could not set the fan mode"
-        const val SWITCH_OFF_DELAY_MS = 1_500L
-        const val WAKE_LOCK_MS = 4_000L
+        const val RAMP_STEP_MS = 50L
+        const val RAMP_STEPS = 60
+        const val RAMP_DURATION_MS = RAMP_STEP_MS * RAMP_STEPS
+        const val WAKE_LOCK_MS = 5_000L
+
+        const val DRIFT_SOURCE = "fan-drift"
+        const val DRIFT_PROBLEM = "The Thor keeps taking the fan back"
+
+        /** drive() resends an unchanged duty this often. */
+        const val REWRITE_MS = 5_000L
+
+        /** The tick's fallback read of `fan_mode`, in case the observer misses a change. */
+        const val VENDOR_CHECK_MS = 5_000L
+    }
+}
+
+/**
+ * How often FanDriver takes the fan back from the vendor. A single takeover (a quick-settings tap) costs one retake. More
+ * than [MAX_RETAKES] within [WINDOW_MS] means something keeps undoing passthrough (the vendor's fan service reapplies
+ * every ~4 s, so a real fight trips this in ~12 s); then it waits [FIRST_BACKOFF_MS], doubling up to [MAX_BACKOFF_MS],
+ * before the next retake. Passthrough holding for [STABLE_MS] after the last retake clears it all.
+ */
+internal class DriftGuard {
+    sealed interface Verdict {
+        data object Retake : Verdict
+        data object Waiting : Verdict
+        data class BackOff(val retakes: Int, val delayMs: Long) : Verdict
+    }
+
+    private val retakes = ArrayDeque<Long>()
+    private var backoffMs = 0L
+    private var retryAt = Long.MIN_VALUE
+
+    /** True while backing off. */
+    val backingOff: Boolean get() = backoffMs > 0
+
+    fun retryDue(t: Long): Boolean = backingOff && t >= retryAt
+
+    fun drifted(t: Long): Verdict {
+        if (t < retryAt) return Verdict.Waiting
+        while (retakes.isNotEmpty() && t - retakes.first() > WINDOW_MS) retakes.removeFirst()
+        // A due retry (retryAt set and passed) always retakes once; otherwise too many recent retakes back off.
+        if (retakes.size >= MAX_RETAKES && retryAt == Long.MIN_VALUE) {
+            backoffMs = if (backoffMs == 0L) FIRST_BACKOFF_MS else minOf(backoffMs * 2, MAX_BACKOFF_MS)
+            retryAt = t + backoffMs
+            return Verdict.BackOff(retakes.size, backoffMs)
+        }
+        retryAt = Long.MIN_VALUE
+        retakes.addLast(t)
+        return Verdict.Retake
+    }
+
+    /** Passthrough reads back; true when it has held long enough to forgive earlier drift (and there was some). */
+    fun held(t: Long): Boolean {
+        val last = retakes.lastOrNull() ?: return false
+        if (t - last < STABLE_MS) return false
+        reset()
+        return true
+    }
+
+    /** Forgets all drift; true when there was any. */
+    fun reset(): Boolean {
+        val had = retakes.isNotEmpty() || backoffMs > 0
+        retakes.clear()
+        backoffMs = 0L
+        retryAt = Long.MIN_VALUE
+        return had
+    }
+
+    companion object {
+        const val MAX_RETAKES = 3
+        const val WINDOW_MS = 60_000L
+        const val FIRST_BACKOFF_MS = 10_000L
+        const val MAX_BACKOFF_MS = 300_000L
+        const val STABLE_MS = 120_000L
     }
 }

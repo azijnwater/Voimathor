@@ -14,6 +14,8 @@ data class LightsSettings(
     val manage: Boolean = false,
     val look: Look = Look(),
     val presets: List<Preset> = emptyList(),
+    val inGame: InGameLights = InGameLights.KEEP,
+    val flashOnReplaySave: Boolean = true,
 ) {
     /** The first preset showing the global look; null is Custom. */
     val selected: Preset? get() = Presets.selected(presets, look)
@@ -55,6 +57,20 @@ class LightsStore(private val prefs: SharedPreferences) {
         _state.value = next
     }
 
+    /** Clears persisted lights settings and emits defaults immediately. */
+    @Synchronized fun reset(clearLedger: Boolean = true) {
+        val keepLedger = if (!clearLedger && !ledger.isEmpty) ledger else null
+        prefs.edit().clear().apply {
+            if (keepLedger != null) {
+                putBoolean(K_LEDGER_COLOUR, keepLedger.colourRecorded)
+                putString(K_LEDGER_COLOUR_BEFORE, keepLedger.colourBefore)
+            }
+        }.commit()
+        if (clearLedger) ledger = LightsLedger()
+        brightnessBack = null
+        _state.value = LightsSettings()
+    }
+
     private fun updateLook(transform: (Look) -> Look) = update { it.copy(look = transform(it.look)) }
 
     fun setManage(on: Boolean) = update { it.copy(manage = on) }
@@ -66,6 +82,8 @@ class LightsStore(private val prefs: SharedPreferences) {
     fun setRight(rgb: Rgb) = updateLook { it.copy(right = rgb) }
     fun setSpeed(speed: Speed) = updateLook { it.copy(speed = speed) }
     fun setWhileCharging(rule: ChargingRule) = updateLook { it.copy(whileCharging = rule) }
+    fun setInGame(rule: InGameLights) = update { it.copy(inGame = rule) }
+    fun setFlashOnReplaySave(on: Boolean) = update { it.copy(flashOnReplaySave = on) }
 
     /** Copies the preset's look into the global look and turns Manage lights on; false when [id] isn't a preset. */
     fun pick(id: String): Boolean {
@@ -151,6 +169,8 @@ class LightsStore(private val prefs: SharedPreferences) {
             .putBoolean("manage", s.manage)
             .putLook(s.look)
             .putString("presets", presetsJson(s.presets))
+            .putString("in_game", s.inGame.name)
+            .putBoolean("flash_on_replay_save", s.flashOnReplaySave)
             .apply()
     }
 
@@ -160,6 +180,8 @@ class LightsStore(private val prefs: SharedPreferences) {
             manage = prefs.getBoolean("manage", d.manage),
             look = readLook(),
             presets = presets(prefs.getString("presets", null)),
+            inGame = prefs.getString("in_game", null)?.let { enumOrNull<InGameLights>(it) } ?: d.inGame,
+            flashOnReplaySave = prefs.getBoolean("flash_on_replay_save", d.flashOnReplaySave),
         )
     }
 

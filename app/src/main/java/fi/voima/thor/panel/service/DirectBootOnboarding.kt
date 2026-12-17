@@ -34,4 +34,13 @@ object DirectBootOnboarding {
                 .commit()
         }.getOrDefault(false)
     }
+
+    fun clear(context: Context): Boolean {
+        return runCatching {
+            deviceProtectedPrefs(context)
+                .edit()
+                .clear()
+                .commit()
+        }.getOrDefault(false)
+    }
 }

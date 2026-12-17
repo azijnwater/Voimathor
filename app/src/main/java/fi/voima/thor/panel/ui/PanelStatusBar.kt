@@ -2,6 +2,7 @@ package fi.voima.thor.panel.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +33,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import java.util.Locale
+import androidx.compose.ui.unit.dp
+import fi.voima.thor.ui.dataRate
+import fi.voima.thor.ui.percent
 
 /** Immutable snapshot rendered by [PanelStatusBar]. */
 data class PanelStatusBarState(
@@ -49,23 +52,6 @@ data class PanelStatusBarState(
 )
 
 /**
- * Formats network RX speed for the Thor status bar:
- * - Suppresses idle trickle `< 0.5 KB/s` (`< 512 B/s`) to `"0.0KB/S"`.
- * - `< 1000 KB/s` -> `"%.1fKB/S"`.
- * - `>= 1000 KB/s` -> `"%.1fMB/S"`.
- */
-fun formatStatusNetworkSpeed(bytesPerSec: Double): String {
-    if (!bytesPerSec.isFinite() || bytesPerSec <= 0.0) return "0.0KB/S"
-    val kbPerSec = bytesPerSec / 1024.0
-    if (kbPerSec < 0.5) return "0.0KB/S"
-    return if (kbPerSec < 1000.0) {
-        String.format(Locale.US, "%.1fKB/S", kbPerSec)
-    } else {
-        String.format(Locale.US, "%.1fMB/S", kbPerSec / 1024.0)
-    }
-}
-
-/**
  * Top status bar of the Thor bottom-screen panel (§3.2).
  *
  * Left cluster: clock (tapping triggers Clean Memory) + active recording badge pill.
@@ -77,21 +63,21 @@ fun PanelStatusBar(
     state: PanelStatusBarState,
     onClockClick: () -> Unit,
     onRecordingBadgeClick: () -> Unit,
+    isEditingLayout: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
     val clockInteraction = remember { MutableInteractionSource() }
     val recInteraction = remember { MutableInteractionSource() }
 
-    Row(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(start = 15.tdp, end = 15.tdp, top = 15.tdp, bottom = 0.tdp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         // Left cluster: clock + optional recording badge
         Row(
+            modifier = Modifier.align(Alignment.CenterStart),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.tdp),
         ) {
@@ -142,8 +128,37 @@ fun PanelStatusBar(
             }
         }
 
+        // Center: tiny Editing pill while dual-screen tile edit mode is active
+        if (isEditingLayout) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(10.tdp))
+                    .background(palette.accent.copy(alpha = 0.14f))
+                    .border(1.dp, palette.accent.copy(alpha = 0.40f), RoundedCornerShape(10.tdp))
+                    .padding(horizontal = 10.tdp, vertical = 2.tdp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.tdp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.tdp)
+                        .clip(CircleShape)
+                        .background(palette.accent),
+                )
+                Text(
+                    text = "Editing",
+                    color = palette.accent,
+                    fontSize = 11.tsp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+
         // Right cluster: Bluetooth, network speed, Wi-Fi, battery
         Row(
+            modifier = Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.tdp),
         ) {
@@ -158,7 +173,7 @@ fun PanelStatusBar(
 
             if (state.networkConnected) {
                 Text(
-                    text = formatStatusNetworkSpeed(state.networkRxBytesPerSec),
+                    text = dataRate(state.networkRxBytesPerSec),
                     color = palette.primary,
                     fontSize = 15.tsp,
                     fontWeight = FontWeight.Bold,
@@ -184,7 +199,7 @@ fun PanelStatusBar(
                 )
                 Spacer(modifier = Modifier.width(4.tdp))
                 Text(
-                    text = "${state.batteryPercent.coerceIn(0, 100)}%",
+                    text = percent(state.batteryPercent.coerceIn(0, 100)),
                     color = palette.primary,
                     fontSize = 15.tsp,
                     fontWeight = FontWeight.Bold,
@@ -217,6 +232,7 @@ private fun PanelBatteryCanvas(
         lerp(palette.secondary, palette.error, t)
     }
 
+    val boltPath = remember { Path() }
     Canvas(
         modifier = modifier
             .size(width = 25.tdp, height = 14.tdp)
@@ -277,15 +293,14 @@ private fun PanelBatteryCanvas(
             val left = cx - boltW / 2f
             val top = cy - boltH / 2f
 
-            val boltPath = Path().apply {
-                moveTo(left + boltW * 0.58f, top)
-                lineTo(left + boltW * 0.18f, top + boltH * 0.56f)
-                lineTo(left + boltW * 0.48f, top + boltH * 0.56f)
-                lineTo(left + boltW * 0.40f, top + boltH)
-                lineTo(left + boltW * 0.82f, top + boltH * 0.44f)
-                lineTo(left + boltW * 0.52f, top + boltH * 0.44f)
-                close()
-            }
+            boltPath.reset()
+            boltPath.moveTo(left + boltW * 0.58f, top)
+            boltPath.lineTo(left + boltW * 0.18f, top + boltH * 0.56f)
+            boltPath.lineTo(left + boltW * 0.48f, top + boltH * 0.56f)
+            boltPath.lineTo(left + boltW * 0.40f, top + boltH)
+            boltPath.lineTo(left + boltW * 0.82f, top + boltH * 0.44f)
+            boltPath.lineTo(left + boltW * 0.52f, top + boltH * 0.44f)
+            boltPath.close()
             drawPath(path = boltPath, color = palette.lightning)
         }
     }

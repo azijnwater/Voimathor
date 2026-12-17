@@ -73,6 +73,8 @@ data class PowerSettings(
     val fanCurve: List<FanPoint> = DEFAULT_CURVE,
     val fanShift: Int = 0,
     val holdTempC: Int = 78,
+    /** Keeps Li-Po battery thermal guard active on Custom curves (default On). */
+    val fanBatteryGuard: Boolean = true,
     /** The panel's fan slider: Custom runs a flat curve at [fanSlider] while [fanSliderOn]. */
     val fanSlider: Int = 50,
     val fanSliderOn: Boolean = false,
@@ -109,7 +111,15 @@ data class PowerSettings(
     }
 
     companion object {
-        val DEFAULT_CURVE = listOf(FanPoint(30, 40), FanPoint(50, 50), FanPoint(80, 80), FanPoint(90, 100))
+        /** Default Custom starter curve (calibrated Balanced profile for AYN Thor, snapped to 5 % steps). */
+        val DEFAULT_CURVE = listOf(
+            FanPoint(52, 20),
+            FanPoint(68, 30),
+            FanPoint(80, 35),
+            FanPoint(88, 45),
+            FanPoint(94, 50),
+            FanPoint(95, 70),
+        )
         val DEFAULT_ELEMENTS = setOf(
             OverlayElement.FPS, OverlayElement.GPU_LOAD, OverlayElement.GPU_TEMP,
             OverlayElement.CPU_LOAD, OverlayElement.CPU_TEMP, OverlayElement.POWER,
@@ -122,12 +132,31 @@ data class PowerSettings(
         const val SHORTCUT_MAX = 3
 
         /**
-         * Temperatures clamped to 20..95 °C, speeds to 20..100 % in steps of 5, sorted, a repeated temperature kept
-         * once (the first), at most 8 points. Fewer than 2 points left gives the default curve.
+         * A curve point's speed: 0 (Zero-RPM, fan off) or 20..100 % in steps of 5. Under 10 % snaps to off, 10..19 %
+         * to the 20 % stall floor.
+         */
+        fun pointPercent(percent: Number): Int {
+            val p = stepped(percent.toDouble(), 5)
+            return when {
+                p < 10 -> 0
+                p < CURVE_SPEEDS.first -> CURVE_SPEEDS.first
+                else -> p.coerceAtMost(CURVE_SPEEDS.last)
+            }
+        }
+
+        /** One 5 % step down from [percent]; below the 20 % floor is off. */
+        fun pointStepDown(percent: Int): Int = if (percent <= CURVE_SPEEDS.first) 0 else pointPercent(percent - 5)
+
+        /** One 5 % step up from [percent]; off goes straight to the 20 % floor. */
+        fun pointStepUp(percent: Int): Int = if (percent <= 0) CURVE_SPEEDS.first else pointPercent(percent + 5)
+
+        /**
+         * Temperatures clamped to 20..95 °C, speeds by [pointPercent], sorted, a repeated temperature kept once (the
+         * first), at most 8 points. Fewer than 2 points left gives the default curve.
          */
         fun cleanCurve(points: List<FanPoint>): List<FanPoint> {
             val clean = points
-                .map { FanPoint(it.tempC.coerceIn(CURVE_TEMPS), stepped(it.percent.toDouble(), 5).coerceIn(CURVE_SPEEDS)) }
+                .map { FanPoint(it.tempC.coerceIn(CURVE_TEMPS), pointPercent(it.percent)) }
                 .distinctBy { it.tempC }
                 .sortedBy { it.tempC }
                 .take(CURVE_MAX_POINTS)

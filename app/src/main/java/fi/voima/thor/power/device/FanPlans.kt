@@ -1,11 +1,36 @@
 package fi.voima.thor.power.device
 
-/** `Settings.System` `fan_mode` values. */
+/**
+ * Fan modes. The stored integers are the shipped `fan_mode` values, so old prefs and panel ids migrate losslessly:
+ * `SILENT (1)` is [QUIET], `SMART (4)` is [AUTO], `SPORT (5)` is [PERFORMANCE], `CUSTOM (6)` stays [CUSTOM].
+ * [BALANCED] (8) is new. [STOCK] (7) and [OFF] (0) hand the fan to the Thor's vendor service.
+ */
 enum class FanMode(val value: Int) {
-    OFF(0), SILENT(1), SMART(4), SPORT(5), CUSTOM(6);
+    OFF(0),
+    QUIET(1),
+    AUTO(4),
+    PERFORMANCE(5),
+    CUSTOM(6),
+    STOCK(7),
+    BALANCED(8);
+
+    /** True when Voima drives PWM duty directly through FanDriver + FanKeeper: every mode but Thor stock. */
+    val voimaDriven: Boolean get() = this != STOCK
 
     companion object {
+        /** The owner's profile order, everywhere a fan profile is picked. */
+        val PROFILES: List<FanMode> = listOf(AUTO, PERFORMANCE, BALANCED, QUIET, CUSTOM)
+
         fun of(value: Int): FanMode? = entries.firstOrNull { it.value == value }
+
+        /** Parses current and legacy enum names from JSON (e.g. per-game settings). */
+        fun fromName(name: String): FanMode? = when (name) {
+            "SILENT" -> QUIET
+            "SMART" -> AUTO
+            "SPORT" -> PERFORMANCE
+            "LONGEVITY" -> BALANCED
+            else -> entries.firstOrNull { it.name == name }
+        }
     }
 }
 
@@ -16,18 +41,25 @@ object FanPlans {
     const val KEY_SPEED = "fan_speed"
     const val CUSTOM_ENTRY_PERCENT = 20
 
+    /** Raw vendor `Settings.System fan_mode` values on the AYN Thor. */
+    const val VENDOR_SILENT = 1
+    const val VENDOR_SMART = 4
+    const val VENDOR_SPORT = 5
+    const val VENDOR_CUSTOM = 6
+
     /**
-     * Sets a vendor-driven mode. The vendor ignores a write of the mode it already has, so a different mode goes
-     * first: Silent before Smart (a quiet dip), Smart before anything else. Then the quick-set flag, then a read-back.
+     * Sets a vendor-driven mode by raw vendor integer (`0` Off, `1` Silent, `4` Smart, `5` Sport).
+     * The vendor ignores a write of the mode it already has, so a different mode goes first:
+     * Silent before Smart (a quiet dip), Smart before anything else.
      */
-    fun vendorMode(mode: FanMode): List<Step> {
-        require(mode != FanMode.CUSTOM) { "Custom is entered with enterCustom" }
-        val bounce = if (mode == FanMode.SMART) FanMode.SILENT else FanMode.SMART
+    fun vendorRaw(vendorValue: Int): List<Step> {
+        require(vendorValue != VENDOR_CUSTOM) { "Passthrough is entered with enterCustom" }
+        val bounce = if (vendorValue == VENDOR_SMART) VENDOR_SILENT else VENDOR_SMART
         return listOf(
-            settingsPut(KEY_MODE, bounce.value.toString()),
-            settingsPut(KEY_MODE, mode.value.toString()),
+            settingsPut(KEY_MODE, bounce.toString()),
+            settingsPut(KEY_MODE, vendorValue.toString()),
             settingsPut(KEY_QUICK_SET, "1"),
-            Step.ExpectOutput("settings get system $KEY_MODE", mode.value.toString()),
+            Step.ExpectOutput("settings get system $KEY_MODE", vendorValue.toString()),
         )
     }
 
@@ -37,10 +69,10 @@ object FanPlans {
      */
     fun enterCustom(entryDuty: Int): List<Step> = listOf(
         Step.Shell(
-            "settings put system $KEY_SPEED $entryDuty; settings put system $KEY_MODE ${FanMode.CUSTOM.value}; " +
+            "settings put system $KEY_SPEED $entryDuty; settings put system $KEY_MODE $VENDOR_CUSTOM; " +
                 "echo $entryDuty > ${FanNodes.DUTY}",
         ),
-        Step.ExpectOutput("settings get system $KEY_MODE", FanMode.CUSTOM.value.toString()),
+        Step.ExpectOutput("settings get system $KEY_MODE", VENDOR_CUSTOM.toString()),
     )
 
     /** Where Custom starts: the duty running now (from the vendor's own mode), never under the 20 % floor. */
@@ -48,6 +80,12 @@ object FanPlans {
         val floor = FanNodes.duty(CUSTOM_ENTRY_PERCENT, period)
         return (current ?: floor).coerceIn(floor, period)
     }
+
+    /** One step of the screen-off spin-down ramp: keeps [FanNodes.STATE] on against the vendor's ~0.6 s switch-off. */
+    fun rampStep(duty: Int): List<Step> = listOf(
+        Step.Write(FanNodes.STATE, "1"),
+        Step.Write(FanNodes.DUTY, duty.toString()),
+    )
 
     /** Run only when the screen is still off and [FanNodes.STATE] reads `1`: duty 0, then power off, then check. */
     fun switchOff(): List<Step> = listOf(

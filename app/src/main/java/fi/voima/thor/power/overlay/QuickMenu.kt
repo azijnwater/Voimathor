@@ -58,7 +58,7 @@ data class QuickRow(val id: QuickRowId, val label: String, val choices: List<Qui
  */
 object QuickMenu {
     private val MODES = listOf(PowerMode.AUTO, PowerMode.MAX, PowerMode.BALANCED, PowerMode.BATTERY_SAVER, PowerMode.CUSTOM)
-    private val FANS = listOf(FanMode.SILENT, FanMode.SMART, FanMode.SPORT, FanMode.CUSTOM)
+    private val FANS = FanMode.PROFILES
 
     /** Whether changes go to [game]'s own entry: This game scope with a game in front. */
     private fun thisGame(s: PowerSettings, game: String?): Boolean = game != null && s.quickMenuScope == QuickMenuScope.THIS_GAME

@@ -36,12 +36,14 @@ enum class PanelTile(
         defaultLabel = "Performance",
         defaultOn = true,
         category = TileCategory.PERFORMANCE,
+        supportsLongPress = true,
     ),
     FAN_CONTROL(
         key = "fan_control",
         defaultLabel = "Fan Control",
         defaultOn = true,
         category = TileCategory.PERFORMANCE,
+        supportsLongPress = true,
     ),
     CLEAR_MEMORY(
         key = "clear_memory",
@@ -51,7 +53,7 @@ enum class PanelTile(
     ),
     CONTROLLER_STYLE(
         key = "controller_style",
-        defaultLabel = "Controller Style",
+        defaultLabel = "Controller Layout",
         defaultOn = true,
         category = TileCategory.CONTROLS,
     ),
@@ -91,18 +93,21 @@ enum class PanelTile(
         defaultLabel = "Refresh Rate",
         defaultOn = false,
         category = TileCategory.DISPLAY,
+        supportsLongPress = true,
     ),
     WIFI(
         key = "wifi",
         defaultLabel = "Wi-Fi",
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
+        supportsLongPress = true,
     ),
     BLUETOOTH(
         key = "bluetooth",
         defaultLabel = "Bluetooth",
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
+        supportsLongPress = true,
     ),
     DO_NOT_DISTURB(
         key = "do_not_disturb",
@@ -121,6 +126,7 @@ enum class PanelTile(
         defaultLabel = "Screen Cast",
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
+        supportsLongPress = true,
     ),
     MUTE(
         key = "mute",
@@ -183,6 +189,7 @@ enum class PanelTile(
         defaultOn = false,
         category = TileCategory.PERFORMANCE,
         isHostTile = true,
+        supportsLongPress = true,
     ),
     WIRELESS_DEBUGGING(
         key = "wireless_debugging",
@@ -208,6 +215,7 @@ enum class PanelTile(
         defaultLabel = "80% Charge Limit",
         defaultOn = false,
         category = TileCategory.POWER,
+        supportsLongPress = true,
     ),
     GAMEPAD_MOUSE_MODE(
         key = "gamepad_mouse_mode",
@@ -245,6 +253,19 @@ enum class PanelTile(
         defaultOn = true,
         category = TileCategory.POWER,
         isHostTile = true,
+        supportsLongPress = true,
+    ),
+    DISPLAYS_OFF(
+        key = "displays_off",
+        defaultLabel = "Turn off displays",
+        defaultOn = true,
+        category = TileCategory.DISPLAY,
+    ),
+    MIC_MUTE(
+        key = "mic_mute",
+        defaultLabel = "Mic Mute",
+        defaultOn = true,
+        category = TileCategory.CONNECTIVITY,
     ),
     ;
 

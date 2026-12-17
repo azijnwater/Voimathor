@@ -12,14 +12,14 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class BannerTest {
-    private val hades = GameSettings("com.hades", mode = GameMode.Of(PowerMode.AUTO), share = FrameShare.HALF, fan = FanMode.SPORT)
+    private val hades = GameSettings("com.hades", mode = GameMode.Of(PowerMode.AUTO), share = FrameShare.HALF, fan = FanMode.PERFORMANCE)
     private val s = PowerSettings(perGame = true, games = mapOf(hades.pkg to hades))
     private val names = mapOf("com.hades" to "Hades")
     private fun text(before: String?, after: String?, settings: PowerSettings = s, hz: Int? = 120) =
         Banner.text(before, after, settings, hz) { names[it] ?: it }
 
     @Test fun aGameWithItsOwnSettingsNamesWhatApplies() {
-        assertEquals("Hades · Auto Half (60) · Fan Sport", text(null, "com.hades"))
+        assertEquals("Hades · Auto Half (60) · Fan Performance", text(null, "com.hades"))
     }
 
     @Test fun leavingItSaysWhatAppliesAgain() {

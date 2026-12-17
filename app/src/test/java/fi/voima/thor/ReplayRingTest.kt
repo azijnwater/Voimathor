@@ -100,10 +100,10 @@ class ReplayRingTest {
         val expected = plan.samples().size
         // Recording continues long enough to prune every segment the plan names.
         r.feed(40 * sec, 120 * sec)
-        assertTrue(plan.pieces.all { it.file.exists() })
+        assertTrue(plan.pieces.all { it.file!!.exists() })
         assertEquals(expected, plan.samples().size)
         r.release(plan)
-        assertTrue("pruned files go once released", plan.pieces.none { it.file.exists() })
+        assertTrue("pruned files go once released", plan.pieces.none { it.file!!.exists() })
     }
 
     @Test fun closeDeletesTheBuffer() {

@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.asStateFlow
 data class Settings(
     // Setup
     val onboardingDone: Boolean = false,
+    // Firmware storage wear mitigation (opt-in)
+    val stopWifiDebugLog: Boolean = false,
     // Performance: owned by power (its own store, voima_power), see power/facade/VoimaPower.kt.
     // Sleep: owned by sleep (its own store, voima_sleep), see sleep/VoimaSleep.kt.
     // Bottom screen: owned by the panel (its own store, voima_panel_prefs), see panel/controls/PanelPrefs.kt.
@@ -32,30 +34,50 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
         _state.value = next
     }
 
+    /** Clears persisted settings and emits clean defaults immediately. */
+    @Synchronized
+    fun reset() {
+        prefs.edit().clear().commit()
+        _state.value = Settings()
+    }
+
     private fun read(): Settings {
         val d = Settings()
         return Settings(
             onboardingDone = prefs.getBoolean("onboardingDone", d.onboardingDone),
+            stopWifiDebugLog = prefs.getBoolean("stopWifiDebugLog", d.stopWifiDebugLog),
         )
     }
 
     private fun write(s: Settings) {
         prefs.edit()
             .putBoolean("onboardingDone", s.onboardingDone)
+            .putBoolean("stopWifiDebugLog", s.stopWifiDebugLog)
             .apply()
     }
 
     companion object {
         const val FILE = "voima"
         @Volatile private var instance: VoimaSettings? = null
+        @Volatile private var instanceApp: Context? = null
 
-        fun get(context: Context): VoimaSettings = instance ?: synchronized(this) {
-            instance ?: VoimaSettings(
-                context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE),
-            ).also { instance = it }
+        fun get(context: Context): VoimaSettings {
+            val app = context.applicationContext
+            instance?.takeIf { instanceApp === app }?.let { return it }
+            return synchronized(this) {
+                instance?.takeIf { instanceApp === app } ?: VoimaSettings(
+                    app.getSharedPreferences(FILE, Context.MODE_PRIVATE),
+                ).also {
+                    instance = it
+                    instanceApp = app
+                }
+            }
         }
 
         /** Test seam. */
-        fun resetForTest() { instance = null }
+        fun resetForTest() {
+            instance = null
+            instanceApp = null
+        }
     }
 }

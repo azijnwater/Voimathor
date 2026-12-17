@@ -1,5 +1,6 @@
 package fi.voima.thor.ui.lights
 
+import fi.voima.thor.ui.percent
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import fi.voima.thor.lights.ChargingRule
 import fi.voima.thor.lights.Effect
 import fi.voima.thor.lights.InEffect
+import fi.voima.thor.lights.InGameLights
 import fi.voima.thor.lights.LightsCore
 import fi.voima.thor.lights.LightsState
 import fi.voima.thor.lights.Presets
@@ -50,8 +52,9 @@ import fi.voima.thor.lights.Speed
 import fi.voima.thor.lights.StickPair
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.ui.components.ActionPill
+import fi.voima.thor.ui.getValue
+import fi.voima.thor.ui.setValue
 import fi.voima.thor.ui.components.ChoiceRow
-import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.SmallButton
@@ -67,15 +70,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * "Lights": a live preview with the shared switches, the presets, the look and the
- * rest, plus the Presets sub-page. Everything goes through [VoimaLights].
+ * "Lights": a live preview with the switches, brightness, effect and colours beside it, then the rest of the look,
+ * the presets and diagnostics, plus the All presets sub-page. Everything goes through [VoimaLights].
  */
 @Composable
 fun LightsPage() {
     val ctx = LocalContext.current
     val lights = remember { VoimaLights.of(ctx) }
     val s by lights.state.collectAsState()
-    var presets by rememberSaveable { mutableStateOf(false) }
+    var child by fi.voima.thor.ui.rememberChild()
     // The hardware is read on the lights loop; ask for a fresh reading each time the page opens.
     LaunchedEffect(Unit) { lights.refresh() }
 
@@ -83,8 +86,11 @@ fun LightsPage() {
         Section("") { Txt("Stick lights are not supported on this device.", Modifier.padding(vertical = 12.dp)) }
         return
     }
-    if (presets) PresetsPage(lights, s) { presets = false } else TopLevel(lights, s) { presets = true }
+    if (child == PRESETS) PresetsPage(lights, s) { child = null } else TopLevel(lights, s) { child = PRESETS }
 }
+
+/** The Presets sub-page's route name. */
+private const val PRESETS = "presets"
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -94,9 +100,9 @@ private fun TopLevel(lights: LightsCore, s: LightsState, openPresets: () -> Unit
     // requestFocus into the page (the picker giving focus back) enters with its own direction and keeps its target.
     Column(Modifier.focusProperties { enter = { if (it == FocusDirection.Right) manage else FocusRequester.Default } }.focusGroup()) {
         PreviewCard(lights, s, manage)
-        PresetsSection(lights, s, openPresets)
         LookSection(lights, s)
-        Section("More") { CopyDiagnosticsRow() }
+        PresetsSection(lights, s, openPresets)
+        Section("More") { LightsDiagnosticsRow() }
     }
 }
 
@@ -112,15 +118,22 @@ private fun PreviewCard(lights: LightsCore, s: LightsState, manage: FocusRequest
             s.problem?.let { Txt(it, Modifier.padding(top = 4.dp), style = VoimaType.Muted.copy(color = Voima.Error), maxLines = 2) }
         }
     }
-    val rows: List<@Composable () -> Unit> = listOf(
-        {
+    val rows = buildList<@Composable () -> Unit> {
+        add {
             Box(Modifier.focusRequester(manage)) {
                 ToggleRow("Manage lights", s.manage, if (s.manage) null else InEffect.ThorsOwn.line) { v -> lights.setManage(v) }
             }
-        },
-        { ToggleRow("Sticks", s.sticksOn) { lights.setSticks(it) } },
-        { BrightnessSlider(s.brightness) { lights.setBrightness(it) } },
-    )
+        }
+        add { ToggleRow("Sticks", s.sticksOn) { lights.setSticks(it) } }
+        add { BrightnessSlider(s.brightness) { lights.setBrightness(it) } }
+        // Effect and colours sit beside the preview, so it stays in view while they change.
+        add { ChoiceRow("Effect", null, Effect.entries, s.look.effect, { it.label }) { e -> lights.setEffect(e) } }
+        if (s.look.effect.usesColours) add {
+            ChoiceRow("Colours", null, listOf(true, false), s.look.same, { if (it) "Same for both" else "Each stick" }) { same ->
+                lights.setColours(same)
+            }
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // On the bottom screen the rings sit above the rows instead of beside them.
         if (maxWidth >= 520.dp) {
@@ -148,24 +161,34 @@ private fun PreviewCard(lights: LightsCore, s: LightsState, manage: FocusRequest
 /** Section 3's brightness: 1 to 100 %, D-pad steps of 5; the sticks follow as it moves. */
 @Composable
 internal fun BrightnessSlider(percent: Int, onChange: (Int) -> Unit) =
-    SliderRow("Brightness", percent, 1..100, step = 5, valueText = { "$it %" }, onChange = onChange)
+    SliderRow("Brightness", percent, 1..100, step = 5, valueText = { percent(it) }, onChange = onChange)
 
+/**
+ * The preset in use with All presets beside it, the presets as chips (wrapping, so none is cut off), and Save as new
+ * while the look is a custom one.
+ */
 @Composable
 private fun PresetsSection(lights: LightsCore, s: LightsState, openPresets: () -> Unit) {
     val ctx = LocalContext.current
     val selected = s.selected
     val full = s.settings.presets.size >= Presets.MAX_OWN
     Section("Presets") {
-        ChipStrip {
+        // The name in the title, so a chip and this row never share a text.
+        SettingRow(
+            "In use: ${selected?.name ?: "a custom look"}",
+            if (selected == null) "Not saved as a preset" else null,
+        ) { SmallButton("All presets", onClick = openPresets) }
+        ChipFlow {
             if (selected == null) PresetChip("Custom", s.look, selected = true) {}
             s.presets.forEach { p ->
                 PresetChip(p.name, p.look, selected = p.id == selected?.id) { lights.pick(p.id) }
             }
         }
-        SettingRow("Save as preset", if (full) "Delete a preset to save another" else null, onClick = {
-            if (!full) lights.saveAsPreset()?.let { toast(ctx, "Saved as ${it.name}") }
-        }) { Box(if (full) Modifier.alpha(0.4f) else Modifier) { ActionPill("Save") } }
-        NavRow("Edit presets", value = "${s.settings.presets.size} of ${Presets.MAX_OWN}", onClick = openPresets)
+        if (selected == null) {
+            SettingRow("Save as new", if (full) "You have ${Presets.MAX_OWN} of your own. Delete one under All presets first." else "Keeps this look as one of your presets", onClick = {
+                if (!full) lights.saveAsPreset()?.let { toast(ctx, "Saved as ${it.name}") }
+            }) { Box(if (full) Modifier.alpha(0.4f) else Modifier) { ActionPill("Save") } }
+        }
     }
 }
 
@@ -175,11 +198,7 @@ private fun LookSection(lights: LightsCore, s: LightsState) {
     // One picker open at a time, so the page never grows two grids.
     var picker by rememberSaveable { mutableStateOf<String?>(null) }
     Section("Look") {
-        ChoiceRow("Effect", null, Effect.entries, look.effect, { it.label }) { e -> lights.setEffect(e) }
         if (look.effect.usesColours) {
-            ChoiceRow("Colours", null, listOf(true, false), look.same, { if (it) "Same for both" else "Each stick" }) { same ->
-                lights.setColours(same)
-            }
             val rows = if (look.same) listOf("Colour" to look.left) else listOf("Left" to look.left, "Right" to look.right)
             rows.forEach { (label, colour) ->
                 ColourRow(label, colour, quickPicks(s.settings.presets), open = picker == label, onOpen = { picker = if (picker == label) null else label }, onClose = { picker = null }) { c ->
@@ -191,6 +210,8 @@ private fun LookSection(lights: LightsCore, s: LightsState) {
             ChoiceRow("Speed", null, Speed.entries, look.speed, { it.label }) { v -> lights.setSpeed(v) }
         }
         ChoiceRow("While charging", null, ChargingRule.entries, look.whileCharging, { it.label }) { v -> lights.setWhileCharging(v) }
+        ChoiceRow("While gaming", null, InGameLights.entries, s.settings.inGame, { it.label }) { v -> lights.setInGame(v) }
+        ToggleRow("Flash on replay save", s.settings.flashOnReplaySave) { v -> lights.setFlashOnReplaySave(v) }
     }
 }
 
@@ -227,12 +248,13 @@ private fun ColourRow(
 
 private fun colourName(c: Rgb): String = BasicColours.firstOrNull { it.second == c }?.first ?: c.hex
 
+/** Copies the lights report; on Lights and under System > Diagnostics. */
 @Composable
-private fun CopyDiagnosticsRow() {
+internal fun LightsDiagnosticsRow() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var copying by remember { mutableStateOf(false) }
-    SettingRow("Copy diagnostics", onClick = {
+    SettingRow("Copy lights diagnostics", "The stick lights' settings and what the hardware reports", onClick = {
         if (!copying) {
             copying = true
             scope.launch {
@@ -242,18 +264,22 @@ private fun CopyDiagnosticsRow() {
                 copying = false
             }
         }
-    }) { ActionPill(if (copying) "Copying..." else "Copy") }
+    }) { ActionPill(if (copying) "Copying…" else "Copy") }
 }
 
-/** The Presets sub-page: the owner's presets with Rename and Delete for good; the built-ins, listed with no actions. */
+/**
+ * All presets: the owner's, with how many more fit, Rename and Delete for good; then the built-ins. A row's name
+ * picks it.
+ */
 @Composable
 private fun PresetsPage(lights: LightsCore, s: LightsState, back: () -> Unit) {
     var renaming by rememberSaveable { mutableStateOf<String?>(null) }
     var name by rememberSaveable { mutableStateOf("") }
-    SubPageHeader("Lights", "Presets", back)
-    Section("Yours") {
-        val own = s.settings.presets
-        if (own.isEmpty()) Txt("None yet. Save the look as a preset on the Lights page.", Modifier.padding(vertical = 12.dp), style = VoimaType.Muted)
+    SubPageHeader("Lights", "All presets", back)
+    val own = s.settings.presets
+    val inUse = s.selected?.id
+    Section("Yours · ${own.size} of ${Presets.MAX_OWN}") {
+        if (own.isEmpty()) Txt("None yet. Change the look on the Lights page, then Save as new.", Modifier.padding(vertical = 12.dp), style = VoimaType.Muted)
         own.forEach { p ->
             if (renaming == p.id) {
                 TextInputRow("Name", name, placeholder = p.name) { name = it }
@@ -262,9 +288,10 @@ private fun PresetsPage(lights: LightsCore, s: LightsState, back: () -> Unit) {
                     renaming = null
                 }) { ActionPill("Save", accent = true) }
             } else {
-                SettingRow(p.name) {
+                SettingRow(p.name, if (p.id == inUse) "In use" else null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         SplitDot(p.look)
+                        if (p.id != inUse) SmallButton("Use") { lights.pick(p.id) }
                         SmallButton("Rename") {
                             renaming = p.id
                             name = p.name
@@ -276,7 +303,9 @@ private fun PresetsPage(lights: LightsCore, s: LightsState, back: () -> Unit) {
         }
     }
     Section("Built in") {
-        Presets.BUILT_INS.forEach { p -> SettingRow(p.name) { SplitDot(p.look) } }
+        Presets.BUILT_INS.forEach { p ->
+            SettingRow(p.name, if (p.id == inUse) "In use" else null, onClick = { lights.pick(p.id) }) { SplitDot(p.look) }
+        }
     }
 }
 

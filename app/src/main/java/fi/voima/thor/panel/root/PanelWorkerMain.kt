@@ -2,6 +2,7 @@ package fi.voima.thor.panel.root
 
 import android.annotation.SuppressLint
 import android.content.AttributionSource
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -17,6 +18,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
+import android.os.IInterface
 import android.os.Looper
 import android.os.Parcel
 import android.os.Process
@@ -30,6 +32,10 @@ import android.view.WindowManager
 import fi.voima.thor.core.Thor
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.reflect.Constructor
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,7 +46,7 @@ import kotlin.system.exitProcess
  * On-demand UID 0 Java `app_process` worker for Android 13 Thor hidden-API operations.
  *
  * Launched via `PServerBinder`:
- * `CLASSPATH=<apkPath> exec /system/bin/app_process -Xusejit:false -Xms2m -Xmx48m /system/bin fi.voima.thor.panel.root.PanelWorkerMain --worker-only`
+ * `CLASSPATH=<apkPath> exec /system/bin/app_process -Xms2m -Xmx48m /system/bin fi.voima.thor.panel.root.PanelWorkerMain --worker-only`
  */
 object PanelWorkerMain {
     private const val TAG = "PanelWorkerMain"
@@ -50,8 +56,14 @@ object PanelWorkerMain {
     private const val REGISTRATION_TIMEOUT_MS = 10_000L
     private const val STATUS_BAR_DISABLE_FLAGS = 0x00970000
     private const val TYPE_BOOT_PROGRESS = 2021
+    private const val PRIVATE_FLAG_TRUSTED_OVERLAY = 0x20000000
     private const val SURFACE_FLINGER_ADD_FPS_LISTENER = 57
     private const val SURFACE_FLINGER_REMOVE_FPS_LISTENER = 58
+    private const val SURFACE_FLINGER_GET_PAGE_FLIP_COUNT = 1013
+    private const val SETTINGS_AUTHORITY = "settings"
+    private const val SETTINGS_EXTRA_VALUE = "value"
+    private const val SETTINGS_EXTRA_USER = "_user"
+    private const val SETTINGS_CALLER_TAG = "voima-panel-worker"
     private const val PORT_TOP_DISPLAY = 131
     private const val PORT_BOTTOM_DISPLAY = 132
 
@@ -80,6 +92,210 @@ object PanelWorkerMain {
     private var activeWmFpsCallback: Any? = null
 
     private val recorder = ManualScreenRecorder { getOrCreateSystemContext() }
+    private val displayWakeCallback = AtomicReference<IBinder?>(null)
+    private val displayWakeWatcher = DisplayWakeInputWatcher(onWake = ::notifyDisplayWakeKey)
+
+    // Cached direct settings IContentProvider state (avoids /system/bin/settings JVM forks).
+    private val settingsProviderLock = Any()
+    private val settingsProviderToken: IBinder = Binder()
+    private val settingsCallExtras: Bundle by lazy { Bundle().apply { putInt(SETTINGS_EXTRA_USER, 0) } }
+    private val settingsAttribution: AttributionSource by lazy {
+        val uid = Process.myUid()
+        AttributionSource.Builder(uid).setPackageName(if (uid == 0) "root" else "com.android.shell").build()
+    }
+    private var settingsAm: Any? = null
+    private var settingsProvider: Any? = null
+
+    private data class CachedServiceInterface(val binder: IBinder, val iface: Any)
+
+    /** Thread-safe, zero-allocation-on-hit reflection cache for a single method signature. */
+    private class CachedMethod(
+        private val name: String,
+        private vararg val params: Class<*>,
+    ) {
+        @Volatile private var cachedClass: Class<*>? = null
+        @Volatile private var cachedMethod: Method? = null
+        @Volatile private var missingClass: Class<*>? = null
+
+        fun resolve(owner: Class<*>): Method? {
+            if (cachedClass === owner) return cachedMethod
+            if (missingClass === owner) return null
+            val m = runCatching { owner.getMethod(name, *params) }.getOrNull()
+            if (m != null) {
+                cachedMethod = m
+                cachedClass = owner
+            } else {
+                missingClass = owner
+            }
+            return m
+        }
+
+        fun require(owner: Class<*>): Method =
+            resolve(owner) ?: throw NoSuchMethodException("${owner.name}.$name")
+    }
+
+    /** Thread-safe, zero-allocation-on-hit reflection cache for a single public field. */
+    private class CachedField(private val name: String) {
+        @Volatile private var cachedClass: Class<*>? = null
+        @Volatile private var cachedField: Field? = null
+        @Volatile private var missingClass: Class<*>? = null
+
+        fun resolve(owner: Class<*>): Field? {
+            if (cachedClass === owner) return cachedField
+            if (missingClass === owner) return null
+            val f = runCatching { owner.getField(name) }.getOrNull()
+            if (f != null) {
+                cachedField = f
+                cachedClass = owner
+            } else {
+                missingClass = owner
+            }
+            return f
+        }
+
+        fun require(owner: Class<*>): Field =
+            resolve(owner) ?: throw NoSuchFieldException("${owner.name}.$name")
+    }
+
+    private val serviceManagerGetService: Method? by lazy {
+        runCatching {
+            Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java)
+        }.getOrNull()
+    }
+    private val serviceBinders = ConcurrentHashMap<String, IBinder>()
+    private val serviceInterfaces = ConcurrentHashMap<String, CachedServiceInterface>()
+    private val stubAsInterfaceCache = ConcurrentHashMap<String, Method>()
+
+    @Volatile private var pmClassForUid: Class<*>? = null
+    @Volatile private var pmGetPackageUidMethod: Method? = null
+
+    private val amGetContentProviderExternal = CachedMethod(
+        "getContentProviderExternal",
+        String::class.java,
+        Int::class.javaPrimitiveType!!,
+        IBinder::class.java,
+        String::class.java,
+    )
+    private val amRemoveContentProviderExternalAsUser = CachedMethod(
+        "removeContentProviderExternalAsUser",
+        String::class.java,
+        IBinder::class.java,
+        Int::class.javaPrimitiveType!!,
+    )
+    private val holderProviderField = CachedField("provider")
+    private val providerCallMethod = CachedMethod(
+        "call",
+        AttributionSource::class.java,
+        String::class.java,
+        String::class.java,
+        String::class.java,
+        Bundle::class.java,
+    )
+
+    private val dmSetBrightness = CachedMethod("setBrightness", Int::class.javaPrimitiveType!!, Float::class.javaPrimitiveType!!)
+    private val dmSetTemporaryBrightness = CachedMethod("setTemporaryBrightness", Int::class.javaPrimitiveType!!, Float::class.javaPrimitiveType!!)
+    private val dmGetBrightness = CachedMethod("getBrightness", Int::class.javaPrimitiveType!!)
+    private val dmGetBrightnessInfo = CachedMethod("getBrightnessInfo", Int::class.javaPrimitiveType!!)
+    private val dmGetDisplayInfo = CachedMethod("getDisplayInfo", Int::class.javaPrimitiveType!!)
+    private val dmGetWifiDisplayStatus = CachedMethod("getWifiDisplayStatus")
+    private val dmDisconnectWifiDisplay = CachedMethod("disconnectWifiDisplay")
+    private val brightnessMinField = CachedField("brightnessMinimum")
+    private val brightnessMaxField = CachedField("brightnessMaximum")
+    private val brightnessAdjustedField = CachedField("adjustedBrightness")
+    private val displayInfoUniqueIdField = CachedField("uniqueId")
+
+    private val wmGetPinScreenMode = CachedMethod("getPinScreenMode")
+    private val wmSetPinScreenMode = CachedMethod("setPinScreenMode", Int::class.javaPrimitiveType!!)
+    private val sbDisable = CachedMethod("disable", Int::class.javaPrimitiveType!!, IBinder::class.java, String::class.java)
+    private val lpSetTrustedOverlay = CachedMethod("setTrustedOverlay")
+    private val lpPrivateFlagsField = CachedField("privateFlags")
+
+    private val atmGetAllRootTaskInfosOnDisplay = CachedMethod("getAllRootTaskInfosOnDisplay", Int::class.javaPrimitiveType!!)
+    private val atmMoveRootTaskToDisplay = CachedMethod("moveRootTaskToDisplay", Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!)
+    private val atmGetRecentTasks = CachedMethod(
+        "getRecentTasks",
+        Int::class.javaPrimitiveType!!,
+        Int::class.javaPrimitiveType!!,
+        Int::class.javaPrimitiveType!!,
+    )
+    private val atmRemoveTask = CachedMethod("removeTask", Int::class.javaPrimitiveType!!)
+    private val taskVisibleField = CachedField("visible")
+    private val taskConfigurationField = CachedField("configuration")
+    private val cfgWindowConfigurationField = CachedField("windowConfiguration")
+    private val winCfgGetActivityType = CachedMethod("getActivityType")
+    private val taskTopActivityField = CachedField("topActivity")
+    private val componentGetPackageName = CachedMethod("getPackageName")
+    private val taskIdField = CachedField("taskId")
+    private val parceledListGetList = CachedMethod("getList")
+    private val recentBaseIntentField = CachedField("baseIntent")
+    private val recentPersistentIdField = CachedField("persistentId")
+
+    private val taskFpsCallbackInterface: Class<*>? by lazy {
+        runCatching { Class.forName("android.window.ITaskFpsCallback") }.getOrNull()
+    }
+    private val taskFpsCallbackAsInterface: Method? by lazy {
+        runCatching {
+            Class.forName("android.window.ITaskFpsCallback\$Stub").getMethod("asInterface", IBinder::class.java)
+        }.getOrNull()
+    }
+    private val wmRegisterTaskFpsCallback: CachedMethod? by lazy {
+        taskFpsCallbackInterface?.let { CachedMethod("registerTaskFpsCallback", Int::class.javaPrimitiveType!!, it) }
+    }
+    private val wmUnregisterTaskFpsCallback: CachedMethod? by lazy {
+        taskFpsCallbackInterface?.let { CachedMethod("unregisterTaskFpsCallback", it) }
+    }
+
+    private val scGetPhysicalDisplayToken = CachedMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType!!)
+    private val scGetInternalDisplayToken = CachedMethod("getInternalDisplayToken")
+    private val displayCaptureArgsClass: Class<*>? by lazy {
+        runCatching { Class.forName("android.view.SurfaceControl\$DisplayCaptureArgs") }.getOrNull()
+    }
+    private val displayCaptureArgsBuilderCtor: Constructor<*>? by lazy {
+        runCatching {
+            Class.forName("android.view.SurfaceControl\$DisplayCaptureArgs\$Builder").getConstructor(IBinder::class.java)
+        }.getOrNull()
+    }
+    private val displayCaptureArgsBuilderBuild = CachedMethod("build")
+    private val scCaptureDisplay: CachedMethod? by lazy {
+        displayCaptureArgsClass?.let { CachedMethod("captureDisplay", it) }
+    }
+    private val screenshotBufferAsBitmap = CachedMethod("asBitmap")
+
+    private val wifiDisplayGetActiveState = CachedMethod("getActiveDisplayState")
+    private val wifiDisplayGetActiveDisplay = CachedMethod("getActiveDisplay")
+    private val wifiDisplayGetFriendlyName = CachedMethod("getFriendlyDisplayName")
+    private val mpGetActiveProjectionInfo = CachedMethod("getActiveProjectionInfo")
+    private val mpStopActiveProjection = CachedMethod("stopActiveProjection")
+    private val mpInfoGetPackageName = CachedMethod("getPackageName")
+    private val mediaRouter2ManagerClass: Class<*>? by lazy {
+        runCatching { Class.forName("android.media.MediaRouter2Manager") }.getOrNull()
+    }
+    private val routingSessionInfoClass: Class<*>? by lazy {
+        runCatching { Class.forName("android.media.RoutingSessionInfo") }.getOrNull()
+    }
+    private val mrmGetInstance = CachedMethod("getInstance", Context::class.java)
+    private val mrmGetRemoteSessions = CachedMethod("getRemoteSessions")
+    private val mrmReleaseSession: CachedMethod? by lazy {
+        routingSessionInfoClass?.let { CachedMethod("releaseSession", it) }
+    }
+    private val routingSessionGetName = CachedMethod("getName")
+
+    private val spmIsCombinedToggleEnabled = CachedMethod("isCombinedToggleSensorPrivacyEnabled", Int::class.javaPrimitiveType!!)
+    private val spmIsToggleEnabled = CachedMethod("isToggleSensorPrivacyEnabled", Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!)
+    private val spmSetTogglePrivacy = CachedMethod(
+        "setToggleSensorPrivacy",
+        Int::class.javaPrimitiveType!!,
+        Int::class.javaPrimitiveType!!,
+        Int::class.javaPrimitiveType!!,
+        Boolean::class.javaPrimitiveType!!,
+    )
+    private val spmSetTogglePrivacyForProfileGroup = CachedMethod(
+        "setToggleSensorPrivacyForProfileGroup",
+        Int::class.javaPrimitiveType!!,
+        Int::class.javaPrimitiveType!!,
+        Int::class.javaPrimitiveType!!,
+        Boolean::class.javaPrimitiveType!!,
+    )
 
     private val allowedWindowSessionCodes: Set<Int> by lazy {
         val codes = mutableSetOf<Int>()
@@ -144,9 +360,10 @@ object PanelWorkerMain {
         systemContext?.let { return it }
         return runCatching {
             runCatching {
-                Class.forName("android.view.ThreadedRenderer")
-                    .getMethod("disable", Boolean::class.javaPrimitiveType)
-                    .invoke(null, true)
+                val disable = Class.forName("android.view.ThreadedRenderer").methods.firstOrNull {
+                    it.name == "disable" && it.parameterTypes.contentEquals(arrayOf(Boolean::class.javaPrimitiveType))
+                }
+                disable?.invoke(null, true)
             }
             val atClass = Class.forName("android.app.ActivityThread")
             val thread = atClass.getMethod("currentActivityThread").invoke(null)
@@ -162,7 +379,15 @@ object PanelWorkerMain {
 
     private fun resolveAppUid(): Int = runCatching {
         val pm = getServiceInterface("package", "android.content.pm.IPackageManager") ?: return -1
-        val getPackageUid = pm.javaClass.methods.firstOrNull { it.name == "getPackageUid" && it.parameterCount == 3 }
+        val pmClass = pm.javaClass
+        val getPackageUid = if (pmClassForUid === pmClass) {
+            pmGetPackageUidMethod
+        } else {
+            val found = pmClass.methods.firstOrNull { it.name == "getPackageUid" && it.parameterCount == 3 }
+            pmGetPackageUidMethod = found
+            pmClassForUid = pmClass
+            found
+        }
         if (getPackageUid != null) {
             val param1 = getPackageUid.parameterTypes[1]
             val flags: Any = if (param1 == Long::class.javaPrimitiveType) 0L else 0
@@ -177,29 +402,16 @@ object PanelWorkerMain {
             val am = getServiceInterface("activity", "android.app.IActivityManager")
                 ?: error("activity service unavailable")
             val token = Binder()
-            val holder = am.javaClass.getMethod(
-                "getContentProviderExternal",
-                String::class.java,
-                Int::class.javaPrimitiveType,
-                IBinder::class.java,
-                String::class.java,
-            ).invoke(am, PanelBinderProvider.AUTHORITY, 0, token, "*voima*")
+            val holder = amGetContentProviderExternal.require(am.javaClass)
+                .invoke(am, PanelBinderProvider.AUTHORITY, 0, token, "*voima*")
                 ?: error("ContentProviderHolder was null")
 
             try {
-                val provider = holder.javaClass.getField("provider").get(holder)
+                val provider = holderProviderField.require(holder.javaClass).get(holder)
                     ?: error("IContentProvider was null")
                 val extras = Bundle().apply { putBinder(PanelBinderProvider.EXTRA_BINDER, serviceBinder) }
                 val attrSource = AttributionSource.Builder(0).setPackageName("com.android.shell").build()
-                val callMethod = provider.javaClass.getMethod(
-                    "call",
-                    AttributionSource::class.java,
-                    String::class.java,
-                    String::class.java,
-                    String::class.java,
-                    Bundle::class.java,
-                )
-                val result = callMethod.invoke(
+                val result = providerCallMethod.require(provider.javaClass).invoke(
                     provider,
                     attrSource,
                     PanelBinderProvider.AUTHORITY,
@@ -210,12 +422,8 @@ object PanelWorkerMain {
                 result?.getBoolean(PanelBinderProvider.EXTRA_ACCEPTED, false) == true
             } finally {
                 runCatching {
-                    am.javaClass.getMethod(
-                        "removeContentProviderExternalAsUser",
-                        String::class.java,
-                        IBinder::class.java,
-                        Int::class.javaPrimitiveType,
-                    ).invoke(am, PanelBinderProvider.AUTHORITY, token, 0)
+                    amRemoveContentProviderExternalAsUser.resolve(am.javaClass)
+                        ?.invoke(am, PanelBinderProvider.AUTHORITY, token, 0)
                 }
             }
         }.onFailure {
@@ -226,7 +434,7 @@ object PanelWorkerMain {
     private fun isPinned(): Boolean {
         val fpsPinned = fpsTrackingActive.get() && interactive
         val coverPinned = topCoverView != null || bottomCoverView != null
-        return fpsPinned || coverPinned || recorder.isRecording
+        return fpsPinned || coverPinned || recorder.isRecording || displayWakeWatcher.isActive
     }
 
     private fun touchActivity() {
@@ -254,16 +462,20 @@ object PanelWorkerMain {
         )
     }
 
-    private fun cleanupAndExit() {
+    private fun cleanupAndExit(restoreForCrash: Boolean = false) {
+        stopDisplayWakeWatcher()
         recorder.stop("worker_exit")
         stopFpsTracking()
+        releaseSettingsProvider()
         runOnMainSync {
             setTopScreenBlankedOnMain(blank = false, showCover = false)
             setBottomScreenBlankedOnMain(blank = false, showCover = false)
         }
-        // Restore brightness if left blanked (< 0.005f).
-        restoreBrightnessIfBlanked(Thor.TOP_DISPLAY, lastSavedTopBrightness)
-        restoreBrightnessIfBlanked(Thor.BOTTOM_DISPLAY, lastSavedBottomBrightness)
+        if (restoreForCrash) {
+            // Restore brightness if left blanked (< 0.005f) after client binder death.
+            restoreBrightnessIfBlanked(Thor.TOP_DISPLAY, lastSavedTopBrightness)
+            restoreBrightnessIfBlanked(Thor.BOTTOM_DISPLAY, lastSavedBottomBrightness)
+        }
         exitProcess(0)
     }
 
@@ -322,7 +534,7 @@ object PanelWorkerMain {
                     val linked = token != null && runCatching {
                         token.linkToDeath({
                             Log.w(TAG, "Client process died; cleaning up worker and exiting")
-                            cleanupAndExit()
+                            cleanupAndExit(restoreForCrash = true)
                         }, 0)
                     }.isSuccess
                     if (linked) clientToken.set(token)
@@ -336,6 +548,9 @@ object PanelWorkerMain {
                     if (!nowInteractive) {
                         if (fpsTrackingActive.get()) {
                             unregisterActiveFpsListener()
+                            currentFpsTaskId = -1
+                            latestFps = -1f
+                            latestFpsElapsedMs = 0L
                         }
                         if (!isPinned()) {
                             reply?.writeNoException()
@@ -364,6 +579,17 @@ object PanelWorkerMain {
                     val ok = setBrightness(displayId, brightness, temporary)
                     reply?.writeNoException()
                     reply?.writeInt(if (ok) 1 else 0)
+                    return true
+                }
+                WorkerProtocol.TX_UPDATE_SAVED_BRIGHTNESS -> {
+                    val displayId = data.readInt()
+                    val brightness = data.readFloat()
+                    if (brightness > 0.01f) {
+                        if (displayId == Thor.TOP_DISPLAY) lastSavedTopBrightness = brightness
+                        else if (displayId == Thor.BOTTOM_DISPLAY) lastSavedBottomBrightness = brightness
+                    }
+                    reply?.writeNoException()
+                    reply?.writeInt(1)
                     return true
                 }
                 WorkerProtocol.TX_GET_BRIGHTNESS -> {
@@ -473,7 +699,12 @@ object PanelWorkerMain {
                     val micAudio = data.readInt() != 0
                     val fps = data.readInt()
                     val outputPath = data.readString() ?: ""
-                    val started = recorder.start(targetMode, internalAudio, micAudio, fps, outputPath)
+                    val started = if (WatchdogPolicy.isCanonicalRecordingPath(outputPath)) {
+                        recorder.start(targetMode, internalAudio, micAudio, fps, outputPath)
+                    } else {
+                        Log.w(TAG, "Rejected screen recording path: $outputPath")
+                        false
+                    }
                     val state = recorder.getState()
                     reply?.writeNoException()
                     reply?.writeInt(if (started) 1 else 0)
@@ -493,6 +724,41 @@ object PanelWorkerMain {
                     writeRecordState(reply, state)
                     return true
                 }
+                WorkerProtocol.TX_GET_MIC_MUTED -> {
+                    val muted = getMicrophoneMuted()
+                    reply?.writeNoException()
+                    reply?.writeInt(when (muted) { true -> 1; false -> 0; null -> -1 })
+                    return true
+                }
+                WorkerProtocol.TX_SET_MIC_MUTED -> {
+                    val muted = data.readInt() != 0
+                    val ok = setMicrophoneMuted(muted)
+                    reply?.writeNoException()
+                    reply?.writeInt(if (ok) 1 else 0)
+                    return true
+                }
+                WorkerProtocol.TX_SET_DISPLAY_WAKE_ON_KEY -> {
+                    val callback = data.readStrongBinder()
+                    setDisplayWakeCallback(callback)
+                    reply?.writeNoException()
+                    reply?.writeInt(1)
+                    return true
+                }
+                WorkerProtocol.TX_GET_SF_FLIPS -> {
+                    val flips = getSurfaceFlingerFlips()
+                    reply?.writeNoException()
+                    reply?.writeLong(flips ?: -1L)
+                    return true
+                }
+                WorkerProtocol.TX_PUT_SETTING -> {
+                    val namespace = data.readString() ?: ""
+                    val key = data.readString() ?: ""
+                    val value = data.readString() ?: ""
+                    val ok = putSetting(namespace, key, value)
+                    reply?.writeNoException()
+                    reply?.writeInt(if (ok) 1 else 0)
+                    return true
+                }
                 else -> return super.onTransact(code, data, reply, flags)
             }
         }
@@ -507,46 +773,147 @@ object PanelWorkerMain {
         reply.writeString(state.lastStopReason)
     }
 
-    // ---- System service reflection helpers ----
+    // ---- System service reflection helpers (cached) ----
 
-    private fun getServiceBinder(name: String): IBinder? = runCatching {
-        Class.forName("android.os.ServiceManager")
-            .getMethod("getService", String::class.java)
-            .invoke(null, name) as? IBinder
-    }.getOrNull()
+    private fun getServiceBinder(name: String): IBinder? {
+        serviceBinders[name]?.takeIf { it.isBinderAlive }?.let { return it }
+        val fresh = runCatching {
+            serviceManagerGetService?.invoke(null, name) as? IBinder
+        }.getOrNull()
+        if (fresh != null && fresh.isBinderAlive) {
+            serviceBinders[name] = fresh
+        } else {
+            serviceBinders.remove(name)
+        }
+        return fresh
+    }
 
-    private fun getServiceInterface(serviceName: String, interfaceName: String): Any? = runCatching {
-        val binder = getServiceBinder(serviceName) ?: return null
-        Class.forName("$interfaceName\$Stub")
-            .getMethod("asInterface", IBinder::class.java)
-            .invoke(null, binder)
-    }.getOrNull()
+    private fun getServiceInterface(serviceName: String, interfaceName: String): Any? {
+        val cacheKey = "$serviceName#$interfaceName"
+        val binder = getServiceBinder(serviceName) ?: run {
+            serviceInterfaces.remove(cacheKey)
+            return null
+        }
+        val cached = serviceInterfaces[cacheKey]
+        if (cached != null && cached.binder === binder && binder.isBinderAlive) {
+            return cached.iface
+        }
+        val iface = runCatching {
+            val asInterface = stubAsInterfaceCache[interfaceName] ?: run {
+                val m = Class.forName("$interfaceName\$Stub").getMethod("asInterface", IBinder::class.java)
+                stubAsInterfaceCache.putIfAbsent(interfaceName, m) ?: m
+            }
+            asInterface.invoke(null, binder)
+        }.getOrNull() ?: return null
+        if (binder.isBinderAlive) {
+            serviceInterfaces[cacheKey] = CachedServiceInterface(binder, iface)
+        }
+        return iface
+    }
+
+    // ---- Direct Settings IContentProvider write ----
+
+    private fun putSetting(namespace: String, key: String, value: String): Boolean {
+        if (!WatchdogPolicy.isValidSettingNamespace(namespace) || !WatchdogPolicy.isValidSettingKey(key)) {
+            return false
+        }
+        synchronized(settingsProviderLock) {
+            return runCatching {
+                val provider = acquireSettingsProvider() ?: return false
+                settingsCallExtras.putString(SETTINGS_EXTRA_VALUE, value)
+                providerCallMethod.require(provider.javaClass).invoke(
+                    provider,
+                    settingsAttribution,
+                    SETTINGS_AUTHORITY,
+                    "PUT_$namespace",
+                    key,
+                    settingsCallExtras,
+                )
+                true
+            }.onFailure {
+                releaseSettingsProviderLocked()
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun acquireSettingsProvider(): Any? {
+        val existing = settingsProvider
+        if (existing != null) {
+            val alive = (existing as? IInterface)?.asBinder()?.isBinderAlive ?: true
+            if (alive) return existing
+            releaseSettingsProviderLocked()
+        }
+        val am = getServiceInterface("activity", "android.app.IActivityManager") ?: return null
+        val holder = amGetContentProviderExternal.require(am.javaClass)
+            .invoke(am, SETTINGS_AUTHORITY, 0, settingsProviderToken, SETTINGS_CALLER_TAG)
+            ?: return null
+        val provider = holderProviderField.require(holder.javaClass).get(holder) ?: return null
+        settingsAm = am
+        settingsProvider = provider
+        return provider
+    }
+
+    private fun releaseSettingsProvider() {
+        synchronized(settingsProviderLock) {
+            releaseSettingsProviderLocked()
+        }
+    }
+
+    private fun releaseSettingsProviderLocked() {
+        val am = settingsAm
+        settingsAm = null
+        settingsProvider = null
+        if (am != null) {
+            runCatching {
+                amRemoveContentProviderExternalAsUser.resolve(am.javaClass)
+                    ?.invoke(am, SETTINGS_AUTHORITY, settingsProviderToken, 0)
+            }
+        }
+    }
+
+    // ---- Direct SurfaceFlinger page-flip counter (tx 1013) ----
+
+    private fun getSurfaceFlingerFlips(): Long? {
+        val sf = getServiceBinder("SurfaceFlinger") ?: return null
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken("android.ui.ISurfaceComposer")
+            if (!sf.transact(SURFACE_FLINGER_GET_PAGE_FLIP_COUNT, data, reply, 0)) return null
+            if (reply.dataSize() < 4) return null
+            reply.setDataPosition(0)
+            reply.readInt().toLong() and 0xFFFF_FFFFL
+        } catch (_: Throwable) {
+            null
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
 
     // ---- Brightness ----
 
     private fun setBrightness(displayId: Int, brightness: Float, temporary: Boolean): Boolean = runCatching {
         val dm = getServiceInterface("display", "android.hardware.display.IDisplayManager") ?: return false
-        val method = if (temporary) "setTemporaryBrightness" else "setBrightness"
-        dm.javaClass.getMethod(method, Int::class.javaPrimitiveType, Float::class.javaPrimitiveType)
-            .invoke(dm, displayId, brightness)
+        val method = if (temporary) dmSetTemporaryBrightness else dmSetBrightness
+        method.require(dm.javaClass).invoke(dm, displayId, brightness)
         true
     }.getOrDefault(false)
 
     private fun getBrightness(displayId: Int): FloatArray? = runCatching {
         val dm = getServiceInterface("display", "android.hardware.display.IDisplayManager") ?: return null
-        val raw = dm.javaClass.getMethod("getBrightness", Int::class.javaPrimitiveType)
-            .invoke(dm, displayId) as Float
+        val dmClass = dm.javaClass
+        val raw = dmGetBrightness.require(dmClass).invoke(dm, displayId) as Float
         var min = 0f
         var max = 1f
         var adjusted = raw
         runCatching {
-            val info = dm.javaClass.getMethod("getBrightnessInfo", Int::class.javaPrimitiveType)
-                .invoke(dm, displayId)
+            val info = dmGetBrightnessInfo.resolve(dmClass)?.invoke(dm, displayId)
             if (info != null) {
                 val c = info.javaClass
-                min = c.getField("brightnessMinimum").getFloat(info)
-                max = c.getField("brightnessMaximum").getFloat(info)
-                adjusted = c.getField("adjustedBrightness").getFloat(info)
+                min = brightnessMinField.require(c).getFloat(info)
+                max = brightnessMaxField.require(c).getFloat(info)
+                adjusted = brightnessAdjustedField.require(c).getFloat(info)
             }
         }
         floatArrayOf(raw, min, max, adjusted)
@@ -556,12 +923,12 @@ object PanelWorkerMain {
 
     private fun getPinScreenMode(): Int = runCatching {
         val wm = getServiceInterface("window", "android.view.IWindowManager") ?: return -1
-        wm.javaClass.getMethod("getPinScreenMode").invoke(wm) as Int
+        wmGetPinScreenMode.require(wm.javaClass).invoke(wm) as Int
     }.getOrDefault(-1)
 
     private fun setPinScreenMode(mode: Int): Boolean = runCatching {
         val wm = getServiceInterface("window", "android.view.IWindowManager") ?: return false
-        wm.javaClass.getMethod("setPinScreenMode", Int::class.javaPrimitiveType).invoke(wm, mode)
+        wmSetPinScreenMode.require(wm.javaClass).invoke(wm, mode)
         true
     }.getOrDefault(false)
 
@@ -571,8 +938,10 @@ object PanelWorkerMain {
         // Hide/restore status bar expand, notification icons/alerts, system info, and clock.
         runCatching {
             val sb = getServiceInterface("statusbar", "com.android.internal.statusbar.IStatusBarService")
-            sb?.javaClass?.getMethod("disable", Int::class.javaPrimitiveType, IBinder::class.java, String::class.java)
-                ?.invoke(sb, if (blank) STATUS_BAR_DISABLE_FLAGS else 0, statusBarToken, "android")
+            if (sb != null) {
+                sbDisable.resolve(sb.javaClass)
+                    ?.invoke(sb, if (blank) STATUS_BAR_DISABLE_FLAGS else 0, statusBarToken, "android")
+            }
         }
 
         if (blank && showCover) {
@@ -598,6 +967,7 @@ object PanelWorkerMain {
             ).apply {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 title = "VoimaTopBlankCover"
+                applyTrustedOverlay(this)
             }
             runCatching {
                 wm.addView(view, lp)
@@ -645,6 +1015,7 @@ object PanelWorkerMain {
                 fitInsetsTypes = 0
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 title = "VoimaBottomBlankCover"
+                applyTrustedOverlay(this)
             }
             runCatching {
                 wm.addView(view, lp)
@@ -663,6 +1034,26 @@ object PanelWorkerMain {
     }
 
     // ---- IWindowSession relay for type 2021 overlays ----
+
+    /**
+     * Marks a UID 0 `FLAG_NOT_TOUCHABLE` opaque cover window as a trusted overlay so Android 12+
+     * `InputDispatcher` does not drop touches targeting Voimathor's touchable cover view underneath
+     * (cross-UID untrusted touch occlusion).
+     */
+    internal fun applyTrustedOverlay(lp: WindowManager.LayoutParams) {
+        val lpClass = lp.javaClass
+        val setMethod = lpSetTrustedOverlay.resolve(lpClass)
+        val called = setMethod != null && runCatching {
+            setMethod.invoke(lp)
+            true
+        }.getOrDefault(false)
+        if (!called) {
+            runCatching {
+                val field = lpPrivateFlagsField.resolve(lpClass) ?: return
+                field.setInt(lp, field.getInt(lp) or PRIVATE_FLAG_TRUSTED_OVERLAY)
+            }
+        }
+    }
 
     private fun relayWindowSessionTransact(
         sessionBinder: IBinder?,
@@ -707,11 +1098,7 @@ object PanelWorkerMain {
         val botTaskId = findTopVisibleStandardTaskId(atm, Thor.BOTTOM_DISPLAY)
         if (topTaskId < 0 && botTaskId < 0) return false
 
-        val moveMethod = atm.javaClass.getMethod(
-            "moveRootTaskToDisplay",
-            Int::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType,
-        )
+        val moveMethod = atmMoveRootTaskToDisplay.require(atm.javaClass)
         var moved = false
         if (topTaskId >= 0) {
             moveMethod.invoke(atm, topTaskId, Thor.BOTTOM_DISPLAY)
@@ -725,23 +1112,29 @@ object PanelWorkerMain {
     }.onFailure { Log.w(TAG, "swapDisplayTasks failed", it) }.getOrDefault(false)
 
     private fun findTopVisibleStandardTaskId(atm: Any, displayId: Int): Int {
-        val infos = atm.javaClass.getMethod("getAllRootTaskInfosOnDisplay", Int::class.javaPrimitiveType)
+        val infos = atmGetAllRootTaskInfosOnDisplay.require(atm.javaClass)
             .invoke(atm, displayId) as? List<*> ?: return -1
         for (info in infos) {
             if (info == null) continue
             val c = info.javaClass
-            val visible = runCatching { c.getField("visible").getBoolean(info) }.getOrDefault(false)
+            val visible = runCatching { taskVisibleField.require(c).getBoolean(info) }.getOrDefault(false)
             if (!visible) continue
             val activityType = runCatching {
-                val cfg = c.getField("configuration").get(info)
-                val winCfg = cfg.javaClass.getField("windowConfiguration").get(cfg)
-                winCfg.javaClass.getMethod("getActivityType").invoke(winCfg) as Int
+                val cfg = taskConfigurationField.require(c).get(info) ?: return@runCatching 1
+                val winCfg = cfgWindowConfigurationField.require(cfg.javaClass).get(cfg) ?: return@runCatching 1
+                winCfgGetActivityType.require(winCfg.javaClass).invoke(winCfg) as Int
             }.getOrDefault(1)
             if (activityType != 1) continue // ACTIVITY_TYPE_STANDARD == 1
-            val topActivity = runCatching { c.getField("topActivity").get(info) }.getOrNull()
-            val pkg = topActivity?.javaClass?.getMethod("getPackageName")?.invoke(topActivity) as? String
+            val topActivity = runCatching { taskTopActivityField.resolve(c)?.get(info) }.getOrNull()
+            val pkg = when (topActivity) {
+                is ComponentName -> topActivity.packageName
+                null -> null
+                else -> runCatching {
+                    componentGetPackageName.resolve(topActivity.javaClass)?.invoke(topActivity) as? String
+                }.getOrNull()
+            }
             if (pkg in EXCLUDED_TASK_PACKAGES) continue
-            val taskId = runCatching { c.getField("taskId").getInt(info) }.getOrDefault(-1)
+            val taskId = runCatching { taskIdField.require(c).getInt(info) }.getOrDefault(-1)
             if (taskId >= 0) return taskId
         }
         return -1
@@ -749,23 +1142,20 @@ object PanelWorkerMain {
 
     private fun clearAllRecentTasks(): Int = runCatching {
         val atm = getServiceInterface("activity_task", "android.app.IActivityTaskManager") ?: return -1
+        val atmClass = atm.javaClass
         val launchers = resolveLauncherPackages()
-        val parceled = atm.javaClass.getMethod(
-            "getRecentTasks",
-            Int::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType,
-        ).invoke(atm, 256, 2 /* RECENT_IGNORE_UNAVAILABLE */, 0)
-        val list = parceled?.javaClass?.getMethod("getList")?.invoke(parceled) as? List<*> ?: return 0
-        val removeMethod = atm.javaClass.getMethod("removeTask", Int::class.javaPrimitiveType)
+        val parceled = atmGetRecentTasks.require(atmClass)
+            .invoke(atm, 256, 2 /* RECENT_IGNORE_UNAVAILABLE */, 0)
+        val list = parceled?.let { parceledListGetList.resolve(it.javaClass)?.invoke(it) as? List<*> } ?: return 0
+        val removeMethod = atmRemoveTask.require(atmClass)
         var cleared = 0
         for (task in list) {
             if (task == null) continue
             val c = task.javaClass
-            val baseIntent = runCatching { c.getField("baseIntent").get(task) as? Intent }.getOrNull()
+            val baseIntent = runCatching { recentBaseIntentField.resolve(c)?.get(task) as? Intent }.getOrNull()
             val pkg = baseIntent?.component?.packageName ?: baseIntent?.`package`
             if (pkg != null && (pkg in EXCLUDED_TASK_PACKAGES || pkg in launchers)) continue
-            val taskId = runCatching { c.getField("persistentId").getInt(task) }.getOrDefault(-1)
+            val taskId = runCatching { recentPersistentIdField.require(c).getInt(task) }.getOrDefault(-1)
             if (taskId >= 0 && runCatching { removeMethod.invoke(atm, taskId) as? Boolean }.getOrDefault(false) == true) {
                 cleared++
             }
@@ -877,8 +1267,8 @@ object PanelWorkerMain {
         // Fallback: IWindowManager.registerTaskFpsCallback(taskId, ITaskFpsCallback)
         runCatching {
             val wm = getServiceInterface("window", "android.view.IWindowManager") ?: return
-            val cbInterface = Class.forName("android.window.ITaskFpsCallback")
-            val stubClass = Class.forName("android.window.ITaskFpsCallback\$Stub")
+            val asInterface = taskFpsCallbackAsInterface ?: return
+            val registerMethod = wmRegisterTaskFpsCallback?.resolve(wm.javaClass) ?: return
             val proxy = object : Binder() {
                 override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
                     if (code == IBinder.FIRST_CALL_TRANSACTION) {
@@ -892,9 +1282,8 @@ object PanelWorkerMain {
                     return super.onTransact(code, data, reply, flags)
                 }
             }
-            val cb = stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, proxy)
-            wm.javaClass.getMethod("registerTaskFpsCallback", Int::class.javaPrimitiveType, cbInterface)
-                .invoke(wm, taskId, cb)
+            val cb = asInterface.invoke(null, proxy)
+            registerMethod.invoke(wm, taskId, cb)
             activeWmFpsCallback = cb
         }
     }
@@ -923,8 +1312,7 @@ object PanelWorkerMain {
         if (wmCb != null) {
             runCatching {
                 val wm = getServiceInterface("window", "android.view.IWindowManager") ?: return
-                val cbInterface = Class.forName("android.window.ITaskFpsCallback")
-                wm.javaClass.getMethod("unregisterTaskFpsCallback", cbInterface).invoke(wm, wmCb)
+                wmUnregisterTaskFpsCallback?.resolve(wm.javaClass)?.invoke(wm, wmCb)
             }
         }
     }
@@ -947,9 +1335,9 @@ object PanelWorkerMain {
         val needTop = targetMode == 0 || targetMode == 2
         val needBottom = targetMode == 1 || targetMode == 2
 
-        if (needTop && (topPath == null || !WatchdogPolicy.isValidScreenshotPath(topPath))) return false
-        if (needBottom && (bottomPath == null || !WatchdogPolicy.isValidScreenshotPath(bottomPath))) return false
-        if (combinedPath != null && !WatchdogPolicy.isValidScreenshotPath(combinedPath)) return false
+        if (needTop && (topPath == null || !WatchdogPolicy.isCanonicalScreenshotPath(topPath))) return false
+        if (needBottom && (bottomPath == null || !WatchdogPolicy.isCanonicalScreenshotPath(bottomPath))) return false
+        if (combinedPath != null && !WatchdogPolicy.isCanonicalScreenshotPath(combinedPath)) return false
 
         File(WatchdogPolicy.SCREENSHOT_DIR_PREFIX).mkdirs()
 
@@ -983,8 +1371,8 @@ object PanelWorkerMain {
     private fun resolvePhysicalDisplayId(displayId: Int): Long? {
         runCatching {
             val dm = getServiceInterface("display", "android.hardware.display.IDisplayManager") ?: return@runCatching
-            val info = dm.javaClass.getMethod("getDisplayInfo", Int::class.javaPrimitiveType).invoke(dm, displayId)
-            val uniqueId = info?.javaClass?.getField("uniqueId")?.get(info) as? String
+            val info = dmGetDisplayInfo.resolve(dm.javaClass)?.invoke(dm, displayId)
+            val uniqueId = info?.let { displayInfoUniqueIdField.resolve(it.javaClass)?.get(it) as? String }
             if (uniqueId != null && uniqueId.startsWith("local:")) {
                 uniqueId.removePrefix("local:").toLongOrNull()?.let { return it }
             }
@@ -1002,16 +1390,15 @@ object PanelWorkerMain {
     private fun captureViaSurfaceControl(displayId: Int, physId: Long?, destPath: String): Boolean = runCatching {
         val sc = SurfaceControl::class.java
         val token = if (physId != null) {
-            sc.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType).invoke(null, physId) as? IBinder
+            scGetPhysicalDisplayToken.require(sc).invoke(null, physId) as? IBinder
         } else {
-            sc.getMethod("getInternalDisplayToken").invoke(null) as? IBinder
+            scGetInternalDisplayToken.require(sc).invoke(null) as? IBinder
         } ?: return false
-        val argsBuilderClass = Class.forName("android.view.SurfaceControl\$DisplayCaptureArgs\$Builder")
-        val builder = argsBuilderClass.getConstructor(IBinder::class.java).newInstance(token)
-        val args = argsBuilderClass.getMethod("build").invoke(builder)
-        val argsClass = Class.forName("android.view.SurfaceControl\$DisplayCaptureArgs")
-        val buffer = sc.getMethod("captureDisplay", argsClass).invoke(null, args) ?: return false
-        val bmp = buffer.javaClass.getMethod("asBitmap").invoke(buffer) as? Bitmap ?: return false
+        val builderCtor = displayCaptureArgsBuilderCtor ?: return false
+        val builder = builderCtor.newInstance(token)
+        val args = displayCaptureArgsBuilderBuild.require(builder.javaClass).invoke(builder)
+        val buffer = scCaptureDisplay?.require(sc)?.invoke(null, args) ?: return false
+        val bmp = screenshotBufferAsBitmap.require(buffer.javaClass).invoke(buffer) as? Bitmap ?: return false
         val sw = bmp.copy(Bitmap.Config.ARGB_8888, false)
         try {
             FileOutputStream(destPath).use { sw.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -1049,12 +1436,15 @@ object PanelWorkerMain {
         // 1. Wi-Fi Display
         runCatching {
             val dm = getServiceInterface("display", "android.hardware.display.IDisplayManager")
-            val status = dm?.javaClass?.getMethod("getWifiDisplayStatus")?.invoke(dm)
+            val status = dm?.let { dmGetWifiDisplayStatus.resolve(it.javaClass)?.invoke(it) }
             if (status != null) {
-                val activeState = status.javaClass.getMethod("getActiveDisplayState").invoke(status) as Int
+                val statusClass = status.javaClass
+                val activeState = wifiDisplayGetActiveState.require(statusClass).invoke(status) as Int
                 if (activeState == 1 || activeState == 2) { // CONNECTING=1, CONNECTED=2
-                    val activeDisp = status.javaClass.getMethod("getActiveDisplay").invoke(status)
-                    val name = activeDisp?.javaClass?.getMethod("getFriendlyDisplayName")?.invoke(activeDisp) as? String
+                    val activeDisp = wifiDisplayGetActiveDisplay.resolve(statusClass)?.invoke(status)
+                    val name = activeDisp?.let {
+                        wifiDisplayGetFriendlyName.resolve(it.javaClass)?.invoke(it) as? String
+                    }
                     return Triple(activeState == 2, activeState == 1, name)
                 }
             }
@@ -1062,22 +1452,22 @@ object PanelWorkerMain {
         // 2. Active MediaProjection
         runCatching {
             val mp = getServiceInterface("media_projection", "android.media.projection.IMediaProjectionManager")
-            val info = mp?.javaClass?.getMethod("getActiveProjectionInfo")?.invoke(mp)
+            val info = mp?.let { mpGetActiveProjectionInfo.resolve(it.javaClass)?.invoke(it) }
             if (info != null) {
-                val pkg = info.javaClass.getMethod("getPackageName").invoke(info) as? String
+                val pkg = mpInfoGetPackageName.resolve(info.javaClass)?.invoke(info) as? String
                 return Triple(true, false, pkg)
             }
         }
         // 3. MediaRouter2Manager remote sessions (@SystemApi, via reflection)
         runCatching {
             val ctx = getOrCreateSystemContext()
-            if (ctx != null) {
-                val mrmClass = Class.forName("android.media.MediaRouter2Manager")
-                val mrm = mrmClass.getMethod("getInstance", Context::class.java).invoke(null, ctx)
-                val sessions = mrmClass.getMethod("getRemoteSessions").invoke(mrm) as? List<*>
+            val mrmClass = mediaRouter2ManagerClass
+            if (ctx != null && mrmClass != null) {
+                val mrm = mrmGetInstance.require(mrmClass).invoke(null, ctx)
+                val sessions = mrmGetRemoteSessions.require(mrmClass).invoke(mrm) as? List<*>
                 val remote = sessions?.firstOrNull()
                 if (remote != null) {
-                    val name = remote.javaClass.getMethod("getName").invoke(remote)?.toString()
+                    val name = routingSessionGetName.resolve(remote.javaClass)?.invoke(remote)?.toString()
                     return Triple(true, false, name)
                 }
             }
@@ -1089,22 +1479,25 @@ object PanelWorkerMain {
         var didAny = false
         runCatching {
             val dm = getServiceInterface("display", "android.hardware.display.IDisplayManager")
-            dm?.javaClass?.getMethod("disconnectWifiDisplay")?.invoke(dm)
-            didAny = true
+            if (dm != null) {
+                dmDisconnectWifiDisplay.require(dm.javaClass).invoke(dm)
+                didAny = true
+            }
         }
         runCatching {
             val mp = getServiceInterface("media_projection", "android.media.projection.IMediaProjectionManager")
-            mp?.javaClass?.getMethod("stopActiveProjection")?.invoke(mp)
-            didAny = true
+            if (mp != null) {
+                mpStopActiveProjection.require(mp.javaClass).invoke(mp)
+                didAny = true
+            }
         }
         runCatching {
             val ctx = getOrCreateSystemContext()
-            if (ctx != null) {
-                val mrmClass = Class.forName("android.media.MediaRouter2Manager")
-                val sessionClass = Class.forName("android.media.RoutingSessionInfo")
-                val mrm = mrmClass.getMethod("getInstance", Context::class.java).invoke(null, ctx)
-                val sessions = mrmClass.getMethod("getRemoteSessions").invoke(mrm) as? List<*> ?: emptyList<Any>()
-                val releaseMethod = mrmClass.getMethod("releaseSession", sessionClass)
+            val mrmClass = mediaRouter2ManagerClass
+            if (ctx != null && mrmClass != null) {
+                val mrm = mrmGetInstance.require(mrmClass).invoke(null, ctx)
+                val sessions = mrmGetRemoteSessions.require(mrmClass).invoke(mrm) as? List<*> ?: emptyList<Any>()
+                val releaseMethod = mrmReleaseSession?.require(mrmClass) ?: return@runCatching
                 for (session in sessions) {
                     if (session != null) {
                         releaseMethod.invoke(mrm, session)
@@ -1114,6 +1507,75 @@ object PanelWorkerMain {
             }
         }
         return didAny
+    }
+
+    // ---- Sensor Privacy (Android 12+ system-wide microphone mute) ----
+
+    private const val SENSOR_MICROPHONE = 1
+    private const val TOGGLE_TYPE_SOFTWARE = 1
+    private const val SENSOR_PRIVACY_SOURCE_OTHER = 5
+
+    private fun getMicrophoneMuted(): Boolean? {
+        val spm = getServiceInterface("sensor_privacy", "android.hardware.ISensorPrivacyManager") ?: return null
+        val spmClass = spm.javaClass
+        val combined = spmIsCombinedToggleEnabled.resolve(spmClass)
+        if (combined != null) {
+            runCatching {
+                return combined.invoke(spm, SENSOR_MICROPHONE) as? Boolean
+            }
+        }
+        val legacy = spmIsToggleEnabled.resolve(spmClass)
+        if (legacy != null) {
+            runCatching {
+                return legacy.invoke(spm, TOGGLE_TYPE_SOFTWARE, SENSOR_MICROPHONE) as? Boolean
+            }
+        }
+        return null
+    }
+
+    private fun setMicrophoneMuted(muted: Boolean): Boolean {
+        val spm = getServiceInterface("sensor_privacy", "android.hardware.ISensorPrivacyManager") ?: return false
+        val spmClass = spm.javaClass
+        val primaryMethod = spmSetTogglePrivacy.resolve(spmClass)
+        val primary = primaryMethod != null && runCatching {
+            primaryMethod.invoke(spm, 0, SENSOR_PRIVACY_SOURCE_OTHER, SENSOR_MICROPHONE, muted)
+            true
+        }.getOrDefault(false)
+        if (primary) return true
+        val fallbackMethod = spmSetTogglePrivacyForProfileGroup.resolve(spmClass) ?: return false
+        return runCatching {
+            fallbackMethod.invoke(spm, 0, SENSOR_PRIVACY_SOURCE_OTHER, SENSOR_MICROPHONE, muted)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun setDisplayWakeCallback(callback: IBinder?) {
+        if (callback == null) {
+            stopDisplayWakeWatcher()
+            return
+        }
+        displayWakeCallback.set(callback)
+        displayWakeWatcher.start()
+    }
+
+    private fun stopDisplayWakeWatcher() {
+        displayWakeCallback.set(null)
+        displayWakeWatcher.stop()
+    }
+
+    private fun notifyDisplayWakeKey() {
+        val cb = displayWakeCallback.get() ?: return
+        val data = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(WorkerProtocol.DISPLAY_WAKE_CALLBACK_DESCRIPTOR)
+            if (!cb.transact(WorkerProtocol.TX_ON_DISPLAY_WAKE_KEY, data, null, IBinder.FLAG_ONEWAY)) {
+                stopDisplayWakeWatcher()
+            }
+        } catch (_: Throwable) {
+            stopDisplayWakeWatcher()
+        } finally {
+            data.recycle()
+        }
     }
 
     private val EXCLUDED_TASK_PACKAGES = setOf(

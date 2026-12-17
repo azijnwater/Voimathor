@@ -9,12 +9,16 @@ import org.json.JSONObject
 interface MemoryStorage {
     fun load(): String?
     fun save(json: String)
+    fun clear() = save("")
 }
 
 class InMemoryStorage(var text: String? = null) : MemoryStorage {
     override fun load() = text
     override fun save(json: String) {
         text = json
+    }
+    override fun clear() {
+        text = null
     }
 }
 
@@ -25,6 +29,9 @@ class PrefsMemoryStorage(private val prefs: SharedPreferences) : MemoryStorage {
     override fun load(): String? = prefs.getString(KEY, null)
     override fun save(json: String) {
         prefs.edit().putString(KEY, json).apply()
+    }
+    override fun clear() {
+        prefs.edit().clear().commit()
     }
 
     companion object {
@@ -61,6 +68,11 @@ class AutoMemory(private val storage: MemoryStorage, private val limit: Int = LI
     }
 
     @Synchronized fun keys(): List<String> = entries.keys.toList()
+
+    @Synchronized fun clear() {
+        entries.clear()
+        storage.clear()
+    }
 
     private fun save() {
         val root = JSONObject()

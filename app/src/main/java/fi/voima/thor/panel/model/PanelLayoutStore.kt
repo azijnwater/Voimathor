@@ -51,6 +51,18 @@ class PanelLayoutStore(
         return defaults
     }
 
+    /** Clears both device-protected and legacy credential-protected layout stores and emits defaults. */
+    fun clearAll(context: Context): PanelLayout {
+        val app = context.applicationContext
+        runCatching { prefs.edit().clear().commit() }
+        runCatching {
+            app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+        val defaults = PanelLayout()
+        _layout.value = defaults
+        return defaults
+    }
+
     /** Re-reads [PanelLayout] from [prefs] and updates [layout]. */
     fun reload(): PanelLayout {
         val current = readFrom(prefs)

@@ -3,6 +3,7 @@ package fi.voima.thor.panel.controls
 import android.app.ActivityManager
 import android.content.Context
 import android.os.SystemClock
+import fi.voima.thor.power.device.ProcMeminfo
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,12 +28,10 @@ data class TelemetrySnapshot(
     val fps: Int = 0,
     val cpuTempC: Float = 0f,
     val fanPercent: Int = 0,
-    val cpuCurFreqGhz: Float = 0f,
-    val cpuMaxFreqGhz: Float = TelemetryParsers.FALLBACK_CPU_MAX_GHZ,
-    val cpuFreqFormatted: String = "",
+    val cpuCurFreqMhz: Float = 0f,
+    val cpuMaxFreqMhz: Float = TelemetryParsers.FALLBACK_CPU_MAX_MHZ,
     val gpuCurFreqMhz: Float = 0f,
     val gpuMaxFreqMhz: Float = TelemetryParsers.FALLBACK_GPU_MAX_MHZ,
-    val gpuFreqFormatted: String = "",
     val powerWatts: Float = 0f,
     val ramUsedGb: Float = 0f,
     val ramTotalGb: Float = 0f,
@@ -52,6 +51,7 @@ data class SystemMemoryBytes(
  */
 interface TelemetryDataSource {
     fun readFile(path: String): String?
+    fun readFiles(paths: List<String>): List<String?> = paths.map { readFile(it) }
     fun readFanSpeedPercentage(): Float
     fun readPerGameFps(): Float?
     fun readSurfaceFlingerFlips(): Long?
@@ -67,6 +67,8 @@ class AndroidTelemetryDataSource(
     private val activityManager = context.applicationContext.getSystemService(ActivityManager::class.java)
 
     override fun readFile(path: String): String? = backend.readSysfsOrProc(path)
+
+    override fun readFiles(paths: List<String>): List<String?> = backend.readSysfsOrProcBatch(paths)
 
     override fun readFanSpeedPercentage(): Float = fanClient.getSpeedPercentage()
 
@@ -95,13 +97,14 @@ object TelemetryParsers {
     const val CPU7_INFO_MAX_FREQ = "/sys/devices/system/cpu/cpu7/cpufreq/cpuinfo_max_freq"
     const val CPU7_SCALING_CUR_FREQ = "/sys/devices/system/cpu/cpu7/cpufreq/scaling_cur_freq"
     const val CPU7_SCALING_MAX_FREQ = "/sys/devices/system/cpu/cpu7/cpufreq/scaling_max_freq"
+    const val CPU7_DCVSH_FREQ_LIMIT = "/sys/devices/system/cpu/cpu7/dcvsh_freq_limit"
     const val GPU_CUR_FREQ = "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq"
     const val GPU_MAX_FREQ = "/sys/class/kgsl/kgsl-3d0/devfreq/max_freq"
     const val BATTERY_CURRENT_NOW = "/sys/class/power_supply/battery/current_now"
     const val BATTERY_VOLTAGE_NOW = "/sys/class/power_supply/battery/voltage_now"
     const val PROC_MEMINFO = "/proc/meminfo"
 
-    const val FALLBACK_CPU_MAX_GHZ = 3.2f
+    const val FALLBACK_CPU_MAX_MHZ = 3200f
     const val FALLBACK_GPU_MAX_MHZ = 680f
 
     const val POWER_MIN_WATTS = -20f
@@ -109,9 +112,6 @@ object TelemetryParsers {
 
     /** Thor top AMOLED DDIC TE oscillator ratio (~118.412 Hz at nominal 120 Hz). */
     const val TE_OSCILLATOR_RATIO = 118.412f / 120f
-
-    private val MEM_TOTAL_REGEX = Regex("""(?m)^MemTotal:\s*(\d+)\s*kB""")
-    private val MEM_AVAILABLE_REGEX = Regex("""(?m)^MemAvailable:\s*(\d+)\s*kB""")
 
     /** Verifies `thermal_zone48/type` belongs to CPU thermal sensor (`contains("cpu")`). */
     fun isCpuThermalType(typeText: String?): Boolean {
@@ -139,48 +139,36 @@ object TelemetryParsers {
         return (ratio * 100f).roundToInt().coerceIn(0, 100)
     }
 
-    /**
-     * Parses CPU frequency in kHz.
-     * Returns `(ghz, formattedString)` where `>= 1_000_000` kHz formats as GHz (2 decimals)
-     * and `>= 1_000` kHz formats as MHz (2 decimals).
-     */
-    fun parseCpuFreqKhz(rawKhz: String?): Pair<Float, String>? {
+    /** Parses a CPU frequency read in kHz into MHz. */
+    fun parseCpuFreqKhz(rawKhz: String?): Float? {
         val khz = rawKhz?.trim()?.toLongOrNull() ?: return null
         if (khz < 0L) return null
-        val ghz = khz / 1_000_000f
-        val formatted = when {
-            khz >= 1_000_000L -> String.format(Locale.US, "%.2f GHz", khz / 1_000_000.0)
-            khz >= 1_000L -> String.format(Locale.US, "%.2f MHz", khz / 1_000.0)
-            else -> "$khz kHz"
-        }
-        return ghz to formatted
+        return khz / 1_000f
     }
 
-    /**
-     * Parses GPU frequency in Hz.
-     * Returns `(mhz, formattedString)` where `>= 1_000_000_000` Hz formats as GHz (2 decimals)
-     * and `>= 1_000_000` Hz formats as MHz (2 decimals).
-     */
-    fun parseGpuFreqHz(rawHz: String?): Pair<Float, String>? {
+    /** The clock the core runs at: [curMhz] under Qualcomm LMh's cap ([limitKhzRaw], kHz), or [curMhz] without one. */
+    fun limitedCpuMhz(curMhz: Float?, limitKhzRaw: String?): Float? {
+        val cur = curMhz ?: return null
+        val limit = parseCpuFreqKhz(limitKhzRaw)?.takeIf { it > 0f } ?: return cur
+        return min(cur, limit)
+    }
+
+    /** Parses a GPU frequency read in Hz into MHz. */
+    fun parseGpuFreqHz(rawHz: String?): Float? {
         val hz = rawHz?.trim()?.toLongOrNull() ?: return null
         if (hz < 0L) return null
-        val mhz = hz / 1_000_000f
-        val formatted = when {
-            hz >= 1_000_000_000L -> String.format(Locale.US, "%.2f GHz", hz / 1_000_000_000.0)
-            hz >= 1_000_000L -> String.format(Locale.US, "%.2f MHz", hz / 1_000_000.0)
-            else -> "$hz Hz"
-        }
-        return mhz to formatted
+        return hz / 1_000_000f
     }
 
     /**
-     * Computes battery power in Watts: `current_now (µA) * voltage_now (µV) / 1e12`,
-     * rounded to 2 decimal places and clamped to `-20f..25f`.
+     * Computes the power drawn from the battery in Watts: `-current_now (µA) * voltage_now (µV) / 1e12`. The Thor
+     * reports `current_now` negative while discharging and positive while charging, so draw comes out positive and
+     * charging negative (shown as "Charging"). Rounded to 2 decimal places and clamped to `-20f..25f`.
      */
     fun computeBatteryPowerWatts(currentNowUaRaw: String?, voltageNowUvRaw: String?): Float? {
         val currentUa = currentNowUaRaw?.trim()?.toLongOrNull() ?: return null
         val voltageUv = voltageNowUvRaw?.trim()?.toLongOrNull() ?: return null
-        val watts = (currentUa.toDouble() * voltageUv.toDouble()) / 1e12
+        val watts = -(currentUa.toDouble() * voltageUv.toDouble()) / 1e12
         val rounded = (round(watts * 100.0) / 100.0).toFloat()
         return rounded.coerceIn(POWER_MIN_WATTS, POWER_MAX_WATTS)
     }
@@ -211,11 +199,10 @@ object TelemetryParsers {
         }
 
         if (!memInfoText.isNullOrBlank()) {
-            val totalKb = MEM_TOTAL_REGEX.find(memInfoText)?.groupValues?.get(1)?.toLongOrNull()
-            val availKb = MEM_AVAILABLE_REGEX.find(memInfoText)?.groupValues?.get(1)?.toLongOrNull()
-            if (totalKb != null && totalKb > 0L && availKb != null && availKb >= 0L) {
-                val totalGb = nominalTotal ?: nominalTotalRamGb(totalKb * 1024L)
-                val availFraction = (availKb.toDouble() / totalKb.toDouble()).coerceIn(0.0, 1.0)
+            val parsed = ProcMeminfo.parse(memInfoText)
+            if (parsed != null && parsed.totalKb > 0L && parsed.availableKb >= 0L) {
+                val totalGb = nominalTotal ?: nominalTotalRamGb(parsed.totalKb * 1024L)
+                val availFraction = (parsed.availableKb.toDouble() / parsed.totalKb.toDouble()).coerceIn(0.0, 1.0)
                 val usedGb = round2(((1.0 - availFraction) * totalGb).toFloat())
                 return usedGb to totalGb
             }
@@ -283,7 +270,7 @@ object TelemetryParsers {
  *
  * Polling runs only while started (when the panel is visible on the Settings tab and either the
  * FPS card or readouts are enabled). Calling [stop] cancels polling immediately and zeroes ring
- * gauge values (`cpuCurFreqGhz`, `gpuCurFreqMhz`, `powerWatts`, `ramUsedGb`) and `fps`.
+ * gauge values (`cpuCurFreqMhz`, `gpuCurFreqMhz`, `powerWatts`, `ramUsedGb`) and `fps`.
  */
 class TelemetryCollector(
     private val dataSource: TelemetryDataSource,
@@ -371,7 +358,7 @@ class TelemetryCollector(
     }
 
     /**
-     * Stops polling immediately and zeroes ring-gauge values (`cpuCurFreqGhz`, `gpuCurFreqMhz`,
+     * Stops polling immediately and zeroes ring-gauge values (`cpuCurFreqMhz`, `gpuCurFreqMhz`,
      * `powerWatts`, `ramUsedGb`) and `fps`.
      */
     fun stop() {
@@ -379,18 +366,8 @@ class TelemetryCollector(
     }
 
     internal fun pollHardwareMetricsOnce(useScalingFreq: Boolean) {
-        val verified = thermalZoneVerified ?: run {
-            val ok = TelemetryParsers.isCpuThermalType(dataSource.readFile(TelemetryParsers.THERMAL_ZONE_48_TYPE))
-            thermalZoneVerified = ok
-            ok
-        }
-        val cpuTempC = if (verified) {
-            TelemetryParsers.parseCpuTempC(dataSource.readFile(TelemetryParsers.THERMAL_ZONE_48_TEMP))
-        } else {
-            null
-        }
-
-        val fanPercent = TelemetryParsers.parseFanPercent(dataSource.readFanSpeedPercentage())
+        val needVerifyThermal = thermalZoneVerified == null
+        val includeTemp = thermalZoneVerified != false
 
         val (curCpuPath, fallbackCurCpuPath) = if (useScalingFreq) {
             TelemetryParsers.CPU7_SCALING_CUR_FREQ to TelemetryParsers.CPU7_INFO_CUR_FREQ
@@ -403,23 +380,67 @@ class TelemetryCollector(
             TelemetryParsers.CPU7_INFO_MAX_FREQ to TelemetryParsers.CPU7_SCALING_MAX_FREQ
         }
 
-        val cpuCur = TelemetryParsers.parseCpuFreqKhz(
-            dataSource.readFile(curCpuPath) ?: dataSource.readFile(fallbackCurCpuPath),
+        val batchPaths = ArrayList<String>(10)
+        val thermalTypeIdx = if (needVerifyThermal) {
+            batchPaths.add(TelemetryParsers.THERMAL_ZONE_48_TYPE)
+            batchPaths.lastIndex
+        } else {
+            -1
+        }
+        val thermalTempIdx = if (includeTemp) {
+            batchPaths.add(TelemetryParsers.THERMAL_ZONE_48_TEMP)
+            batchPaths.lastIndex
+        } else {
+            -1
+        }
+        val curCpuIdx = batchPaths.size.also { batchPaths.add(curCpuPath) }
+        val maxCpuIdx = batchPaths.size.also { batchPaths.add(maxCpuPath) }
+        val cpuLimitIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.CPU7_DCVSH_FREQ_LIMIT) }
+        val gpuCurIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.GPU_CUR_FREQ) }
+        val gpuMaxIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.GPU_MAX_FREQ) }
+        val battCurrIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.BATTERY_CURRENT_NOW) }
+        val battVoltIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.BATTERY_VOLTAGE_NOW) }
+        val memInfoIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.PROC_MEMINFO) }
+
+        val values = dataSource.readFiles(batchPaths)
+        fun valueAt(idx: Int): String? = if (idx in values.indices) values[idx] else null
+
+        val verified = thermalZoneVerified ?: run {
+            val rawType = valueAt(thermalTypeIdx)
+            if (rawType == null) {
+                false
+            } else {
+                val ok = TelemetryParsers.isCpuThermalType(rawType)
+                thermalZoneVerified = ok
+                ok
+            }
+        }
+        val cpuTempC = if (verified) {
+            TelemetryParsers.parseCpuTempC(valueAt(thermalTempIdx))
+        } else {
+            null
+        }
+
+        val fanPercent = TelemetryParsers.parseFanPercent(dataSource.readFanSpeedPercentage())
+
+        val cpuCur = TelemetryParsers.limitedCpuMhz(
+            TelemetryParsers.parseCpuFreqKhz(valueAt(curCpuIdx) ?: dataSource.readFile(fallbackCurCpuPath)),
+            valueAt(cpuLimitIdx),
         )
         val cpuMax = TelemetryParsers.parseCpuFreqKhz(
-            dataSource.readFile(maxCpuPath) ?: dataSource.readFile(fallbackMaxCpuPath),
+            valueAt(maxCpuIdx) ?: dataSource.readFile(fallbackMaxCpuPath),
         )
 
-        val gpuCur = TelemetryParsers.parseGpuFreqHz(dataSource.readFile(TelemetryParsers.GPU_CUR_FREQ))
-        val gpuMax = TelemetryParsers.parseGpuFreqHz(dataSource.readFile(TelemetryParsers.GPU_MAX_FREQ))
+        val gpuCur = TelemetryParsers.parseGpuFreqHz(valueAt(gpuCurIdx))
+        val gpuMax = TelemetryParsers.parseGpuFreqHz(valueAt(gpuMaxIdx))
 
         val powerWatts = TelemetryParsers.computeBatteryPowerWatts(
-            dataSource.readFile(TelemetryParsers.BATTERY_CURRENT_NOW),
-            dataSource.readFile(TelemetryParsers.BATTERY_VOLTAGE_NOW),
+            valueAt(battCurrIdx),
+            valueAt(battVoltIdx),
         )
 
         val ram = TelemetryParsers.parseRamUsageGb(
-            dataSource.readFile(TelemetryParsers.PROC_MEMINFO),
+            valueAt(memInfoIdx),
             dataSource.readSystemMemory(),
         )
 
@@ -427,12 +448,10 @@ class TelemetryCollector(
             prev.copy(
                 cpuTempC = cpuTempC ?: prev.cpuTempC,
                 fanPercent = fanPercent,
-                cpuCurFreqGhz = cpuCur?.first ?: prev.cpuCurFreqGhz,
-                cpuMaxFreqGhz = cpuMax?.first?.takeIf { it > 0f } ?: TelemetryParsers.FALLBACK_CPU_MAX_GHZ,
-                cpuFreqFormatted = cpuCur?.second ?: prev.cpuFreqFormatted,
-                gpuCurFreqMhz = gpuCur?.first ?: prev.gpuCurFreqMhz,
-                gpuMaxFreqMhz = gpuMax?.first?.takeIf { it > 0f } ?: TelemetryParsers.FALLBACK_GPU_MAX_MHZ,
-                gpuFreqFormatted = gpuCur?.second ?: prev.gpuFreqFormatted,
+                cpuCurFreqMhz = cpuCur ?: prev.cpuCurFreqMhz,
+                cpuMaxFreqMhz = cpuMax?.takeIf { it > 0f } ?: TelemetryParsers.FALLBACK_CPU_MAX_MHZ,
+                gpuCurFreqMhz = gpuCur ?: prev.gpuCurFreqMhz,
+                gpuMaxFreqMhz = gpuMax?.takeIf { it > 0f } ?: TelemetryParsers.FALLBACK_GPU_MAX_MHZ,
                 powerWatts = powerWatts ?: prev.powerWatts,
                 ramUsedGb = ram?.first ?: prev.ramUsedGb,
                 ramTotalGb = ram?.second ?: prev.ramTotalGb,
@@ -463,7 +482,7 @@ class TelemetryCollector(
             _snapshot.update {
                 it.copy(
                     fps = 0,
-                    cpuCurFreqGhz = 0f,
+                    cpuCurFreqMhz = 0f,
                     gpuCurFreqMhz = 0f,
                     powerWatts = 0f,
                     ramUsedGb = 0f,

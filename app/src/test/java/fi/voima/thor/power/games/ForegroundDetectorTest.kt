@@ -27,9 +27,13 @@ class ForegroundDetectorTest {
     private var access = true
     private var top: Result<String?> = Result.success(null)
     private var topReads = 0
+    private val windows = mutableListOf<Pair<Long, Long>>()
 
     private val detector = ForegroundDetector(
-        events = { from, to -> if (access) events.filter { it.atMs in from..to } else null },
+        events = { from, to ->
+            windows += from to to
+            if (access) events.filter { it.atMs in from..to } else null
+        },
         top = TopScreenReader { topReads++; top },
         facts = FakeFacts(),
         now = { now },
@@ -135,5 +139,32 @@ class ForegroundDetectorTest {
         )
         neutral.forEach { assertTrue(it, Neutral.isNeutral(it, f)) }
         listOf("com.droiddeck", "com.game.a", "com.discord").forEach { assertFalse(it, Neutral.isNeutral(it, f)) }
+    }
+
+    @Test fun steadyTicksUseIncrementalWindowWithOverlapAndResetOnScreenOffOrClockJump() {
+        resume("com.game.a")
+        // First tick queries full 10s window.
+        assertEquals("com.game.a", tick())
+        assertEquals(101_000L - ForegroundDetector.WINDOW_MS to 101_000L, windows.last())
+
+        // Second tick at +1s queries only [prev - OVERLAP_MS, t] = [100_500, 102_000].
+        assertEquals("com.game.a", tick())
+        assertEquals(101_000L - ForegroundDetector.OVERLAP_MS to 102_000L, windows.last())
+
+        // Late-flushed event just before prev (at 101_700) is still caught on the next tick at 103_000.
+        events += Resumed("com.game.b", "com.game.b.Main", 101_700L)
+        top = Result.success("com.game.b")
+        assertEquals("com.game.b", tick())
+        assertEquals(102_000L - ForegroundDetector.OVERLAP_MS to 103_000L, windows.last())
+
+        // Screen off resets lastQueryAt -> next tick queries full 10s window again.
+        detector.screenOff()
+        tick()
+        assertEquals(104_000L - ForegroundDetector.WINDOW_MS to 104_000L, windows.last())
+
+        // Backwards clock jump falls back to full 10s window.
+        now = 90_000L
+        detector.tick()
+        assertEquals(90_000L - ForegroundDetector.WINDOW_MS to 90_000L, windows.last())
     }
 }

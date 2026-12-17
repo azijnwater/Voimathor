@@ -33,7 +33,7 @@ class LightsDiagnosticsTest {
             "App version: 1.2 (12)", "Android: Android 13", "Model: AYN Thor",
             "Manage lights: on", "Effect: Cycle", "Speed: Fast", "Selected preset: Custom",
             "joystick_light_enabled: 1,1", "joystick_led_light_picker_color: #ff00E6FF,#ff3F6BFF", "led_light_brightness_percent: 0.8",
-            "Brightness: 80 %",
+            "Brightness: 80%",
             "In effect: Cycle, battery beat", "Why: Battery colour while charging", "Helper: up (connection 2)",
             "Frame rate: 30 a second", "Last write: 3 s ago", "Writes in the last minute: 1790",
             "Colour before: #ff00E6FF,#ff3F6BFF",

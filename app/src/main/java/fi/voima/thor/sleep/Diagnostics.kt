@@ -1,5 +1,6 @@
 package fi.voima.thor.sleep
 
+import fi.voima.thor.ui.percent
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -69,7 +70,7 @@ object Diagnostics {
         line("Turn off Bluetooth", onOff(s.bluetoothOff))
         line("Turn on Battery Saver", onOff(s.batterySaverOn))
         line("Sleep after (ms)", s.delayMs)
-        line("Only below a battery level", "${onOff(s.batteryCondition)}, below ${s.batteryBelow} %")
+        line("Only below a battery level", "${onOff(s.batteryCondition)}, below ${percent(s.batteryBelow)}")
         line("Only when not charging", onOff(s.notChargingOnly))
         line("Only at certain times", "${onOff(s.timeCondition)}, ${clock(s.fromMinute)} to ${clock(s.untilMinute)}")
         line("Stay asleep with the lid closed", onOff(s.lidStayAsleep))
@@ -120,7 +121,7 @@ object Diagnostics {
         line("Design taken as 10x", yesNo(cap.designScaled))
         line("Capacity (uAh)", "${cap.capacityUah ?: "unknown"} from ${cap.source.text}")
         line("Precise percent", b.precisePercent?.let { "%.1f".format(Locale.US, it) })
-        line("Health", b.healthPercent?.let { "%.1f %%".format(Locale.US, it) } ?: "not reported")
+        line("Health", b.healthPercent?.let { percent(it) } ?: "not reported")
 
         section("Last 5 sessions")
         if (d.sessions.isEmpty()) append("None\n")
@@ -136,12 +137,12 @@ object Diagnostics {
 
     private fun session(s: SleepSession) = buildString {
         append(time(s.startedAt)).append(", ").append(s.durationMs / 60_000).append(" min, ")
-        append(s.startPercent).append(" % to ").append(s.endPercent).append(" %")
+        append(percent(s.startPercent)).append(" to ").append(percent(s.endPercent))
         if (s.charged) append(", charged")
         if (s.falseWakes > 0) append(", ").append(s.falseWakes).append(" false wakes")
-        s.deepSleepPercent?.let { append(", deep sleep %.1f %%".format(Locale.US, it)) }
+        s.deepSleepPercent?.let { append(", deep sleep ${percent(it)}") }
         s.drainMah?.let { append(", %.0f mAh".format(Locale.US, it)) }
-        s.preciseDrainPercent?.let { append(", precise drain %.2f %%".format(Locale.US, it)) }
+        s.preciseDrainPercent?.let { append(", precise drain ${percent(it, 2)}") }
         append(if (s.counts) ", counts" else ", not counted")
     }
 

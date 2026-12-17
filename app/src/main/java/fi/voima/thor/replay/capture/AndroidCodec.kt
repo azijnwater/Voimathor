@@ -12,7 +12,9 @@ import java.nio.ByteOrder
 /** A started [MediaCodec] as an [Encoder]. Output is copied into one reused array, read on one thread. */
 internal open class CodecEncoder(private val codec: MediaCodec) : Encoder {
     private val info = MediaCodec.BufferInfo()
+    private val syncFrameParams = Bundle(1).apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
     private var scratch = ByteArray(64 * 1024)
+    private val reusableOutput = EncoderOutput.Buffer(0, 0L, key = false, config = false, bytes = scratch, size = 0)
 
     override fun dequeueOutput(timeoutUs: Long): EncoderOutput {
         val index = codec.dequeueOutputBuffer(info, timeoutUs)
@@ -25,19 +27,18 @@ internal open class CodecEncoder(private val codec: MediaCodec) : Encoder {
             buffer.position(info.offset)
             buffer.get(scratch, 0, size)
         }
-        return EncoderOutput.Buffer(
-            index,
-            info.presentationTimeUs,
-            key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0,
-            config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0,
-            bytes = scratch,
-            size = size,
-        )
+        reusableOutput.index = index
+        reusableOutput.ptsUs = info.presentationTimeUs
+        reusableOutput.key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+        reusableOutput.config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+        reusableOutput.bytes = scratch
+        reusableOutput.size = size
+        return reusableOutput
     }
 
     override fun release(index: Int) = codec.releaseOutputBuffer(index, false)
 
-    override fun requestKeyframe() = codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+    override fun requestKeyframe() = codec.setParameters(syncFrameParams)
 
     override fun dequeueInput(timeoutUs: Long): Int = codec.dequeueInputBuffer(timeoutUs)
 

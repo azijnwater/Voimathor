@@ -38,6 +38,15 @@ object WorkerProtocol {
     const val TX_START_SCREEN_RECORD: Int = IBinder.FIRST_CALL_TRANSACTION + 24
     const val TX_STOP_SCREEN_RECORD: Int = IBinder.FIRST_CALL_TRANSACTION + 25
     const val TX_GET_SCREEN_RECORD_STATE: Int = IBinder.FIRST_CALL_TRANSACTION + 26
+    const val TX_UPDATE_SAVED_BRIGHTNESS: Int = IBinder.FIRST_CALL_TRANSACTION + 27
+    const val TX_GET_MIC_MUTED: Int = IBinder.FIRST_CALL_TRANSACTION + 28
+    const val TX_SET_MIC_MUTED: Int = IBinder.FIRST_CALL_TRANSACTION + 29
+    const val TX_SET_DISPLAY_WAKE_ON_KEY: Int = IBinder.FIRST_CALL_TRANSACTION + 30
+    const val TX_GET_SF_FLIPS: Int = IBinder.FIRST_CALL_TRANSACTION + 31
+    const val TX_PUT_SETTING: Int = IBinder.FIRST_CALL_TRANSACTION + 32
+
+    const val DISPLAY_WAKE_CALLBACK_DESCRIPTOR: String = "fi.voima.thor.panel.root.IDisplayWakeCallback"
+    const val TX_ON_DISPLAY_WAKE_KEY: Int = IBinder.FIRST_CALL_TRANSACTION + 1
 }
 
 data class ScreenRecordState(

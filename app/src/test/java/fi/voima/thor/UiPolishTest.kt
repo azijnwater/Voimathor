@@ -1,8 +1,10 @@
 package fi.voima.thor
 
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
@@ -30,6 +32,7 @@ import fi.voima.thor.ui.setup.AccessRows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,46 +60,45 @@ class UiPolishTest {
         assertEquals("1 game has its own settings.", powerReason(true, gameHeld = false, gamesWithOwnSettings = 1))
     }
 
-    @Test fun eachThorFanModeHasOneLineAndCustomNone() {
-        listOf(FanMode.SILENT, FanMode.SMART, FanMode.SPORT).forEach { assertNotNull(fanModeLine(it)) }
-        assertNull(fanModeLine(FanMode.CUSTOM))
+    @Test fun eachVoimaFanProfileHasOneLine() {
+        (FanMode.PROFILES + FanMode.STOCK).forEach {
+            assertNotNull(fanModeLine(it))
+        }
     }
 
     @Test fun bottomScreenMenuStartsWithThePanelAndShowsValues() {
         val panel = PanelSettings(androidx.test.core.app.ApplicationProvider.getApplicationContext())
         panel.runtime.resetTileOrder()
+        panel.runtime.setLayout(fi.voima.thor.panel.model.PanelLayout())
         rule.setContent { VoimaTheme { androidx.compose.foundation.layout.Column { BottomScreenPage() } } }
-        // Instant replay is off by default, and its row says so.
-        rule.onNode(androidx.compose.ui.test.hasText("Instant replay") and androidx.compose.ui.test.hasText("Off")).assertExists()
-        // The panel's Show button sits above the menu: Up from the first menu row reaches it, Down comes back.
-        rule.onNodeWithText("Toggles").requestFocus()
-        rule.onNodeWithText("Toggles").performKeyInput { pressKey(Key.DirectionUp) }
-        rule.onNodeWithText("Show").assertIsFocused()
-        rule.onNodeWithText("Show").performKeyInput { pressKey(Key.DirectionDown) }
-        rule.onNodeWithText("Toggles").assertIsFocused()
+        // The panel card leads: its tile count, and the tile actions sit together.
+        rule.onNodeWithText(" tiles on ", substring = true).assertExists()
+        rule.onNodeWithText("Mode controls").assertExists()
+        rule.onNode(androidx.compose.ui.test.hasText("Mode controls") and androidx.compose.ui.test.hasText("3 controls")).assertExists()
+        // Up from the first menu row reaches the panel card's actions.
+        rule.onNodeWithText("AYN button & opening").requestFocus()
+        rule.onNodeWithText("AYN button & opening").performKeyInput { pressKey(Key.DirectionUp) }
+        rule.waitForIdle()
+        rule.onNodeWithText("AYN button & opening").assertIsNotFocused()
+        val card = listOf("Edit tiles", "Grid & labels", "Show panel", "Reconnect")
+        assertTrue(card.any { rule.onAllNodes(androidx.compose.ui.test.hasText(it) and androidx.compose.ui.test.isFocused()).fetchSemanticsNodes().isNotEmpty() })
     }
 
-    @Test fun powerTabBarHasFiveSubjectsAndIsWalkedByDpad() {
+    @Test fun powerTabBarHasFourSubjectsAndIsWalkedByDpad() {
         rule.mainClock.autoAdvance = false
         rule.setContent { VoimaTheme { AppShell(VoimaCore.get(LocalContext.current), start = Dest.POWER) {} } }
         rule.mainClock.advanceTimeBy(500)
-        // No catch-all tab and no Lights tab: lights, backup and diagnostics live on Device.
+        // No catch-all tab, no Lights tab and no Device tab: device health and diagnostics live under System.
         assertEquals(0, rule.onAllNodesWithText("More").fetchSemanticsNodes().size)
         // The one "Lights" is the rail's own section.
         assertEquals(1, rule.onAllNodesWithText("Lights").fetchSemanticsNodes().size)
         rule.onNodeWithText("Performance").requestFocus()
-        listOf("Fan", "Games", "Overlay", "Device").forEach { next ->
+        listOf("Fan", "Games", "Overlay").forEach { next ->
             rule.onNodeWithText("Performance").performKeyInput { pressKey(Key.DirectionRight) }
             rule.mainClock.advanceTimeBy(200)
             rule.onNodeWithText(next).assertIsFocused()
         }
-        rule.onNodeWithText("Device").performKeyInput { pressKey(Key.DirectionCenter) }
-        // The live readings keep the page busy, so step the clock and let the main looper run in between.
-        rule.mainClock.advanceTimeBy(500)
-        rule.waitForIdle()
-        rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithText("Back up or restore").assertExists()
-        rule.onNodeWithText("Copy diagnostics").assertExists()
+        assertEquals(0, rule.onAllNodesWithText("Device").fetchSemanticsNodes().size)
     }
 
     @Test fun accessRowKeepsFocusWhenItsGrantArrives() {
@@ -117,5 +119,21 @@ class UiPolishTest {
     private fun noManualPage(): Int {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         return Grant.entries.count { it != Grant.PSERVER && fi.voima.thor.core.priv.Privileges.manualIntent(ctx, it) == null }
+    }
+
+    /** Blur needs a see-through background: until there is one, the stepper is dimmed and says why. */
+    @Test fun blurSaysWhatItNeeds() {
+        val panel = PanelSettings(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+        panel.write { overlayTransparencyPercent = 0 }
+        rule.setContent {
+            VoimaTheme {
+                val snap = panel.snapshot.collectAsState().value
+                androidx.compose.foundation.layout.Column { fi.voima.thor.ui.assistant.AppearancePage(panel, snap) }
+            }
+        }
+        rule.onNodeWithText("Raise background transparency to see blur.").assertExists()
+        panel.write { overlayTransparencyPercent = 20 }
+        rule.waitUntil(3000) { rule.onAllNodesWithText("Raise background transparency to see blur.").fetchSemanticsNodes().isEmpty() }
+        panel.write { overlayTransparencyPercent = 0 }
     }
 }

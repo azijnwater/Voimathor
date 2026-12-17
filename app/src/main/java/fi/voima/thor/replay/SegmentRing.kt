@@ -7,66 +7,162 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.EnumMap
 
 /**
- * The replay buffer: encoded samples on disk as rolling segment files, each starting on a video keyframe.
+ * The replay buffer: encoded video and audio samples stored as rolling segments, each starting on a video keyframe.
+ *
+ * Supports two storage modes:
+ * - **In-memory** ([inMemory] == true, via [SegmentRing.inMemory]): stores segments in fixed-size [SlabBuffer] slabs
+ *   with a bounded slab pool for zero steady-state flash writes and minimal GC pressure.
+ * - **Disk-backed** ([inMemory] == false, via `SegmentRing(dir, ...)`): writes rolling segment files under `dir`,
+ *   used as a fallback when a configured clip window/bitrate exceeds the RAM budget.
  *
  * Samples before the first keyframe are dropped. A new segment starts on the first keyframe at least [segmentUs]
- * after the current one began. The oldest segment is deleted once the next one alone still reaches [windowUs] back
- * from the newest sample, so disk use stays at about [windowUs] + [segmentUs] of stream.
+ * after the current one began, or immediately when a new capture session begins via [beginSession] (preserving
+ * existing segments across setting changes). The oldest segment is pruned once the next one alone still reaches
+ * [windowUs] back from the newest sample, so buffer usage stays at about [windowUs] + [segmentUs] of stream.
  *
- * A save takes a [ClipPlan] (pinning the files it names) and reads them while recording goes on; files pruned while
- * a plan is out are deleted when the last plan is released. All methods are thread-safe.
+ * A save takes a [ClipPlan] (pinning the segments it names) and reads them lock-free while recording goes on;
+ * segments pruned while a plan is out are reclaimed when the last plan is released. All methods are thread-safe.
  */
 class SegmentRing(
-    private val dir: File,
-    private val windowUs: Long,
+    private val dir: File?,
+    windowUs: Long,
     private val segmentUs: Long = DEFAULT_SEGMENT_US,
 ) {
     private class KeyPoint(val ptsUs: Long, val offset: Long)
 
-    private class Segment(val file: File, val startUs: Long) {
+    private class Segment(
+        val file: File?,
+        val slabs: SlabBuffer?,
+        val startUs: Long,
+        val videoFormat: TrackFormat,
+        var audioFormat: TrackFormat?,
+    ) {
         val keyframes = ArrayList<KeyPoint>()
         var bytes = 0L
+        var hasAudio = false
     }
 
-    private val formats = EnumMap<Track, TrackFormat>(Track::class.java)
+    /** True when buffered segments live in RAM slabs instead of segment files on disk. */
+    val inMemory: Boolean get() = dir == null
+
+    private var windowUs: Long = windowUs
+    private val sessionFormats = EnumMap<Track, TrackFormat>(Track::class.java)
     private val segments = ArrayDeque<Segment>()
     private var out: DataOutputStream? = null
+    private val headerBuf = ByteArray(RecordCodec.HEADER_SIZE)
     private var newestUs = Long.MIN_VALUE
     private var lastAudioUs = Long.MIN_VALUE
     private var nextIndex = 0
     private var pins = 0
-    private val doomed = ArrayList<File>()
+    private val doomedFiles = ArrayList<File>()
+    private val doomedSlabs = ArrayList<SlabBuffer>()
+    private val slabPool = ArrayDeque<ByteArray>()
     private var closed = false
 
+    private var awaitingSessionKeyframe = true
+    private var sessionAnchorUs = Long.MIN_VALUE
+    private var sessionPtsOffsetUs = 0L
+
     init {
-        dir.mkdirs()
+        dir?.mkdirs()
+    }
+
+    /** Updates the retention window without dropping buffered segments (pruning only if shortened). */
+    @Synchronized fun setWindowUs(newWindowUs: Long) {
+        if (closed) return
+        windowUs = newWindowUs
+        prune()
+    }
+
+    /**
+     * Prepares the ring to accept a new capture session (e.g. after quality or audio settings changed)
+     * without clearing buffered segments or interrupting in-flight saves. The next session's first
+     * video keyframe starts a fresh segment and bridges its timestamps monotonically onto [newestUs].
+     */
+    @Synchronized fun beginSession() {
+        if (closed) return
+        runCatching { out?.flush() }
+        runCatching { out?.close() }
+        out = null
+        sessionFormats.clear()
+        awaitingSessionKeyframe = true
+        sessionAnchorUs = newestUs
+        sessionPtsOffsetUs = 0L
     }
 
     @Synchronized fun setFormat(track: Track, format: TrackFormat) {
-        formats[track] = format
+        if (closed) return
+        sessionFormats[track] = format
+        if (!awaitingSessionKeyframe) {
+            val current = segments.lastOrNull()
+            if (track == Track.AUDIO && current != null && current.audioFormat == null) {
+                current.audioFormat = format
+            } else if (track == Track.VIDEO && current != null && !current.videoFormat.videoMatches(format)) {
+                awaitingSessionKeyframe = true
+                sessionAnchorUs = newestUs
+                sessionPtsOffsetUs = 0L
+            }
+        }
     }
 
-    @Synchronized fun append(s: Record.Sample) {
+    @Synchronized fun append(s: Record.Sample) = appendRaw(s.track, s.ptsUs, s.key, s.data, s.data.size)
+
+    /** Zero-allocation append from a reusable scratch buffer. */
+    @Synchronized fun appendRaw(track: Track, ptsUs: Long, key: Boolean, data: ByteArray, size: Int) {
         if (closed) return
+        if (awaitingSessionKeyframe) {
+            if (track != Track.VIDEO || !key) return
+            val vFmt = sessionFormats[Track.VIDEO] ?: return
+            sessionPtsOffsetUs = computeSessionOffset(sessionAnchorUs, ptsUs)
+            awaitingSessionKeyframe = false
+            val adjPts = ptsUs + sessionPtsOffsetUs
+            rotate(adjPts, vFmt, sessionFormats[Track.AUDIO])
+            writeSampleToCurrent(track, adjPts, key, data, size)
+            return
+        }
+        val adjPts = ptsUs + sessionPtsOffsetUs
         val current = segments.lastOrNull()
-        if (s.track == Track.VIDEO && s.key && (current == null || s.ptsUs - current.startUs >= segmentUs)) rotate(s.ptsUs)
+        if (track == Track.VIDEO && key && (current == null || adjPts - current.startUs >= segmentUs)) {
+            val vFmt = sessionFormats[Track.VIDEO] ?: current?.videoFormat ?: return
+            rotate(adjPts, vFmt, sessionFormats[Track.AUDIO])
+        }
+        writeSampleToCurrent(track, adjPts, key, data, size)
+    }
+
+    private fun writeSampleToCurrent(track: Track, ptsUs: Long, key: Boolean, data: ByteArray, size: Int) {
         val seg = segments.lastOrNull() ?: return
-        if (s.track == Track.VIDEO && s.key) seg.keyframes += KeyPoint(s.ptsUs, seg.bytes)
-        RecordCodec.write(out!!, s)
-        seg.bytes += RecordCodec.sampleSize(s)
-        if (s.ptsUs > newestUs) newestUs = s.ptsUs
-        if (s.track == Track.AUDIO) lastAudioUs = s.ptsUs
-        prune()
+        val slabBuf = seg.slabs
+        val stream = if (slabBuf == null) out ?: return else null
+        if (track == Track.VIDEO && key) seg.keyframes += KeyPoint(ptsUs, seg.bytes)
+        if (slabBuf != null) {
+            RecordCodec.encodeSampleHeader(track, key, ptsUs, size, headerBuf)
+            slabBuf.write(headerBuf, 0, RecordCodec.HEADER_SIZE, ::acquireSlab)
+            slabBuf.write(data, 0, size, ::acquireSlab)
+        } else {
+            RecordCodec.writeSample(stream!!, track, key, ptsUs, data, size, headerBuf)
+        }
+        seg.bytes += RecordCodec.sampleSize(size)
+        if (ptsUs > newestUs) newestUs = ptsUs
+        if (track == Track.AUDIO) {
+            seg.hasAudio = true
+            lastAudioUs = ptsUs
+        }
+        if (segments.size >= 2 && segments[1].startUs <= newestUs - windowUs) prune()
     }
 
     /** How far back a save can reach right now. */
     @get:Synchronized val bufferedUs: Long
         get() = segments.firstOrNull()?.let { (newestUs - it.startUs).coerceAtLeast(0) } ?: 0
 
-    @get:Synchronized val bytesOnDisk: Long get() = segments.sumOf { it.bytes }
+    /** Total bytes currently held across active segments (in RAM or on disk). */
+    @get:Synchronized val bytesBuffered: Long get() = segments.sumOf { it.bytes }
+
+    /** Total bytes currently stored in segment files on disk (always 0 when [inMemory]). */
+    @get:Synchronized val bytesOnDisk: Long get() = if (inMemory) 0L else segments.sumOf { it.bytes }
 
     /**
      * The last [clipUs] of the buffer, starting on a keyframe: the latest one at or before (newest - [clipUs]), so the
@@ -74,63 +170,143 @@ class SegmentRing(
      * Release the plan with [release] when done reading.
      */
     @Synchronized fun plan(clipUs: Long): ClipPlan? {
-        if (closed || formats[Track.VIDEO] == null) return null
+        if (closed || segments.isEmpty()) return null
         out?.flush()
         val keys = segments.flatMap { seg -> seg.keyframes.map { seg to it } }
         val startUs = cutStart(keys.map { it.second.ptsUs }, newestUs, clipUs) ?: return null
         val (first, key) = keys.first { it.second.ptsUs == startUs }
         val pieces = segments.dropWhile { it !== first }.map { seg ->
-            ClipPlan.Piece(seg.file, if (seg === first) key.offset else 0L, seg.bytes)
+            ClipPlan.Piece(
+                file = seg.file,
+                from = if (seg === first) key.offset else 0L,
+                to = seg.bytes,
+                videoFormat = seg.videoFormat,
+                audioFormat = seg.audioFormat,
+                hasAudio = seg.hasAudio,
+                slabs = seg.slabs?.snapshotUpTo(seg.bytes),
+                slabSize = SlabBuffer.SLAB_SIZE,
+            )
         }
+        if (pieces.isEmpty()) return null
         pins++
+        val targetVideo = pieces.last().videoFormat
         // MediaMuxer can't finish a file with an empty track, so audio goes in only if the clip has some.
-        val clipFormats = EnumMap(formats).apply { if (lastAudioUs < startUs) remove(Track.AUDIO) }
+        val hasAnyAudioInClip = lastAudioUs >= startUs && pieces.any { it.hasAudio && it.audioFormat != null }
+        val targetAudio = if (hasAnyAudioInClip) pieces.lastOrNull { it.hasAudio && it.audioFormat != null }?.audioFormat else null
+        val clipFormats = EnumMap<Track, TrackFormat>(Track::class.java).apply {
+            put(Track.VIDEO, targetVideo)
+            if (targetAudio != null) put(Track.AUDIO, targetAudio)
+        }
         return ClipPlan(clipFormats, pieces, startUs, newestUs)
     }
 
     @Synchronized fun release(@Suppress("UNUSED_PARAMETER") plan: ClipPlan) {
         pins = (pins - 1).coerceAtLeast(0)
-        if (pins == 0) deleteDoomed()
+        if (pins == 0) {
+            reclaimDoomed()
+            if (closed) {
+                slabPool.clear()
+                dir?.listFiles()?.forEach { it.delete() }
+            }
+        }
     }
 
-    /** Stops taking samples and deletes the buffer (files a plan still reads go when it is released). */
+    /** Stops taking samples and drops the buffer (segments a plan still reads go when it is released). */
     @Synchronized fun close() {
         if (closed) return
         closed = true
         runCatching { out?.close() }
         out = null
-        segments.forEach { doomed += it.file }
+        segments.forEach { seg ->
+            seg.file?.let { doomedFiles += it }
+            seg.slabs?.let { doomedSlabs += it }
+        }
         segments.clear()
+        slabPool.clear()
         if (pins == 0) {
-            deleteDoomed()
-            dir.listFiles()?.forEach { it.delete() }
+            reclaimDoomed()
+            dir?.listFiles()?.forEach { it.delete() }
         }
     }
 
-    private fun rotate(startUs: Long) {
-        runCatching { out?.close() }
-        val file = File(dir, "seg-${nextIndex++}.bin")
-        out = DataOutputStream(BufferedOutputStream(FileOutputStream(file), 1 shl 16))
-        segments.addLast(Segment(file, startUs))
+    private fun rotate(startUs: Long, videoFormat: TrackFormat, audioFormat: TrackFormat?) {
+        val baseDir = dir
+        if (baseDir == null) {
+            segments.addLast(Segment(file = null, slabs = SlabBuffer(), startUs = startUs, videoFormat = videoFormat, audioFormat = audioFormat))
+        } else {
+            runCatching { out?.close() }
+            val file = File(baseDir, "seg-${nextIndex++}.bin")
+            out = DataOutputStream(BufferedOutputStream(FileOutputStream(file), 1 shl 18))
+            segments.addLast(Segment(file = file, slabs = null, startUs = startUs, videoFormat = videoFormat, audioFormat = audioFormat))
+        }
     }
 
     private fun prune() {
-        while (segments.size >= 2 && segments[1].startUs <= newestUs - windowUs) doomed += segments.removeFirst().file
-        if (pins == 0) deleteDoomed()
+        while (segments.size >= 2 && segments[1].startUs <= newestUs - windowUs) {
+            val old = segments.removeFirst()
+            old.file?.let { doomedFiles += it }
+            old.slabs?.let { doomedSlabs += it }
+        }
+        if (pins == 0) reclaimDoomed()
     }
 
-    private fun deleteDoomed() {
-        doomed.forEach { it.delete() }
-        doomed.clear()
+    private fun acquireSlab(): ByteArray = slabPool.removeLastOrNull() ?: ByteArray(SlabBuffer.SLAB_SIZE)
+
+    private fun reclaimDoomed() {
+        doomedFiles.forEach { it.delete() }
+        doomedFiles.clear()
+        if (closed) {
+            doomedSlabs.forEach { it.clear() }
+        } else {
+            doomedSlabs.forEach { buf ->
+                buf.drainSlabs { slab ->
+                    if (slabPool.size < MAX_POOLED_SLABS) slabPool.addLast(slab)
+                }
+            }
+        }
+        doomedSlabs.clear()
     }
 
     companion object {
         const val DEFAULT_SEGMENT_US = 10_000_000L
+        /** Gaps up to 250 ms across a capture restart are preserved verbatim; larger or non-monotonic jumps are bridged. */
+        const val MAX_NATURAL_GAP_US = 250_000L
+        /** Bridged step (~1 frame at 30 fps) inserted between sessions when compacting a restart gap. */
+        const val BRIDGE_GAP_US = 33_333L
+        /** Max recycled 256 KiB slabs kept in the pool (~20 MiB) to eliminate steady-state GC churn. */
+        private const val MAX_POOLED_SLABS = 80
+
+        /** Creates an in-memory slab-backed [SegmentRing] with zero disk writes during recording. */
+        fun inMemory(windowUs: Long, segmentUs: Long = DEFAULT_SEGMENT_US): SegmentRing =
+            SegmentRing(dir = null, windowUs = windowUs, segmentUs = segmentUs)
+
+        /** Computes the PTS offset applied to a new session so timestamps stay monotonic and free of long restart freezes. */
+        fun computeSessionOffset(previousNewestUs: Long, firstSamplePtsUs: Long): Long {
+            if (previousNewestUs == Long.MIN_VALUE) return 0L
+            val gap = firstSamplePtsUs - previousNewestUs
+            return if (gap <= 0L || gap > MAX_NATURAL_GAP_US) {
+                (previousNewestUs + BRIDGE_GAP_US) - firstSamplePtsUs
+            } else {
+                0L
+            }
+        }
 
         /** Start of a clip of [clipUs] ending at [newestUs], given the buffered keyframe times in order. */
         fun cutStart(keyframesUs: List<Long>, newestUs: Long, clipUs: Long): Long? {
             if (keyframesUs.isEmpty()) return null
             return keyframesUs.lastOrNull { it <= newestUs - clipUs } ?: keyframesUs.first()
+        }
+
+        /** Estimated bytes held in the ring itself ([windowUs] + one spare [segmentUs]). */
+        fun ringBudgetBytes(windowUs: Long, bitsPerSecond: Long, segmentUs: Long = DEFAULT_SEGMENT_US): Long {
+            val bytesPerUs = bitsPerSecond / 8.0 / 1_000_000.0
+            return ((windowUs + segmentUs) * bytesPerUs).toLong()
+        }
+
+        /** Estimated bytes for a single saved clip of [clipUs] at [bitsPerSecond]. */
+        fun clipBytes(clipUs: Long, bitsPerSecond: Long): Long {
+            val bytesPerUs = bitsPerSecond / 8.0 / 1_000_000.0
+            return (clipUs * bytesPerUs).toLong()
         }
 
         /** Disk the buffer needs at [bitsPerSecond], with one spare segment and the clip a save writes next to it. */
@@ -141,34 +317,197 @@ class SegmentRing(
     }
 }
 
-/** What a save reads: byte ranges of segment files, in order, and the clip's time span. */
+/**
+ * Append-only chunked byte storage using fixed-size [ByteArray] slabs. Avoids giant array doubling/copying and lets
+ * readers safely read `[0, byteLimit)` lock-free from a snapshot while appends continue past `byteLimit`.
+ */
+internal class SlabBuffer(private val slabSize: Int = SLAB_SIZE) {
+    private val slabs = ArrayList<ByteArray>()
+    var size: Long = 0L
+        private set
+
+    fun write(src: ByteArray, srcOff: Int, len: Int, allocate: () -> ByteArray) {
+        var remaining = len
+        var off = srcOff
+        while (remaining > 0) {
+            val slabIdx = (size / slabSize).toInt()
+            val slabOff = (size % slabSize).toInt()
+            if (slabIdx == slabs.size) slabs.add(allocate())
+            val slab = slabs[slabIdx]
+            val copy = minOf(remaining, slabSize - slabOff)
+            System.arraycopy(src, off, slab, slabOff, copy)
+            size += copy
+            off += copy
+            remaining -= copy
+        }
+    }
+
+    fun snapshotUpTo(byteLimit: Long): Array<ByteArray> {
+        if (byteLimit <= 0L) return emptyArray()
+        val count = ((byteLimit + slabSize - 1) / slabSize).toInt().coerceAtMost(slabs.size)
+        return Array(count) { slabs[it] }
+    }
+
+    fun drainSlabs(recycle: (ByteArray) -> Unit) {
+        for (i in 0 until slabs.size) recycle(slabs[i])
+        slabs.clear()
+        size = 0L
+    }
+
+    fun clear() {
+        slabs.clear()
+        size = 0L
+    }
+
+    companion object {
+        const val SLAB_SIZE = 256 * 1024
+    }
+}
+
+/** Lock-free [InputStream] over a snapshot of [SlabBuffer] slabs within `[pos, end)`. */
+internal class SlabInputStream(
+    private val slabs: Array<ByteArray>,
+    private val slabSize: Int,
+    private var pos: Long,
+    private val end: Long,
+) : InputStream() {
+    override fun read(): Int {
+        if (pos >= end) return -1
+        val slabIdx = (pos / slabSize).toInt()
+        val slabOff = (pos % slabSize).toInt()
+        pos++
+        return slabs[slabIdx][slabOff].toInt() and 0xFF
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (len == 0) return 0
+        val remaining = end - pos
+        if (remaining <= 0L) return -1
+        var toRead = minOf(len.toLong(), remaining).toInt()
+        var dstOff = off
+        var totalRead = 0
+        while (toRead > 0) {
+            val slabIdx = (pos / slabSize).toInt()
+            val slabOff = (pos % slabSize).toInt()
+            val take = minOf(toRead, slabSize - slabOff)
+            System.arraycopy(slabs[slabIdx], slabOff, b, dstOff, take)
+            pos += take
+            dstOff += take
+            toRead -= take
+            totalRead += take
+        }
+        return totalRead
+    }
+}
+
+/** What a save reads: byte ranges of segments (in-memory slabs or files), in order, and the clip's time span. */
 class ClipPlan(
     val formats: Map<Track, TrackFormat>,
     val pieces: List<Piece>,
     val startUs: Long,
     val endUs: Long,
 ) {
-    class Piece(val file: File, val from: Long, val to: Long)
+    class Piece(
+        val file: File?,
+        val from: Long,
+        val to: Long,
+        val videoFormat: TrackFormat,
+        val audioFormat: TrackFormat? = null,
+        val hasAudio: Boolean = audioFormat != null,
+        internal val slabs: Array<ByteArray>? = null,
+        internal val slabSize: Int = SlabBuffer.SLAB_SIZE,
+    ) {
+        /** Zero-allocation sample iteration within `[startUs, endUs]` using a reusable [scratch] buffer. */
+        fun forEachSampleRaw(
+            startUs: Long,
+            endUs: Long,
+            scratch: RecordCodec.SampleScratch,
+            block: (track: Track, ptsUs: Long, key: Boolean, data: ByteArray, size: Int) -> Unit,
+        ) {
+            if (from >= to) return
+            val rawStream: InputStream = when {
+                slabs != null -> SlabInputStream(slabs, slabSize, from, to)
+                file != null -> BufferedInputStream(FileInputStream(file), 1 shl 16)
+                else -> return
+            }
+            DataInputStream(rawStream).use { input ->
+                if (slabs == null) {
+                    var skipped = 0L
+                    while (skipped < from) {
+                        val n = input.skip(from - skipped)
+                        if (n <= 0) return@use
+                        skipped += n
+                    }
+                }
+                var at = from
+                while (at < to) {
+                    var sampleBytes = 0L
+                    val more = RecordCodec.readInto(
+                        input = input,
+                        scratch = scratch,
+                        onSample = { track, ptsUs, key, data, size ->
+                            sampleBytes = RecordCodec.sampleSize(size)
+                            if (ptsUs in startUs..endUs) {
+                                block(track, ptsUs, key, data, size)
+                            }
+                        },
+                        onFormat = { _, _ -> },
+                        onFailed = { _ -> },
+                    )
+                    if (!more || sampleBytes == 0L) break
+                    at += sampleBytes
+                }
+            }
+        }
+
+        /** Reads this piece's samples in stream order within `[startUs, endUs]`. */
+        fun forEachSample(startUs: Long, endUs: Long, block: (Record.Sample) -> Unit) {
+            val scratch = RecordCodec.SampleScratch()
+            forEachSampleRaw(startUs, endUs, scratch) { track, ptsUs, key, data, size ->
+                block(Record.Sample(track, ptsUs, key, data.copyOf(size)))
+            }
+        }
+    }
 
     val durationUs: Long get() = endUs - startUs
 
+    /** True when pieces differ in video resolution/codec config and must be stitched via transcode. */
+    val needsVideoTranscode: Boolean
+        get() {
+            val target = formats[Track.VIDEO] ?: return false
+            return pieces.any { !it.videoFormat.videoMatches(target) }
+        }
+
+    /** True when the clip has an audio track but some pieces lack matching audio (silence fill needed). */
+    val needsAudioSilenceFill: Boolean
+        get() {
+            val target = formats[Track.AUDIO] ?: return false
+            return pieces.any { !it.hasAudio || it.audioFormat?.audioMatches(target) != true }
+        }
+
+    /** True when the clip's audio track is raw PCM and must be AAC-encoded during save. */
+    val needsAudioEncode: Boolean
+        get() = formats[Track.AUDIO]?.isRawPcm == true
+
+    /** True when all pieces can be remuxed directly with zero re-encoding and no silence synthesis. */
+    val isFastPath: Boolean get() = !needsVideoTranscode && !needsAudioSilenceFill && !needsAudioEncode
+
+    /** Zero-allocation stream-order sample iteration across all pieces. */
+    fun forEachSampleRaw(
+        scratch: RecordCodec.SampleScratch = RecordCodec.SampleScratch(),
+        block: (track: Track, ptsUs: Long, key: Boolean, data: ByteArray, size: Int) -> Unit,
+    ) {
+        for (p in pieces) {
+            p.forEachSampleRaw(startUs, endUs, scratch, block)
+        }
+    }
+
     /** The clip's samples in stream order. Audio from before the first frame is skipped. */
     fun forEachSample(block: (Record.Sample) -> Unit) {
+        val scratch = RecordCodec.SampleScratch()
         for (p in pieces) {
-            DataInputStream(BufferedInputStream(FileInputStream(p.file), 1 shl 16)).use { input ->
-                var skipped = 0L
-                while (skipped < p.from) {
-                    val n = input.skip(p.from - skipped)
-                    if (n <= 0) return@use
-                    skipped += n
-                }
-                var at = p.from
-                while (at < p.to) {
-                    val s = RecordCodec.read(input) as? Record.Sample ?: break
-                    at += RecordCodec.sampleSize(s)
-                    if (s.ptsUs < startUs || s.ptsUs > endUs) continue
-                    block(s)
-                }
+            p.forEachSampleRaw(startUs, endUs, scratch) { track, ptsUs, key, data, size ->
+                block(Record.Sample(track, ptsUs, key, data.copyOf(size)))
             }
         }
     }

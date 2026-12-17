@@ -69,6 +69,12 @@ class Updater private constructor(private val app: Context) {
         _autoUpdate.value = on
     }
 
+    /** Clears persisted updater preferences and restores default auto-update state. */
+    fun resetToDefaults() {
+        prefs.edit().clear().commit()
+        _autoUpdate.value = true
+    }
+
     /** The Updates row's button. Update and Install run now, whatever is open. */
     fun act(action: UpdateAction) {
         if (BuildConfig.DEBUG) return
@@ -228,8 +234,27 @@ class Updater private constructor(private val app: Context) {
         private const val KEY_REJECTED = "rejectedVersion"
 
         @Volatile private var instance: Updater? = null
-        fun get(context: Context): Updater = instance ?: synchronized(this) {
-            instance ?: Updater(context.applicationContext).also { instance = it }
+        @Volatile private var instanceApp: Context? = null
+        fun get(context: Context): Updater {
+            val app = context.applicationContext
+            instance?.takeIf { instanceApp === app }?.let { return it }
+            return synchronized(this) {
+                instance?.takeIf { instanceApp === app } ?: Updater(app).also {
+                    instance = it
+                    instanceApp = app
+                }
+            }
+        }
+
+        /** Resets live updater preferences if initialized, or clears `voima_update` directly. */
+        fun reset(context: Context) {
+            val app = context.applicationContext
+            val live = instance?.takeIf { instanceApp === app }
+            if (live != null) {
+                live.resetToDefaults()
+                return
+            }
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         }
 
         /** Every signer of the installed app is a signer of the candidate, now or in its rotation history. */

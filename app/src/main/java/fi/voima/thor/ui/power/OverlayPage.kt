@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -26,6 +29,7 @@ import fi.voima.thor.ui.components.SmallButton
 import fi.voima.thor.ui.components.Stepper
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.percent
 import fi.voima.thor.ui.theme.VoimaType
 
 /** The overlay's elements, grouped by what they measure. */
@@ -37,38 +41,51 @@ private val overlayGroups: List<Pair<String, List<Pair<OverlayElement, String>>>
     "Status" to listOf(OverlayElement.AUTO to "Auto mode", OverlayElement.TIMER to "Timer"),
 )
 
-/** The Overlay tab: the in-game overlay and the in-game quick menu (section 10). */
+/**
+ * The Overlay tab: the in-game overlay, the quick menu and its controller shortcut, then what the overlay shows
+ * (section 10). The overlay shows over Voimathor only during an explicit Position preview, ended by Done or by leaving.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun OverlayPage(core: PowerCore, st: PowerState) {
     val ctx = LocalContext.current
     val s = st.settings
-    // While this tab is open the overlay shows over Voimathor and can be dragged into place.
-    DisposableEffect(Unit) {
+    var positioning by rememberSaveable { mutableStateOf(false) }
+    DisposableEffect(positioning) {
         val overlays = VoimaPower.overlays(ctx)
-        overlays.setPreview(true)
+        overlays.setPreview(positioning)
         onDispose { overlays.setPreview(false) }
     }
     val size = rememberDebounced(s.overlaySize) { core.setOverlaySize(it) }
     val opacity = rememberDebounced(s.overlayOpacity) { core.setOverlayOpacity(it) }
     Section("") {
-        ToggleRow("In-game overlay", s.overlay, if (s.overlay) "Drag to move it" else null) { ctx.openGrant(core.setOverlay(it)) }
+        ToggleRow("In-game overlay", s.overlay) { ctx.openGrant(core.setOverlay(it)) }
+        SettingRow(
+            "Position",
+            if (positioning) "Drag the overlay into place, then choose Done." else "Shows the overlay here so you can drag it.",
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!positioning && s.overlayPosition != null) SmallButton("Reset") { core.setOverlayPosition(null) }
+                SmallButton(if (positioning) "Done" else "Position preview") { positioning = !positioning }
+            }
+        }
         ChoiceRow("Layout", null, OverlayLayout.entries, s.overlayLayout, { if (it == OverlayLayout.ONE_LINE) "One line" else "Block" }) {
             core.setOverlayLayout(it)
         }
         Stepper(
             "Size",
-            "${size.value} %",
+            percent(size.value),
             onDec = { size.value = (size.value - 10).coerceIn(80, 150) },
             onInc = { size.value = (size.value + 10).coerceIn(80, 150) },
         )
         Stepper(
             "Opacity",
-            "${opacity.value} %",
+            percent(opacity.value),
             onDec = { opacity.value = (opacity.value - 5).coerceIn(40, 100) },
             onInc = { opacity.value = (opacity.value + 5).coerceIn(40, 100) },
         )
     }
+    QuickMenuSection(core, st)
     Section("Shown") {
         overlayGroups.forEach { (title, items) ->
             Txt(title, style = VoimaType.Label)
@@ -80,7 +97,6 @@ internal fun OverlayPage(core: PowerCore, st: PowerState) {
             }
         }
     }
-    QuickMenuSection(core, st)
 }
 
 @Composable
@@ -88,7 +104,7 @@ private fun QuickMenuSection(core: PowerCore, st: PowerState) {
     val ctx = LocalContext.current
     val s = st.settings
     val capturing by remember { VoimaPower.capturing(ctx) }.collectAsStateWithLifecycle()
-    Section("") {
+    Section("Quick menu & controller shortcut") {
         ToggleRow("In-game quick menu", s.quickMenu) { core.setQuickMenu(it) }
         if (s.quickMenu) {
             SettingRow(

@@ -88,7 +88,7 @@ class PowerStoreTest {
         val store = PowerStore(prefs())
         val setup = store.createSetup("Quiet", Limits(mapOf(0 to 1_000_000), 295_000))
         val hades = GameSettings(
-            "com.supergiant.hades", mode = GameMode.Of(PowerMode.AUTO), fan = FanMode.SPORT,
+            "com.supergiant.hades", mode = GameMode.Of(PowerMode.AUTO), fan = FanMode.PERFORMANCE,
             share = FrameShare.HALF, park = false, priority = Priority.BALANCED, overlay = true,
         )
         val other = GameSettings("org.example.other", mode = GameMode.Setup(setup.id))
@@ -142,15 +142,21 @@ class PowerStoreTest {
         val games = listOf(
             GameSettings("a.b", mode = GameMode.Setup("a"), park = true),
             GameSettings("c.d", mode = GameMode.Stock),
-            GameSettings("e.f", mode = GameMode.Of(PowerMode.BATTERY_SAVER), fan = FanMode.SILENT, share = FrameShare.QUARTER),
+            GameSettings("e.f", mode = GameMode.Of(PowerMode.BATTERY_SAVER), fan = FanMode.QUIET, share = FrameShare.QUARTER),
         )
         assertEquals(games, PowerJson.games(PowerJson.games(games)))
+        // Per-game fans saved under older names migrate: Silent is Quiet, Smart is Auto, Sport is Performance,
+        // and the never-shipped Longevity is Balanced.
+        for ((old, now) in listOf("SILENT" to FanMode.QUIET, "SMART" to FanMode.AUTO, "SPORT" to FanMode.PERFORMANCE, "LONGEVITY" to FanMode.BALANCED)) {
+            val json = PowerJson.games(listOf(GameSettings("g.h", fan = FanMode.QUIET))).replace("\"QUIET\"", "\"$old\"")
+            assertEquals(now, PowerJson.games(json).single().fan)
+        }
         assertEquals(emptyList<SavedSetup>(), PowerJson.setups("not json"))
     }
 
     @Test fun storedPerGameRefreshRatesAreIgnored() {
         assertEquals(
-            listOf(GameSettings("a.b", fan = FanMode.SPORT)),
+            listOf(GameSettings("a.b", fan = FanMode.PERFORMANCE)),
             PowerJson.games("""[{"pkg":"a.b","fan":"SPORT","refreshHz":60}]"""),
         )
         assertEquals(
@@ -161,10 +167,10 @@ class PowerStoreTest {
 
     @Test fun ledgerPersists() {
         val store = PowerStore(prefs())
-        store.editLedger { it.governor(0, "walt").frameCap("com.game.one").fan(4).offline(7) }
+        store.editLedger { it.governor(0, "walt").frameCap("com.game.one").fan(4).offline(7).perfMode(2).perfMode(1) }
         val expected = Ledger(
             governors = mapOf(0 to "walt"), framePackages = setOf("com.game.one"), fanDriven = true, fanBefore = 4,
-            offlineCores = setOf(7),
+            offlineCores = setOf(7), perfModeBefore = 2,
         )
         assertEquals(expected, store.ledger)
         assertEquals(expected, reopen().ledger)

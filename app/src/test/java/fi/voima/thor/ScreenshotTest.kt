@@ -56,8 +56,8 @@ class ScreenshotTest {
     @Test fun power() = shoot(Dest.POWER)
     @Test fun sleep() = shoot(Dest.SLEEP)
     @Test fun bottomScreen() = shoot(Dest.BOTTOM_SCREEN)
-    @Test fun setup() = shoot(Dest.SETUP)
-    @Test fun about() = shoot(Dest.ABOUT)
+    @Test fun capture() = shoot(Dest.CAPTURE)
+    @Test fun system() = shoot(Dest.SYSTEM)
 
     private val release = fi.voima.thor.update.Release(
         fi.voima.thor.update.Version(0, 2, 0),

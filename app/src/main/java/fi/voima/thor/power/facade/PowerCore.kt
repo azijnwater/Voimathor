@@ -1,5 +1,6 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.core.Thor
 import fi.voima.thor.core.ProblemLog
 import fi.voima.thor.core.Problem
 import fi.voima.thor.power.auto.AutoStatus
@@ -8,6 +9,7 @@ import fi.voima.thor.power.device.CustomGovernor
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.engine.AutoTier
 import fi.voima.thor.power.engine.Desired
 import fi.voima.thor.power.engine.PowerEngine
 import fi.voima.thor.power.engine.Tables
@@ -33,6 +35,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -40,16 +44,21 @@ import kotlinx.coroutines.launch
 interface EngineControl {
     val desired: StateFlow<Desired?>
     val problem: StateFlow<String?>
+    val autoFan: StateFlow<AutoTier?> get() = NO_AUTO_FAN
     fun start(run: Boolean, screenOn: Boolean)
     fun setRun(run: Boolean)
     fun settingsChanged()
     fun onSleepStarted()
     fun onRealWake()
+    fun previewFan(percent: Int?) {}
 }
+
+private val NO_AUTO_FAN: StateFlow<AutoTier?> = MutableStateFlow(null)
 
 class EngineControlOf(private val engine: PowerEngine) : EngineControl {
     override val desired get() = engine.desired
     override val problem get() = engine.problem
+    override val autoFan get() = engine.autoFan
     override fun start(run: Boolean, screenOn: Boolean) {
         engine.start(run, screenOn)
     }
@@ -64,6 +73,9 @@ class EngineControlOf(private val engine: PowerEngine) : EngineControl {
     }
     override fun onRealWake() {
         engine.onRealWake()
+    }
+    override fun previewFan(percent: Int?) {
+        engine.previewFan(percent)
     }
 }
 
@@ -121,7 +133,11 @@ class PowerCore(
 
     private enum class PendingSetting { OVERLAY, PER_GAME }
 
-    private val parts: List<Flow<Any?>> = listOf(store.state, engine.desired, engine.problem, helper, auto, game, tables, live, blocked, grants)
+    // PowerState only projects fanPercent from live; distinctUntilChanged stops 1 Hz PowerState churn when fan % is steady.
+    private val parts: List<Flow<Any?>> = listOf(
+        store.state, engine.desired, engine.problem, engine.autoFan, helper, auto, game, tables,
+        live.map { it.fanPercent }.distinctUntilChanged(), blocked, grants,
+    )
 
     private val compose = {
         val s = store.value
@@ -145,6 +161,7 @@ class PowerCore(
             fanPercent = live.value.fanPercent,
             grants = grants.value,
             problem = engine.problem.value,
+            autoFan = engine.autoFan.value,
         )
     }
 
@@ -245,6 +262,26 @@ class PowerCore(
         if (running) engine.setRun(on)
     }
 
+    /** Replaces all power settings at once (e.g. config import) and nudges the engine if running. */
+    fun replaceSettings(next: fi.voima.thor.power.store.PowerSettings) {
+        store.update { next }
+        if (running) {
+            engine.setRun(store.value.manage)
+            engine.settingsChanged()
+        }
+    }
+
+    /** Resets power settings to clean defaults and stops active engine management. */
+    @Synchronized fun reset() {
+        clearPending()
+        store.reset(clearLedger = !started)
+        blocked.value = env.blocked()
+        if (started) {
+            engine.previewFan(null)
+            engine.setRun(false)
+        }
+    }
+
     fun setMode(mode: PowerMode) = store.setMode(mode).also { changed() }
     fun setFrameShare(share: FrameShare) = store.setFrameShare(share).also { changed() }
     fun setPriority(priority: Priority) = store.setPriority(priority).also { changed() }
@@ -280,6 +317,8 @@ class PowerCore(
     fun setFanCurve(points: List<FanPoint>) = store.setFanCurve(points).also { changed() }
     fun setFanShift(percent: Int) = store.setFanShift(percent).also { changed() }
     fun setHoldTemp(tempC: Int) = store.setHoldTemp(tempC).also { changed() }
+    fun setFanBatteryGuard(on: Boolean) = store.setFanBatteryGuard(on).also { changed() }
+    fun previewFan(percent: Int?) = engine.previewFan(percent)
 
     /** The panel's slider: Custom with a flat curve at [percent]. */
     fun setFanSlider(percent: Int) = store.setFanSlider(percent).also { changed() }
@@ -328,13 +367,13 @@ class PowerCore(
     }
 
     /** The `voimathor-power-setups` JSON of every saved setup; null when there are none. */
-    fun exportSetups(): String? = store.value.setups.takeIf { it.isNotEmpty() }?.let { SetupFile.export(PowerGate.SOC, it) }
+    fun exportSetups(): String? = store.value.setups.takeIf { it.isNotEmpty() }?.let { SetupFile.export(Thor.SOC, it) }
 
     /**
      * Either format of section 14. Adds every setup, " (2)", " (3)"... on a name clash, each value moved to the
      * nearest real table entry (kept as read while the tables aren't read yet; the mode caps snap them when applied).
      */
-    fun importSetups(json: String): ImportResult = when (val read = SetupFile.read(json, PowerGate.SOC)) {
+    fun importSetups(json: String): ImportResult = when (val read = SetupFile.read(json, Thor.SOC)) {
         SetupFileRead.NotSetups -> ImportResult.Failed(ImportResult.NOT_SETUPS)
         is SetupFileRead.OtherSoc -> ImportResult.Failed(ImportResult.otherSoc(read.soc))
         is SetupFileRead.Setups -> if (read.setups.isEmpty()) ImportResult.Failed(ImportResult.NOTHING) else {

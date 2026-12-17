@@ -89,6 +89,7 @@ data class ThorControlState(
     val keyMapperEnabled: Boolean = true,
     val keepScreenOn: Boolean = false,
     val preventAccidentalHome: Boolean = true,
+    val micMuted: Boolean = false,
 )
 
 /**
@@ -122,6 +123,8 @@ interface ThorPlatformGateway {
     fun isBluetoothEnabledDirect(): Boolean?
     fun setBluetoothEnabledDirect(enabled: Boolean): Boolean
     fun isDndEnabledDirect(): Boolean?
+    fun isMicrophoneMutedDirect(): Boolean?
+    fun setMicrophoneMutedDirect(muted: Boolean): Boolean
     fun getMediaRouterCastInfo(): ScreenCastInfo?
     fun unselectMediaRouterCast()
 
@@ -290,6 +293,18 @@ class AndroidThorPlatformGateway(
         }.getOrNull()
     }
 
+    override fun isMicrophoneMutedDirect(): Boolean? {
+        return runCatching { audioManager?.isMicrophoneMute }.getOrNull()
+    }
+
+    override fun setMicrophoneMutedDirect(muted: Boolean): Boolean {
+        val am = audioManager ?: return false
+        return runCatching {
+            am.isMicrophoneMute = muted
+            true
+        }.getOrDefault(false)
+    }
+
     override fun getMediaRouterCastInfo(): ScreenCastInfo? {
         val mr = mediaRouter ?: return null
         return runCatching {
@@ -420,6 +435,7 @@ class ThorSystemControls(
         val keyMapper = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_KEY_ADAPTER_ENABLE, 1) == 1
         val keepScreenOn = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_KEEP_SCREEN_ON, 0) == 1
         val preventHome = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_PREVENT_PRESS_HOME_ACCIDENTALLY, 1) == 1
+        val micMuted = readMicrophoneMuted()
 
         _state.value = ThorControlState(
             displayMode = mode,
@@ -451,6 +467,7 @@ class ThorSystemControls(
             keyMapperEnabled = keyMapper,
             keepScreenOn = keepScreenOn,
             preventAccidentalHome = preventHome,
+            micMuted = micMuted,
         )
     }
 
@@ -550,6 +567,11 @@ class ThorSystemControls(
             prefs.savedEnableSystemKeyFocusLock = keyFlag
         }
         _state.update { it.copy(focusLock = clamped, systemKeyFocusLock = keyFlag) }
+    }
+
+    /** Optimistically updates in-memory touch-lock state before async property write completes. */
+    fun setTouchLockOptimistic(locked: Boolean) {
+        _state.update { it.copy(touchLock = locked && it.displayMode == DISPLAY_MODE_DUAL) }
     }
 
     fun setTouchLock(locked: Boolean) {
@@ -671,7 +693,7 @@ class ThorSystemControls(
         if (!temporary) {
             writeIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_BRIGHTNESS_LEVEL, clamped)
         }
-        prefs.dualBrightnessActive = true
+        if (!_state.value.isDualBrightnessActive) prefs.dualBrightnessActive = true
         _state.update {
             it.copy(
                 topBrightness = clamped,
@@ -810,7 +832,7 @@ class ThorSystemControls(
         val (min, max) = platform.getMusicVolumeRange()
         val step = percentToStep(clamped, min, max)
         platform.setMusicVolume(step)
-        prefs.dualVolumeActive = false
+        if (_state.value.isDualVolumeActive) prefs.dualVolumeActive = false
         _state.update { it.copy(primaryVolume = clamped, isDualVolumeActive = false) }
     }
 
@@ -818,7 +840,7 @@ class ThorSystemControls(
         val clamped = percent.coerceIn(0, 100)
         val step = percentToStep(clamped, 0, SECONDARY_VOLUME_MAX)
         writeIntSetting(SettingsNamespace.SYSTEM, KEY_SECONDARY_SCREEN_VOLUME_LEVEL, step)
-        prefs.dualVolumeActive = false
+        if (_state.value.isDualVolumeActive) prefs.dualVolumeActive = false
         _state.update { it.copy(secondaryVolume = clamped, isDualVolumeActive = false) }
     }
 
@@ -828,7 +850,7 @@ class ThorSystemControls(
         platform.setMusicVolume(percentToStep(clamped, min, max))
         writeIntSetting(SettingsNamespace.SYSTEM, KEY_SECONDARY_SCREEN_VOLUME_LEVEL, percentToStep(clamped, 0, SECONDARY_VOLUME_MAX))
         prefs.dualVolumePercent = clamped
-        prefs.dualVolumeActive = true
+        if (!_state.value.isDualVolumeActive) prefs.dualVolumeActive = true
         _state.update {
             it.copy(
                 primaryVolume = clamped,
@@ -842,7 +864,7 @@ class ThorSystemControls(
     fun onExternalVolumeChanged() {
         val primary = readPrimaryVolumePercent(_state.value.primaryVolume)
         val secondary = readSecondaryVolumePercent(_state.value.secondaryVolume)
-        prefs.dualVolumeActive = false
+        if (_state.value.isDualVolumeActive) prefs.dualVolumeActive = false
         _state.update {
             it.copy(
                 primaryVolume = primary,
@@ -943,6 +965,31 @@ class ThorSystemControls(
         _state.update { it.copy(airplaneModeEnabled = enabled) }
     }
 
+    fun readMicrophoneMuted(): Boolean {
+        val sensorMuted = backend.isMicrophoneMuted()
+        val audioMuted = platform.isMicrophoneMutedDirect() == true
+        return (sensorMuted == true) || audioMuted
+    }
+
+    fun setMicrophoneMuted(muted: Boolean) {
+        val sensorOk = backend.setMicrophoneMuted(muted)
+        if (muted) {
+            if (!sensorOk) {
+                platform.setMicrophoneMutedDirect(true)
+            }
+        } else {
+            if (!sensorOk || platform.isMicrophoneMutedDirect() == true) {
+                platform.setMicrophoneMutedDirect(false)
+            }
+        }
+        _state.update { it.copy(micMuted = muted) }
+    }
+
+    fun onExternalMicrophoneMuteChanged() {
+        val muted = readMicrophoneMuted()
+        _state.update { it.copy(micMuted = muted) }
+    }
+
     fun readScreenCastInfo(): ScreenCastInfo {
         if (clockMs() < castDisconnectUntilMs) {
             return ScreenCastInfo(active = false)
@@ -988,8 +1035,7 @@ class ThorSystemControls(
         }
 
         val availGb = platform.getAvailableRamBytes().toDouble() / 1_000_000_000.0
-        val formatted = String.format(Locale.US, "%.1f GB", availGb)
-        return ClearMemoryResult(killedCount = candidates.size, availableRamGbFormatted = formatted)
+        return ClearMemoryResult(killedCount = candidates.size, availableRamGbFormatted = fi.voima.thor.ui.gigabytes(availGb))
     }
 
     fun setControllerStyle(style: ControllerStyle) {
@@ -1027,7 +1073,10 @@ class ThorSystemControls(
      */
     fun onExternalChargingPowerLimitChanged() {
         if (_state.value.chargingSeparation && prefs.chargingSeparation9vOverrideActive) {
-            prefs.chargingSeparation9vOverrideActive = false
+            val currentLimit = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_CHARGING_LIMIT_POWER_LIMIT, 0)
+            if (currentLimit != 0) {
+                prefs.chargingSeparation9vOverrideActive = false
+            }
         }
     }
 

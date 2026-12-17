@@ -59,6 +59,8 @@ class PanelLayoutTest {
         val capped = PanelLayout(columns = 6)
         assertEquals(3, capped.stepColumns(-1).shownColumns)
         assertEquals(4, capped.stepColumns(1).shownColumns)
+        assertEquals(6, capped.stepColumns(1).copy(fpsCard = false).shownColumns)
+        assertEquals(4, PanelLayout(rows = 4).stepRows(1).rows)
         assertEquals(3, PanelLayout(columns = 3).stepColumns(-1).columns)
         assertEquals(1, PanelLayout(rows = 1).stepRows(-1).rows)
         assertEquals(3, PanelLayout(rows = 2, readouts = Readouts.LINE).stepRows(1).rows)
@@ -72,10 +74,11 @@ class PanelLayoutTest {
 
     @Test fun opensOnFollowsBothStores() {
         assertEquals(OpensOn.LAST, opensOn(true, PanelLayout()))
-        assertEquals(OpensOn.MODE, opensOn(false, PanelLayout()))
-        assertEquals(OpensOn.SETTINGS, opensOn(false, PanelLayout(startPage = StartPage.SETTINGS)))
+        assertEquals(OpensOn.SETTINGS, opensOn(false, PanelLayout()))
+        assertEquals(OpensOn.MODE, opensOn(false, PanelLayout(startPage = StartPage.MODE)))
+        assertEquals(OpensOn.SETTINGS, opensOn(true, PanelLayout(displayModes = false, brightness = false, volume = false)))
         // With no Mode page the panel can only open on Settings.
-        assertEquals(OpensOn.SETTINGS, opensOn(false, PanelLayout(displayModes = false, brightness = false, volume = false)))
+        assertEquals(OpensOn.SETTINGS, opensOn(false, PanelLayout(displayModes = false, brightness = false, volume = false, startPage = StartPage.MODE)))
     }
 
     @Test fun storeKeepsTheLayout() {
@@ -124,6 +127,7 @@ class PanelLayoutTest {
 
     @Test fun editorGridShrinksTilesForMoreRows() {
         assertEquals(8, EditorGrid(4, 2).perPage)
+        assertEquals(0, EditorGrid(5, 3, showNames = false).nameLines)
         assertEquals(2, EditorGrid(4, 3).nameLines)
         assertEquals(1, EditorGrid(7, 4).nameLines)
         assertTrue(EditorGrid(4, 4).tileHeight < EditorGrid(4, 2).tileHeight)

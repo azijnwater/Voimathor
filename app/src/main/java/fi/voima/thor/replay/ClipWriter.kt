@@ -38,20 +38,209 @@ object ClipWriter {
     }
 
     private fun mux(plan: ClipPlan, fd: FileDescriptor) {
+        when {
+            plan.needsVideoTranscode -> muxTranscodedVideo(plan, fd)
+            plan.needsAudioEncode -> muxFastVideoWithDeferredAac(plan, fd)
+            plan.isFastPath -> muxFastPath(plan, fd)
+            else -> muxWithAudioSilenceFill(plan, fd)
+        }
+    }
+
+    /** Zero-re-encode direct remux when every segment shares the same video and (optional pre-encoded) audio formats. */
+    private fun muxFastPath(plan: ClipPlan, fd: FileDescriptor) {
         val muxer = MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         try {
             val tracks = plan.formats.mapValues { (track, f) -> muxer.addTrack(f.toMediaFormat(track)) }
             muxer.start()
             val info = MediaCodec.BufferInfo()
-            plan.forEachSample { s ->
-                val index = tracks[s.track] ?: return@forEachSample
-                val flags = if (s.key || s.track == Track.AUDIO) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                info.set(0, s.data.size, s.ptsUs - plan.startUs, flags)
-                muxer.writeSampleData(index, ByteBuffer.wrap(s.data), info)
+            val scratch = RecordCodec.SampleScratch()
+            var wrapped = ByteBuffer.wrap(scratch.data)
+            plan.forEachSampleRaw(scratch) { track, ptsUs, key, data, size ->
+                val index = tracks[track] ?: return@forEachSampleRaw
+                if (wrapped.array() !== data) wrapped = ByteBuffer.wrap(data)
+                wrapped.limit(size)
+                wrapped.position(0)
+                val flags = if (key || track == Track.AUDIO) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                info.set(0, size, ptsUs - plan.startUs, flags)
+                muxer.writeSampleData(index, wrapped, info)
             }
             muxer.stop()
         } finally {
             muxer.release()
+        }
+    }
+
+    /** Zero-re-encode video remux paired with deferred PCM -> AAC-LC audio encoding (including gap silence fill). */
+    private fun muxFastVideoWithDeferredAac(plan: ClipPlan, fd: FileDescriptor) {
+        val targetVideo = plan.formats[Track.VIDEO] ?: error("ClipPlan has no video format")
+        val targetAudio = plan.formats[Track.AUDIO] ?: return muxFastPath(plan, fd)
+        val encodedAudio = PcmToAacEncoder.encode(plan, targetAudio)
+        val muxer = MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        try {
+            val videoTrack = muxer.addTrack(targetVideo.toMediaFormat(Track.VIDEO))
+            val audioTrack = if (encodedAudio != null) muxer.addTrack(encodedAudio.format) else -1
+            muxer.start()
+            val info = MediaCodec.BufferInfo()
+            val scratch = RecordCodec.SampleScratch()
+            var videoBuf = ByteBuffer.wrap(scratch.data)
+            val audioBuf = encodedAudio?.let { ByteBuffer.wrap(it.data) }
+            var audioIdx = 0
+
+            plan.forEachSampleRaw(scratch) { track, ptsUs, key, data, size ->
+                if (track != Track.VIDEO) return@forEachSampleRaw
+                val relPts = ptsUs - plan.startUs
+                if (encodedAudio != null && audioBuf != null && audioTrack >= 0) {
+                    while (audioIdx < encodedAudio.count && encodedAudio.ptsUs[audioIdx] <= relPts) {
+                        encodedAudio.writePacket(audioIdx, muxer, audioTrack, audioBuf, info)
+                        audioIdx++
+                    }
+                }
+                if (videoBuf.array() !== data) videoBuf = ByteBuffer.wrap(data)
+                videoBuf.limit(size)
+                videoBuf.position(0)
+                val flags = if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                info.set(0, size, relPts, flags)
+                muxer.writeSampleData(videoTrack, videoBuf, info)
+            }
+            if (encodedAudio != null && audioBuf != null && audioTrack >= 0) {
+                while (audioIdx < encodedAudio.count) {
+                    encodedAudio.writePacket(audioIdx, muxer, audioTrack, audioBuf, info)
+                    audioIdx++
+                }
+            }
+            muxer.stop()
+        } finally {
+            muxer.release()
+        }
+    }
+
+    /** Zero-re-encode video remux with synthesized silent AAC frames across audio-off portions (pre-encoded AAC). */
+    private fun muxWithAudioSilenceFill(plan: ClipPlan, fd: FileDescriptor) {
+        val targetAudio = plan.formats[Track.AUDIO] ?: return muxFastPath(plan, fd)
+        val silentFrame = AudioGapFiller.encodeSilentAacFrame(targetAudio)
+        val muxer = MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        try {
+            val tracks = plan.formats.mapValues { (track, f) -> muxer.addTrack(f.toMediaFormat(track)) }
+            muxer.start()
+            val videoTrack = tracks[Track.VIDEO]
+            val audioTrack = tracks[Track.AUDIO]
+            val info = MediaCodec.BufferInfo()
+            val scratch = RecordCodec.SampleScratch()
+            var videoBuf = ByteBuffer.wrap(scratch.data)
+            val filler = AudioGapFiller(
+                sampleRate = targetAudio.sampleRate.takeIf { it > 0 } ?: 48_000,
+                durationUs = plan.durationUs,
+                silentFrame = silentFrame,
+            ) { ptsUs, data ->
+                if (audioTrack != null) {
+                    info.set(0, data.size, ptsUs, MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                    muxer.writeSampleData(audioTrack, ByteBuffer.wrap(data), info)
+                }
+            }
+            plan.forEachSampleRaw(scratch) { track, ptsUs, key, data, size ->
+                val relPts = ptsUs - plan.startUs
+                when (track) {
+                    Track.VIDEO -> if (videoTrack != null) {
+                        if (videoBuf.array() !== data) videoBuf = ByteBuffer.wrap(data)
+                        videoBuf.limit(size)
+                        videoBuf.position(0)
+                        val flags = if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                        info.set(0, size, relPts, flags)
+                        muxer.writeSampleData(videoTrack, videoBuf, info)
+                    }
+                    Track.AUDIO -> filler.onRealSample(relPts, data.copyOf(size))
+                }
+            }
+            filler.finish()
+            muxer.stop()
+        } finally {
+            muxer.release()
+        }
+    }
+
+    /** Mixed-resolution/codec video stitcher (hardware decode -> EGL scale -> single H.264 encode) + audio. */
+    private fun muxTranscodedVideo(plan: ClipPlan, fd: FileDescriptor) {
+        val targetVideo = plan.formats[Track.VIDEO] ?: error("ClipPlan has no video format")
+        val targetAudio = plan.formats[Track.AUDIO]
+        val encodedAudio = if (targetAudio != null && targetAudio.isRawPcm) {
+            PcmToAacEncoder.encode(plan, targetAudio)
+        } else {
+            null
+        }
+        val muxer = MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var muxerStarted = false
+        var videoTrack = -1
+        var audioTrack = -1
+        try {
+            VideoStitcher.transcodeVideo(
+                plan = plan,
+                targetVideo = targetVideo,
+                onOutputFormat = { encFormat ->
+                    videoTrack = muxer.addTrack(encFormat)
+                    when {
+                        encodedAudio != null -> audioTrack = muxer.addTrack(encodedAudio.format)
+                        targetAudio != null && !targetAudio.isRawPcm -> {
+                            audioTrack = muxer.addTrack(targetAudio.toMediaFormat(Track.AUDIO))
+                        }
+                    }
+                    muxer.start()
+                    muxerStarted = true
+                },
+                onEncodedSample = { buf, info ->
+                    if (muxerStarted && videoTrack >= 0) {
+                        muxer.writeSampleData(videoTrack, buf, info)
+                    }
+                },
+            )
+            if (muxerStarted && audioTrack >= 0) {
+                when {
+                    encodedAudio != null -> encodedAudio.writeAll(muxer, audioTrack)
+                    targetAudio != null && !targetAudio.isRawPcm -> writeAacAudioTrack(plan, targetAudio, muxer, audioTrack)
+                }
+            }
+            if (muxerStarted) {
+                muxer.stop()
+            }
+        } finally {
+            muxer.release()
+        }
+    }
+
+    private fun writeAacAudioTrack(plan: ClipPlan, targetAudio: TrackFormat, muxer: MediaMuxer, audioTrack: Int) {
+        val info = MediaCodec.BufferInfo()
+        val scratch = RecordCodec.SampleScratch()
+        if (plan.needsAudioSilenceFill) {
+            val silentFrame = AudioGapFiller.encodeSilentAacFrame(targetAudio)
+            val filler = AudioGapFiller(
+                sampleRate = targetAudio.sampleRate.takeIf { it > 0 } ?: 48_000,
+                durationUs = plan.durationUs,
+                silentFrame = silentFrame,
+            ) { ptsUs, data ->
+                info.set(0, data.size, ptsUs, MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                muxer.writeSampleData(audioTrack, ByteBuffer.wrap(data), info)
+            }
+            plan.forEachSampleRaw(scratch) { track, ptsUs, _, data, size ->
+                if (track == Track.AUDIO) {
+                    filler.onRealSample(ptsUs - plan.startUs, data.copyOf(size))
+                }
+            }
+            filler.finish()
+        } else {
+            var lastPts = -1L
+            var wrapped = ByteBuffer.wrap(scratch.data)
+            plan.forEachSampleRaw(scratch) { track, ptsUs, _, data, size ->
+                if (track == Track.AUDIO) {
+                    val relPts = ptsUs - plan.startUs
+                    if (relPts > lastPts) {
+                        if (wrapped.array() !== data) wrapped = ByteBuffer.wrap(data)
+                        wrapped.limit(size)
+                        wrapped.position(0)
+                        info.set(0, size, relPts, MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                        muxer.writeSampleData(audioTrack, wrapped, info)
+                        lastPts = relPts
+                    }
+                }
+            }
         }
     }
 

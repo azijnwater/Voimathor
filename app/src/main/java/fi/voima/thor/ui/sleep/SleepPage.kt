@@ -9,6 +9,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryStd
@@ -37,7 +38,14 @@ import fi.voima.thor.sleep.SleepSession
 import fi.voima.thor.sleep.SleepSettings
 import fi.voima.thor.sleep.SleepStatus
 import fi.voima.thor.sleep.VoimaSleep
+import fi.voima.thor.ui.duration
+import fi.voima.thor.ui.fmt1
+import fi.voima.thor.ui.percent
 import fi.voima.thor.ui.components.ActionPill
+import fi.voima.thor.ui.focusOnReturn
+import androidx.compose.ui.Modifier
+import fi.voima.thor.ui.getValue
+import fi.voima.thor.ui.setValue
 import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.PrimaryButton
@@ -57,21 +65,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-private enum class SubPage(val title: String) { CONDITIONS("Conditions"), APPS("Apps and sync"), BATTERY("Battery"), ACTIVITY("Activity") }
+private enum class SubPage(val title: String) { CONDITIONS("Conditions"), APPS("Apps & sync"), BATTERY("Battery drain"), ACTIVITY("Activity") }
 
 /** What the page polls every 3 s, off the main thread. */
 private data class Polled(val status: SleepStatus?, val standalone: Boolean)
 
 /**
- * "Sleep": sleep's settings, battery statistics and activity log. A short top level; detail
- * opens as sub-pages (B goes back). Settings are [VoimaSleep]'s own store; each setter applies its own side effects.
+ * "Sleep": when to sleep, what happens during sleep, the lid, apps and sync, then the sleep history (battery drain
+ * and activity). A short top level with summaries; detail opens as sub-pages (B goes back). Settings are [VoimaSleep]'s own store; each setter applies its own side effects.
  */
 @Composable
 fun SleepPage(@Suppress("UNUSED_PARAMETER") core: VoimaCore) {
     val ctx = LocalContext.current
     val s by remember { VoimaSleep.settings(ctx) }.collectAsState()
     var polled by remember { mutableStateOf(Polled(null, VoimaSleep.standaloneInstalled(ctx))) }
-    var sub by rememberSaveable { mutableStateOf<SubPage?>(null) }
+    var child by fi.voima.thor.ui.rememberChild()
+    val sub = SubPage.entries.find { it.name == child }
 
     // Device and app state is slow to read (root, other apps): poll it off the main thread while the page is visible.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -93,11 +102,11 @@ fun SleepPage(@Suppress("UNUSED_PARAMETER") core: VoimaCore) {
     val status = polled.status
 
     when (sub) {
-        null -> TopLevel(s, status, polled.standalone, { polled = polled.copy(status = status?.copy(pendingRestore = null)) }) { sub = it }
-        SubPage.CONDITIONS -> Conditions(s) { sub = null }
-        SubPage.APPS -> AppsAndSync(s, status) { sub = null }
-        SubPage.BATTERY -> Battery(status) { sub = null }
-        SubPage.ACTIVITY -> Activity(status) { sub = null }
+        null -> TopLevel(s, status, polled.standalone, { polled = polled.copy(status = status?.copy(pendingRestore = null)) }) { child = it.name }
+        SubPage.CONDITIONS -> Conditions(s) { child = null }
+        SubPage.APPS -> AppsAndSync(s, status) { child = null }
+        SubPage.BATTERY -> Battery(status) { child = null }
+        SubPage.ACTIVITY -> Activity(status) { child = null }
     }
 }
 
@@ -111,19 +120,13 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
 
     if (standalone) {
         Section("") {
-            SettingRow("Another sleep app is installed", "Remove it under Setup") { StatusDot(Status.WARN) }
+            SettingRow("Another sleep app is installed", "Uninstall it to let Voimathor manage sleep") { StatusDot(Status.WARN) }
         }
     }
     Section("") {
         ToggleRow("Manage sleep", s.enabled, null) { v ->
             VoimaSleep.setEnabled(ctx, v)?.let { toast(ctx, it) }
         }
-        ToggleRow(
-            "Lower clocks while asleep",
-            saveOn,
-            if (otherPowerApp) "Not available while another power app is installed" else null,
-            enabled = !otherPowerApp,
-        ) { v -> power.setLowerClocksAsleep(v) }
         status?.pendingRestore?.let { pending ->
             SettingRow("Some settings were not restored after wake", pending) { StatusDot(Status.WARN) }
             SettingRow("Dismiss", onClick = {
@@ -133,26 +136,7 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
         }
     }
 
-    Section("Turn off while asleep") {
-        val root = status?.capabilities?.root != false
-        ToggleRow(
-            "Wi-Fi",
-            s.wifiOff,
-            if (root) null else "Needs root access, see Setup",
-            enabled = root,
-        ) { v -> VoimaSleep.setWifiOff(ctx, v) }
-        ToggleRow(
-            "Bluetooth",
-            s.bluetoothOff,
-            if (root) null else "Needs root access, see Setup",
-            enabled = root,
-        ) { v -> VoimaSleep.setBluetoothOff(ctx, v) }
-        if (status?.capabilities?.batterySaverControl == true) {
-            ToggleRow("Turn on Battery Saver", s.batterySaverOn, null) { v -> VoimaSleep.setBatterySaverOn(ctx, v) }
-        }
-    }
-
-    Section("") {
+    Section("When to sleep") {
         ChoiceRow(
             "Sleep after",
             null,
@@ -165,31 +149,56 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
                 openSettings(ctx, Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}")))
             }
         }
-        val conditions = conditionCount(s)
-        NavRow("Conditions", null, value = if (conditions == 0) "None" else "$conditions on") { open(SubPage.CONDITIONS) }
+        NavRow("Conditions", conditionSummary(s), modifier = Modifier.focusOnReturn(SubPage.CONDITIONS.name)) { open(SubPage.CONDITIONS) }
+    }
+
+    Section("During sleep") {
+        val root = status?.capabilities?.root != false
+        val needsRoot = if (root) null else "The Thor's built-in root isn't answering, see System > Access & setup"
+        ToggleRow("Turn off Wi-Fi", s.wifiOff, needsRoot, enabled = root) { v -> VoimaSleep.setWifiOff(ctx, v) }
+        ToggleRow("Turn off Bluetooth", s.bluetoothOff, needsRoot, enabled = root) { v -> VoimaSleep.setBluetoothOff(ctx, v) }
+        if (status?.capabilities?.batterySaverControl == true) {
+            ToggleRow("Enable Battery Saver", s.batterySaverOn, null) { v -> VoimaSleep.setBatterySaverOn(ctx, v) }
+        }
+        ToggleRow(
+            "Lower clocks",
+            saveOn,
+            if (otherPowerApp) "Not available while another power app is installed" else null,
+            enabled = !otherPowerApp,
+        ) { v -> power.setLowerClocksAsleep(v) }
     }
 
     LidSection(s, status)
 
     Section("") {
         val apps = listOf(s.syncthing, s.basicSync).count { it }
-        NavRow("Apps and sync", null, icon = Icons.Rounded.Apps, value = if (apps == 0) "None" else "$apps on") { open(SubPage.APPS) }
+        NavRow(SubPage.APPS.title, null, icon = Icons.Rounded.Apps, value = if (apps == 0) "None" else "$apps on", modifier = Modifier.focusOnReturn(SubPage.APPS.name)) { open(SubPage.APPS) }
+    }
+
+    Section("Sleep history") {
         NavRow(
-            "Battery",
-            null,
+            SubPage.BATTERY.title,
+            status?.battery?.averages?.let { "Average over the last 7 days" },
             icon = Icons.Rounded.BatteryStd,
-            value = status?.battery?.averages?.drainPerHour?.let { "${fmt2(it)} %/h" },
+            value = status?.battery?.averages?.drainPerHour?.let { "${percent(it, 2)}/h" },
+            modifier = Modifier.focusOnReturn(SubPage.BATTERY.name),
         ) { open(SubPage.BATTERY) }
         NavRow(
-            "Activity",
+            SubPage.ACTIVITY.title,
             null,
             icon = Icons.Rounded.History,
             value = status?.lastLogAt?.takeIf { it > 0 }?.let(::ago),
+            modifier = Modifier.focusOnReturn(SubPage.ACTIVITY.name),
         ) { open(SubPage.ACTIVITY) }
     }
 }
 
-private fun conditionCount(s: SleepSettings) = listOf(s.batteryCondition, s.notChargingOnly, s.timeCondition).count { it }
+/** The Conditions row's line: every rule that is on, or "Any time". */
+internal fun conditionSummary(s: SleepSettings): String = listOfNotNull(
+    "battery below ${percent(s.batteryBelow)}".takeIf { s.batteryCondition },
+    "not charging".takeIf { s.notChargingOnly },
+    "${clock(s.fromMinute)} to ${clock(s.untilMinute)}".takeIf { s.timeCondition },
+).joinToString(", ").replaceFirstChar { it.uppercase() }.ifEmpty { "Any time" }
 
 /**
  * Shown only when the lid sensor is found (section 11). "Stay asleep with the lid closed" now covers the undocked and
@@ -228,7 +237,7 @@ private fun Conditions(s: SleepSettings, back: () -> Unit) {
         if (s.batteryCondition) {
             Stepper(
                 "Battery below",
-                "${s.batteryBelow} %",
+                percent(s.batteryBelow),
                 onDec = { VoimaSleep.setBatteryBelow(ctx, s.batteryBelow - 5) },
                 onInc = { VoimaSleep.setBatteryBelow(ctx, s.batteryBelow + 5) },
             )
@@ -270,7 +279,7 @@ private fun AppsAndSync(s: SleepSettings, status: SleepStatus?, back: () -> Unit
     )
     val installed = rows.filter { it.second.installed }
     Section("Apps") {
-        if (apps == null) Txt("Checking...", style = VoimaType.Muted)
+        if (apps == null) Txt("Checking…", style = VoimaType.Muted)
         installed.forEach { (row, a, on) ->
             AppToggle(row.title, a, on) { v ->
                 scope.launch {
@@ -310,8 +319,15 @@ private fun AppsAndSync(s: SleepSettings, status: SleepStatus?, back: () -> Unit
                 withContext(Dispatchers.IO) { VoimaSleep.setSyncAroundSleep(ctx, v) }?.let { toast(ctx, it) }
             }
         }
-        if (!syncReady) Txt(SleepApps.SYNC_NEEDS, style = VoimaType.Muted)
+        if (!syncReady && apps != null) Txt(syncNeeds(apps.basicSync, s.basicSync), style = VoimaType.Muted)
     }
+}
+
+/** Why sync around sleep can't be turned on yet, naming what is missing: the app, its version, or its switch. */
+internal fun syncNeeds(basicSync: AppStatus, on: Boolean): String = when {
+    !basicSync.installed -> "Needs BasicSync 3.19 or newer, which is not installed."
+    !on -> "Turn on BasicSync above first."
+    else -> "Needs BasicSync 3.19 or newer; ${basicSync.version?.let { "version $it" } ?: "an older version"} is installed."
 }
 
 /** An app the owner has switched on can always be switched off, even while it isn't answering. */
@@ -336,18 +352,8 @@ private fun Battery(status: SleepStatus?, back: () -> Unit) {
     SubPageHeader("Sleep", SubPage.BATTERY.title, back)
     val b = status?.battery
     if (b == null) {
-        Section("") { Txt("Reading the battery...", style = VoimaType.Muted) }
+        Section("") { Txt("Reading the battery…", style = VoimaType.Muted) }
         return
-    }
-    Section("Now") {
-        SettingRow(
-            "Charge",
-            listOfNotNull(
-                b.precisePercent?.let { "${fmt1(it)} %" } ?: b.percent?.let { "$it %" },
-                b.chargeMah?.let { mah -> b.capacityMah?.let { "$mah of about $it mAh" } ?: "$mah mAh" },
-            ).joinToString(" · ").ifEmpty { "Unknown" },
-        )
-        SettingRow("Battery health", b.healthPercent?.let { "${fmt1(it)} % of its design capacity" } ?: "Not reported")
     }
     Section("While asleep, last 7 days") {
         val a = b.averages
@@ -356,11 +362,11 @@ private fun Battery(status: SleepStatus?, back: () -> Unit) {
         } else {
             SettingRow(
                 "Average drain",
-                listOfNotNull("${fmt2(a.drainPerHour)} % an hour", a.mahPerHour?.let { "${fmt1(it)} mAh an hour" }).joinToString(" · "),
+                listOfNotNull("${percent(a.drainPerHour, 2)} an hour", a.mahPerHour?.let { "${fmt1(it)} mAh an hour" }).joinToString(" · "),
             )
-            a.deepSleepPercent?.let { SettingRow("Deep sleep", "${fmt1(it)} % of the time") }
-            SettingRow("Best and worst", "${fmt2(a.bestPerHour)} to ${fmt2(a.worstPerHour)} % an hour")
-            SettingRow("Measured sleep", span(a.measuredMs))
+            a.deepSleepPercent?.let { SettingRow("Deep sleep", "${percent(it)} of the time") }
+            SettingRow("Best and worst", "${percent(a.bestPerHour, 2)} to ${percent(a.worstPerHour, 2)} an hour")
+            SettingRow("Measured sleep", duration(a.measuredMs))
             SettingRow(
                 "Standby time",
                 listOfNotNull(
@@ -373,6 +379,16 @@ private fun Battery(status: SleepStatus?, back: () -> Unit) {
                 style = VoimaType.Muted,
             )
         }
+    }
+    Section("Now") {
+        SettingRow(
+            "Charge",
+            listOfNotNull(
+                b.precisePercent?.let { percent(it) } ?: b.percent?.let(::percent),
+                b.chargeMah?.let { mah -> b.capacityMah?.let { "$mah of about $it mAh" } ?: "$mah mAh" },
+            ).joinToString(" · ").ifEmpty { "Unknown" },
+        )
+        SettingRow("Battery health", b.healthPercent?.let { "${percent(it)} of its design capacity" } ?: "Not reported")
     }
     b.last?.let { last -> LastSleep(last) }
     Section("") {
@@ -395,19 +411,21 @@ private fun Battery(status: SleepStatus?, back: () -> Unit) {
 @Composable
 private fun LastSleep(last: SleepSession) {
     Section("Last sleep") {
-        SettingRow("When", "${dateTime(last.startedAt)}, for ${span(last.durationMs)}")
+        SettingRow("When", "${dateTime(last.startedAt)}, for ${duration(last.durationMs)}")
         SettingRow(
             "Battery",
             buildString {
-                append("${last.startPercent} % to ${last.endPercent} %")
+                append("${percent(last.startPercent)} to ${percent(last.endPercent)}")
                 if (!last.charged) {
-                    last.drainPercent.takeIf { it > 0 }?.let { append(", used ${fmt1(it)} %") }
+                    last.drainPercent.takeIf { it > 0 }?.let { append(", used ${percent(it)}") }
                     last.drainMah?.let { append(" (${it.toInt()} mAh)") }
                 }
             },
         )
-        last.drainPerHour?.let { SettingRow("Drain", "${fmt2(it)} % an hour") }
-        last.deepSleepPercent?.let { SettingRow("Deep sleep", "${fmt1(it)} % of the time") }
+        last.drainPerHour?.let {
+            SettingRow("Drain", "${percent(it, 2)} an hour" + if (last.notCountedReason != null) " · not in the 7-day average" else "")
+        }
+        last.deepSleepPercent?.let { SettingRow("Deep sleep", "${percent(it)} of the time") }
         if (last.falseWakes > 0) SettingRow("Woke with the lid closed", "${last.falseWakes} times, sent back to sleep")
         last.notCountedReason?.let { Txt(it, style = VoimaType.Muted) }
     }
@@ -424,15 +442,17 @@ private fun Activity(status: SleepStatus?, back: () -> Unit) {
     SubPageHeader("Sleep", SubPage.ACTIVITY.title, back)
     Section("Recent") {
         val groups = status?.log.orEmpty()
-        if (status == null) Txt("Reading...", style = VoimaType.Muted)
+        if (status == null) Txt("Reading…", style = VoimaType.Muted)
         else if (groups.isEmpty()) Txt("Nothing yet. Turn the screen off once and come back.", style = VoimaType.Muted)
         groups.forEach { g ->
             val open = g.startedAt in expanded
-            val shown = if (open || g.steps.size <= 3) g.steps else g.steps.take(3) + "${g.steps.size - 3} more. Press to show."
-            // Focusable so the D-pad walks the list; pressing shows or hides the rest of a long group.
-            SettingRow("${kindLabel(g.kind)} · ${dateTime(g.startedAt)}", shown.joinToString("\n"), onClick = {
-                expanded = if (open) expanded - g.startedAt else expanded + g.startedAt
-            })
+            // Focusable so the D-pad walks the list; pressing shows every step in full, or folds them again.
+            SettingRow(
+                "${kindLabel(g.kind)} · ${dateTime(g.startedAt)}",
+                if (open) null else activityPreview(g.steps),
+                onClick = { expanded = if (open) expanded - g.startedAt else expanded + g.startedAt },
+            )
+            if (open) Txt(g.steps.joinToString("\n"), Modifier.padding(bottom = 8.dp), style = VoimaType.Muted)
         }
     }
     Section("Diagnostics") {
@@ -446,8 +466,15 @@ private fun Activity(status: SleepStatus?, back: () -> Unit) {
                     copying = false
                 }
             }
-        }) { ActionPill(if (copying) "Copying..." else "Copy") }
+        }) { ActionPill(if (copying) "Copying…" else "Copy") }
     }
+}
+
+/** A folded log group: its first step and how many more a press shows. */
+internal fun activityPreview(steps: List<String>): String = when (steps.size) {
+    0 -> "No steps"
+    1 -> steps[0]
+    else -> "${steps[0]}\n${steps.size - 1} more. Press to show all."
 }
 
 private fun kindLabel(kind: LogKind): String = when (kind) {
@@ -482,22 +509,8 @@ internal fun stepMinutes(minutes: Int, direction: Int): Int {
 
 private fun clock(minutes: Int) = String.format(Locale.US, "%02d:%02d", minutes / 60, minutes % 60)
 
-private fun fmt1(v: Double) = String.format(Locale.US, "%.1f", v)
-private fun fmt2(v: Double) = String.format(Locale.US, "%.2f", v)
 
-private fun span(ms: Long): String {
-    val minutes = ms / 60_000
-    val d = minutes / (24 * 60)
-    val h = minutes / 60 % 24
-    val m = minutes % 60
-    return when {
-        d > 0 -> "$d d $h h"
-        h > 0 -> "$h h $m min"
-        else -> "$m min"
-    }
-}
-
-private fun hours(h: Double): String = span((h * 3_600_000).toLong())
+private fun hours(h: Double): String = duration((h * 3_600_000).toLong())
 
 private fun dateTime(ms: Long): String =
     java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(ms))

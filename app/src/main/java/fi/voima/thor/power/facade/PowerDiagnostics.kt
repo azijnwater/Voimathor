@@ -1,5 +1,9 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.ui.mhz
+import fi.voima.thor.ui.khzAsMhz
+import fi.voima.thor.ui.percent
+import fi.voima.thor.ui.celsius
 import fi.voima.thor.core.ProblemLog
 import fi.voima.thor.core.About
 import fi.voima.thor.core.Problem
@@ -96,17 +100,17 @@ object PowerDiagnostics {
         line("Lower clocks while asleep", onOff(s.lowerClocksAsleep))
         line("Fan mode", s.fanMode?.name ?: "not managed")
         line("Fan style", s.fanStyle.name)
-        line("Fan curve", s.fanCurve.joinToString(", ") { "${it.tempC} °C ${it.percent} %" })
-        line("Fan shift", "${s.fanShift} %")
-        line("Hold temperature", "${s.holdTempC} °C")
-        line("Fan slider", "${s.fanSlider} %, ${onOff(s.fanSliderOn)}")
+        line("Fan curve", s.fanCurve.joinToString(", ") { "${celsius(it.tempC)} ${percent(it.percent)}" })
+        line("Fan shift", percent(s.fanShift))
+        line("Hold temperature", celsius(s.holdTempC))
+        line("Fan slider", "${percent(s.fanSlider)}, ${onOff(s.fanSliderOn)}")
         line("Per-game settings", onOff(s.perGame))
         line("Banner", onOff(s.banner))
         line("Overlay", onOff(s.overlay))
         line("Overlay elements", s.overlayElements.joinToString(",") { it.name })
         line("Overlay layout", s.overlayLayout.name)
-        line("Overlay size", "${s.overlaySize} %")
-        line("Overlay opacity", "${s.overlayOpacity} %")
+        line("Overlay size", percent(s.overlaySize))
+        line("Overlay opacity", percent(s.overlayOpacity))
         line("Overlay position", s.overlayPosition?.let { "${it.x}, ${it.y}" } ?: "default")
         line("Quick menu", onOff(s.quickMenu))
         line("Button shortcut", s.shortcut.joinToString("+").ifEmpty { "none" })
@@ -124,7 +128,7 @@ object PowerDiagnostics {
         t?.policies?.forEach { p ->
             line("policy${p.id}", "cpus ${p.cpus.joinToString(",")}; ${p.freqsKhz.joinToString(" ")} kHz; governors ${p.governors.joinToString(" ")}")
         }
-        t?.let { line("GPU", it.gpu?.let { g -> "${g.dir}; " + g.freqsHz.indices.joinToString(", ") { i -> "$i ${g.khz(i) / 1000} MHz" } } ?: "not read") }
+        t?.let { line("GPU", it.gpu?.let { g -> "${g.dir}; " + g.freqsHz.indices.joinToString(", ") { i -> "$i ${khzAsMhz(g.khz(i))}" } } ?: "not read") }
         t?.let { line("Possible cores", it.possible.joinToString(",")) }
 
         section("Read now")
@@ -146,6 +150,7 @@ object PowerDiagnostics {
             line("Governors before", l.governors.entries.joinToString(", ") { "policy${it.key} ${it.value}" }.ifEmpty { "none" })
             line("Frame caps on", l.framePackages.sorted().joinToString(", ").ifEmpty { "none" })
             line("Fan driven", if (l.fanDriven) "yes, fan_mode before ${l.fanBefore ?: "unreadable"}" else "no")
+            line("AYN performance mode held", l.perfModeBefore?.let { "yes, performance_mode before $it" } ?: "no")
             line("Cores offline", l.offlineCores.sorted().joinToString(",").ifEmpty { "none" })
         }
 
@@ -154,7 +159,7 @@ object PowerDiagnostics {
         val a = st.auto
         if (a == null) line("Auto", "no session") else {
             line("Auto session", "${a.pkg} (${a.key})")
-            line("GPU level", "${a.gpuLevel}${a.gpuMhz?.let { ", $it MHz" }.orEmpty()}")
+            line("GPU level", "${a.gpuLevel}${a.gpuMhz?.let { ", ${mhz(it)}" }.orEmpty()}")
             line("Big core parked", yesNo(a.parked))
             line("Cooling", yesNo(a.cooling))
             line("Not rendering", yesNo(a.notRendering))

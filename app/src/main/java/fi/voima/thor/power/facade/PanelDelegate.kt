@@ -6,6 +6,7 @@ import fi.voima.thor.panel.host.PowerPanelContract
 import fi.voima.thor.panel.host.PowerPanelDelegate
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.games.Banner
 import fi.voima.thor.power.overlay.PowerOverlays
 import fi.voima.thor.power.overlay.QuickMenu
 import fi.voima.thor.power.store.GameMode
@@ -52,8 +53,8 @@ object PanelIds {
         else -> null
     }
 
-    /** The store's fan mode, or the vendor's `fan_mode` while power doesn't manage the fan (Smart when unknown). */
-    fun fanId(s: PowerSettings, vendor: Int?): Int = s.fanMode?.value ?: vendor ?: FanMode.SMART.value
+    /** The store's fan mode, or the vendor's `fan_mode` while power doesn't manage the fan (Auto when unknown). */
+    fun fanId(s: PowerSettings, vendor: Int?): Int = s.fanMode?.value ?: vendor ?: FanMode.AUTO.value
 
     fun fanMode(id: Int): FanMode? = FanMode.of(id)
 }
@@ -77,6 +78,8 @@ class PanelDelegate(
         .stateIn(scope, SharingStarted.Eagerly, core.state.value.settings.fanSlider)
 
     override val performanceOptions: List<PerformanceOption> = OPTIONS
+
+    override val fanOptions: List<PerformanceOption> = FAN_OPTIONS
 
     override fun setPerformanceMode(mode: Int) {
         val m = PanelIds.mode(mode) ?: return
@@ -116,5 +119,21 @@ class PanelDelegate(
             PerformanceOption(PanelIds.SAVER, "Battery saver", R.drawable.panel_ic_normal_mode),
             PerformanceOption(PanelIds.CUSTOM, "Custom", 0),
         )
+
+        /** The five profiles in the owner's order, then the Thor's own fan and Off. */
+        val FAN_OPTIONS = FanMode.PROFILES.map { PerformanceOption(it.value, Banner.fanName(it), fanIcon(it)) } + listOf(
+            PerformanceOption(FanMode.STOCK.value, Banner.fanName(FanMode.STOCK), fanIcon(FanMode.STOCK)),
+            PerformanceOption(FanMode.OFF.value, Banner.fanName(FanMode.OFF), fanIcon(FanMode.OFF)),
+        )
+
+        private fun fanIcon(mode: FanMode): Int = when (mode) {
+            FanMode.AUTO -> R.drawable.panel_ic_fan_smart_mode
+            FanMode.PERFORMANCE -> R.drawable.panel_ic_fan_sport_mode
+            FanMode.BALANCED -> R.drawable.panel_ic_fan_normal
+            FanMode.QUIET -> R.drawable.panel_ic_fan_quiet_mode
+            FanMode.CUSTOM -> R.drawable.panel_ic_fan_custom_mode
+            FanMode.STOCK -> R.drawable.panel_ic_qs_fan_control
+            FanMode.OFF -> R.drawable.panel_ic_ban_on_use
+        }
     }
 }

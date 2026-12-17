@@ -23,12 +23,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import fi.voima.thor.core.helper.HelperStatus
 import fi.voima.thor.power.auto.FrameTarget
 import fi.voima.thor.power.device.CpuPolicy
 import fi.voima.thor.power.device.CustomGovernor
 import fi.voima.thor.power.device.GpuTable
 import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.engine.Source
 import fi.voima.thor.power.engine.Tables
 import fi.voima.thor.power.engine.Tuning
 import fi.voima.thor.power.facade.Grant
@@ -37,13 +39,14 @@ import fi.voima.thor.power.facade.PowerSample
 import fi.voima.thor.power.facade.PowerState
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.power.games.Banner
-import fi.voima.thor.core.helper.HelperStatus
 import fi.voima.thor.power.store.Priority
 import fi.voima.thor.power.store.SavedSetup
+import fi.voima.thor.ui.celsius
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.ChoiceChips
 import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.Metric
+import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.RowShape
 import fi.voima.thor.ui.components.SecondaryButton
@@ -55,32 +58,53 @@ import fi.voima.thor.ui.components.Stepper
 import fi.voima.thor.ui.components.TextInputRow
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.focusOnReturn
+import fi.voima.thor.ui.khzAsMhz
+import fi.voima.thor.ui.mhz
+import fi.voima.thor.ui.percent
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
+import fi.voima.thor.ui.watts
 
-private const val NEW_SETUP = "__new_setup__"
-
-/** The Performance tab: Manage power, what runs now, the mode and its own rows, and the clocks. */
+/**
+ * The Performance tab: Manage power, then the mode with what decides it and the way to saved profiles, the mode's
+ * own rows, what runs now and the clocks.
+ */
 @Composable
-internal fun PerformancePage(core: PowerCore, st: PowerState, sample: PowerSample) {
+internal fun PerformancePage(core: PowerCore, st: PowerState, sample: PowerSample, openProfiles: () -> Unit) {
     val s = st.settings
     val tables = rememberTables(st)
     Section("") {
         ToggleRow("Manage power", s.manage, if (s.manage) null else "Off: the Thor's own settings apply") { core.setManage(it) }
     }
     Attention(st)
-    LiveSection(st, sample)
-    Section("Mode") { ChoiceChips(PowerMode.entries, s.mode, Banner::modeName) { core.setMode(it) } }
+    Section("Mode") {
+        ChoiceChips(PowerMode.entries, s.mode, Banner::modeName) { core.setMode(it) }
+        val held = st.source == Source.GAME || st.source == Source.STOCK
+        fi.voima.thor.ui.screens.powerReason(s.manage, held, if (s.perGame) s.games.size else 0)?.let {
+            Txt(it, style = VoimaType.Muted)
+        }
+        NavRow("Saved profiles", value = profilesSummary(s), modifier = Modifier.focusOnReturn(PROFILES)) { openProfiles() }
+    }
     when (s.mode) {
         PowerMode.AUTO -> AutoSection(core, st)
-        PowerMode.CUSTOM -> {
-            ClockLimitsSection(core, st, tables, sample)
-            SavedSetupsSection(core, st, tables)
-        }
+        PowerMode.CUSTOM -> ClockLimitsSection(core, st, tables, sample)
         else -> Section("System") { ThorRefreshRow() }
     }
+    LiveSection(st, sample)
     CpuGpuSection(st, tables, sample)
     ShortcutsSection()
+}
+
+/** The Saved profiles row: how many there are, and the one Custom runs. */
+internal fun profilesSummary(s: fi.voima.thor.power.store.PowerSettings): String {
+    val inUse = s.setups.firstOrNull { it.id == s.selectedSetup && s.mode == PowerMode.CUSTOM }
+    return when {
+        inUse != null -> "${inUse.name} in use"
+        s.setups.isEmpty() -> "None yet"
+        s.setups.size == 1 -> "1 saved"
+        else -> "${s.setups.size} saved"
+    }
 }
 
 /** What keeps power from doing what the page says, each with the fix when there is one. */
@@ -103,21 +127,21 @@ private fun Attention(st: PowerState) {
     if (lines.isNotEmpty()) Section("Needs attention") { lines.forEach { it() } }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** Four readings in one balanced row, so none wraps onto a line of its own. */
 @Composable
 private fun LiveSection(st: PowerState, sample: PowerSample) {
     Section("Now") {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val w = Modifier.width(150.dp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val w = Modifier.weight(1f)
             if (st.settings.mode == PowerMode.AUTO) {
                 Metric("Target fps", st.frameTarget.fps.toString(), w)
             } else {
-                Metric("CPU speed", sample.cpuMhz.values.maxOrNull()?.let { "${fmt1(it / 1000.0)} GHz" } ?: "-", w)
+                Metric("CPU speed", sample.cpuMhz.values.maxOrNull()?.let(::mhz) ?: "-", w)
             }
             val (label, value) = drawTile(sample)
             Metric(label, value, w)
-            Metric("CPU temp", sample.cpuC?.let { "$it °C" } ?: "-", w)
-            Metric("GPU temp", sample.gpuC?.let { "$it °C" } ?: "-", w)
+            Metric("CPU temp", sample.cpuC?.let(::celsius) ?: "-", w)
+            Metric("GPU temp", sample.gpuC?.let(::celsius) ?: "-", w)
         }
     }
 }
@@ -125,7 +149,7 @@ private fun LiveSection(st: PowerState, sample: PowerSample) {
 /** The battery tile: "Power draw" while discharging, "Charging" with the watts going in. */
 internal fun drawTile(sample: PowerSample): Pair<String, String> {
     val w = sample.watts ?: return "Power draw" to "-"
-    return (if (sample.charging) "Charging" else "Power draw") to "${fmt1(w)} W"
+    return (if (sample.charging) "Charging" else "Power draw") to watts(w)
 }
 
 // ---- Auto -----------------------------------------------------------------------------------------------------
@@ -138,7 +162,7 @@ private fun AutoSection(core: PowerCore, st: PowerState) {
         ThorRefreshRow()
         FrameTargetRow(st.offers, FrameTarget.resolve(s.frameShare, st.screenHz).running) { core.setFrameShare(it) }
         ChoiceRow("Priority", null, Priority.entries, s.priority, ::priorityName) { core.setPriority(it) }
-        ToggleRow("Park big cores", s.park) { core.setPark(it) }
+        ToggleRow("Park big cores", s.park, PARK_DETAIL) { core.setPark(it) }
     }
 }
 
@@ -152,6 +176,9 @@ internal fun FrameTargetRow(
     if (offers.isEmpty()) return
     ChoiceRow("Target fps", null, offers, offers.firstOrNull { it.share == running }, { it.label }) { onPick(it.share) }
 }
+
+/** What parking does, in plain words. */
+internal const val PARK_DETAIL = "Turns the big core off while the game doesn't need it, to save battery."
 
 internal fun priorityName(p: Priority): String = when (p) {
     Priority.EFFICIENT -> "Efficient"
@@ -202,13 +229,13 @@ private fun ClockLimitsSection(core: PowerCore, st: PowerState, tables: Tables?,
 
 /** One cluster's limit as a stepper over its real frequency table. */
 @Composable
-private fun ClusterStepper(policy: CpuPolicy, name: String, khz: Int, nowMhz: Int?, enabled: Boolean = true, onChange: (Int) -> Unit) {
+internal fun ClusterStepper(policy: CpuPolicy, name: String, khz: Int, nowMhz: Int?, enabled: Boolean = true, onChange: (Int) -> Unit) {
     val freqs = policy.freqsKhz
     val index = freqs.indexOf(policy.nearest(khz))
     Stepper(
         name,
-        freq(policy.nearest(khz)),
-        nowMhz?.let { "Now ${freq(it * 1000)}" },
+        khzAsMhz(policy.nearest(khz)),
+        nowMhz?.let { "Now ${mhz(it)}" },
         enabled = enabled && freqs.isNotEmpty(),
         onDec = { if (index > 0) onChange(freqs[index - 1]) },
         onInc = { if (index < freqs.lastIndex) onChange(freqs[index + 1]) },
@@ -217,12 +244,12 @@ private fun ClusterStepper(policy: CpuPolicy, name: String, khz: Int, nowMhz: In
 
 /** The GPU limit as a stepper over its real levels (level 0 is the fastest). */
 @Composable
-private fun GpuStepper(gpu: GpuTable, khz: Int, nowMhz: Int?, onChange: (Int) -> Unit) {
+internal fun GpuStepper(gpu: GpuTable, khz: Int, nowMhz: Int?, onChange: (Int) -> Unit) {
     val level = gpu.level(khz)
     Stepper(
         "GPU",
-        freq(gpu.khz(level)),
-        nowMhz?.let { "Now $it MHz" },
+        khzAsMhz(gpu.khz(level)),
+        nowMhz?.let { "Now ${mhz(it)}" },
         onDec = { if (level < gpu.slowest) onChange(gpu.khz(level + 1)) },
         onInc = { if (level > 0) onChange(gpu.khz(level - 1)) },
     )
@@ -240,110 +267,6 @@ internal fun clusterName(policy: CpuPolicy, policies: List<CpuPolicy>): String {
     }
 }
 
-// ---- Saved setups ---------------------------------------------------------------------------------------------
-
-@Composable
-private fun SavedSetupsSection(core: PowerCore, st: PowerState, tables: Tables?) {
-    val s = st.settings
-    var editing by rememberSaveable { mutableStateOf<String?>(null) }
-    val id = editing
-    if (id != null && tables != null) {
-        val setup = s.setups.firstOrNull { it.id == id }
-        SetupEditor(
-            tables = tables,
-            setup = setup,
-            initial = setup?.limits ?: s.customLimits,
-            onDone = { editing = null },
-            onSave = { name, limits ->
-                if (setup == null) core.createSetup(name, limits)
-                else core.updateSetup(setup.copy(name = name, cpuKhz = limits.cpuKhz, gpuKhz = limits.gpuKhz))
-                editing = null
-            },
-            onDelete = {
-                setup?.let { core.deleteSetup(it.id) }
-                editing = null
-            },
-        )
-        return
-    }
-    Section("Saved setups") {
-        s.setups.forEach { setup ->
-            val selected = setup.id == s.selectedSetup
-            SetupRow(
-                name = setup.name,
-                detail = tables?.let { limitsPreview(setup.limits, it) } ?: "",
-                selected = selected,
-                onSelect = { if (selected) core.selectSetup(null) else core.applySetup(setup.id) },
-                onEdit = { editing = setup.id },
-            )
-        }
-        if (s.setups.isEmpty()) Txt("No saved setups yet.", style = VoimaType.Muted)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SecondaryButton("New setup") { if (tables != null) editing = NEW_SETUP }
-        }
-    }
-}
-
-@Composable
-private fun SetupRow(name: String, detail: String, selected: Boolean, onSelect: () -> Unit, onEdit: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).background(Voima.Raised, RowShape).padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Txt(name, style = if (selected) VoimaType.BodyStrong.copy(color = Voima.Accent) else VoimaType.Body, maxLines = 1)
-            if (detail.isNotEmpty()) Txt(detail, style = VoimaType.Muted, maxLines = 1)
-        }
-        Spacer(Modifier.width(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallButton(if (selected) "Selected" else "Select", onClick = onSelect)
-            SmallButton("Edit", onClick = onEdit)
-        }
-    }
-}
-
-/** "Small 1.50 GHz · Mid 2.02 GHz · Big 2.30 GHz · GPU 492 MHz". */
-internal fun limitsPreview(limits: Limits, tables: Tables): String = buildList {
-    tables.policies.forEach { p ->
-        add("${clusterName(p, tables.policies).substringBefore(' ')} ${freq(p.nearest(limits.cpuKhz[p.id] ?: p.top))}")
-    }
-    tables.gpu?.let { g -> add("GPU ${freq(g.khz(g.level(limits.gpuKhz ?: g.khz(0))))}") }
-}.joinToString(" · ")
-
-/** The setup editor, inline: name, one limit per cluster and the GPU, save / cancel / delete. */
-@Composable
-private fun SetupEditor(
-    tables: Tables,
-    setup: SavedSetup?,
-    initial: Limits,
-    onDone: () -> Unit,
-    onSave: (String, Limits) -> Unit,
-    onDelete: () -> Unit,
-) {
-    var name by remember(setup?.id) { mutableStateOf(setup?.name.orEmpty()) }
-    var limits by remember(setup?.id) { mutableStateOf(initial) }
-    var confirmDelete by remember { mutableStateOf(false) }
-    BackHandler(onBack = onDone)
-    Section(if (setup == null) "New setup" else "Edit ${setup.name}") {
-        TextInputRow("Setup name", name, placeholder = "Name") { name = it }
-        tables.policies.forEach { p ->
-            ClusterStepper(p, clusterName(p, tables.policies), limits.cpuKhz[p.id] ?: p.top, null) {
-                limits = limits.copy(cpuKhz = limits.cpuKhz + (p.id to it))
-            }
-        }
-        tables.gpu?.let { g -> GpuStepper(g, limits.gpuKhz ?: g.khz(0), null) { limits = limits.copy(gpuKhz = it) } }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PrimaryButton("Save", enabled = name.isNotBlank()) { onSave(name, limits) }
-            SecondaryButton("Cancel", onClick = onDone)
-            if (setup != null) {
-                if (confirmDelete) SecondaryButton("Delete for good", onClick = onDelete)
-                else SecondaryButton("Delete") { confirmDelete = true }
-            }
-        }
-        if (confirmDelete) Txt("This setup is deleted for good.", style = VoimaType.Muted)
-    }
-}
-
 // ---- CPU and GPU ----------------------------------------------------------------------------------------------
 
 @Composable
@@ -355,16 +278,16 @@ private fun CpuGpuSection(st: PowerState, tables: Tables?, sample: PowerSample) 
             val cap = tuned?.cpuKhz?.get(p.id)
             SettingRow(
                 "${clusterName(p, policies)} ×${p.cpus.size}",
-                cap?.takeIf { it < p.top }?.let { "Capped at ${Math.round(it * 100f / p.top)} %" },
-            ) { Txt(sample.cpuMhz[p.id]?.let { freq(it * 1000) } ?: "-", style = VoimaType.Metric) }
+                cap?.takeIf { it < p.top }?.let { "Capped at ${percent(Math.round(it * 100f / p.top))}" },
+            ) { Txt(sample.cpuMhz[p.id]?.let(::mhz) ?: "-", style = VoimaType.Metric) }
         }
         val gpu = tables?.gpu
         if (gpu != null || sample.gpuMhz != null) {
             val level = tuned?.gpuLevel
             SettingRow(
                 "GPU",
-                if (gpu != null && level != null && level > 0) "Capped at ${gpu.khz(level) / 1000} MHz" else null,
-            ) { Txt(sample.gpuMhz?.let { "$it MHz" } ?: "-", style = VoimaType.Metric) }
+                if (gpu != null && level != null && level > 0) "Capped at ${khzAsMhz(gpu.khz(level))}" else null,
+            ) { Txt(sample.gpuMhz?.let(::mhz) ?: "-", style = VoimaType.Metric) }
         }
         if (policies.isEmpty() && gpu == null && sample.gpuMhz == null) Txt("The clocks could not be read.", style = VoimaType.Muted)
     }
@@ -372,14 +295,14 @@ private fun CpuGpuSection(st: PowerState, tables: Tables?, sample: PowerSample) 
 
 // ---- Shortcuts ------------------------------------------------------------------------------------------------
 
-/** The Quick Settings tile: Add asks System UI to place it; "Added" once it is there. */
+/** Android's Quick Settings tile (not a panel tile): Add asks System UI to place it; "Added" once it is there. */
 @Composable
 private fun ShortcutsSection() {
     val ctx = LocalContext.current
     var added by remember { mutableStateOf(VoimaPower.tileAdded(ctx)) }
     Section("Shortcuts") {
         SettingRow(
-            "Quick Settings tile",
+            "Android Quick Settings tile",
             if (added) "Added" else "Tap cycles the mode, long press opens Power",
             onClick = {
                 if (!added) VoimaPower.requestTile(ctx) { ok ->

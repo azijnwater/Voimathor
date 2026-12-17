@@ -1,0 +1,35 @@
+name: Feature request
+description: An idea for something Voimathor could do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Voimathor to do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: When would you use it?
+      description: For example, in which game, or what you do now instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part of Voimathor is it about?
+      multiple: true
+      options:
+        - Power or fan
+        - Bottom screen panel
+        - Instant replay
+        - Sleep
+        - Stick lights
+        - Setup
+        - Something new
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Sketches, screenshots or links.

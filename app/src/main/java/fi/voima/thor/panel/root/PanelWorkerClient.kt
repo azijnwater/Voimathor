@@ -25,6 +25,7 @@ class PanelWorkerClient(
 ) {
     private val clientToken = Binder()
     private val spawnLock = Any()
+    @Volatile private var displayWakeCallbackBinder: Binder? = null
     @Volatile private var lastSpawnElapsedMs: Long = 0L
 
     val isConnected: Boolean
@@ -56,13 +57,7 @@ class PanelWorkerClient(
         try {
             val apkPath = context.applicationInfo.sourceDir
             val deDir = context.createDeviceProtectedStorageContext().filesDir
-            val script = buildString {
-                append("#!/system/bin/sh\n")
-                append("CLASSPATH=").append(RootClient.quote(apkPath))
-                append(" nohup /system/bin/app_process -Xusejit:false -Xms2m -Xmx48m /system/bin ")
-                append(PanelWorkerMain::class.java.name)
-                append(" --worker-only </dev/null >/dev/null 2>&1 &\n")
-            }
+            val script = buildLaunchScript(apkPath)
             val launchRes = root.runScript(deDir, LAUNCHER_SCRIPT_NAME, script)
             if (launchRes.isFailure) {
                 Log.w(TAG, "Failed to launch Java worker", launchRes.exceptionOrNull())
@@ -124,6 +119,16 @@ class PanelWorkerClient(
             data.writeInt(displayId)
             data.writeFloat(brightness)
             data.writeInt(if (temporary) 1 else 0)
+        }, { reply ->
+            reply.readInt() != 0
+        }) == true
+    }
+
+    fun updateSavedBrightness(displayId: Int, brightness: Float): Boolean {
+        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return false
+        return transact(binder, WorkerProtocol.TX_UPDATE_SAVED_BRIGHTNESS, { data ->
+            data.writeInt(displayId)
+            data.writeFloat(brightness)
         }, { reply ->
             reply.readInt() != 0
         }) == true
@@ -212,6 +217,27 @@ class PanelWorkerClient(
         return transact(binder, WorkerProtocol.TX_GET_GAME_FPS, {}, { it.readFloat() })
     }
 
+    fun getSurfaceFlingerFlips(connectIfNeeded: Boolean = false): Long? {
+        val binder = if (connectIfNeeded) ensureConnected() else activeBinder.get()?.takeIf { it.isBinderAlive }
+        if (binder == null) return null
+        val flips = transact(binder, WorkerProtocol.TX_GET_SF_FLIPS, {}, { it.readLong() }) ?: return null
+        return flips.takeIf { it >= 0L }
+    }
+
+    fun putSetting(namespace: String, key: String, value: String): Boolean {
+        if (!WatchdogPolicy.isValidSettingNamespace(namespace) || !WatchdogPolicy.isValidSettingKey(key)) {
+            return false
+        }
+        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return false
+        return transact(binder, WorkerProtocol.TX_PUT_SETTING, { data ->
+            data.writeString(namespace)
+            data.writeString(key)
+            data.writeString(value)
+        }, { reply ->
+            reply.readInt() != 0
+        }) == true
+    }
+
     fun captureScreenshot(
         targetMode: Int,
         topPath: String?,
@@ -241,6 +267,23 @@ class PanelWorkerClient(
     fun disconnectScreenCast(): Boolean {
         val binder = ensureConnected() ?: return false
         return transact(binder, WorkerProtocol.TX_DISCONNECT_SCREEN_CAST, {}, { it.readInt() != 0 }) == true
+    }
+
+    fun isMicrophoneMuted(): Boolean? {
+        val binder = ensureConnected() ?: return null
+        val raw = transact(binder, WorkerProtocol.TX_GET_MIC_MUTED, {}, { it.readInt() }) ?: return null
+        return when (raw) {
+            1 -> true
+            0 -> false
+            else -> null
+        }
+    }
+
+    fun setMicrophoneMuted(muted: Boolean): Boolean {
+        val binder = ensureConnected() ?: return false
+        return transact(binder, WorkerProtocol.TX_SET_MIC_MUTED, { data ->
+            data.writeInt(if (muted) 1 else 0)
+        }, { it.readInt() != 0 }) == true
     }
 
     fun startScreenRecord(
@@ -273,6 +316,35 @@ class PanelWorkerClient(
     fun getScreenRecordState(): ScreenRecordState? {
         val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return null
         return transact(binder, WorkerProtocol.TX_GET_SCREEN_RECORD_STATE, {}, ::readRecordState)
+    }
+
+    fun setDisplayWakeOnKey(enabled: Boolean, onWake: (() -> Unit)? = null): Boolean {
+        if (!enabled) {
+            displayWakeCallbackBinder = null
+            val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return true
+            return transact(binder, WorkerProtocol.TX_SET_DISPLAY_WAKE_ON_KEY, { data ->
+                data.writeStrongBinder(null)
+            }, { reply ->
+                reply.readInt() != 0
+            }) == true
+        }
+        val binder = ensureConnected() ?: return false
+        val callback = object : Binder() {
+            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                if (code == WorkerProtocol.TX_ON_DISPLAY_WAKE_KEY) {
+                    data.enforceInterface(WorkerProtocol.DISPLAY_WAKE_CALLBACK_DESCRIPTOR)
+                    onWake?.invoke()
+                    return true
+                }
+                return super.onTransact(code, data, reply, flags)
+            }
+        }
+        displayWakeCallbackBinder = callback
+        return transact(binder, WorkerProtocol.TX_SET_DISPLAY_WAKE_ON_KEY, { data ->
+            data.writeStrongBinder(callback)
+        }, { reply ->
+            reply.readInt() != 0
+        }) == true
     }
 
     private fun readRecordState(reply: Parcel): ScreenRecordState = ScreenRecordState(
@@ -316,6 +388,14 @@ class PanelWorkerClient(
         private val activeBinder = AtomicReference<IBinder?>(null)
         private val pendingLatch = AtomicReference<CountDownLatch?>(null)
         private val pendingBinder = AtomicReference<IBinder?>(null)
+
+        internal fun buildLaunchScript(apkPath: String): String = buildString {
+            append("#!/system/bin/sh\n")
+            append("CLASSPATH=").append(RootClient.quote(apkPath))
+            append(" nohup /system/bin/app_process -Xms2m -Xmx48m /system/bin ")
+            append(PanelWorkerMain::class.java.name)
+            append(" --worker-only </dev/null >/dev/null 2>&1 &\n")
+        }
 
         /**
          * Hands a newly started worker's binder to the spawn waiting for it. Returns `false`, so the worker

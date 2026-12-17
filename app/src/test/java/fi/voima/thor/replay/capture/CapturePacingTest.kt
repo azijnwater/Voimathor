@@ -73,6 +73,22 @@ class CapturePacingTest {
         assertArrayEquals(shortArrayOf(1, 1, -2, -2, 3, 3), stereo)
     }
 
+    @Test fun packLittleEndianWritesLowByteFirst() {
+        val src = shortArrayOf(0x0102, -1, Short.MIN_VALUE, Short.MAX_VALUE)
+        val dst = ByteArray(8)
+        val len = Pcm.packLittleEndian(src, src.size, dst)
+        assertEquals(8, len)
+        assertArrayEquals(
+            byteArrayOf(
+                0x02, 0x01, // 0x0102
+                0xFF.toByte(), 0xFF.toByte(), // -1
+                0x00, 0x80.toByte(), // -32768
+                0xFF.toByte(), 0x7F, // 32767
+            ),
+            dst,
+        )
+    }
+
     @Test fun onTimeTicksWakeEachTick() {
         val pacer = TickPacer(TICK_NS)
         var now = 0L

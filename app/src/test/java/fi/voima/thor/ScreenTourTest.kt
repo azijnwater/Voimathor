@@ -89,31 +89,33 @@ open class ScreenTourTest {
         "fan" to listOf("Fan"),
         "games" to listOf("Games"),
         "overlay" to listOf("Overlay"),
-        "device" to listOf("Device"),
     )
 
     @Test fun sleep() = tour(Dest.SLEEP)
     @Test fun sleepConditions() = tour(Dest.SLEEP, "conditions" to listOf("Conditions"))
-    @Test fun sleepBattery() = tour(Dest.SLEEP, "battery" to listOf("Battery"))
-    @Test fun sleepApps() = tour(Dest.SLEEP, "apps" to listOf("Apps and sync"))
+    @Test fun sleepBattery() = tour(Dest.SLEEP, "battery" to listOf("Battery drain"))
+    @Test fun sleepApps() = tour(Dest.SLEEP, "apps" to listOf("Apps & sync"))
     @Test fun sleepActivity() = tour(Dest.SLEEP, "activity" to listOf("Activity"))
 
     @Test fun lights() = tour(Dest.LIGHTS)
-    @Test fun lightsPresets() = tour(Dest.LIGHTS, "presets" to listOf("Edit presets"))
+    @Test fun lightsPresets() = tour(Dest.LIGHTS, "presets" to listOf("All presets"))
     @Test fun lightsPicker() = tour(Dest.LIGHTS, "picker" to listOf("Left"))
 
     @Test fun bottom() = tour(Dest.BOTTOM_SCREEN)
-    @Test fun bottomLayout() = tour(Dest.BOTTOM_SCREEN, "layout" to listOf("Layout"))
-    @Test fun bottomBehaviour() = tour(Dest.BOTTOM_SCREEN, "behaviour" to listOf("Behaviour"))
-    @Test fun bottomReplay() = tour(Dest.BOTTOM_SCREEN, "replay" to listOf("Instant replay"))
-    @Test fun bottomLook() = tour(Dest.BOTTOM_SCREEN, "look" to listOf("Look"))
-    @Test fun bottomPlugins() = tour(Dest.BOTTOM_SCREEN, "plugins" to listOf("Plugins"))
-    @Test fun bottomAutomation() = tour(Dest.BOTTOM_SCREEN, "automation" to listOf("Automation"))
-    @Test fun bottomDiagnostics() = tour(Dest.BOTTOM_SCREEN, "diagnostics" to listOf("Diagnostics"))
-    @Test fun bottomToggles() = tour(Dest.BOTTOM_SCREEN, "toggles" to listOf("Toggles"))
+    @Test fun bottomGrid() = tour(Dest.BOTTOM_SCREEN, "grid" to listOf("Grid & labels"))
+    @Test fun bottomButton() = tour(Dest.BOTTOM_SCREEN, "button" to listOf("AYN button & opening"))
+    @Test fun bottomMode() = tour(Dest.BOTTOM_SCREEN, "mode" to listOf("Mode controls"))
+    @Test fun bottomLook() = tour(Dest.BOTTOM_SCREEN, "look" to listOf("Appearance"))
+    @Test fun bottomReadouts() = tour(Dest.BOTTOM_SCREEN, "readouts" to listOf("Readouts"))
+    @Test fun bottomDiagnostics() = tour(Dest.BOTTOM_SCREEN, "diagnostics" to listOf("Panel connection"))
+    @Test fun bottomToggles() = tour(Dest.BOTTOM_SCREEN, "toggles" to listOf("Edit tiles"))
 
-    @Test fun setup() = tour(Dest.SETUP)
-    @Test fun about() = tour(Dest.ABOUT)
+    @Test fun capture() = tour(Dest.CAPTURE)
+    @Test fun system() = tour(Dest.SYSTEM)
+    @Test fun systemAccess() = tour(Dest.SYSTEM, "access" to listOf("Access & setup"))
+    @Test fun systemHealth() = tour(Dest.SYSTEM, "health" to listOf("Device health"))
+    @Test fun systemDiagnostics() = tour(Dest.SYSTEM, "diagnostics" to listOf("Diagnostics"))
+    @Test fun systemAbout() = tour(Dest.SYSTEM, "about" to listOf("About"))
 
     @Test fun wizard() {
         val dir = out()
@@ -124,12 +126,26 @@ open class ScreenTourTest {
             }
         }
         settle()
-        listOf("welcome", "access", "power", "fan", "lights", "panel", "tiles", "replay", "sleep", "updates", "done").forEachIndexed { i, name ->
+        listOf(
+            "welcome",
+            "access",
+            "meet_panel",
+            "pick_look",
+            "panel_tricks",
+            "customize_tiles",
+            "cooling",
+            "lights",
+            "replay",
+            "sleep",
+            "finish",
+        ).forEachIndexed { i, name ->
             snap("wizard_${i + 1}_$name", dir)
             // A semantics click on the footer's A button, as the tour does elsewhere.
-            rule.onAllNodesWithText(listOf("Get started", "Continue", "Turn on instant replay", "Turn on sleep", "Start using Voimathor").first { t ->
-                rule.onAllNodesWithText(t).fetchSemanticsNodes().isNotEmpty()
-            }).onFirst().performSemanticsAction(SemanticsActions.OnClick)
+            rule.onAllNodesWithText(
+                listOf("Let's go", "Continue", "Got it", "Turn on instant replay", "Turn on sleep", "Start using Voimathor").first { t ->
+                    rule.onAllNodesWithText(t).fetchSemanticsNodes().isNotEmpty()
+                },
+            ).onFirst().performSemanticsAction(SemanticsActions.OnClick)
             settle()
         }
     }
@@ -155,11 +171,20 @@ open class ScreenTourTest {
 
     @Test fun wizardAccessMissing() {
         val dir = out()
+        org.robolectric.shadows.ShadowBuild.setModel("AYN Thor")
+        org.robolectric.shadows.ShadowBuild.setSystemOnChipModel("QCS8550")
         rule.mainClock.autoAdvance = false
         rule.setContent { VoimaTheme { SetupWizard(VoimaCore.get(LocalContext.current)) {} } }
         settle()
-        tap("Get started")
-        snap("wizard_2_access_missing", dir)
+        snap("wizard_1_access_missing", dir)
+    }
+
+    /** Setup on a device that is not a Thor (Robolectric's own model): the message, and nothing else. */
+    @Test fun wizardNotThor() {
+        val dir = out()
+        rule.setContent { VoimaTheme { SetupWizard(VoimaCore.get(LocalContext.current)) {} } }
+        settle()
+        snap("wizard_not_thor", dir)
     }
 }
 

@@ -36,31 +36,62 @@ object Wire {
 
     fun line(vararg fields: String?): String = line(fields.asList())
 
-    fun fields(line: String): List<String?> = line.split('\t').map { unescape(it) }
+    fun fields(line: String): List<String?> {
+        val out = ArrayList<String?>(16)
+        var start = 0
+        val len = line.length
+        while (true) {
+            val tab = line.indexOf('\t', start)
+            if (tab < 0) {
+                out.add(unescape(line, start, len))
+                break
+            }
+            out.add(unescape(line, start, tab))
+            start = tab + 1
+        }
+        return out
+    }
 
     private fun StringBuilder.appendEscaped(s: String?) {
         if (s == null) {
             append(NULL)
             return
         }
-        for (c in s) when (c) {
-            '\\' -> append("\\\\")
-            '\t' -> append("\\t")
-            '\n' -> append("\\n")
-            '\r' -> append("\\r")
-            else -> append(c)
+        var start = 0
+        val len = s.length
+        for (i in 0 until len) {
+            val esc = when (s[i]) {
+                '\\' -> "\\\\"
+                '\t' -> "\\t"
+                '\n' -> "\\n"
+                '\r' -> "\\r"
+                else -> continue
+            }
+            if (i > start) append(s, start, i)
+            append(esc)
+            start = i + 1
         }
+        if (start < len) append(s, start, len)
     }
 
-    private fun unescape(f: String): String? {
-        if (f == NULL) return null
-        if ('\\' !in f) return f
-        val b = StringBuilder(f.length)
-        var i = 0
-        while (i < f.length) {
-            val c = f[i++]
-            if (c != '\\' || i == f.length) { b.append(c); continue }
-            when (val e = f[i++]) {
+    private fun unescape(line: String, start: Int, end: Int): String? {
+        val len = end - start
+        if (len == 2 && line[start] == '\\' && line[start + 1] == 'N') return null
+        var bs = -1
+        for (i in start until end) {
+            if (line[i] == '\\') {
+                bs = i
+                break
+            }
+        }
+        if (bs < 0) return line.substring(start, end)
+        val b = StringBuilder(len)
+        if (bs > start) b.append(line, start, bs)
+        var i = bs
+        while (i < end) {
+            val c = line[i++]
+            if (c != '\\' || i == end) { b.append(c); continue }
+            when (val e = line[i++]) {
                 't' -> b.append('\t')
                 'n' -> b.append('\n')
                 'r' -> b.append('\r')
@@ -73,9 +104,26 @@ object Wire {
     fun ok(vararg fields: String?) = ok(fields.asList())
 
     fun ok(fields: List<String?>): String {
-        val b = StringBuilder(OK)
-        for (f in fields) b.append('\t').appendEscaped(f)
+        val b = StringBuilder(maxOf(64, fields.size * 12)).append(OK)
+        for (f in fields) {
+            b.append('\t')
+            b.appendEscaped(f)
+        }
         return b.toString()
+    }
+
+    inline fun <T> okMapped(items: List<T>, transform: (T) -> String?): String {
+        val b = StringBuilder(maxOf(256, items.size * 16)).append(OK)
+        for (item in items) {
+            b.append('\t')
+            appendEscapedField(b, transform(item))
+        }
+        return b.toString()
+    }
+
+    @PublishedApi
+    internal fun appendEscapedField(b: StringBuilder, s: String?) {
+        b.appendEscaped(s)
     }
 
     fun err(message: String) = line(ERR, message)
@@ -220,14 +268,14 @@ sealed interface HelperPush {
     }
 
     companion object {
-        /** The push on [line], or null when the line is a reply. */
+        /** The push on [line], or null when the line is a reply. Fast-path rejects replies without parsing. */
         fun decode(line: String): HelperPush? {
+            if (line == Wire.COMBO) return Combo
+            if (line.startsWith(Wire.COMBO) && line.length > Wire.COMBO.length && line[Wire.COMBO.length] == '\t') return Combo
+            if (!line.startsWith(Wire.CHORD)) return null
+            if (line.length > Wire.CHORD.length && line[Wire.CHORD.length] != '\t') return null
             val f = Wire.fields(line)
-            return when (f.firstOrNull()) {
-                Wire.COMBO -> Combo
-                Wire.CHORD -> Chord(f.drop(1).mapNotNull { it?.toIntOrNull() })
-                else -> null
-            }
+            return Chord(f.drop(1).mapNotNull { it?.toIntOrNull() })
         }
     }
 }
@@ -279,6 +327,7 @@ internal object StepCodec {
 internal object LedgerCodec {
     fun fields(s: HandBackState): List<String> = buildList {
         if (s.fanDriven) add("fan")
+        s.perfModeBefore?.let { add("perf=$it") }
         s.framePackages.sorted().forEach { add("frame=$it") }
         s.governors.toSortedMap().forEach { (id, g) -> add("gov=$id:$g") }
     }
@@ -287,6 +336,7 @@ internal object LedgerCodec {
         val flags = mutableSetOf<String>()
         val frames = mutableSetOf<String>()
         val governors = mutableMapOf<Int, String>()
+        var perf: Int? = null
         for (f in fields) {
             val field = f ?: throw ProtocolException("null ledger field")
             val key = field.substringBefore('=')
@@ -294,6 +344,7 @@ internal object LedgerCodec {
             when {
                 '=' !in field -> flags += field
                 key == "frame" -> frames += value
+                key == "perf" -> perf = value.toIntOrNull() ?: throw ProtocolException("bad perf $value")
                 key == "gov" -> governors[value.substringBefore(':').toIntOrNull() ?: throw ProtocolException("bad gov $value")] =
                     value.substringAfter(':')
             }
@@ -302,6 +353,7 @@ internal object LedgerCodec {
             governors = governors,
             framePackages = frames,
             fanDriven = "fan" in flags,
+            perfModeBefore = perf,
         )
     }
 }

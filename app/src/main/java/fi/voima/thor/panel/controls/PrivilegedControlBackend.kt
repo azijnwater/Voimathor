@@ -53,6 +53,9 @@ interface PrivilegedControlBackend {
     /** Reads a sysfs file under `/sys/` or `/proc/meminfo`. */
     fun readSysfsOrProc(path: String): String?
 
+    /** Reads multiple sysfs/procfs files in order, returning null for any unreadable path. */
+    fun readSysfsOrProcBatch(paths: List<String>): List<String?> = paths.map { readSysfsOrProc(it) }
+
     fun getDisplayBrightnessInfo(displayId: Int): DisplayBrightnessInfo?
     fun setTemporaryDisplayBrightness(displayId: Int, linear: Float): Boolean
     fun setDisplayBrightness(displayId: Int, linear: Float): Boolean
@@ -71,6 +74,10 @@ interface PrivilegedControlBackend {
     fun setBluetoothEnabled(enabled: Boolean): Boolean
     fun setDoNotDisturb(enabled: Boolean): Boolean
     fun setAirplaneMode(enabled: Boolean): Boolean
+
+    /** Returns Android 12+ sensor-privacy global microphone mute state, or null if unavailable. */
+    fun isMicrophoneMuted(): Boolean?
+    fun setMicrophoneMuted(muted: Boolean): Boolean
 
     fun getSurfaceFlingerFlips(): Long?
     fun getPerGameFps(): Float?
@@ -161,6 +168,15 @@ class RootShellControlBackend(
         return root.exec("cmd connectivity airplane-mode ${if (enabled) "enable" else "disable"}").isSuccess
     }
 
+    override fun isMicrophoneMuted(): Boolean? {
+        val output = root.exec("dumpsys sensor_privacy").getOrNull() ?: return null
+        return parseSensorPrivacyMicMuted(output)
+    }
+
+    override fun setMicrophoneMuted(muted: Boolean): Boolean {
+        return root.exec("cmd sensor_privacy ${if (muted) "enable" else "disable"} 0 microphone").isSuccess
+    }
+
     override fun getSurfaceFlingerFlips(): Long? {
         val output = root.exec("service call SurfaceFlinger 1013").getOrNull() ?: return null
         return parseSurfaceFlingerParcelFlips(output)
@@ -200,6 +216,86 @@ class RootShellControlBackend(
             if (output.isNullOrBlank()) return null
             val match = PARCEL_HEX_REGEX.find(output) ?: return null
             return match.groupValues[1].toLongOrNull(16)
+        }
+
+        private val KEY_VAL_REGEX = Regex("""([a-zA-Z0-9_]+)\s*[:=]\s*([a-zA-Z0-9_]+)""")
+
+        /**
+         * Parses `dumpsys sensor_privacy` output (Android 12 `is_enabled` and Android 13
+         * `state_type` formats) for user 0's microphone privacy toggle (`sensor=1` / `MICROPHONE`).
+         * Returns `null` if the output is empty or does not resemble a `sensor_privacy` dump.
+         */
+        fun parseSensorPrivacyMicMuted(output: String?): Boolean? {
+            if (output.isNullOrBlank()) return null
+            var sawStructure = false
+            var currentUser = 0
+            var inMicToggle = false
+            var micToggleDepth = -1
+            var depth = 0
+            var foundAnyMicState: Boolean? = null
+
+            for (rawLine in output.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isEmpty()) continue
+
+                if (line.contains("user_id") || line.contains("toggles") || line.contains("sensor_privacy") ||
+                    line.contains("individual_enabled_sensor") || line.startsWith("users") || line.startsWith("user")
+                ) {
+                    sawStructure = true
+                }
+
+                val match = KEY_VAL_REGEX.find(line)
+                if (match != null) {
+                    val key = match.groupValues[1].lowercase(Locale.US)
+                    val value = match.groupValues[2].uppercase(Locale.US)
+                    when (key) {
+                        "user_id" -> {
+                            currentUser = value.toIntOrNull() ?: currentUser
+                            inMicToggle = false
+                            micToggleDepth = -1
+                        }
+                        "sensor" -> {
+                            if (currentUser == 0 && (value == "1" || value == "MICROPHONE")) {
+                                inMicToggle = true
+                                micToggleDepth = depth
+                            } else {
+                                inMicToggle = false
+                                micToggleDepth = -1
+                            }
+                        }
+                        "state_type" -> {
+                            if (currentUser == 0 && inMicToggle) {
+                                when (value) {
+                                    "1", "ENABLED" -> return true
+                                    "2", "DISABLED" -> foundAnyMicState = false
+                                }
+                            }
+                        }
+                        "is_enabled" -> {
+                            if (currentUser == 0 && inMicToggle) {
+                                when (value) {
+                                    "TRUE", "1" -> return true
+                                    "FALSE", "0" -> foundAnyMicState = false
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for (ch in line) {
+                    if (ch == '{') depth++
+                    else if (ch == '}') {
+                        depth = (depth - 1).coerceAtLeast(0)
+                        if (inMicToggle && depth < micToggleDepth) {
+                            inMicToggle = false
+                            micToggleDepth = -1
+                        }
+                    }
+                }
+            }
+
+            if (foundAnyMicState != null) return foundAnyMicState
+            return if (sawStructure) false else null
         }
     }
 }

@@ -74,6 +74,8 @@ class ThorSystemControlsTest {
         var currentMusicVolume = 7
         var wifiDirectSuccess = false
         var btDirectSuccess = false
+        var micMutedDirect: Boolean? = false
+        var micMutedDirectWrites = mutableListOf<Boolean>()
         var processes = listOf<RunningAppProcess>()
         var currentHomePackage: String? = "com.custom.launcher"
         var availRamBytes = 6_400_000_000L
@@ -127,6 +129,12 @@ class ThorSystemControlsTest {
         override fun isBluetoothEnabledDirect(): Boolean? = null
         override fun setBluetoothEnabledDirect(enabled: Boolean): Boolean = btDirectSuccess
         override fun isDndEnabledDirect(): Boolean? = null
+        override fun isMicrophoneMutedDirect(): Boolean? = micMutedDirect
+        override fun setMicrophoneMutedDirect(muted: Boolean): Boolean {
+            micMutedDirect = muted
+            micMutedDirectWrites += muted
+            return true
+        }
         override fun getMediaRouterCastInfo(): ScreenCastInfo? = mediaRouterCast
         override fun unselectMediaRouterCast() { mediaRouterUnselected = true }
         override fun getRunningProcesses(): List<RunningAppProcess> = processes
@@ -147,6 +155,9 @@ class ThorSystemControlsTest {
         var btBackendValue: Boolean? = null
         var dndBackendValue: Boolean? = null
         var airplaneBackendValue: Boolean? = null
+        var micBackendAvailable = true
+        var micBackendMuted: Boolean? = false
+        val micBackendWrites = mutableListOf<Boolean>()
         var castInfo: ScreenCastInfo? = null
         var castDisconnected = false
 
@@ -178,6 +189,13 @@ class ThorSystemControlsTest {
         override fun setBluetoothEnabled(enabled: Boolean): Boolean { btBackendValue = enabled; return true }
         override fun setDoNotDisturb(enabled: Boolean): Boolean { dndBackendValue = enabled; return true }
         override fun setAirplaneMode(enabled: Boolean): Boolean { airplaneBackendValue = enabled; return true }
+        override fun isMicrophoneMuted(): Boolean? = if (micBackendAvailable) micBackendMuted else null
+        override fun setMicrophoneMuted(muted: Boolean): Boolean {
+            if (!micBackendAvailable) return false
+            micBackendMuted = muted
+            micBackendWrites += muted
+            return true
+        }
         override fun getSurfaceFlingerFlips(): Long? = null
         override fun getPerGameFps(): Float? = null
         override fun getScreenCastInfo(): ScreenCastInfo? = castInfo
@@ -524,5 +542,87 @@ class ThorSystemControlsTest {
         assertSame(hostTiles, HostTilesContract.delegate)
         HostTilesContract.uninstall(hostTiles)
         assertNull(HostTilesContract.delegate)
+    }
+
+    @Test
+    fun `system-wide mic mute uses sensor privacy when available and falls back to AudioManager`() {
+        val (controls, platform, backend) = newFixture()
+        assertFalse(controls.state.value.micMuted)
+
+        // Primary path: SensorPrivacy succeeds; AudioManager is not latched so Quick Settings unmute stays in sync.
+        controls.setMicrophoneMuted(true)
+        assertTrue(controls.state.value.micMuted)
+        assertEquals(listOf(true), backend.micBackendWrites)
+        assertEquals(emptyList<Boolean>(), platform.micMutedDirectWrites)
+
+        // External unmute via Android Quick Settings (SensorPrivacy disabled) is reflected on refresh.
+        backend.micBackendMuted = false
+        controls.refreshAll()
+        assertFalse(controls.state.value.micMuted)
+
+        // External mute via another app (AudioManager) is picked up on ACTION_MICROPHONE_MUTE_CHANGED.
+        platform.micMutedDirect = true
+        controls.onExternalMicrophoneMuteChanged()
+        assertTrue(controls.state.value.micMuted)
+
+        // Unmuting from panel clears both SensorPrivacy and AudioManager mute.
+        controls.setMicrophoneMuted(false)
+        assertFalse(controls.state.value.micMuted)
+        assertEquals(listOf(true, false), backend.micBackendWrites)
+        assertEquals(listOf(false), platform.micMutedDirectWrites)
+        assertEquals(false, platform.micMutedDirect)
+
+        // Fallback when SensorPrivacy backend is unavailable: writes directly to AudioManager.
+        backend.micBackendAvailable = false
+        controls.setMicrophoneMuted(true)
+        assertTrue(controls.state.value.micMuted)
+        assertEquals(true, platform.micMutedDirect)
+        assertEquals(listOf(false, true), platform.micMutedDirectWrites)
+    }
+
+    @Test
+    fun `parseSensorPrivacyMicMuted handles Android 13 state_type and Android 12 is_enabled dumps`() {
+        val android13Enabled = """
+            users={
+              user={
+                user_id=0
+                toggles={
+                  sensor=1
+                  scopes={
+                    toggle_type=1
+                    state_type=1
+                    last_change=1700000000000
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        assertEquals(true, RootShellControlBackend.parseSensorPrivacyMicMuted(android13Enabled))
+
+        val android13Disabled = android13Enabled.replace("state_type=1", "state_type=2")
+        assertEquals(false, RootShellControlBackend.parseSensorPrivacyMicMuted(android13Disabled))
+
+        val android12Enabled = """
+            users {
+              user_id: 0
+              toggles {
+                sensor: MICROPHONE
+                is_enabled: true
+              }
+            }
+        """.trimIndent()
+        assertEquals(true, RootShellControlBackend.parseSensorPrivacyMicMuted(android12Enabled))
+
+        val noMicEntryYet = """
+            users={
+              user={
+                user_id=0
+              }
+            }
+        """.trimIndent()
+        assertEquals(false, RootShellControlBackend.parseSensorPrivacyMicMuted(noMicEntryYet))
+
+        assertNull(RootShellControlBackend.parseSensorPrivacyMicMuted(""))
+        assertNull(RootShellControlBackend.parseSensorPrivacyMicMuted("service not found"))
     }
 }

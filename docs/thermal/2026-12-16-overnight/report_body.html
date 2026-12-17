@@ -1,0 +1,81 @@
+<section class="prose">
+  <h2>Findings in detail</h2>
+
+  <h3>1. The hidden throttle</h3>
+  <p>Each CPU cluster has a hardware limit in <code>/sys/devices/system/cpu/cpuN/dcvsh_freq_limit</code>, set by Qualcomm's limits hardware (LMh). It reads as a plain file without root. Under every heavy load tonight it cut the clocks well below the maximum:</p>
+  <ul>
+    <li>RACIT on production Quiet: mid cores capped at a median of 1.65 GHz (max 2.71), prime core at 2.09 GHz (max 3.19). At worst they dipped to 0.94 and 1.36 GHz.</li>
+    <li>At idle the caps go back to 2.80 / 3.19 GHz, so the limiter is driven by heat and load, not by a setting.</li>
+    <li><code>scaling_cur_freq</code> reports the requested clock (2957 MHz) the whole time, and the panel's CPU gauge shows the same. Anyone reading the panel would think the chip never throttles. I said exactly that earlier in the evening, and I was wrong.</li>
+    <li>The GPU wasn't limited: <code>thermal_pwrlevel</code> stayed 0 and the 680 MHz cap stayed. RACIT ran the GPU at only 348–401 MHz with 70% busy, so in Axiom City the game is CPU-bound, and the CPU cap is the one that matters.</li>
+  </ul>
+
+  <h3>2. What fan speed changes</h3>
+  <ul>
+    <li><strong>Big cores:</strong> nothing. 94–95 °C median in every heavy run, from 0% to 77% fan.</li>
+    <li><strong>Board (xo-therm):</strong> a lot at the low end, very little at the top. Fan off: +5.5 °C per minute. 48%: settles at 74.4 °C. 59–77%: settles at 71–73 °C. Most of the cooling comes from the first ~50% of fan speed.</li>
+    <li><strong>Clock cap:</strong> rises with fan speed and levels off (chart above). The 5-busy-core runs are flat at 2.23 GHz prime from 42% to 76%, so under pure CPU load the cap seems set more by current or power than by heat.</li>
+    <li><strong>One busy core:</strong> the prime core alone at full 3.19 GHz sat at 93.5 °C with no clock cut, on Quiet at 38% fan. The ~95 °C plateau is the limiter's target. It only has to cut clocks once several cores are busy.</li>
+    <li><strong>All 8 cores busy:</strong> Quiet (42% fan) capped mid / prime at 1.65 / 2.09 GHz. Thor stock (67%) and Performance (74%) both allowed about 1.9 / 2.23 GHz.</li>
+    <li><strong>Battery:</strong> 30–32 °C all night in every mode. It was full and on the charger, so it carried no charge current. Charging an empty battery while gaming is the case this night didn't cover.</li>
+  </ul>
+
+  <h3>3. Quiet, Balanced and Auto are the board guard</h3>
+  <p>At the 71–73 °C board temperature RACIT produces, the board guard (from 70 °C: 40% at 70, 55% at 72, 75% at 74) asks for more than any mode's own curve. Quiet's curve would give about 37% at 94 °C and Balanced about 52%; both ran at 59–68%. Auto picked its Balanced tier, because on a full battery on the charger the power reading is 0 W, so it went by temperature alone. Practically, under heavy games the mode choice only matters for Performance and Thor stock.</p>
+  <p>The test build with the guard starting at 74 °C let Quiet run at 47–56% (median 48%). The board then sat at 74.4 °C (max 74.9, never 76), and the prime cap fell from 2.09 to 1.84 GHz. FPS snapshots read 23–24 for that build against 24–40 for production in the same scene. That suggests a small FPS cost, but the samples are too sparse to prove it.</p>
+  <p>One earlier reading looked like Thor stock itself lowered FPS (36–46 on Performance, then 25–28 right after switching to stock). A same-scene A/B at 05:37 rules that out: Thor stock and Quiet both read 28–30 FPS in the same spot, and switching modes changed neither <code>performance_mode</code> (2) nor the pinned CPU min/max. The earlier drop was the scene, not the mode.</p>
+
+  <h3>4. Off under load</h3>
+  <p>Off writes the vendor's <code>fan_mode 0</code>, which none of Voimathor's floors cover. The panel and the Fan page both offer it. In RACIT, board went 72.5 → 76.4 °C in 50 s with the fan stopped. The big cores didn't change: the limiter just kept cutting clocks. AYN's own panel has the same option, so this isn't new risk, but Voimathor could make it safer than stock.</p>
+
+  <h3>5. Idle isn't idle</h3>
+  <p>At the home screen with RACIT in the background, the big cores stayed at 70–75 °C and Quiet never reached zero-RPM (it held 25–27%). Running in the background: RACIT's game process about 41% CPU, the CocoonShell launcher about 38%, SurfaceFlinger 27%, and the hardware video encoder 17%, likely the "Save 30 s" replay buffer. Cooling down from RACIT, the board took 6 minutes to drop from 69 to 62 °C. At the same idle, Thor stock ran the fan at 37% against Quiet's 25%, for a board about 2 °C cooler (58.8 vs 60.5 °C).</p>
+  <p>The panel's temperature sensor (cpu-0-1, on the little cluster) reads 5–8 °C under the hottest big core in games. With a single busy prime core it read 78.8 °C while that core was at 93.5 °C. That's fine for a calm number on the panel, but it shouldn't drive anything.</p>
+
+  <h3>6. App bugs found on the way</h3>
+  <ul>
+    <li><strong>Panel gone after an update.</strong> After <code>adb install -r</code> the panel service restarts but the bottom-screen overlay stays hidden until the AYN key is pressed. My script then tapped the launcher underneath and opened its "quit RACIT and launch Zelda" prompt. I dismissed it with its back button; RACIT wasn't touched. Fix: restore the overlay after <code>MY_PACKAGE_REPLACED</code> if it was showing.</li>
+    <li><strong>Reopening RACIT from a launcher intent opens its menu, not the running game.</strong> The game task kept running behind it, and I got back in through the recent-apps view with the game state intact. That's worth knowing for anything in Voimathor that relaunches a game (per-game settings, banners).</li>
+    <li><strong>Home hides the panel.</strong> Pressing Home lets the launcher take the bottom screen. That may be intended; it's listed under questions.</li>
+    <li><strong>CPU gauge shows the requested clock.</strong> It should show the lower of <code>scaling_cur_freq</code> and <code>dcvsh_freq_limit</code>.</li>
+    <li><strong>Drift log label.</strong> The retake log said "while driving w" (an obfuscated class name). Fixed locally in <code>FanDriver.kt</code>, not committed.</li>
+    <li><strong>AYN's pservice polls constantly.</strong> The vendor performance service runs <code>dumpsys</code> about 30–95 times a minute while a game is in front, inspecting the game's process. Each call is a process spawn plus a binder dump. It costs some CPU and heat under every mode; Voimathor can't stop it, but it belongs in the perf notes.</li>
+    <li><strong>Panel temperature turns red in normal play.</strong> With the 80/90/100 thresholds, the panel sensor (cpu-0-1) reads 88–91 °C in RACIT, so the tile sits on the hot tint for routine heavy play.</li>
+  </ul>
+</section>
+
+<section class="prose">
+  <h2>What I'd do next</h2>
+  <ol>
+    <li><strong>Give Off a safety net.</strong> Keep the board guard and the hard floors active in Off: drive the fan only when board ≥ 74 °C or SoC ≥ 98 °C, and give it back once things cool down. Or hide Off while a game is in front.</li>
+    <li><strong>Show the real clock.</strong> Read <code>dcvsh_freq_limit</code> in the sampler (a plain read, no process spawn) and show the throttled clock on the panel and overlay. It's also the best signal for Auto: "clock is being cut while a game is in front" is what more fan fixes.</li>
+    <li><strong>Settle the Quiet trade-off with FPS data.</strong> Log FPS properly (Voimathor's own FPS source, once a second) and repeat guard from 70 vs 72 vs 74 °C in the same scene. Then pick the start point from FPS lost vs noise gained, not from temperatures, which barely move.</li>
+    <li><strong>Find the ceiling.</strong> A Custom curve at a flat 100% for 15 minutes in RACIT, to see whether the prime cap reaches 3.19 GHz or stops near 2.3.</li>
+    <li><strong>Battery-powered and charging runs.</strong> One session unplugged from about 80%, and one charging from about 20% while gaming. This is the only scenario where the battery guard would actually do something.</li>
+    <li><strong>Other games.</strong> An emulator (Eden, Cemu or AetherSX2) loads the GPU much harder than RACIT does here, and the limiter may then cut the GPU instead.</li>
+    <li><strong>Small fixes:</strong> restore the panel after an update, commit the log label fix, and recheck the panel temperature tint.</li>
+  </ol>
+</section>
+
+<section class="prose">
+  <h2>Questions for you</h2>
+  <ol>
+    <li>For Quiet: would you take a few FPS fewer for clearly less noise (guard from 72–74 °C), or keep it as it is now (about 60–68% in heavy games, still quieter than stock)?</li>
+    <li>Should Off keep the safety floors (fan stays off unless it gets dangerous), or be hidden while gaming?</li>
+    <li>The panel temperature tile is on the hot tint (88–91 °C) during normal RACIT play. Raise the thresholds again, or is red at 90 what you want?</li>
+    <li>Is Home hiding the panel intended?</li>
+    <li>Can you run one unplugged session and one charging-from-low session? I can't unplug the Thor remotely.</li>
+    <li>Can I commit the one-line log fix, and should I file the panel-after-update bug as a task?</li>
+  </ol>
+</section>
+
+<section class="prose">
+  <h2>How this was measured</h2>
+  <ul>
+    <li>On-device loggers in <code>/data/local/tmp</code> read sysfs every 5 s with the shell's <code>read</code> builtin, so they start no processes: thermal zones, battery, GPU load, PWM duty and LMh caps. A host script switched fan modes by tapping the panel, after checking with a screenshot that the Fan dialog really opened. It also started the CPU loads, and its watchdog stopped any load at big ≥ 102 °C, board ≥ 76.5 °C or battery ≥ 40 °C. None tripped.</li>
+    <li>"Board" is <code>xo-therm</code>, the closest thing to skin temperature the Thor exposes. "Big core" is the hottest <code>cpu-1-*</code> zone.</li>
+    <li>Caveats: always on the charger at 100%. One game and one scene, which got lighter or heavier over the night (FPS moved between 22 and 47 in every mode). Room temperature not logged; the board drifted up about 1 °C across the night on the same mode. Fan noise wasn't measured; only duty % is.</li>
+    <li>Screenshot load (found 2026-12-16 evening): on this firmware <code>adb exec-out screencap -p</code> (screenshot to stdout) makes Android's media scanner scan a file named <code>-</code>, which it treats as the whole filesystem. One such crawl ran at about 1.2 cores for over 30 minutes. The host scripts took panel screenshots this way for every fan switch, and every 60 s from 03:00, so some runs carried extra background CPU load and heat. Runs after 03:00 are the most affected; how much it shifted each run wasn't measured. The comparisons between modes ran under the same conditions, so the ranking stands, but the absolute temperatures may read somewhat high. Later tests save the screenshot on the Thor and pull it instead.</li>
+    <li>Raw logs, per-step markers, the scripts and FPS contact sheets are in <code>data/</code>, <code>tools/</code> and <code>images/</code> next to this report (<code>docs/thermal/2026-12-16-overnight/</code>).</li>
+  </ul>
+</section>

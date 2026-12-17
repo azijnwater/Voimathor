@@ -1,41 +1,57 @@
 package fi.voima.thor.panel.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** Persisted theme identifiers for `app_theme_mode`. */
+/** Persisted theme identifiers for `app_theme_mode` (also written to backups, so ids never change meaning). */
 object PanelThemeId {
     const val FOLLOW_SYSTEM: Int = 1
+    /** Retired alias of [STOCK_DARK]; [migrate] rewrites it. */
     const val LEGACY_DARK: Int = 2
     const val STOCK_LIGHT: Int = 3
     const val STOCK_DARK: Int = 4
 
     const val DARK: Int = 101
     const val DARK_OLED: Int = 102
-    const val NORSE_FOREST: Int = 103
-    const val MJOLNIR_STEEL: Int = 104
-    const val VALHALLA_SUNSET: Int = 105
-    const val AURORA_BOREALIS: Int = 106
-    const val RETRO_PHOSPHOR: Int = 107
-    const val ROYAL_ASGARD: Int = 108
-    const val NIFLHEIM_DUSK: Int = 109
+    const val FOREST: Int = 103
+    const val STEEL: Int = 104
+    const val SUNSET: Int = 105
+    const val AURORA: Int = 106
+    const val PHOSPHOR: Int = 107
+    const val GOLD: Int = 108
+    const val DUSK: Int = 109
+    /** Retired: "Pure Black OLED", merged into the true-black [DARK_OLED]; [migrate] rewrites it. */
+    const val PURE_OLED: Int = 110
+    const val VOIMATHOR: Int = 111
+    const val SAKURA: Int = 112
+    const val ARCADE: Int = 113
+    const val PAPER: Int = 114
+    const val SAND: Int = 115
 
     const val DEFAULT: Int = STOCK_DARK
 
-    fun supportsCustomAccent(themeId: Int): Boolean =
-        themeId == DARK || themeId == DARK_OLED
+    /** Stored ids of retired themes, mapped to their closest surviving theme. */
+    val RETIRED: Map<Int, Int> = mapOf(
+        LEGACY_DARK to STOCK_DARK,
+        PURE_OLED to DARK_OLED,
+    )
+
+    /** Rewrites a stored theme id to one the picker offers: retired ids to their replacement, unknown ids to [DEFAULT]. */
+    fun migrate(stored: Int): Int = RETIRED[stored] ?: stored.takeIf { it in PanelThemes.ALL_THEME_IDS } ?: DEFAULT
+
+    fun supportsCustomAccent(themeId: Int): Boolean = themeId == DARK || themeId == DARK_OLED
 
     fun isStock(themeId: Int): Boolean =
         themeId == FOLLOW_SYSTEM || themeId == LEGACY_DARK || themeId == STOCK_LIGHT || themeId == STOCK_DARK
 
     /** Maps any panel theme ID to the stock `Settings.System["tcc_theme_mode"]` value. */
-    fun toSystemThemeMode(themeId: Int): Int = when (themeId) {
+    fun toSystemThemeMode(themeId: Int): Int = when (val id = migrate(themeId)) {
         FOLLOW_SYSTEM -> FOLLOW_SYSTEM
-        STOCK_LIGHT -> STOCK_LIGHT
-        else -> STOCK_DARK
+        else -> if (PanelThemes.resolve(id).isDark) STOCK_DARK else STOCK_LIGHT
     }
 }
 
@@ -111,29 +127,47 @@ data class PanelPalette(
     val fpsPillText: Color,
     val fanIconTint: Color,
     val ringGaugeColors: RingGaugeColors,
+    val cardBorder: Color? = null,
 ) {
+    val toastText: Color get() = if (isStock) Color.White else primary
+
+    fun toastBackground(cardTransparencyPercent: Int): Color {
+        if (isStock) return Color(0xCC272727)
+        // The toast can outlive the panel. Keep a legible backing even with invisible cards.
+        val opacity = 0.65f + 0.15f * ThorMetrics.surfaceAlpha(cardTransparencyPercent)
+        return lerp(dialogBackground, accent, 0.12f).copy(alpha = opacity)
+    }
+
     val recordingBadgeFill: Color get() = PanelThemes.RECORDING_BADGE_FILL
     val recordingBadgeContent: Color get() = PanelThemes.RECORDING_BADGE_CONTENT
     val dialogScrim: Color get() = PanelThemes.DIALOG_SCRIM
 
     /**
-     * Temperature icon tint for [tempCelsius] following the Thor thresholds:
-     * `<51°C`, `51–70°C`, `71–85°C`, `>=86°C`.
+     * Temperature icon tint for the panel's CPU reading (`cpu-0-1`, a little core that reads a few degrees under the hottest core):
+     * neutral under 75°C, then warmer steps: amber from 75°C, orange from 85°C (heavy 3D play), red from 95°C, close to the
+     * fan safety floors (80% at 98°C, 100% at 102°C on the hottest core). The stock style keeps AYN's pink-to-red steps on
+     * the same thresholds.
      */
     fun tempIconTint(tempCelsius: Float): Color = if (isStock) {
         when {
-            tempCelsius < 51f -> PanelThemes.STOCK_TEMP_COOL
-            tempCelsius < 71f -> PanelThemes.STOCK_TEMP_WARM
-            tempCelsius < 86f -> PanelThemes.STOCK_TEMP_HOT
+            tempCelsius < TEMP_WARM_C -> PanelThemes.STOCK_TEMP_COOL
+            tempCelsius < TEMP_HOT_C -> PanelThemes.STOCK_TEMP_WARM
+            tempCelsius < TEMP_CRITICAL_C -> PanelThemes.STOCK_TEMP_HOT
             else -> PanelThemes.STOCK_TEMP_CRITICAL
         }
     } else {
         when {
-            tempCelsius < 51f -> secondary
-            tempCelsius < 71f -> accent
-            tempCelsius < 86f -> error.copy(alpha = 0.85f)
+            tempCelsius < TEMP_WARM_C -> secondary
+            tempCelsius < TEMP_HOT_C -> PanelThemes.TEMP_WARM
+            tempCelsius < TEMP_CRITICAL_C -> PanelThemes.TEMP_HOT
             else -> error
         }
+    }
+
+    companion object {
+        const val TEMP_WARM_C = 75f
+        const val TEMP_HOT_C = 85f
+        const val TEMP_CRITICAL_C = 95f
     }
 }
 
@@ -141,9 +175,9 @@ data class PanelPalette(
  * Exact Thor panel themes, custom palettes, accent presets, gradients, and luminance contrast rules.
  */
 object PanelThemes {
-    const val ON_ACCENT_LUMINANCE_THRESHOLD: Float = 0.45f
 
-    val DEFAULT_CUSTOM_ACCENT: Color = Color(0xFFCC0000)
+    /** Voimathor's fill blue; white on it is 4.6:1. */
+    val DEFAULT_CUSTOM_ACCENT: Color = Color(0xFF2F74D8)
 
     val RECORDING_BADGE_FILL: Color = Color(0xFFE53935)
     val RECORDING_BADGE_CONTENT: Color = Color(0xFFFFFFFF)
@@ -151,6 +185,10 @@ object PanelThemes {
 
     val DIMMED_SLIDER_DARK: Color = Color(0x2EFFFFFF)
     val DIMMED_SLIDER_LIGHT: Color = Color(0x1A000000)
+
+    /** Voima-style TEMP icon steps from 75°C and 85°C; red from 95°C uses the palette's error colour. */
+    val TEMP_WARM: Color = Color(0xFFF5A623)
+    val TEMP_HOT: Color = Color(0xFFF2711C)
 
     val STOCK_TEMP_COOL: Color = Color(0xFF818184)
     val STOCK_TEMP_WARM: Color = Color(0xFFF6A6A6)
@@ -197,8 +235,9 @@ object PanelThemes {
         ),
     )
 
-    /** The 13 accent presets in exact display order. */
+    /** Accent presets for Dark and Dark OLED, in display order. */
     val ACCENT_PRESETS: List<AccentPreset> = listOf(
+        AccentPreset("Voimathor blue", Color(0xFF2F74D8)),
         AccentPreset("Crimson", Color(0xFFCC0000)),
         AccentPreset("Red", Color(0xFFFF5252)),
         AccentPreset("Vibrant Orange", Color(0xFFFF760A)),
@@ -264,7 +303,8 @@ object PanelThemes {
         panelBackground = Color(0xFFE7E5E5),
         panelBackgroundSelected = Color(0xFFD5D5D5),
         primary = Color(0xFF434343),
-        secondary = Color(0xFF787777),
+        // AYN's #787777 is 3.9:1 on the cards; this keeps the stock look at 5.2:1.
+        secondary = Color(0xFF5E5D5D),
         tertiary = Color(0xFFD0D0D0),
         fourth = Color(0xFFEBEBEB),
         fifth = Color(0xFFFDFDFD),
@@ -292,16 +332,22 @@ object PanelThemes {
         ),
     )
 
-    /**
-     * Auto-contrasting foreground colour on [accent]: uses [darkBackground] when
-     * `accent.luminance() > 0.45f`, otherwise opaque white `#FFFFFFFF`.
-     */
-    fun onAccentFor(accent: Color, darkBackground: Color): Color =
-        if (accent.luminance() > ON_ACCENT_LUMINANCE_THRESHOLD) darkBackground else Color(0xFFFFFFFF)
+    /** WCAG contrast ratio between two opaque colours. */
+    fun contrast(a: Color, b: Color): Float {
+        val la = a.luminance()
+        val lb = b.luminance()
+        return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
+    }
+
+    /** Foreground on [accent]: white, or [darkBackground] when that reads better. */
+    fun onAccentFor(accent: Color, darkBackground: Color): Color {
+        val white = Color(0xFFFFFFFF)
+        return if (contrast(darkBackground, accent) > contrast(white, accent)) darkBackground else white
+    }
 
     /**
-     * Resolves a [PanelPalette] for [themeId], Android night-mode state [systemDark], and optional
-     * [customAccentArgb] (applied only for themes `101` and `102`).
+     * Resolves a [PanelPalette] for [themeId] (migrated first, see [PanelThemeId.migrate]), Android night-mode state
+     * [systemDark], and optional [customAccentArgb] (applied only where [PanelThemeId.supportsCustomAccent]).
      */
     fun resolve(
         themeId: Int,
@@ -309,126 +355,114 @@ object PanelThemes {
         customAccentArgb: Int? = null,
     ): PanelPalette {
         val customAccent = customAccentArgb?.let { Color(it or 0xFF000000.toInt()) } ?: DEFAULT_CUSTOM_ACCENT
-        return when (themeId) {
+        return when (PanelThemeId.RETIRED[themeId] ?: themeId) {
             PanelThemeId.FOLLOW_SYSTEM -> if (systemDark) STOCK_DARK else STOCK_LIGHT
-            PanelThemeId.LEGACY_DARK, PanelThemeId.STOCK_DARK -> STOCK_DARK
+            PanelThemeId.STOCK_DARK -> STOCK_DARK
             PanelThemeId.STOCK_LIGHT -> STOCK_LIGHT
+            PanelThemeId.VOIMATHOR -> VOIMATHOR_PALETTE
             PanelThemeId.DARK -> customPalette(
                 id = PanelThemeId.DARK,
                 name = "Dark",
                 supportsCustomAccent = true,
-                primaryBackground = Color(0xFF121212),
-                panelBackground = Color(0xFF1C1C1E),
-                fourth = Color(0xFF2C2C2E),
-                panelBackgroundSelected = Color(0xFF48484A),
+                primaryBackground = Color(0xFF121214),
+                panelBackground = Color(0xFF1E1E21),
+                fourth = Color(0xFF2C2C30),
+                panelBackgroundSelected = Color(0xFF45454A),
                 primary = Color(0xFFFFFFFF),
-                secondary = Color(0xFFA4A4A6),
+                secondary = Color(0xFFA8A8AD),
                 accent = customAccent,
-                onAccent = null,
-                error = Color(0xFFCF6679),
+                error = Color(0xFFFF6B7A),
             )
             PanelThemeId.DARK_OLED -> customPalette(
                 id = PanelThemeId.DARK_OLED,
                 name = "Dark OLED",
                 supportsCustomAccent = true,
                 primaryBackground = Color(0xFF000000),
-                panelBackground = Color(0xFF161618),
-                fourth = Color(0xFF26262A),
-                panelBackgroundSelected = Color(0xFF323235),
-                primary = Color(0xFFE3E3E8),
-                secondary = Color(0xFF919195),
+                panelBackground = Color(0xFF000000),
+                fourth = Color(0xFF121216),
+                panelBackgroundSelected = Color(0xFF1C1F26),
+                primary = Color(0xFFE8E8ED),
+                secondary = Color(0xFF9A9CA6),
                 accent = customAccent,
-                onAccent = null,
-                error = Color(0xFFCF6679),
+                error = Color(0xFFFF6B7A),
+                dialogBackground = Color(0xFF15161A),
+                cardBorder = Color(0xFF262A33),
             )
-            PanelThemeId.NORSE_FOREST -> customPalette(
-                id = PanelThemeId.NORSE_FOREST,
-                name = "Norse Forest",
-                supportsCustomAccent = false,
-                primaryBackground = Color(0xFF040C08),
-                panelBackground = Color(0xFF06140C),
-                fourth = Color(0xFF0B2015),
-                panelBackgroundSelected = Color(0xFF102B1D),
-                primary = Color(0xFFE2EBE5),
-                secondary = Color(0xFF7BA68C),
-                accent = Color(0xFFE5B842),
-                onAccent = Color(0xFF040C08),
-                error = Color(0xFFD94336),
+            PanelThemeId.FOREST -> customPalette(
+                id = PanelThemeId.FOREST,
+                name = "Forest",
+                primaryBackground = Color(0xFF0E2419),
+                panelBackground = Color(0xFF163526),
+                fourth = Color(0xFF1F4733),
+                panelBackgroundSelected = Color(0xFF2A5A41),
+                primary = Color(0xFFE6F2EA),
+                secondary = Color(0xFF9CC4AC),
+                accent = Color(0xFF8FE3A6),
+                error = Color(0xFFFF8A80),
             )
-            PanelThemeId.MJOLNIR_STEEL -> customPalette(
-                id = PanelThemeId.MJOLNIR_STEEL,
-                name = "Mjölnir Steel",
-                supportsCustomAccent = false,
-                primaryBackground = Color(0xFF101418),
-                panelBackground = Color(0xFF161E26),
-                fourth = Color(0xFF1F2B36),
-                panelBackgroundSelected = Color(0xFF2A3A48),
-                primary = Color(0xFFE2EBF2),
-                secondary = Color(0xFF8FA3B5),
-                accent = Color(0xFF00E5FF),
-                onAccent = Color(0xFF101418),
-                error = Color(0xFFE53935),
+            PanelThemeId.STEEL -> customPalette(
+                id = PanelThemeId.STEEL,
+                name = "Steel",
+                primaryBackground = Color(0xFF2A3038),
+                panelBackground = Color(0xFF38404A),
+                fourth = Color(0xFF47505C),
+                panelBackgroundSelected = Color(0xFF56606E),
+                primary = Color(0xFFF1F4F7),
+                secondary = Color(0xFFBAC3CD),
+                accent = Color(0xFF9CD3FF),
+                error = Color(0xFFFF8A80),
             )
-            PanelThemeId.VALHALLA_SUNSET -> customPalette(
-                id = PanelThemeId.VALHALLA_SUNSET,
-                name = "Valhalla Sunset",
-                supportsCustomAccent = false,
-                primaryBackground = Color(0xFF140E0A),
-                panelBackground = Color(0xFF1E1610),
-                fourth = Color(0xFF2B2018),
-                panelBackgroundSelected = Color(0xFF3B2C21),
-                primary = Color(0xFFF4E8D1),
-                secondary = Color(0xFFBCAAA4),
-                accent = Color(0xFFFFA726),
-                onAccent = Color(0xFF140E0A),
-                error = Color(0xFFD84315),
+            PanelThemeId.SUNSET -> customPalette(
+                id = PanelThemeId.SUNSET,
+                name = "Sunset",
+                primaryBackground = Color(0xFF2B1222),
+                panelBackground = Color(0xFF3E1B30),
+                fourth = Color(0xFF522540),
+                panelBackgroundSelected = Color(0xFF66304F),
+                primary = Color(0xFFFFEDE5),
+                secondary = Color(0xFFE0B2B8),
+                accent = Color(0xFFFF8C5A),
+                error = Color(0xFFFF5C7A),
             )
-            PanelThemeId.AURORA_BOREALIS -> customPalette(
-                id = PanelThemeId.AURORA_BOREALIS,
-                name = "Aurora Borealis",
-                supportsCustomAccent = false,
-                primaryBackground = Color(0xFF0A0A14),
-                panelBackground = Color(0xFF121222),
-                fourth = Color(0xFF1B1B32),
-                panelBackgroundSelected = Color(0xFF262645),
-                primary = Color(0xFFE6E6FA),
-                secondary = Color(0xFF9FA8DA),
-                accent = Color(0xFF00F5D4),
-                onAccent = Color(0xFF0A0A14),
-                error = Color(0xFFFF5252),
+            PanelThemeId.AURORA -> customPalette(
+                id = PanelThemeId.AURORA,
+                name = "Aurora",
+                primaryBackground = Color(0xFF071A2B),
+                panelBackground = Color(0xFF0C2740),
+                fourth = Color(0xFF123555),
+                panelBackgroundSelected = Color(0xFF1A456B),
+                primary = Color(0xFFE4F3FF),
+                secondary = Color(0xFF93B8D6),
+                accent = Color(0xFF3EF0B4),
+                error = Color(0xFFFF6B81),
             )
-            PanelThemeId.RETRO_PHOSPHOR -> customPalette(
-                id = PanelThemeId.RETRO_PHOSPHOR,
-                name = "Retro Phosphor",
-                supportsCustomAccent = false,
-                primaryBackground = Color(0xFF141712),
-                panelBackground = Color(0xFF1C2219),
-                fourth = Color(0xFF263022),
-                panelBackgroundSelected = Color(0xFF33402E),
-                primary = Color(0xFFC0D890),
-                secondary = Color(0xFF708850),
-                accent = Color(0xFF8BAC0F),
-                onAccent = Color(0xFF141712),
-                error = Color(0xFFE57373),
+            PanelThemeId.PHOSPHOR -> customPalette(
+                id = PanelThemeId.PHOSPHOR,
+                name = "Phosphor",
+                primaryBackground = Color(0xFF050805),
+                panelBackground = Color(0xFF0B110B),
+                fourth = Color(0xFF142014),
+                panelBackgroundSelected = Color(0xFF1D2E1D),
+                primary = Color(0xFFD8E6D3),
+                secondary = Color(0xFF9AA89A),
+                accent = Color(0xFF7CFF4F),
+                error = Color(0xFFFF6E6E),
             )
-            PanelThemeId.ROYAL_ASGARD -> customPalette(
-                id = PanelThemeId.ROYAL_ASGARD,
-                name = "Royal Asgard",
-                supportsCustomAccent = false,
-                primaryBackground = Color(0xFF000000),
-                panelBackground = Color(0xFF12110E),
-                fourth = Color(0xFF1C1A16),
-                panelBackgroundSelected = Color(0xFF2A2721),
-                primary = Color(0xFFF7F3E9),
-                secondary = Color(0xFFC5BCA8),
-                accent = Color(0xFFFFD700),
-                onAccent = Color(0xFF000000),
-                error = Color(0xFFD32F2F),
+            PanelThemeId.GOLD -> customPalette(
+                id = PanelThemeId.GOLD,
+                name = "Gold",
+                primaryBackground = Color(0xFF17120A),
+                panelBackground = Color(0xFF251C0E),
+                fourth = Color(0xFF342814),
+                panelBackgroundSelected = Color(0xFF45361C),
+                primary = Color(0xFFF7EFDD),
+                secondary = Color(0xFFC9B48A),
+                accent = Color(0xFFF2B630),
+                error = Color(0xFFFF6E5E),
             )
-            PanelThemeId.NIFLHEIM_DUSK -> customPalette(
-                id = PanelThemeId.NIFLHEIM_DUSK,
-                name = "Niflheim Dusk",
-                supportsCustomAccent = false,
+            PanelThemeId.DUSK -> customPalette(
+                id = PanelThemeId.DUSK,
+                name = "Dusk",
                 primaryBackground = Color(0xFF181926),
                 panelBackground = Color(0xFF24273A),
                 fourth = Color(0xFF363A4F),
@@ -436,31 +470,139 @@ object PanelThemes {
                 primary = Color(0xFFCAD3F5),
                 secondary = Color(0xFFA5ADCB),
                 accent = Color(0xFFC6A0F6),
-                onAccent = Color(0xFF181926),
                 error = Color(0xFFED8796),
-                onError = Color(0xFF181926),
+            )
+            PanelThemeId.SAKURA -> customPalette(
+                id = PanelThemeId.SAKURA,
+                name = "Sakura",
+                primaryBackground = Color(0xFFF6E4EA),
+                panelBackground = Color(0xFFFFF7F9),
+                fourth = Color(0xFFF0D5DE),
+                panelBackgroundSelected = Color(0xFFFBE3EA),
+                primary = Color(0xFF3A1E28),
+                secondary = Color(0xFF7A4B5A),
+                accent = Color(0xFFC2255C),
+                error = Color(0xFFB3261E),
+            )
+            PanelThemeId.ARCADE -> customPalette(
+                id = PanelThemeId.ARCADE,
+                name = "Arcade",
+                primaryBackground = Color(0xFF140A26),
+                panelBackground = Color(0xFF21103D),
+                fourth = Color(0xFF2E1752),
+                panelBackgroundSelected = Color(0xFF3D1F6B),
+                primary = Color(0xFFF5EDFF),
+                secondary = Color(0xFFC3A9E8),
+                accent = Color(0xFFFF4FB0),
+                error = Color(0xFFFFD23F),
+            )
+            PanelThemeId.PAPER -> customPalette(
+                id = PanelThemeId.PAPER,
+                name = "Paper",
+                primaryBackground = Color(0xFFE8E8E6),
+                panelBackground = Color(0xFFFAFAF8),
+                fourth = Color(0xFFE0E0DD),
+                panelBackgroundSelected = Color(0xFFEFEFEC),
+                primary = Color(0xFF141414),
+                secondary = Color(0xFF55554F),
+                accent = Color(0xFF1F1F1F),
+                error = Color(0xFFC62828),
+            )
+            PanelThemeId.SAND -> customPalette(
+                id = PanelThemeId.SAND,
+                name = "Sand",
+                primaryBackground = Color(0xFFEAE0CC),
+                panelBackground = Color(0xFFFAF5EA),
+                fourth = Color(0xFFE6DAC2),
+                panelBackgroundSelected = Color(0xFFF2E8D3),
+                primary = Color(0xFF2B2416),
+                secondary = Color(0xFF6B5D41),
+                accent = Color(0xFFA0522D),
+                error = Color(0xFFB3261E),
             )
             else -> STOCK_DARK
         }
     }
 
-    /** Ordered list of all 9 custom dark palette IDs (`101..109`). */
-    val CUSTOM_THEME_IDS: List<Int> = listOf(
-        PanelThemeId.DARK,
-        PanelThemeId.DARK_OLED,
-        PanelThemeId.NORSE_FOREST,
-        PanelThemeId.MJOLNIR_STEEL,
-        PanelThemeId.VALHALLA_SUNSET,
-        PanelThemeId.AURORA_BOREALIS,
-        PanelThemeId.RETRO_PHOSPHOR,
-        PanelThemeId.ROYAL_ASGARD,
-        PanelThemeId.NIFLHEIM_DUSK,
+    /** Voimathor light palette (ID 111), matching the main app's surface and accent tokens. */
+    private val VOIMATHOR_PALETTE: PanelPalette = PanelPalette(
+        id = PanelThemeId.VOIMATHOR,
+        name = "Voimathor",
+        isDark = false,
+        isStock = false,
+        supportsCustomAccent = false,
+        primaryBackground = Color(0xFFE4E5EA),
+        panelBackground = Color(0xFFF8F9FB),
+        panelBackgroundSelected = Color(0xFFE8EEF8),
+        primary = Color(0xFF1B1C20),
+        secondary = Color(0xFF5A5E66),
+        tertiary = Color(0xFF5A5E66),
+        fourth = Color(0xFFE4E5EA),
+        fifth = Color(0xFFE4E5EA),
+        dialogBackground = Color(0xFFF8F9FB),
+        // Fills behind white use the app's fill blue (4.6:1); the gauge rings keep the lighter #4A8FF0.
+        accent = Color(0xFF2F74D8),
+        onAccent = Color(0xFFFFFFFF),
+        sliderFill = Color(0xFF2F74D8),
+        lightning = Color(0xFF2E9E63),
+        error = Color(0xFFD24C4C),
+        onError = Color(0xFFFFFFFF),
+        activeTileFill = VerticalFillSpec(baseColor = Color(0xFF2F74D8)),
+        activeTileIconTint = Color(0xFFFFFFFF),
+        inactiveTileIconTint = Color(0xFF5A5E66),
+        dimmedSliderFill = DIMMED_SLIDER_LIGHT,
+        fps120Fill = VerticalFillSpec(baseColor = Color(0xFF2F74D8)),
+        fps60Fill = VerticalFillSpec(baseColor = Color(0xFF2F74D8)),
+        fpsPillText = Color(0xFFFFFFFF),
+        fanIconTint = Color(0xFF5A5E66),
+        ringGaugeColors = RingGaugeColors(
+            cpuBase = Color(0xFF4A8FF0),
+            gpuBase = Color(0xFF2BA6CB),
+            pwrBase = Color(0xFFD97B1A),
+            ramBase = Color(0xFF2E9E63),
+            topDot = Color(0xFF1B1C20),
+        ),
+        cardBorder = null,
     )
+
+    /** A titled group of themes in the pickers. */
+    data class ThemeGroup(val title: String, val ids: List<Int>)
+
+    /** Every theme the pickers offer, grouped, in display order. Both panel styles offer the same list. */
+    val THEME_GROUPS: List<ThemeGroup> = listOf(
+        ThemeGroup("Voimathor", listOf(PanelThemeId.VOIMATHOR, PanelThemeId.DARK, PanelThemeId.DARK_OLED)),
+        ThemeGroup(
+            "Palettes",
+            listOf(
+                PanelThemeId.FOREST,
+                PanelThemeId.STEEL,
+                PanelThemeId.SUNSET,
+                PanelThemeId.AURORA,
+                PanelThemeId.PHOSPHOR,
+                PanelThemeId.GOLD,
+                PanelThemeId.DUSK,
+                PanelThemeId.ARCADE,
+                PanelThemeId.SAKURA,
+                PanelThemeId.PAPER,
+                PanelThemeId.SAND,
+            ),
+        ),
+        ThemeGroup("Stock", listOf(PanelThemeId.FOLLOW_SYSTEM, PanelThemeId.STOCK_LIGHT, PanelThemeId.STOCK_DARK)),
+    )
+
+    val ALL_THEME_IDS: List<Int> = THEME_GROUPS.flatMap { it.ids }
+
+    /** The picker name for [themeId]. */
+    fun name(themeId: Int): String = when (PanelThemeId.RETIRED[themeId] ?: themeId) {
+        PanelThemeId.FOLLOW_SYSTEM -> "Follow system"
+        PanelThemeId.STOCK_LIGHT -> "Stock light"
+        PanelThemeId.STOCK_DARK -> "Stock dark"
+        else -> resolve(themeId).name
+    }
 
     private fun customPalette(
         id: Int,
         name: String,
-        supportsCustomAccent: Boolean,
         primaryBackground: Color,
         panelBackground: Color,
         fourth: Color,
@@ -468,16 +610,18 @@ object PanelThemes {
         primary: Color,
         secondary: Color,
         accent: Color,
-        onAccent: Color?,
         error: Color,
-        onError: Color = Color(0xFFFFFFFF),
+        supportsCustomAccent: Boolean = false,
+        dialogBackground: Color = fourth,
+        cardBorder: Color? = null,
     ): PanelPalette {
-        val resolvedOnAccent = onAccent ?: onAccentFor(accent, primaryBackground)
+        val isDark = primaryBackground.luminance() < 0.2f
+        val onAccent = onAccentFor(accent, if (isDark) primaryBackground else primary)
         val solidAccent = VerticalFillSpec(baseColor = accent)
         return PanelPalette(
             id = id,
             name = name,
-            isDark = true,
+            isDark = isDark,
             isStock = false,
             supportsCustomAccent = supportsCustomAccent,
             primaryBackground = primaryBackground,
@@ -488,20 +632,20 @@ object PanelThemes {
             tertiary = secondary,
             fourth = fourth,
             fifth = fourth,
-            dialogBackground = fourth,
+            dialogBackground = if (isDark) dialogBackground else panelBackground,
             accent = accent,
-            onAccent = resolvedOnAccent,
+            onAccent = onAccent,
             sliderFill = accent,
             lightning = accent,
             error = error,
-            onError = onError,
+            onError = onAccentFor(error, if (isDark) primaryBackground else primary),
             activeTileFill = solidAccent,
-            activeTileIconTint = resolvedOnAccent,
+            activeTileIconTint = onAccent,
             inactiveTileIconTint = secondary,
-            dimmedSliderFill = DIMMED_SLIDER_DARK,
+            dimmedSliderFill = if (isDark) DIMMED_SLIDER_DARK else DIMMED_SLIDER_LIGHT,
             fps120Fill = solidAccent,
             fps60Fill = solidAccent,
-            fpsPillText = resolvedOnAccent,
+            fpsPillText = onAccent,
             fanIconTint = secondary,
             ringGaugeColors = RingGaugeColors(
                 cpuBase = accent,
@@ -510,6 +654,7 @@ object PanelThemes {
                 ramBase = accent,
                 topDot = primary,
             ),
+            cardBorder = cardBorder,
         )
     }
 }

@@ -90,7 +90,7 @@ class PowerOverlays(
                     if (s.settings.overlayPosition == placed) placed = null
                     tracker.onGame(s.game, clock())
                     if (_menuOpen.value && !OverlayRules.quickMenuAllowed(s)) closeMenu()
-                    render()
+                    if (overlayShown) render()
                 }
             },
             scope.launch {
@@ -115,7 +115,10 @@ class PowerOverlays(
         _menuOpen.value = false
     }
 
-    /** The Overlay tab is open: the overlay shows over Voimathor and can be dragged. */
+    /** The Overlay tab's Position preview: the overlay shows over Voimathor and can be dragged. */
+    /** Whether the Overlay tab's position preview is showing. */
+    val previewing: kotlinx.coroutines.flow.StateFlow<Boolean> get() = preview
+
     fun setPreview(on: Boolean) {
         preview.value = on
         if (overlayShown) overlay?.update(overlaySpec())
@@ -127,6 +130,7 @@ class PowerOverlays(
         if (on == overlayShown) return
         overlayShown = on
         if (on) {
+            render()
             val w = overlay ?: windows.create { OverlayContentView() }.also { it.add(overlaySpec()); overlay = it }
             w.update(overlaySpec())
             w.show()

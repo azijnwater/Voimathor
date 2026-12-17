@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import fi.voima.thor.BuildConfig
 import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.theme.ThorMetrics
+import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.SmallButton
@@ -22,47 +23,72 @@ import fi.voima.thor.ui.components.Status
 import fi.voima.thor.ui.components.StatusDot
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.theme.VoimaType
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-/** Diagnostics tab for Voimathor's bottom-screen panel helper and Thor displays. */
+/** A Reconnect action shared by the hub and Panel connection, so a second press waits for the first. */
+internal class Reconnector(private val panel: PanelSettings, private val launch: (suspend () -> Unit) -> Unit) {
+    var busy by mutableStateOf(false)
+        private set
+
+    fun run() {
+        if (busy) return
+        busy = true
+        launch {
+            try { panel.reconnect() } finally { busy = false }
+        }
+    }
+}
+
 @Composable
-internal fun DiagnosticsPage(panel: PanelSettings, s: PanelSettingsSnapshot) {
+internal fun rememberReconnector(panel: PanelSettings): Reconnector {
     val scope = rememberCoroutineScope()
-    var refreshing by remember { mutableStateOf(false) }
-    fun reconnect() {
-        if (refreshing) return
-        refreshing = true
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val replace = panel.runtime.replaceStockPreferred
-                    panel.runtime.bridge.initialize(replace)
-                    if (replace) {
-                        panel.runtime.bridge.setStockSuppressionActive(true)
-                        panel.runtime.bridge.suppressStockAssistant()
-                    }
-                    panel.runtime.controls.refreshAll()
-                    panel.runtime.refreshRate.refresh()
-                }
-                panel.refreshStatus()
-            } finally {
-                refreshing = false
+    return remember(panel) { Reconnector(panel) { block -> scope.launch { block() } } }
+}
+
+/**
+ * Bottom screen > Panel connection: whether the helper that draws the panel is running, what it needs and what it
+ * replaced. When the helper is down, Reconnect comes first; when it is up, it stays available beside the state.
+ */
+@Composable
+internal fun DiagnosticsPage(panel: PanelSettings) {
+    val reconnect = rememberReconnector(panel)
+    val label = if (reconnect.busy) "Reconnecting…" else "Reconnect"
+
+    if (!panel.helperConnected) {
+        Section("") {
+            SettingRow("The panel is not connected", "The bottom screen panel and its tiles stay off until the helper runs.") {
+                PrimaryButton(label, enabled = !reconnect.busy) { reconnect.run() }
             }
         }
     }
 
     Section("Status") {
-        SettingRow("Panel helper") {
+        SettingRow("Panel helper", "Draws the panel on the bottom screen.") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusState(if (panel.helperConnected) "Connected" else "Disconnected", panel.helperConnected)
-                Spacer(Modifier.width(12.dp))
-                SmallButton(if (refreshing) "Reconnecting…" else "Reconnect", enabled = !refreshing) { reconnect() }
+                if (panel.helperConnected) {
+                    Spacer(Modifier.width(12.dp))
+                    SmallButton(label, enabled = !reconnect.busy) { reconnect.run() }
+                }
             }
         }
-        StatusRow("Root access", if (panel.rootAvailable) "Available" else "Unavailable", panel.rootAvailable)
-        StatusRow("Stock assistant", if (panel.stockDisabled) "Replaced" else "Active", panel.stockDisabled)
+        StatusRow(
+            "Root access",
+            "Built into the Thor. Starts the helper and lets the panel take over the AYN button.",
+            if (panel.rootAvailable) "Available" else "Unavailable",
+            panel.rootAvailable,
+        )
+        val stock = when {
+            !panel.helperConnected -> "Unknown"
+            panel.stockDisabled -> "Replaced"
+            else -> "Active"
+        }
+        StatusRow(
+            "Stock assistant",
+            "AYN's own panel. Replaced while this panel owns the AYN button.",
+            stock,
+            panel.helperConnected && panel.stockDisabled == panel.runtime.replaceStockPreferred,
+        )
     }
 
     Section("Device") {
@@ -76,12 +102,12 @@ internal fun DiagnosticsPage(panel: PanelSettings, s: PanelSettingsSnapshot) {
 }
 
 @Composable
-private fun StatusRow(label: String, state: String, ok: Boolean) {
-    SettingRow(label) { StatusState(state, ok) }
+private fun StatusRow(label: String, detail: String, state: String, ok: Boolean) {
+    SettingRow(label, detail) { StatusState(state, ok) }
 }
 
 @Composable
-private fun StatusState(state: String, ok: Boolean) {
+internal fun StatusState(state: String, ok: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         StatusDot(if (ok) Status.OK else Status.WARN)
         Spacer(Modifier.width(8.dp))

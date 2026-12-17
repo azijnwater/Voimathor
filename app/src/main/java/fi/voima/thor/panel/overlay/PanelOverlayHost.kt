@@ -42,6 +42,8 @@ import fi.voima.thor.panel.ui.ThorPanelCallbacks
 import fi.voima.thor.panel.ui.ThorPanelScreen
 import fi.voima.thor.panel.ui.ThorPanelUiState
 import kotlinx.coroutines.flow.StateFlow
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 /**
  * Display 4 (`1240×1080`) `WindowManager` host for the Voimathor bottom-screen Compose panel.
@@ -58,6 +60,7 @@ class PanelOverlayHost(
     private val uiState: StateFlow<ThorPanelUiState>,
     private val callbacks: ThorPanelCallbacks,
     private val onVisibilityChanged: (visible: Boolean) -> Unit = {},
+    private val ipcExecutor: Executor = defaultIpcExecutor(),
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val displayManager = context.applicationContext.getSystemService(DisplayManager::class.java)
@@ -110,11 +113,13 @@ class PanelOverlayHost(
             bridge.installWindowSessionProxy()
 
             if (dualModeTouchLocked) {
-                bridge.setSystemProperty(
-                    ThorSystemControls.PROP_TEMP_DISABLED_TOUCH,
-                    ThorSystemControls.TOUCH_ENABLE_BOTH,
-                )
                 touchLockBypassed = true
+                ipcExecutor.execute {
+                    bridge.setSystemProperty(
+                        ThorSystemControls.PROP_TEMP_DISABLED_TOUCH,
+                        ThorSystemControls.TOUCH_ENABLE_BOTH,
+                    )
+                }
             } else {
                 touchLockBypassed = false
             }
@@ -138,8 +143,8 @@ class PanelOverlayHost(
             val owner = OverlayLifecycleOwner()
             owner.onCreate()
             val composeView = ComposeView(displayContext).apply {
-                isFocusable = true
-                isFocusableInTouchMode = true
+                isFocusable = false
+                isFocusableInTouchMode = false
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
                 setViewTreeLifecycleOwner(owner)
                 setViewTreeSavedStateRegistryOwner(owner)
@@ -161,7 +166,6 @@ class PanelOverlayHost(
             }
 
             owner.onResume()
-            composeView.requestFocus()
 
             rootView = composeView
             layoutParams = lp
@@ -196,7 +200,7 @@ class PanelOverlayHost(
 
     fun hide(
         immediate: Boolean = false,
-        shouldRestoreTouchLock: Boolean = true,
+        shouldRestoreTouchLock: () -> Boolean = { true },
     ) {
         runOnMain {
             val view = rootView ?: return@runOnMain
@@ -207,7 +211,7 @@ class PanelOverlayHost(
             cancelAnimations()
 
             if (immediate) {
-                detachImmediatelyInternal(restoreTouchLock = shouldRestoreTouchLock)
+                detachImmediatelyInternal(restoreTouchLock = shouldRestoreTouchLock())
                 return@runOnMain
             }
 
@@ -227,7 +231,7 @@ class PanelOverlayHost(
                 .setListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
                         view.animate().setListener(null)
-                        detachImmediatelyInternal(restoreTouchLock = shouldRestoreTouchLock)
+                        detachImmediatelyInternal(restoreTouchLock = shouldRestoreTouchLock())
                     }
 
                     override fun onAnimationCancel(animation: Animator) {
@@ -254,17 +258,18 @@ class PanelOverlayHost(
                 backgroundTransparencyPercent = backgroundTransparencyPercent,
                 normalizedDensity = normalizedDensity,
             )
+            if (targetBlurPx == currentBlurPx && lp.dimAmount == 0f) return@runOnMain
             applyBlurToLayoutParams(lp, targetBlurPx, animatingBlurIn = false)
             currentBlurPx = targetBlurPx
             runCatching { wm.updateViewLayout(view, lp) }
         }
     }
 
-    fun onScreenOff(shouldRestoreTouchLock: Boolean = true) {
+    fun onScreenOff(shouldRestoreTouchLock: () -> Boolean = { true }) {
         hide(immediate = true, shouldRestoreTouchLock = shouldRestoreTouchLock)
     }
 
-    fun onTrimMemory(level: Int, shouldRestoreTouchLock: Boolean = true) {
+    fun onTrimMemory(level: Int, shouldRestoreTouchLock: () -> Boolean = { true }) {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
         ) {
@@ -283,6 +288,10 @@ class PanelOverlayHost(
             interpolator = if (opening) DecelerateInterpolator() else AccelerateInterpolator()
             addUpdateListener { anim ->
                 val value = anim.animatedValue as Int
+                if (value == currentBlurPx) return@addUpdateListener
+                // Quantize intermediate blur steps (<=5 steps over 200 ms) to avoid WMS relayout IPC stalls during open/close.
+                val minStep = maxOf(6, kotlin.math.abs(toPx - fromPx) / 5)
+                if (value != toPx && kotlin.math.abs(value - currentBlurPx) < minStep) return@addUpdateListener
                 val wm = windowManager ?: return@addUpdateListener
                 val view = rootView ?: return@addUpdateListener
                 val lp = layoutParams ?: return@addUpdateListener
@@ -336,10 +345,12 @@ class PanelOverlayHost(
         if (touchLockBypassed) {
             touchLockBypassed = false
             if (stillTouchLocked) {
-                bridge.setSystemProperty(
-                    ThorSystemControls.PROP_TEMP_DISABLED_TOUCH,
-                    ThorSystemControls.TOUCH_DISABLE_BOTTOM,
-                )
+                ipcExecutor.execute {
+                    bridge.setSystemProperty(
+                        ThorSystemControls.PROP_TEMP_DISABLED_TOUCH,
+                        ThorSystemControls.TOUCH_DISABLE_BOTTOM,
+                    )
+                }
             }
         }
     }
@@ -408,6 +419,11 @@ class PanelOverlayHost(
     companion object {
         private const val TAG = "PanelOverlayHost"
 
+        private fun defaultIpcExecutor(): Executor =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "voima-overlay-ipc").apply { isDaemon = true }
+            }
+
         const val TYPE_BOOT_PROGRESS: Int = 2021
         const val BLUR_DIM_KEEP_ALIVE: Float = 0.004f
         const val SLIDE_FRACTION: Float = 0.90f
@@ -415,6 +431,9 @@ class PanelOverlayHost(
 
         const val EXTRA_OPEN_ASSISTANT_SETTINGS: String = "fi.voima.thor.extra.OPEN_ASSISTANT_SETTINGS"
         const val EXTRA_OPEN_LIGHTS: String = "fi.voima.thor.extra.OPEN_LIGHTS"
+        const val EXTRA_OPEN_POWER: String = "fi.voima.thor.extra.OPEN_POWER"
+        const val EXTRA_OPEN_FAN: String = "fi.voima.thor.extra.OPEN_FAN"
+        const val EXTRA_OPEN_SLEEP: String = "fi.voima.thor.extra.OPEN_SLEEP"
 
         @Suppress("DEPRECATION")
         const val BASE_OVERLAY_FLAGS: Int =
@@ -422,12 +441,13 @@ class PanelOverlayHost(
                 WindowManager.LayoutParams.FLAG_FULLSCREEN or
                 WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
                 WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
-                WindowManager.LayoutParams.FLAG_LOCAL_FOCUS_MODE
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
 
         /**
          * Builds the Display 4 overlay [WindowManager.LayoutParams]:
          * - Exact Display 4 pixel dimensions (`1240×1080` default), NEVER `FLAG_LAYOUT_NO_LIMITS`.
-         * - Includes `FLAG_LOCAL_FOCUS_MODE` and `FLAG_ALT_FOCUSABLE_IM`.
+         * - Includes `FLAG_NOT_FOCUSABLE` so opening the touch panel never steals gamepad focus
+         *   from the top screen, plus `FLAG_ALT_FOCUSABLE_IM`.
          * - Sets `FLAG_BLUR_BEHIND | FLAG_DIM_BEHIND` with `dimAmount = 0.004f` when blur > 0 or
          *   animating blur in; clears both flags and sets `blurBehindRadius = 0`, `dimAmount = 0f`
          *   otherwise.

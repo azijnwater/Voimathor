@@ -41,6 +41,11 @@ class ActivityLog(private val store: LogStore, private val now: () -> Long) : Sl
 
     @Synchronized fun lastAt(): Long? = groups().firstOrNull()?.lastAt
 
+    @Synchronized fun clear() {
+        groups = emptyList()
+        store.save(emptyList())
+    }
+
     companion object {
         const val JOIN_MS = 5 * 60_000L
         const val MAX_STEPS = 12

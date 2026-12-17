@@ -47,19 +47,87 @@ class LightsPlayerTest {
         assertEquals(2, colours().size)
     }
 
-    @Test fun anAnimatedLookWritesAtMostThirtyTimesASecond() {
+    @Test fun anAnimatedLookWritesAtMostTenTimesASecond() {
+        assertEquals(10, LightsPlayer.FPS)
+        assertEquals(5_000L, LightsPlayer.KEEP_MS)
         player.play(Look(effect = Effect.CYCLE, speed = Speed.FAST), ms, beat = false)
         val start = ms
         runUntil(start + 999)
-        assertTrue("${colours().size} writes", colours().size in 25..30)
+        assertTrue("${colours().size} writes", colours().size in 8..LightsPlayer.FPS)
         runUntil(start + 9_999)
-        assertTrue("${colours().size} writes", colours().size <= 300)
+        assertTrue("${colours().size} writes", colours().size <= 10 * LightsPlayer.FPS)
     }
 
-    @Test fun equalFramesAreSkippedButOneWriteGoesOutEachSecond() {
+    @Test fun equalFramesAreSkippedButOneWriteGoesOutEachKeepInterval() {
         player.play(Look(effect = Effect.BREATHE, left = Rgb.OFF, right = Rgb.OFF), ms, beat = false)
-        runUntil(ms + 3_000)
+        val start = ms
+        runUntil(start + LightsPlayer.KEEP_MS - 1)
+        assertEquals(listOf("#ff000000,#ff000000"), colours())
+        runUntil(start + 3 * LightsPlayer.KEEP_MS)
         assertEquals(List(4) { "#ff000000,#ff000000" }, colours())
+    }
+
+    @Test fun subThresholdColorDeltasAreSkippedUntilKeepalive() {
+        // Max channel is 3 (< MIN_COLOR_DELTA = 4), so every animated frame stays below threshold.
+        player.play(Look(effect = Effect.BREATHE, left = Rgb(3, 0, 0), right = Rgb(3, 0, 0), speed = Speed.SLOW), ms, beat = false)
+        val start = ms
+        runUntil(start + LightsPlayer.KEEP_MS - 1)
+        assertEquals("only initial forced write before keepalive", 1, colours().size)
+        runUntil(start + LightsPlayer.KEEP_MS)
+        assertEquals("keepalive write after KEEP_MS", 2, colours().size)
+    }
+
+    @Test fun deltasAtOrAboveThresholdAreWrittenAndSlowTroughsAreSuppressed() {
+        player.play(Look(effect = Effect.BREATHE, left = Rgb(12, 0, 0), right = Rgb(12, 0, 0), speed = Speed.FAST), ms, beat = false)
+        val start = ms
+        runUntil(start + 2_000)
+        val written = colours().map { StickPair.parse(it)!! }
+        assertTrue("expected multiple writes across 0..12..0 breathe cycle, got ${written.size}", written.size in 4..10)
+        for (i in 1 until written.size) {
+            val prev = written[i - 1]
+            val cur = written[i]
+            val delta = maxOf(
+                kotlin.math.abs(cur.left.r - prev.left.r),
+                kotlin.math.abs(cur.left.g - prev.left.g),
+                kotlin.math.abs(cur.left.b - prev.left.b),
+                kotlin.math.abs(cur.right.r - prev.right.r),
+                kotlin.math.abs(cur.right.g - prev.right.g),
+                kotlin.math.abs(cur.right.b - prev.right.b),
+            )
+            assertTrue("write $i delta=$delta should be >= ${LightsPlayer.MIN_COLOR_DELTA}", delta >= LightsPlayer.MIN_COLOR_DELTA)
+        }
+    }
+
+    @Test fun forceAlwaysWritesExactColorBelowDeltaThreshold() {
+        player.play(Look(effect = Effect.STATIC, left = Rgb(10, 10, 10)), ms, beat = false)
+        player.step(ms)
+        // Delta of 1 is below MIN_COLOR_DELTA, but play() sets dirty=true (force=true).
+        player.play(Look(effect = Effect.STATIC, left = Rgb(11, 10, 10)), ms + 100, beat = false)
+        player.step(ms + 100)
+        assertEquals(
+            listOf(StickPair.both(Rgb(10, 10, 10)).keyValue, StickPair.both(Rgb(11, 10, 10)).keyValue),
+            colours(),
+        )
+    }
+
+    @Test fun animationSettleWritesExactFinalColorEvenBelowDeltaThreshold() {
+        tempC = 35.0
+        player.play(Look(effect = Effect.TEMPERATURE), ms, beat = false)
+        val start = ms
+        runUntil(start + 100)
+        assertEquals(StickPair.both(Scales.BLUE).keyValue, colours().last())
+
+        // 35.2 °C shifts BLUE (0,80,255) to (3,81,252): max RGB delta = 3 < MIN_COLOR_DELTA = 4.
+        tempC = 35.2
+        runUntil(start + LightsPlayer.TEMP_MS)
+        val writesAtReading = colours().size
+        runUntil(start + LightsPlayer.TEMP_MS + Effects.HEAT_FADE_MS - 100)
+        assertEquals("sub-threshold fade frames should be skipped", writesAtReading, colours().size)
+
+        // When the fade finishes (wasAnimated && !animated), the exact target colour must be written.
+        runUntil(start + LightsPlayer.TEMP_MS + Effects.HEAT_FADE_MS)
+        assertEquals(StickPair.both(Scales.temperature(35.2)).keyValue, colours().last())
+        assertEquals(writesAtReading + 1, colours().size)
     }
 
     @Test fun stopWritesNothingMore() {
@@ -167,7 +235,7 @@ class LightsPlayerTest {
         val s = player.stats()
         assertEquals(LightsPlayer.FPS, s.fps)
         assertTrue("${s.lastWriteAt}", ms - s.lastWriteAt!! <= 1000 / LightsPlayer.FPS + 1)
-        assertTrue("${s.writesLastMinute}", s.writesLastMinute in 40..2 * LightsPlayer.FPS + 1)
+        assertTrue("${s.writesLastMinute}", s.writesLastMinute in LightsPlayer.FPS..2 * LightsPlayer.FPS + 1)
         player.stop()
         ms += 61_000
         assertEquals(PlayerStats(0, s.lastWriteAt, 0), player.stats())

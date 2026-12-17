@@ -31,6 +31,38 @@ class ThorLayoutTest {
         assertEquals(listOf(0, 1, 2), policies[0].cpus)
     }
 
+    @Test fun boostStepsJoinTheTableSortedAndDeduped() {
+        val fs = FakeFs()
+        fs.policy(7, "7", listOf(595200, 2956800, 3187200))
+        val d = "${FakeThor.CPUFREQ}/policy7"
+        fs.files["$d/scaling_available_frequencies"] = "2956800 595200 2956800 \n"
+        fs.files["$d/scaling_boost_frequencies"] = "3187200 \n"
+        val p = ThorLayout.policies(fs).single()
+        assertEquals(listOf(595200, 2956800, 3187200), p.freqsKhz)
+        assertEquals(3187200, p.top)
+        assertEquals(2956800, p.nominalTop)
+        assertEquals(3187200, p.nearest(3_500_000))
+    }
+
+    @Test fun noBoostFileLeavesTheTableAsListed() {
+        val p = ThorLayout.policies(FakeThor.fs())[2]
+        assertEquals(FakeThor.BIG, p.freqsKhz)
+        assertEquals(p.top, p.nominalTop)
+    }
+
+    @Test fun cpuinfoMaxIsTheCeilingOfTheTable() {
+        val fs = FakeFs()
+        val d = "${FakeThor.CPUFREQ}/policy3"
+        fs.policy(3, "3-6", listOf(499200, 2707200, 2803200))
+        fs.files["$d/scaling_available_frequencies"] = "499200 2707200"
+        assertEquals("cpuinfo_max_freq is added when no file lists it", listOf(499200, 2707200, 2803200), ThorLayout.policies(fs).single().freqsKhz)
+        fs.files["$d/scaling_boost_frequencies"] = "2803200"
+        fs.files["$d/cpuinfo_max_freq"] = "2707200"
+        val boostOff = ThorLayout.policies(fs).single()
+        assertEquals("boost steps above the ceiling (boost off) are left out", listOf(499200, 2707200), boostOff.freqsKhz)
+        assertEquals(2707200, boostOff.nominalTop)
+    }
+
     @Test fun aPolicyThatCantBeReadIsLeftOutAndTheBigCoreIsReportedOffline() {
         val fs = FakeThor.fs()
         fs.files.keys.removeAll { it.startsWith("${FakeThor.CPUFREQ}/policy7/") }
@@ -82,6 +114,8 @@ class ThorLayoutTest {
         zone(4, "gpuss-1", "garbage")
         zone(10, "cpu-1-1", "45000")
         zone(11, "battery", "30000")
+        zone(12, "xo-therm", "42500")
+        zone(13, "wls-therm", "-40960")
         val zones = ThorLayout.zones(fs)
         assertEquals(
             listOf("/sys/class/thermal/thermal_zone1/temp", "/sys/class/thermal/thermal_zone2/temp", "/sys/class/thermal/thermal_zone10/temp"),
@@ -89,7 +123,11 @@ class ThorLayoutTest {
         )
         assertEquals(47, zones.cpuC(fs))
         assertEquals(52, zones.gpuC(fs))
+        assertEquals(30.0, zones.batteryC(fs)!!, 1e-6)
+        assertEquals(42.5, zones.skinC(fs)!!, 1e-6)
         assertNull(ThermalZones(emptyList(), emptyList()).cpuC(fs))
+        assertNull(ThermalZones(emptyList(), emptyList()).batteryC(fs))
+        assertNull(ThermalZones(emptyList(), emptyList()).skinC(fs))
     }
 
     @Test fun cpuListsInKernelAndSpaceSeparatedForms() {

@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -18,11 +19,25 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import fi.voima.thor.panel.theme.PanelPalette
+import fi.voima.thor.panel.theme.PanelStyle
+import fi.voima.thor.ui.theme.Nunito
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.runtime.ReadOnlyComposable
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.theme.ThorMetrics
 
 /** Active [PanelPalette] provided inside [PanelViewport]. */
 val LocalPanelPalette = staticCompositionLocalOf<PanelPalette> { PanelThemes.STOCK_DARK }
+
+/** Active [PanelStyle] provided inside [PanelViewport]. */
+val LocalPanelStyle = staticCompositionLocalOf { PanelStyle.AYN }
+
+/** [text] in the active panel style's letter case (see [PanelStyle.label]). */
+@Composable
+@ReadOnlyComposable
+fun panelLabel(text: String): String = LocalPanelStyle.current.label(text)
+
+internal val LocalPanelCardColor = staticCompositionLocalOf<Color> { PanelThemes.STOCK_DARK.panelBackground }
 
 /** Active normalized density (`min(w, h) / 720`, clamped to `>= 0.5`). */
 val LocalPanelNormalizedDensity = staticCompositionLocalOf<Float> {
@@ -56,6 +71,8 @@ val Int.tsp: TextUnit
 fun PanelViewport(
     palette: PanelPalette,
     modifier: Modifier = Modifier,
+    style: PanelStyle = PanelStyle.AYN,
+    cardAlpha: Float = 1f,
     content: @Composable BoxWithConstraintsScope.() -> Unit,
 ) {
     BoxWithConstraints(
@@ -79,6 +96,14 @@ fun PanelViewport(
         CompositionLocalProvider(
             LocalDensity provides Density(density = normalizedDensity, fontScale = 1.0f),
             LocalPanelPalette provides palette,
+            LocalPanelStyle provides style,
+            // AYN Style keeps the system font (Roboto); Voima Style uses the app's Nunito.
+            LocalTextStyle provides if (style == PanelStyle.VOIMA) {
+                LocalTextStyle.current.copy(fontFamily = Nunito, fontFeatureSettings = "tnum")
+            } else {
+                LocalTextStyle.current
+            },
+            LocalPanelCardColor provides palette.panelBackground.copy(alpha = cardAlpha),
             LocalPanelNormalizedDensity provides normalizedDensity,
         ) {
             BoxWithConstraints(

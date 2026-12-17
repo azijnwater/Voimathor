@@ -7,18 +7,29 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
+import android.hardware.display.DisplayManager
+import android.media.AudioManager
 import android.media.MediaScannerConnection
+import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Environment
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import fi.voima.thor.R
+import fi.voima.thor.core.Thor
+import fi.voima.thor.ui.MainActivity
 import fi.voima.thor.panel.controls.MappingServiceBinder
 import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.host.HostTilesContract
@@ -97,9 +108,80 @@ class ThorPanelService : Service() {
     private var mappingBinder: MappingServiceBinder? = null
 
     private var buttonState: AynButtonState = AynButtonState()
+    private var wokeDisplaysOnButtonDown: Boolean = false
     private var recordingPollJob: Job? = null
     private var postWakeStockCheckJob: Job? = null
+
+    /** Set at create when the overlay was up as the process died; the first START shows it again. */
+    private var restoreOverlay = false
     private var receiversRegistered: Boolean = false
+    private var displayListenerRegistered: Boolean = false
+    private var settingsObserverRegistered: Boolean = false
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val chargingPowerLimitUri: Uri by lazy {
+        Settings.System.getUriFor(ThorSystemControls.KEY_CHARGING_LIMIT_POWER_LIMIT)
+    }
+    private val secondaryVolumeUri: Uri by lazy {
+        Settings.System.getUriFor(ThorSystemControls.KEY_SECONDARY_SCREEN_VOLUME_LEVEL)
+    }
+    private val displayModeUri: Uri by lazy {
+        Settings.System.getUriFor(ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE)
+    }
+
+    private val brightnessDisplayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Thor.TOP_DISPLAY || displayId == Thor.BOTTOM_DISPLAY) {
+                runtime.prefs.writeAsync {
+                    runtime.controls.onExternalDisplayBrightnessChanged(displayId)
+                }
+            }
+        }
+    }
+
+    private val systemSettingsObserver = object : ContentObserver(mainHandler) {
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            when (uri) {
+                chargingPowerLimitUri -> runtime.prefs.writeAsync {
+                    runtime.controls.onExternalChargingPowerLimitChanged()
+                }
+                secondaryVolumeUri -> runtime.prefs.writeAsync {
+                    runtime.controls.onExternalVolumeChanged()
+                }
+                displayModeUri -> runtime.prefs.writeAsync {
+                    runtime.controls.refreshAll()
+                }
+            }
+        }
+    }
+
+    private val externalControlsReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_VOLUME_CHANGED -> {
+                    val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
+                    if (stream == -1 || stream == AudioManager.STREAM_MUSIC) {
+                        runtime.prefs.writeAsync {
+                            runtime.controls.onExternalVolumeChanged()
+                        }
+                    }
+                }
+                AudioManager.ACTION_MICROPHONE_MUTE_CHANGED -> runtime.prefs.writeAsync {
+                    runtime.controls.onExternalMicrophoneMuteChanged()
+                }
+                WifiManager.WIFI_STATE_CHANGED_ACTION,
+                BluetoothAdapter.ACTION_STATE_CHANGED,
+                NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED,
+                Intent.ACTION_AIRPLANE_MODE_CHANGED,
+                -> runtime.prefs.writeAsync {
+                    runtime.controls.refreshAll()
+                }
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -114,10 +196,19 @@ class ThorPanelService : Service() {
         serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         runtime = PanelRuntime.get(applicationContext)
 
-        blankingHost = ScreenBlankingHost(applicationContext, runtime.bridge)
+        blankingHost = ScreenBlankingHost(
+            context = applicationContext,
+            bridge = runtime.bridge,
+            onDisplaysOffChanged = { off -> runtime.onDisplaysOffChanged(off) },
+            isTouchLocked = { runtime.controls.state.value.touchLock },
+        )
+        runtime.bridge.onSavedBrightnessUpdated = { displayId, linear ->
+            blankingHost.updateSavedBrightness(displayId, linear)
+        }
         toastHost = PanelToastHost(
             context = applicationContext,
             bridge = runtime.bridge,
+            panelState = { runtime.uiState.value },
             isBottomBlanked = {
                 blankingHost.isBottomBlanked ||
                     runtime.controls.state.value.displayMode == DisplayMode.TOP_ONLY
@@ -130,6 +221,7 @@ class ThorPanelService : Service() {
             callbacks = runtime.callbacks,
             onVisibilityChanged = { visible ->
                 runtime.onOverlayVisibilityChanged(visible)
+                OverlayMemory.set(applicationContext, visible)
             },
         )
 
@@ -142,6 +234,29 @@ class ThorPanelService : Service() {
         runtime.onRequestStopScreenRecord = {
             stopScreenRecord("user")
         }
+        runtime.onRequestDisplaysOff = { off ->
+            blankingHost.setDisplaysOff(off)
+            if (off) {
+                hideOverlay(immediate = true)
+            }
+        }
+        runtime.onRequestShowForTileEdit = {
+            val wasHidden = !overlayHost.isShowing
+            showOverlay(forcedTab = 1)
+            wasHidden
+        }
+        runtime.onRequestHideAfterTileEdit = {
+            hideOverlay(immediate = false)
+        }
+        runtime.onRequestShowForSetupPreview = {
+            val wasHidden = !overlayHost.isShowing
+            showOverlay(forcedTab = 1)
+            wasHidden
+        }
+        runtime.onRequestHideAfterSetupPreview = {
+            hideOverlay(immediate = false)
+        }
+        runtime.onServiceAttachedForSetupPreview()
 
         mappingBinder = MappingServiceBinder(applicationContext) {
             if (overlayHost.isShowing && !blankingHost.isBottomBlanked) {
@@ -157,14 +272,19 @@ class ThorPanelService : Service() {
         bootstrapPrivilegedState()
         startCollectors()
         registerDynamicReceivers()
+        restoreOverlay = OverlayMemory.wasShowing(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val restore = restoreOverlay
+        restoreOverlay = false
         when (PanelServiceAction.fromIntent(intent)) {
             PanelServiceAction.START, null -> {
                 runtime.prefs.writeAsync {
                     runtime.bridge.initialize(runtime.replaceStockPreferred)
                 }
+                // The process died with the overlay up (an app update kills it without a hide): show it again.
+                if (restore && !overlayHost.isShowing) showOverlay(forcedTab = null)
             }
             PanelServiceAction.TOGGLE_OVERLAY -> toggleOverlay()
             PanelServiceAction.SHOW_OVERLAY -> showOverlay(forcedTab = null)
@@ -196,7 +316,7 @@ class ThorPanelService : Service() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (::overlayHost.isInitialized) {
-            overlayHost.onTrimMemory(level, shouldRestoreTouchLock = isDualModeTouchLocked())
+            overlayHost.onTrimMemory(level, shouldRestoreTouchLock = { isDualModeTouchLocked() })
         }
     }
 
@@ -210,6 +330,14 @@ class ThorPanelService : Service() {
             runtime.onRequestDismissOverlay = null
             runtime.onRequestStartScreenRecord = null
             runtime.onRequestStopScreenRecord = null
+            runtime.onRequestDisplaysOff = null
+            runtime.onRequestShowForTileEdit = null
+            runtime.onRequestHideAfterTileEdit = null
+            runtime.onRequestShowForSetupPreview = null
+            runtime.onRequestHideAfterSetupPreview = null
+            runtime.setTileEditMode(false)
+            runtime.setSetupPreviewMode(false)
+            runtime.bridge.onSavedBrightnessUpdated = null
             runtime.telemetry.stop()
             runtime.refreshRate.unregister()
             runtime.overviewProxyBinder.unbind()
@@ -218,7 +346,7 @@ class ThorPanelService : Service() {
         mappingBinder = null
 
         if (::overlayHost.isInitialized) {
-            overlayHost.hide(immediate = true, shouldRestoreTouchLock = isDualModeTouchLocked())
+            overlayHost.hide(immediate = true, shouldRestoreTouchLock = { isDualModeTouchLocked() })
         }
         if (::blankingHost.isInitialized) {
             blankingHost.releaseAll()
@@ -245,6 +373,10 @@ class ThorPanelService : Service() {
     }
 
     private fun showOverlay(forcedTab: Int?) {
+        // Explicit show wakes displays out of OLED-off mode first if active.
+        if (blankingHost.isDisplaysOff) {
+            blankingHost.setDisplaysOff(false)
+        }
         // Explicit show wakes bottom screen first if blanked.
         if (runtime.controls.state.value.displayMode == DisplayMode.TOP_ONLY) {
             runtime.prefs.writeAsync {
@@ -263,13 +395,13 @@ class ThorPanelService : Service() {
     private fun hideOverlay(immediate: Boolean) {
         overlayHost.hide(
             immediate = immediate,
-            shouldRestoreTouchLock = isDualModeTouchLocked(),
+            shouldRestoreTouchLock = { isDualModeTouchLocked() },
         )
     }
 
     private fun isDualModeTouchLocked(): Boolean {
         val ctrl = runtime.controls.state.value
-        return ctrl.displayMode == DisplayMode.DUAL && ctrl.touchLock
+        return ctrl.displayMode == DisplayMode.DUAL && ctrl.touchLock && !blankingHost.isDisplaysOff
     }
 
     // -------------------------------------------------------------------------
@@ -277,15 +409,54 @@ class ThorPanelService : Service() {
     // -------------------------------------------------------------------------
 
     private fun handleHardwareKeyEvent(keyActionDown: Boolean, isLongPress: Boolean) {
-        val replaceStock = runtime.replaceStockPreferred
-        val stockDisabledAndActive = !replaceStock && runtime.bridge.isStockAssistantActive()
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        if (runtime.replaceStockPreferred) {
+            dispatchHardwareKeyEvent(
+                keyActionDown = keyActionDown,
+                isLongPress = isLongPress,
+                nowElapsedMs = nowElapsedMs,
+                stockDisabledAndActive = false,
+            )
+            return
+        }
+        // Avoid blocking the main thread on transient daemon IPC when stock replacement is off.
+        runtime.prefs.writeAsync {
+            val active = runtime.bridge.isStockAssistantActive()
+            serviceScope.launch(Dispatchers.Main) {
+                dispatchHardwareKeyEvent(
+                    keyActionDown = keyActionDown,
+                    isLongPress = isLongPress,
+                    nowElapsedMs = nowElapsedMs,
+                    stockDisabledAndActive = !runtime.replaceStockPreferred && active,
+                )
+            }
+        }
+    }
+
+    private fun dispatchHardwareKeyEvent(
+        keyActionDown: Boolean,
+        isLongPress: Boolean,
+        nowElapsedMs: Long,
+        stockDisabledAndActive: Boolean,
+    ) {
+        if (blankingHost.isDisplaysOff) {
+            if (keyActionDown) {
+                wokeDisplaysOnButtonDown = true
+                blankingHost.setDisplaysOff(false)
+            }
+            return
+        }
+        if (!keyActionDown && wokeDisplaysOnButtonDown) {
+            wokeDisplaysOnButtonDown = false
+            return
+        }
         val bottomBlanked = runtime.controls.state.value.displayMode == DisplayMode.TOP_ONLY
 
         val result = AynButtonMachine.onKeyEvent(
             state = buttonState,
             keyActionDown = keyActionDown,
             isLongPress = isLongPress,
-            nowElapsedMs = SystemClock.elapsedRealtime(),
+            nowElapsedMs = nowElapsedMs,
             shortPressEnabled = runtime.hwShortPressEnabled,
             longPressEnabled = runtime.hwLongPressEnabled,
             bottomScreenBlanked = bottomBlanked,
@@ -416,7 +587,7 @@ class ThorPanelService : Service() {
 
     private fun bootstrapPrivilegedState() {
         runtime.prefs.writeAsync {
-            val replaceStock = runtime.replaceStockPreferred
+            val replaceStock = runtime.replaceStockPreferred && DirectBootOnboarding.isDone(applicationContext)
             val connected = runtime.bridge.initialize(replaceStock)
             val pm = getSystemService(PowerManager::class.java)
             runtime.bridge.setInteractive(pm?.isInteractive ?: true)
@@ -446,14 +617,12 @@ class ThorPanelService : Service() {
 
         // Backdrop transparency & blur -> update live overlay window.
         serviceScope.launch {
-            runtime.prefs.revision.collect {
-                if (overlayHost.isShowing) {
-                    overlayHost.updateBackdropBlur(
-                        blurPercent = runtime.overlayBlurPercent,
-                        backgroundTransparencyPercent = runtime.overlayTransparencyPercent,
-                    )
+            runtime.prefs.revision
+                .map { runtime.overlayBlurPercent to runtime.overlayTransparencyPercent }
+                .distinctUntilChanged()
+                .collect { (blur, transparency) ->
+                    if (overlayHost.isShowing) overlayHost.updateBackdropBlur(blur, transparency)
                 }
-            }
         }
 
         // Internal panel action toasts.
@@ -527,7 +696,7 @@ class ThorPanelService : Service() {
                     handleHardwareKeyEvent(actionDown, isLongPress)
                 }
                 Intent.ACTION_SCREEN_OFF -> {
-                    overlayHost.onScreenOff(shouldRestoreTouchLock = isDualModeTouchLocked())
+                    overlayHost.onScreenOff(shouldRestoreTouchLock = { isDualModeTouchLocked() })
                     blankingHost.onScreenOff()
                     runtime.prefs.writeAsync {
                         runtime.bridge.setInteractive(false)
@@ -554,6 +723,10 @@ class ThorPanelService : Service() {
     private val userUnlockedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_USER_UNLOCKED) {
+                if (!runtime.recordingState.value.recording) {
+                    getSystemService(NotificationManager::class.java)
+                        ?.notify(NOTIFICATION_ID, buildIdleNotification(this@ThorPanelService))
+                }
                 runtime.prefs.writeAsync {
                     runtime.prefs.onUserUnlocked()
                     runtime.layoutStore.importLegacyIfUnlocked(applicationContext)
@@ -615,6 +788,29 @@ class ThorPanelService : Service() {
         val unlockFilter = IntentFilter(Intent.ACTION_USER_UNLOCKED)
         registerReceiver(userUnlockedReceiver, unlockFilter, Context.RECEIVER_NOT_EXPORTED)
 
+        val externalControlsFilter = IntentFilter().apply {
+            addAction(ACTION_VOLUME_CHANGED)
+            addAction(AudioManager.ACTION_MICROPHONE_MUTE_CHANGED)
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+        }
+        registerReceiver(externalControlsReceiver, externalControlsFilter, Context.RECEIVER_NOT_EXPORTED)
+
+        getSystemService(DisplayManager::class.java)?.let { dm ->
+            ThorSystemControls.registerBrightnessDisplayListener(dm, brightnessDisplayListener, mainHandler)
+            displayListenerRegistered = true
+        }
+
+        runCatching {
+            val cr = contentResolver
+            cr.registerContentObserver(chargingPowerLimitUri, false, systemSettingsObserver)
+            cr.registerContentObserver(secondaryVolumeUri, false, systemSettingsObserver)
+            cr.registerContentObserver(displayModeUri, false, systemSettingsObserver)
+            settingsObserverRegistered = true
+        }
+
         receiversRegistered = true
     }
 
@@ -625,6 +821,17 @@ class ThorPanelService : Service() {
         runCatching { unregisterReceiver(lowPriorityScreenReceiver) }
         runCatching { unregisterReceiver(systemEventsReceiver) }
         runCatching { unregisterReceiver(userUnlockedReceiver) }
+        runCatching { unregisterReceiver(externalControlsReceiver) }
+        if (displayListenerRegistered) {
+            displayListenerRegistered = false
+            runCatching {
+                getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(brightnessDisplayListener)
+            }
+        }
+        if (settingsObserverRegistered) {
+            settingsObserverRegistered = false
+            runCatching { contentResolver.unregisterContentObserver(systemSettingsObserver) }
+        }
     }
 
     companion object {
@@ -646,6 +853,8 @@ class ThorPanelService : Service() {
 
         const val ACTION_AYN_BUTTON_KEY_EVENT: String = "action.tcc.button.key.event"
         const val ACTION_REBOOT: String = "android.intent.action.REBOOT"
+        const val ACTION_VOLUME_CHANGED: String = "android.media.VOLUME_CHANGED_ACTION"
+        const val EXTRA_VOLUME_STREAM_TYPE: String = "android.media.EXTRA_VOLUME_STREAM_TYPE"
 
         const val EXTRA_KEY_ACTION_DOWN: String = "key_action_down"
         const val EXTRA_KEY_IS_LONG_PRESS: String = "key_isLongPress"
@@ -685,7 +894,11 @@ class ThorPanelService : Service() {
         }
 
         fun buildIdleNotification(context: Context): Notification {
-            val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            val launchIntent = (context.packageManager.getLaunchIntentForPackage(context.packageName)
+                ?: Intent(context, MainActivity::class.java).apply {
+                    action = Intent.ACTION_MAIN
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                }).apply {
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -693,22 +906,18 @@ class ThorPanelService : Service() {
                         Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
                 )
             }
-            val contentIntent = launchIntent?.let {
-                PendingIntent.getActivity(
-                    context,
-                    0,
-                    it,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                )
-            }
+            val contentIntent = PendingIntent.getActivity(
+                context,
+                0,
+                launchIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.panel_ic_dual_screen_display)
                 .setContentTitle(IDLE_NOTIFICATION_TITLE)
                 .setOngoing(true)
                 .setSilent(true)
-                .apply {
-                    if (contentIntent != null) setContentIntent(contentIntent)
-                }
+                .setContentIntent(contentIntent)
                 .build()
         }
 

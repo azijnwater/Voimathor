@@ -148,7 +148,7 @@ class FrameReaderTest {
 
     @Test fun enablesOnceClearsEachReadAndStops() {
         val calls = mutableListOf<List<String>>()
-        val reader = FrameReader { args -> calls += args; if (args == TimeStats.DUMP_ARGS) dump else "" }
+        val reader = FrameReader { args -> calls += args; if (args == TimeStats.DUMP_AND_CLEAR_ARGS) dump else "" }
         val w = reader.read("com.example.game", 60, 120)!!
         assertEquals(60L, w.frames)
         assertEquals(4L, w.late)
@@ -158,9 +158,8 @@ class FrameReaderTest {
         reader.stop()
         reader.stop()
         val enable = listOf("--timestats", "-enable")
-        val clear = listOf("--timestats", "-clear")
         assertEquals(
-            listOf(enable, TimeStats.DUMP_ARGS, clear, TimeStats.DUMP_ARGS, clear, TimeStats.DUMP_ARGS, clear, listOf("--timestats", "-disable", "-clear")),
+            listOf(enable, TimeStats.DUMP_AND_CLEAR_ARGS, TimeStats.DUMP_AND_CLEAR_ARGS, TimeStats.DUMP_AND_CLEAR_ARGS, listOf("--timestats", "-disable", "-clear")),
             calls,
         )
     }
@@ -169,7 +168,7 @@ class FrameReaderTest {
         val process = mutableListOf<String>()
         val surface = FirstOf({ null }, DumpsysProcess { cmd -> process += cmd; dump })
         assertEquals(60L, FrameReader(surface).read("com.example.game", 60, 120)!!.frames)
-        assertEquals(TimeStats.DUMP, process[1])
+        assertEquals(TimeStats.DUMP_AND_CLEAR, process[1])
     }
 
     @Test fun framesReplyRoundTrips() {
@@ -283,6 +282,20 @@ class ConnectionTest {
             listOf("settings put system fan_mode 1", "settings put system fan_mode 4", "settings put system is_quick_set_performance_and_fan_enable 1", "settings get system fan_mode"),
             cmds.filter { "fan" in it },
         )
+    }
+
+    @Test fun handBackPutsTheAynPerformanceModeBack() {
+        val serving = startServing()
+        send(Request.Ledger(HandBackState(perfModeBefore = 2)))
+        assertEquals(Wire.ok(), replies.readLine())
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        assertTrue(device.commands().contains("settings put system performance_mode 2"))
+    }
+
+    @Test fun ledgerFieldsRoundTripThePerformanceMode() {
+        val state = HandBackState(governors = mapOf(0 to "walt"), fanDriven = true, perfModeBefore = 2)
+        assertEquals(state, LedgerCodec.parse(LedgerCodec.fields(state)))
     }
 
     @Test fun keeperDrivingCountsAsDriven() {

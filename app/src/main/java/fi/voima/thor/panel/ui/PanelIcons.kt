@@ -7,10 +7,13 @@ import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.DoNotDisturbOn
 import androidx.compose.material.icons.filled.Flight
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -113,6 +116,12 @@ object PanelIcons {
     val themeLight: PanelIcon = PanelIcon.Drawable(R.drawable.panel_ic_qs_light_theme)
     val themeDark: PanelIcon = PanelIcon.Drawable(R.drawable.panel_ic_qs_dark_theme)
 
+    // Microphone mute states
+    val micOn: PanelIcon = PanelIcon.Vector(Icons.Filled.Mic)
+    val micOff: PanelIcon = PanelIcon.Vector(Icons.Filled.MicOff)
+
+    fun forMicMuted(muted: Boolean): PanelIcon = if (muted) micOff else micOn
+
     fun forDisplayMode(mode: Int): PanelIcon = when (mode) {
         DisplayMode.TOP_ONLY -> displayTopOnly
         DisplayMode.BOTTOM_ONLY -> displayBottomOnly
@@ -157,6 +166,7 @@ object PanelIcons {
         4 -> fanSmart
         5 -> fanSport
         6 -> fanCustom
+        7, 8 -> fan
         else -> fanSmart
     }
 
@@ -225,5 +235,7 @@ object PanelIcons {
         PanelTile.PREVENT_ACCIDENTAL_HOME -> PanelIcon.Drawable(R.drawable.panel_ic_qs_prevent_home)
         PanelTile.CLEAR_ALL_TASKS -> PanelIcon.Drawable(R.drawable.panel_ic_qs_clear_tasks)
         PanelTile.SLEEP -> PanelIcon.Drawable(R.drawable.panel_ic_close_screen)
+        PanelTile.DISPLAYS_OFF -> PanelIcon.Vector(Icons.Filled.VisibilityOff)
+        PanelTile.MIC_MUTE -> micOff
     }
 }

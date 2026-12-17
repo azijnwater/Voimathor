@@ -6,7 +6,7 @@ sealed interface InEffect {
     val line: String?
 
     data object SticksOff : InEffect {
-        override val line = "Sticks are off"
+        override val line: String? = null
     }
 
     data object ThorsOwn : InEffect {

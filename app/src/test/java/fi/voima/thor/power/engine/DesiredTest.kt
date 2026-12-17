@@ -73,19 +73,19 @@ class DesiredTest {
 
     @Test fun aGamesOwnFieldsWinOverTheGlobalOnes() {
         val s = PowerSettings(
-            perGame = true, fanMode = FanMode.SILENT,
-            games = mapOf(game to GameSettings(game, mode = GameMode.Of(PowerMode.MAX), fan = FanMode.SPORT)),
+            perGame = true, fanMode = FanMode.QUIET,
+            games = mapOf(game to GameSettings(game, mode = GameMode.Of(PowerMode.MAX), fan = FanMode.PERFORMANCE)),
         )
         val d = want(s, game)
         assertEquals("performance", (d.tuning as Tuning.Tuned).governors[0])
-        assertEquals(FanWant.Vendor(FanMode.SPORT), d.fan)
+        assertEquals(FanProfiles.PERFORMANCE_CURVE, (d.fan as FanWant.Custom).curve)
         assertEquals(Source.GAME, d.source)
 
         val other = want(s, "com.other.game")
-        assertEquals(FanWant.Vendor(FanMode.SILENT), other.fan)
+        assertEquals(FanProfiles.QUIET_CURVE, (other.fan as FanWant.Custom).curve)
         assertEquals(Source.GLOBAL, other.source)
 
-        assertEquals(FanWant.Vendor(FanMode.SILENT), want(s.copy(perGame = false), game).fan)
+        assertEquals(FanProfiles.QUIET_CURVE, (want(s.copy(perGame = false), game).fan as FanWant.Custom).curve)
     }
 
     @Test fun stockGameHandsBack() {
@@ -119,12 +119,39 @@ class DesiredTest {
 
     @Test fun fanWants() {
         assertEquals(FanWant.Unmanaged, want(PowerSettings()).fan)
-        assertEquals(FanWant.Vendor(FanMode.OFF), want(PowerSettings(fanMode = FanMode.OFF)).fan)
-        val curve = PowerSettings(fanMode = FanMode.CUSTOM, fanShift = 10)
-        assertEquals(FanWant.Custom(PowerSettings.DEFAULT_CURVE, 10, null), want(curve).fan)
-        assertEquals(FanWant.Custom(PowerSettings.DEFAULT_CURVE, 0, 70), want(curve.copy(fanStyle = FanStyle.HOLD, holdTempC = 70)).fan)
+        assertEquals(FanWant.Stock, want(PowerSettings(fanMode = FanMode.STOCK)).fan)
+        // Off is driven like a preset with a 0 % curve, so the guards and floors still protect the Thor.
         assertEquals(
-            FanWant.Custom(listOf(FanPoint(30, 65), FanPoint(95, 65)), 0, null),
+            FanWant.Custom(FanProfiles.OFF_CURVE, 0, null, FanProfiles.BATTERY_GUARD, FanProfiles.SKIN_GUARD),
+            want(PowerSettings(fanMode = FanMode.OFF)).fan,
+        )
+        assertEquals(
+            FanWant.Custom(FanProfiles.BALANCED_CURVE, 0, null, FanProfiles.BATTERY_GUARD, FanProfiles.SKIN_GUARD),
+            want(PowerSettings(fanMode = FanMode.BALANCED)).fan,
+        )
+        assertEquals(
+            FanWant.Custom(FanProfiles.QUIET_CURVE, 0, null, FanProfiles.BATTERY_GUARD, FanProfiles.SKIN_GUARD),
+            want(PowerSettings(fanMode = FanMode.QUIET)).fan,
+        )
+        assertEquals(
+            FanWant.Custom(FanProfiles.PERFORMANCE_CURVE, 0, null, FanProfiles.BATTERY_GUARD, FanProfiles.SKIN_GUARD),
+            want(PowerSettings(fanMode = FanMode.PERFORMANCE)).fan,
+        )
+        // Auto knows whether a game is in front; it carries the battery guard like every preset.
+        assertEquals(FanWant.Auto(gaming = false), want(PowerSettings(fanMode = FanMode.AUTO)).fan)
+        assertEquals(FanWant.Auto(gaming = true), want(PowerSettings(fanMode = FanMode.AUTO), game).fan)
+        assertEquals(FanProfiles.BATTERY_GUARD, (want(PowerSettings(fanMode = FanMode.AUTO)).fan as FanWant.Auto).batteryGuard)
+        val curve = PowerSettings(fanMode = FanMode.CUSTOM, fanShift = 10)
+        assertEquals(
+            FanWant.Custom(PowerSettings.DEFAULT_CURVE, 10, null, FanProfiles.BATTERY_GUARD, FanProfiles.SKIN_GUARD),
+            want(curve).fan,
+        )
+        assertEquals(
+            FanWant.Custom(PowerSettings.DEFAULT_CURVE, 0, 70, FanProfiles.BATTERY_GUARD, FanProfiles.SKIN_GUARD),
+            want(curve.copy(fanStyle = FanStyle.HOLD, holdTempC = 70)).fan,
+        )
+        assertEquals(
+            FanWant.Custom(listOf(FanPoint(30, 65), FanPoint(95, 65)), 0, null, FanProfiles.BATTERY_GUARD, FanProfiles.SKIN_GUARD),
             want(curve.copy(fanSlider = 65, fanSliderOn = true)).fan,
         )
         assertEquals(20, (want(curve.copy(fanSlider = 5, fanSliderOn = true)).fan as FanWant.Custom).curve[0].percent)

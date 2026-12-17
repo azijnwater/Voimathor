@@ -23,7 +23,10 @@ object Voima {
     val Border = Color(0xFFC6C9D0)
     val Text = Color(0xFF1B1C20)
     val Muted = Color(0xFF5A5E66)
+    /** Rings, icons, outlines, selected text. */
     val Accent = Color(0xFF4A8FF0)
+    /** Filled surfaces that carry white text: about 4.6:1 against [OnAccent], where [Accent] is 3.2:1. */
+    val AccentFill = Color(0xFF2F74D8)
     val OnAccent = Color(0xFFFFFFFF)
     val Ok = Color(0xFF2E9E63)
     val Warn = Color(0xFFC48A14)

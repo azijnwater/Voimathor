@@ -20,9 +20,9 @@ class ConditionsTest {
     @Test fun batteryBelowPassesUnderTheLevelAndFailsAtOrOverItOrUnread() {
         val s = SleepSettings(batteryCondition = true, batteryBelow = 30)
         assertEquals(emptyList<String>(), failures(s, BatteryReading(29, false)))
-        assertEquals(listOf("Battery is 30 % (needs below 30 %)"), failures(s, BatteryReading(30, false)))
-        assertEquals(listOf("Battery is 64 % (needs below 30 %)"), failures(s, BatteryReading(64, false)))
-        assertEquals(listOf("Battery level unknown (needs below 30 %)"), failures(s, BatteryReading(null, false)))
+        assertEquals(listOf("Battery is 30% (needs below 30%)"), failures(s, BatteryReading(30, false)))
+        assertEquals(listOf("Battery is 64% (needs below 30%)"), failures(s, BatteryReading(64, false)))
+        assertEquals(listOf("Battery level unknown (needs below 30%)"), failures(s, BatteryReading(null, false)))
     }
 
     @Test fun notChargingFailsWhileCharging() {
@@ -42,7 +42,7 @@ class ConditionsTest {
     @Test fun everyFailedConditionIsNamed() {
         val s = SleepSettings(batteryCondition = true, notChargingOnly = true, timeCondition = true, fromMinute = 60, untilMinute = 120)
         assertEquals(
-            listOf("Battery is 80 % (needs below 30 %)", "Charging", "Outside 01:00 to 02:00"),
+            listOf("Battery is 80% (needs below 30%)", "Charging", "Outside 01:00 to 02:00"),
             failures(s, BatteryReading(80, true), 0),
         )
     }

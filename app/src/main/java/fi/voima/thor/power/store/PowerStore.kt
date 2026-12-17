@@ -45,6 +45,7 @@ class PowerStore(private val prefs: SharedPreferences) {
     fun setFanCurve(points: List<FanPoint>) = update { it.copy(fanCurve = points, fanSliderOn = false) }
     fun setFanShift(percent: Int) = update { it.copy(fanShift = percent, fanSliderOn = false) }
     fun setHoldTemp(tempC: Int) = update { it.copy(holdTempC = tempC, fanSliderOn = false) }
+    fun setFanBatteryGuard(on: Boolean) = update { it.copy(fanBatteryGuard = on) }
 
     /** The panel's slider: Custom with a flat curve at [percent]; the value is kept for the slider. */
     fun setFanSlider(percent: Int) = update { it.copy(fanMode = FanMode.CUSTOM, fanSlider = percent, fanSliderOn = true) }
@@ -89,6 +90,16 @@ class PowerStore(private val prefs: SharedPreferences) {
         return next
     }
 
+    /** Clears persisted power settings and emits defaults immediately. */
+    @Synchronized fun reset(clearLedger: Boolean = true) {
+        val keepLedger = if (!clearLedger && !ledger.isEmpty) ledger else null
+        prefs.edit().clear().apply {
+            if (keepLedger != null) putString(K_LEDGER, PowerJson.ledger(keepLedger))
+        }.commit()
+        if (clearLedger) ledger = Ledger()
+        _state.value = PowerSettings()
+    }
+
     private fun write(s: PowerSettings) {
         prefs.edit()
             .putInt(K_SCHEMA, 1)
@@ -107,6 +118,7 @@ class PowerStore(private val prefs: SharedPreferences) {
             .putString("fan_curve", PowerJson.curve(s.fanCurve))
             .putInt("fan_shift", s.fanShift)
             .putInt("hold_temp", s.holdTempC)
+            .putBoolean("fan_battery_guard", s.fanBatteryGuard)
             .putInt("fan_slider", s.fanSlider)
             .putBoolean("fan_slider_on", s.fanSliderOn)
             .putBoolean("per_game", s.perGame)
@@ -152,6 +164,7 @@ class PowerStore(private val prefs: SharedPreferences) {
             fanCurve = str("fan_curve")?.let { PowerJson.curve(it) } ?: d.fanCurve,
             fanShift = int("fan_shift") ?: d.fanShift,
             holdTempC = int("hold_temp") ?: d.holdTempC,
+            fanBatteryGuard = prefs.getBoolean("fan_battery_guard", d.fanBatteryGuard),
             fanSlider = int("fan_slider") ?: d.fanSlider,
             fanSliderOn = prefs.getBoolean("fan_slider_on", d.fanSliderOn),
             perGame = prefs.getBoolean("per_game", d.perGame),

@@ -1,5 +1,6 @@
 package fi.voima.thor.replay
 
+import fi.voima.thor.ui.seconds
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.os.Handler
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 /** Where replay is. [Failed] stays until replay is turned off, on again, or pressed. */
 sealed interface ReplayState {
@@ -33,7 +35,8 @@ data class ReplayStatus(val state: ReplayState = ReplayState.Off, val saving: Bo
 
 /**
  * Instant replay. While [ReplayPrefs.enabled] is on and the top screen is on, a [ReplaySession] keeps the last
- * [ReplayPrefs.length] of the top screen on disk; [save] writes the end of it to the gallery.
+ * [ReplayPrefs.length] of the top screen buffered (in RAM when within budget, or on disk for very large buffers);
+ * [save] writes the end of it to the gallery.
  *
  * The UI and the panel only call [setEnabled], [press] and [save], and show [status] and [messages]; they hold no
  * replay state of their own. Every start and stop goes through one serial [reconcile], so taps, settings changes and
@@ -50,6 +53,7 @@ class Replay private constructor(private val app: Context) {
 
     private val control = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val saver = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    @Volatile private var ring: SegmentRing? = null
     private var session: ReplaySession? = null
     private var sessionPrefs: ReplayPrefs? = null
     @Volatile private var topScreenOn = true
@@ -93,29 +97,35 @@ class Replay private constructor(private val app: Context) {
     /** Writes the last [length] (or all of the buffer, if less) to Movies/Voimathor. */
     fun save(length: ClipLength) {
         if (_status.value.saving) return say("Still saving the last clip.")
-        val ring = session?.ring ?: return say("Replay is off. Press it to turn it on.")
-        val plan = ring.plan(length.us) ?: return say("Replay just started; nothing to save yet.")
+        val currentRing = ring ?: return say("Replay is off. Press it to turn it on.")
+        val plan = currentRing.plan(length.us) ?: return say("Replay just started; nothing to save yet.")
         _status.update { it.copy(saving = true) }
         saver.launch {
             try {
                 ClipWriter.save(app, plan)
+                onClipSaved?.invoke(app)
                 say(savedMessage(plan.durationUs, length))
             } catch (t: Throwable) {
                 Log.w(TAG, "save failed", t)
                 say("Couldn't save the clip. Free up some space and try again.")
             } finally {
-                ring.release(plan)
+                currentRing.release(plan)
                 _status.update { it.copy(saving = false) }
             }
         }
     }
 
-    /** For the debug driver: how much is buffered and what it takes on disk. */
-    internal fun bufferSummary(): String = session?.ring?.let { "buffered=${it.bufferedUs / 1_000_000}s disk=${it.bytesOnDisk / 1_000_000}MB" } ?: "no buffer"
+    /** For the debug driver: how much is buffered and what it takes in RAM or on disk. */
+    internal fun bufferSummary(): String = ring?.let {
+        val storage = if (it.inMemory) "ram=${it.bytesBuffered / 1_000_000}MB" else "disk=${it.bytesOnDisk / 1_000_000}MB"
+        "buffered=${it.bufferedUs / 1_000_000}s $storage"
+    } ?: "no buffer"
 
     private fun retry() {
         control.launch {
             stopSession()
+            closeRing()
+            sessionPrefs = null
             setState(ReplayState.Off)
             reconcile()
         }
@@ -124,11 +134,27 @@ class Replay private constructor(private val app: Context) {
     private fun reconcile() {
         control.launch {
             val prefs = settings.value
+            val prevPrefs = sessionPrefs
             when {
-                !prefs.enabled -> { stopSession(); setState(ReplayState.Off) }
-                !topScreenOn -> { stopSession(); setState(ReplayState.Paused) }
+                !prefs.enabled -> {
+                    stopSession()
+                    closeRing()
+                    sessionPrefs = null
+                    setState(ReplayState.Off)
+                }
+                !topScreenOn -> {
+                    stopSession()
+                    closeRing()
+                    sessionPrefs = null
+                    setState(ReplayState.Paused)
+                }
                 // Running with these settings, or failed with them: a failure waits for a press or a change.
-                sessionPrefs == prefs && (session != null || _status.value.state is ReplayState.Failed) -> Unit
+                prevPrefs == prefs && (session != null || _status.value.state is ReplayState.Failed) -> Unit
+                // Only the clip length changed and storage mode is unchanged: update the ring window in place.
+                session != null && prevPrefs != null && prefs.sameCaptureAs(prevPrefs) && ring?.inMemory == shouldUseInMemory(prefs) -> {
+                    ring?.setWindowUs(prefs.length.us)
+                    sessionPrefs = prefs
+                }
                 else -> startSession(prefs)
             }
         }
@@ -137,18 +163,36 @@ class Replay private constructor(private val app: Context) {
     private fun startSession(prefs: ReplayPrefs) {
         stopSession()
         sessionPrefs = prefs
-        setState(ReplayState.Starting)
+        val wantInMemory = shouldUseInMemory(prefs)
+        val existingRing = ring
+        val activeRing = if (existingRing != null && existingRing.inMemory == wantInMemory) {
+            existingRing.setWindowUs(prefs.length.us)
+            existingRing.beginSession()
+            if (existingRing.bufferedUs <= 0L) setState(ReplayState.Starting)
+            existingRing
+        } else {
+            closeRing()
+            setState(ReplayState.Starting)
+            val created = if (wantInMemory) {
+                SegmentRing.inMemory(prefs.length.us)
+            } else {
+                SegmentRing(File(app.cacheDir, "replay"), prefs.length.us)
+            }
+            created.also { ring = it }
+        }
         lateinit var s: ReplaySession
-        s = ReplaySession(app, prefs) { problem ->
+        s = ReplaySession(app, prefs, activeRing) { problem ->
             control.launch {
                 if (session !== s) return@launch
                 stopSession()
+                closeRing()
                 fail(problem)
             }
         }
         val problem = s.start()
         if (problem != null) {
             s.stop()
+            closeRing()
             fail(problem)
             return
         }
@@ -159,6 +203,11 @@ class Replay private constructor(private val app: Context) {
     private fun stopSession() {
         session?.stop()
         session = null
+    }
+
+    private fun closeRing() {
+        ring?.close()
+        ring = null
     }
 
     private fun fail(problem: ReplayProblem) {
@@ -176,17 +225,46 @@ class Replay private constructor(private val app: Context) {
 
     companion object {
         private const val TAG = "VoimaReplay"
+        /** Optional hook notified after a clip is successfully saved (e.g. for stick light confirmation flash). */
+        @Volatile var onClipSaved: ((Context) -> Unit)? = null
+        /** Max ring size kept in RAM slabs (256 MiB); larger buffers fall back to disk-backed segments. */
+        const val MAX_IN_MEMORY_BYTES = 256L shl 20
         @Volatile private var instance: Replay? = null
+        @Volatile private var instanceApp: Context? = null
 
-        fun get(context: Context): Replay = instance ?: synchronized(this) {
-            instance ?: Replay(context.applicationContext).also { instance = it }
+        fun get(context: Context): Replay {
+            val app = context.applicationContext
+            instance?.takeIf { instanceApp === app }?.let { return it }
+            return synchronized(this) {
+                instance?.takeIf { instanceApp === app } ?: Replay(app).also {
+                    instance = it
+                    instanceApp = app
+                }
+            }
+        }
+
+        /** Stops any active capture session, clears `voima_replay`, and emits default replay settings. */
+        fun reset(context: Context) {
+            val app = context.applicationContext
+            ReplaySettings.get(app).reset()
+            instance?.takeIf { instanceApp === app }?.reconcile()
+        }
+
+        /** True when the configured ring fits safely within the RAM cap (0 steady-state flash writes). */
+        fun shouldUseInMemory(
+            prefs: ReplayPrefs,
+            maxHeapBytes: Long = Runtime.getRuntime().maxMemory(),
+        ): Boolean {
+            val estimatedBytes = SegmentRing.ringBudgetBytes(prefs.length.us, prefs.bitsPerSecond)
+            val heapCap = if (maxHeapBytes > 0L) (maxHeapBytes * 60L) / 100L else MAX_IN_MEMORY_BYTES
+            return estimatedBytes <= minOf(MAX_IN_MEMORY_BYTES, heapCap)
         }
 
         /** "Saved last 1 min" when the clip covers what was asked; otherwise how much there was, e.g. "Saved last 42 s". */
         fun savedMessage(durationUs: Long, asked: ClipLength): String {
             if (durationUs >= asked.us) return "Saved last ${asked.label}"
             val s = ((durationUs + 500_000) / 1_000_000).coerceAtLeast(1)
-            return if (s < 60) "Saved last $s s" else "Saved last ${s / 60} min ${s % 60} s"
+            return "Saved last ${seconds(s)}"
         }
     }
 }

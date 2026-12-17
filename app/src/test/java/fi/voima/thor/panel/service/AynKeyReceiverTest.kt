@@ -15,6 +15,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowBuild
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -27,6 +28,9 @@ class AynKeyReceiverTest {
     fun setUp() {
         app = ApplicationProvider.getApplicationContext()
         receiver = AynKeyReceiver()
+        // The panel answers the AYN button only on a Thor.
+        ShadowBuild.setModel("AYN Thor")
+        ShadowBuild.setSystemOnChipModel("QCS8550")
         ThorPanelService.isRunning = false
         DirectBootOnboarding.setDone(app, false)
         shadowOf(app).clearStartedServices()

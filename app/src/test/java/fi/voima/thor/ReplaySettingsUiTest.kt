@@ -21,6 +21,9 @@ import fi.voima.thor.replay.ReplayPrefs
 import fi.voima.thor.replay.ReplayProblem
 import fi.voima.thor.replay.ReplayQuality
 import fi.voima.thor.replay.ReplaySettingsRows
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performClick
 import fi.voima.thor.replay.ReplayState
 import fi.voima.thor.ui.theme.VoimaTheme
 import org.junit.Assert.assertEquals
@@ -89,7 +92,32 @@ class ReplaySettingsUiTest {
     @Test fun aFailureSaysHowToFixIt() {
         show(ReplayState.Failed(ReplayProblem.NoRoot))
         rule.onNodeWithText(ReplayProblem.NoRoot.message).assertExists()
-        assertTrue(ReplayProblem.NoRoot.message.contains("Setup"))
+        assertTrue(ReplayProblem.NoRoot.message.contains("Access & setup"))
         assertEquals(1, rule.onAllNodes(hasText("Instant replay")).fetchSemanticsNodes().size)
+    }
+
+    /** A missing grant names where to fix it and, inside the app, offers the way there. */
+    @Test fun missingRootLeadsToAccessAndSetup() {
+        var opened = 0
+        rule.setContent {
+            VoimaTheme { ReplaySettingsRows(prefs, ReplayState.Failed(ReplayProblem.NoRoot), openAccess = { opened++ }) { prefs = it(prefs) } }
+        }
+        rule.onNodeWithText("Open Access & setup").performClick()
+        rule.runOnIdle { assertEquals(1, opened) }
+    }
+
+    @Test fun recordingSaysHowToSave() {
+        show(ReplayState.Recording)
+        rule.onNodeWithText("Tap the panel tile to save", substring = true).assertExists()
+        rule.onAllNodesWithText("Open Access & setup").assertCountEquals(0)
+    }
+
+    /** Audio says in words whether the microphone is in the clip. */
+    @Test fun audioSaysWhetherTheMicIsRecorded() {
+        show()
+        rule.onNodeWithText("Game sound only. Your microphone is not recorded.").assertExists()
+        rule.onNodeWithText("Game + mic").performClick()
+        rule.onNodeWithText("Game sound and your microphone.").assertExists()
+        rule.runOnIdle { assertEquals(ReplayAudio.GAME_AND_MIC, prefs.audio) }
     }
 }

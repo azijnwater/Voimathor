@@ -22,11 +22,17 @@ class PowerEngine(
     private val sensors: Sensors,
     private val loop: PowerLoop,
     private val wakeLock: WakeLock,
+    /** The raw vendor `fan_mode`, read through the ContentResolver; null when unknown. */
+    vendorFanMode: () -> Int? = { null },
+    /** AYN's raw `performance_mode`, read through the ContentResolver; null when unknown. */
+    vendorPerfMode: () -> Int? = { null },
+    now: () -> Long = { System.nanoTime() / 1_000_000 },
+    log: (String) -> Unit = {},
 ) {
     private val problems = Problems { _problem.value = it }
     private val ledger = LedgerBook(store, port) { screenOn }
-    private val reconciler = Reconciler(port, ledger, problems)
-    private val fan = FanDriver(port, ledger, problems, loop, wakeLock) { screenOn }
+    private val reconciler = Reconciler(port, ledger, problems, vendorPerfMode)
+    private val fan = FanDriver(port, ledger, problems, loop, wakeLock, { screenOn }, vendorFanMode, now, log)
     private val tickListeners = mutableListOf<(Readings) -> Unit>()
     private val stopListeners = mutableListOf<() -> Unit>()
 
@@ -40,6 +46,8 @@ class PowerEngine(
     private var firstConnection = true
     private var tables: Tables? = null
     private var cancelTick: (() -> Unit)? = null
+    private var previewFanPercent: Int? = null
+    private var inTick = false
 
     private val _problem = MutableStateFlow<String?>(null)
 
@@ -50,6 +58,11 @@ class PowerEngine(
 
     /** What power wants now; null while it doesn't run. */
     val desired: StateFlow<Desired?> = _desired.asStateFlow()
+
+    private val _autoFan = MutableStateFlow<AutoTier?>(null)
+
+    /** The curve the Auto fan profile runs now; null while Auto isn't driving the fan. */
+    val autoFan: StateFlow<AutoTier?> = _autoFan.asStateFlow()
 
     init {
         port.watch { s -> loop.post { onStatus(s) } }
@@ -70,6 +83,14 @@ class PowerEngine(
 
     fun settingsChanged() = loop.post { update() }
 
+    /** Temporarily auditions [percent] % fan speed (null clears preview and resumes active profile). */
+    fun previewFan(percent: Int?) = loop.post {
+        val clamped = percent?.coerceIn(FanSpeed.MIN, FanSpeed.MAX)
+        if (previewFanPercent == clamped) return@post
+        previewFanPercent = clamped
+        if (connection != null) sync(fromTick = true)
+    }
+
     /** The game in front on the top screen, or null. */
     fun setGame(pkg: String?) = loop.post {
         game = pkg
@@ -77,9 +98,20 @@ class PowerEngine(
     }
 
     /** Auto's outputs for the current session, or null when none runs. */
-    fun setAuto(output: AutoOutput?) = loop.post {
-        auto = output
-        update()
+    fun setAuto(output: AutoOutput?) {
+        if (inTick) {
+            auto = output
+            return
+        }
+        loop.post {
+            auto = output
+            update()
+        }
+    }
+
+    /** The vendor `fan_mode` changed (its ContentObserver fired); power takes the fan back if it drives it. */
+    fun vendorFanChanged() = loop.post {
+        if (active && connection != null) fan.checkVendor()
     }
 
     fun setScreen(on: Boolean) = loop.post {
@@ -143,11 +175,13 @@ class PowerEngine(
             is HelperStatus.NotRunning -> {
                 connection = null
                 stopTicks()
+                fan.cancelScreenOffRamp()
                 problems.set(HELPER, s.message)
             }
             else -> {
                 connection = null
                 stopTicks()
+                fan.cancelScreenOffRamp()
             }
         }
     }
@@ -174,18 +208,39 @@ class PowerEngine(
 
     private fun sync(fromTick: Boolean, readings: Readings = sensors.read()) {
         val t = tables ?: return
-        val want = desire(inputs(), t)
+        val base = desire(inputs(), t)
+        val preview = previewFanPercent
+        val want = if (base != null && preview != null) {
+            base.copy(
+                fan = FanWant.Custom(
+                    curve = listOf(
+                        fi.voima.thor.power.store.FanPoint(30, preview),
+                        fi.voima.thor.power.store.FanPoint(95, preview),
+                    ),
+                    shift = 0,
+                    holdC = null,
+                ),
+            )
+        } else {
+            base
+        }
         _desired.value = want
         if (want == null) return
         reconciler.sync(want, t, fromTick)
         fan.sync(want.fan, readings, fromTick)
+        _autoFan.value = fan.autoNow
     }
 
     private fun tick() {
         cancelTick = null
         if (!active || connection == null || !screenOn) return
         val r = sensors.read()
-        tickListeners.forEach { it(r) }
+        inTick = true
+        try {
+            tickListeners.forEach { it(r) }
+        } finally {
+            inTick = false
+        }
         tables?.let { reconciler.verify(it) }
         sync(fromTick = true, readings = r)
         scheduleTick()

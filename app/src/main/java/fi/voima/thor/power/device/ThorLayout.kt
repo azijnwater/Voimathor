@@ -17,11 +17,23 @@ object RealSysFs : SysFs {
     override fun list(dir: String): List<String> = File(dir).list()?.toList().orEmpty()
 }
 
-/** A CPU frequency policy and its table (kHz, ascending). */
-data class CpuPolicy(val id: Int, val cpus: List<Int>, val freqsKhz: List<Int>, val governors: List<String>) {
+/**
+ * A CPU frequency policy and its table (kHz, ascending), boost steps included. [boostKhz] are the entries the kernel
+ * lists only in `scaling_boost_frequencies`; [top] is the true top (a boost step when there is one).
+ */
+data class CpuPolicy(
+    val id: Int,
+    val cpus: List<Int>,
+    val freqsKhz: List<Int>,
+    val governors: List<String>,
+    val boostKhz: Set<Int> = emptySet(),
+) {
     val dir: String get() = "${ThorLayout.CPUFREQ}/policy$id"
     val top: Int get() = freqsKhz.last()
     val bottom: Int get() = freqsKhz.first()
+
+    /** The highest step below boost: what Balanced and Battery saver take their fractions of. */
+    val nominalTop: Int get() = freqsKhz.lastOrNull { it !in boostKhz } ?: top
 
     /** The table entry closest to [khz]; the lower one on a tie. */
     fun nearest(khz: Double): Int = freqsKhz.minBy { abs(it - khz) }
@@ -38,13 +50,34 @@ data class GpuTable(val dir: String, val freqsHz: List<Long>) {
     fun level(khz: Int): Int = level(khz.toDouble())
 }
 
-/** Temperature files of the CPU and GPU thermal zones. */
-data class ThermalZones(val cpu: List<String>, val gpu: List<String>) {
+/** Temperature files of the CPU, GPU, battery and skin/board thermal zones. */
+data class ThermalZones(
+    val cpu: List<String>,
+    val gpu: List<String>,
+    val battery: List<String> = emptyList(),
+    val skin: List<String> = emptyList(),
+) {
     fun cpuC(fs: SysFs): Int? = hottest(fs, cpu)
     fun gpuC(fs: SysFs): Int? = hottest(fs, gpu)
+    fun batteryC(fs: SysFs): Double? = hottestDouble(fs, battery)
+    fun skinC(fs: SysFs): Double? = hottestDouble(fs, skin)
 
     private fun hottest(fs: SysFs, paths: List<String>): Int? =
         paths.mapNotNull { fs.read(it)?.toIntOrNull() }.maxOrNull()?.let { if (abs(it) >= 1000) it / 1000 else it }
+
+    private fun hottestDouble(fs: SysFs, paths: List<String>): Double? =
+        paths.mapNotNull { fs.read(it)?.toIntOrNull()?.let(::parseTempC) }.maxOrNull()
+
+    companion object {
+        internal fun parseTempC(raw: Int): Double? {
+            val c = when {
+                abs(raw) >= 1000 -> raw / 1000.0
+                abs(raw) >= 150 -> raw / 10.0
+                else -> raw.toDouble()
+            }
+            return c.takeIf { it in -20.0..150.0 }
+        }
+    }
 }
 
 /** The Thor's CPU, GPU, thermal and fan layout, read from the device rather than hard-coded. */
@@ -60,21 +93,32 @@ object ThorLayout {
 
     fun online(cpu: Int) = "$CPU/cpu$cpu/online"
 
-    /** Policies sorted by id. A policy whose table can't be read (its CPUs are offline) is left out. */
+    /** Qualcomm LMh's clock cap for the policy led by [cpu], in kHz; the real clock is under it when it bites. */
+    fun dcvshLimit(cpu: Int) = "$CPU/cpu$cpu/dcvsh_freq_limit"
+
+    /**
+     * Policies sorted by id. A policy whose table can't be read (its CPUs are offline) is left out.
+     * Qualcomm's cpufreq-hw keeps the top step (cpu7's 3187 MHz) out of `scaling_available_frequencies` and lists it
+     * in `scaling_boost_frequencies`, so the table is both. `cpuinfo_max_freq` is the kernel's ceiling: it is in the
+     * table, and nothing above it is (boost steps listed while boost is off would never read back).
+     */
     fun policies(fs: SysFs): List<CpuPolicy> = fs.list(CPUFREQ)
         .mapNotNull { it.removePrefix("policy").takeIf { id -> id != it }?.toIntOrNull() }
         .sorted()
         .mapNotNull { id ->
             val dir = "$CPUFREQ/policy$id"
-            val table = ints(fs.read("$dir/scaling_available_frequencies")).ifEmpty {
-                listOfNotNull(fs.read("$dir/cpuinfo_min_freq")?.toIntOrNull(), fs.read("$dir/cpuinfo_max_freq")?.toIntOrNull())
-            }.distinct().sorted()
+            val min = fs.read("$dir/cpuinfo_min_freq")?.toIntOrNull()
+            val max = fs.read("$dir/cpuinfo_max_freq")?.toIntOrNull()
+            val boost = ints(fs.read("$dir/scaling_boost_frequencies")).filter { max == null || it <= max }.toSet()
+            val table = (ints(fs.read("$dir/scaling_available_frequencies")) + boost).ifEmpty { listOfNotNull(min) }
+                .plus(listOfNotNull(max)).filter { max == null || it <= max }.distinct().sorted()
             if (table.isEmpty()) return@mapNotNull null
             CpuPolicy(
                 id = id,
                 cpus = CpuList.parse(fs.read("$dir/related_cpus")).ifEmpty { listOf(id) },
                 freqsKhz = table,
                 governors = fs.read("$dir/scaling_available_governors")?.split(WS)?.filter { it.isNotEmpty() }.orEmpty(),
+                boostKhz = boost,
             )
         }
 
@@ -98,13 +142,20 @@ object ThorLayout {
         return null
     }
 
-    /** CPU zones are types starting `cpu-` or `cpuss-`, GPU zones types starting `gpuss-`. */
+    private val SKIN_ZONES = setOf("xo-therm", "quiet-therm", "skin-msm-therm")
+
+    /**
+     * CPU zones are types starting `cpu-` or `cpuss-`, GPU zones types starting `gpuss-`,
+     * battery zone is `battery`, and skin/board thermistor is `xo-therm` (or `quiet-therm`/`skin-msm-therm`).
+     */
     fun zones(fs: SysFs): ThermalZones {
         val typed = fs.list(THERMAL).filter { it.startsWith("thermal_zone") }.sortedBy { it.removePrefix("thermal_zone").toIntOrNull() ?: Int.MAX_VALUE }
             .mapNotNull { z -> fs.read("$THERMAL/$z/type")?.let { "$THERMAL/$z/temp" to it } }
         return ThermalZones(
             cpu = typed.filter { (_, t) -> t.startsWith("cpu-") || t.startsWith("cpuss-") }.map { it.first },
             gpu = typed.filter { (_, t) -> t.startsWith("gpuss-") }.map { it.first },
+            battery = typed.filter { (_, t) -> t == "battery" }.map { it.first },
+            skin = typed.filter { (_, t) -> t in SKIN_ZONES }.map { it.first },
         )
     }
 

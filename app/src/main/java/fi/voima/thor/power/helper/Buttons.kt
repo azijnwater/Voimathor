@@ -23,6 +23,8 @@ class ChordTracker(private val now: () -> Long) {
 
     @get:Synchronized val active: Boolean get() = shortcut.isNotEmpty() || capturing
 
+    @get:Synchronized val isCapturing: Boolean get() = capturing
+
     @Synchronized fun shortcut(codes: Set<Int>) {
         shortcut = codes
         held.retainAll(codes)

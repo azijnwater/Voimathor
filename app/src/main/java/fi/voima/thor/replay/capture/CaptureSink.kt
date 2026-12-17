@@ -22,12 +22,12 @@ sealed interface EncoderOutput {
 
     /** An output buffer already copied into [bytes]. [index] must go back through [Encoder.release]. */
     class Buffer(
-        val index: Int,
-        val ptsUs: Long,
-        val key: Boolean,
-        val config: Boolean,
-        val bytes: ByteArray,
-        val size: Int,
+        var index: Int,
+        var ptsUs: Long,
+        var key: Boolean,
+        var config: Boolean,
+        var bytes: ByteArray,
+        var size: Int,
     ) : EncoderOutput
 }
 

@@ -50,6 +50,8 @@ internal class Reconciler(
     private val port: PowerPort,
     private val ledger: LedgerBook,
     private val problems: Problems,
+    /** AYN's raw `performance_mode`, read through the ContentResolver; null when unknown. */
+    private val vendorPerfMode: () -> Int? = { null },
 ) {
     private sealed interface Key {
         data class Gov(val policy: Int) : Key
@@ -89,17 +91,43 @@ internal class Reconciler(
         syncFrames(want.frameCaps)
     }
 
-    /** Re-reads the caps and governors power wrote; a value the vendor daemon changed is written again on the next sync. */
+    /**
+     * Re-reads the caps and governors power wrote, and each capped cluster's min; a value the vendor daemon changed, or
+     * a min it raised off the bottom, is written again on the next sync.
+     */
     fun verify(tables: Tables) {
         if (stock || applied.isEmpty()) return
-        val keys = applied.keys.filter { k -> policyOf(k, tables)?.let { !it.allOffline() } ?: true }
-        val paths = keys.map { path(it, tables) }
-        val values = port.read(paths).getOrNull() ?: return
-        keys.zip(values).forEach { (k, v) -> if (applied[k] != v) applied.remove(k) }
+        val keys = ArrayList<Key>(applied.size)
+        val paths = ArrayList<String>(applied.size)
+        val minKeys = ArrayList<Pair<Key, CpuPolicy>>()
+        for (k in applied.keys) {
+            val policy = policyOf(k, tables)
+            if (policy != null && policy.allOffline()) continue
+            keys.add(k)
+            paths.add(
+                when (k) {
+                    is Key.Gov -> "${policy!!.dir}/scaling_governor"
+                    is Key.Cap -> "${policy!!.dir}/scaling_max_freq"
+                    Key.Gpu -> "${tables.gpu!!.dir}/max_pwrlevel"
+                },
+            )
+            if (k is Key.Cap) minKeys.add(k to policy!!)
+        }
+        if (keys.isEmpty()) return
+        val values = port.read(paths + minKeys.map { "${it.second.dir}/scaling_min_freq" }).getOrNull() ?: return
+        val count = minOf(keys.size, values.size)
+        for (i in 0 until count) {
+            val k = keys[i]
+            if (applied[k] != values[i]) applied.remove(k)
+        }
+        minKeys.forEachIndexed { i, (k, policy) ->
+            val min = values.getOrNull(keys.size + i)?.trim()?.toIntOrNull() ?: return@forEachIndexed
+            if (min > policy.bottom) applied.remove(k)
+        }
     }
 
     private fun stockTuning(tables: Tables) {
-        val state = HandBackState(governors = ledger.value.governors)
+        val state = HandBackState(governors = ledger.value.governors, perfModeBefore = ledger.value.perfModeBefore)
         val plan = PowerPlans.handBack(tables.policies, tables.gpu, tables.possible, state)
         val outcomes = port.apply(plan).getOrNull() ?: return
         ledger.edit { it.handedBack(PowerPlans.restored(state, tables.policies, plan, outcomes.map { o -> o.ok })) }
@@ -113,8 +141,17 @@ internal class Reconciler(
 
     private fun CpuPolicy.allOffline() = cpus.all { it in offline }
 
+    /** Holds AYN's performance mode at Standard, recording the old value first, so the vendor doesn't pin the mins. */
+    private fun holdStandardPerfMode() {
+        val now = vendorPerfMode() ?: return
+        if (now == PowerPlans.PERF_STANDARD) return
+        ledger.edit { it.perfMode(now) }
+        port.apply(listOf(PowerPlans.perfMode(PowerPlans.PERF_STANDARD)))
+    }
+
     private fun tune(want: Tuning.Tuned, tables: Tables, fromTick: Boolean) {
         stock = false
+        holdStandardPerfMode()
         val bringOnline = offline - want.offline
         val takeOffline = want.offline - offline
         for (p in tables.policies) {

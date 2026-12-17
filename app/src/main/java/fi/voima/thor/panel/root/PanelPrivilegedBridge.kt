@@ -39,6 +39,8 @@ class PanelPrivilegedBridge(
     val isDaemonConnected: Boolean get() = daemon.isConnected
     val isWorkerConnected: Boolean get() = worker.isConnected
 
+    @Volatile var onSavedBrightnessUpdated: ((displayId: Int, linear: Float) -> Unit)? = null
+
     fun initialize(replaceStockPreferred: Boolean = true): Boolean {
         return daemon.ensureConnected(replaceStockPreferred)
     }
@@ -49,7 +51,7 @@ class PanelPrivilegedBridge(
     }
 
     fun updateWatchdogState(replaceStockPreferred: Boolean) {
-        daemon.updateWatchdogState(replaceStockPreferred, osThemeActive = false)
+        daemon.updateWatchdogState(replaceStockPreferred)
     }
 
     fun setStockSuppressionActive(active: Boolean): Boolean =
@@ -72,6 +74,9 @@ class PanelPrivilegedBridge(
 
     fun setBottomScreenBlanked(blank: Boolean, showCoverWindow: Boolean = true): Boolean =
         worker.setBottomScreenBlanked(blank, showCoverWindow)
+
+    fun setDisplayWakeOnKey(enabled: Boolean, onWake: (() -> Unit)? = null): Boolean =
+        worker.setDisplayWakeOnKey(enabled, onWake)
 
     fun setFpsTrackingActive(active: Boolean): Boolean =
         worker.setFpsTrackingActive(active)
@@ -105,6 +110,7 @@ class PanelPrivilegedBridge(
     // ---- PrivilegedControlBackend ----
 
     override fun putSetting(namespace: SettingsNamespace, key: String, value: String): Boolean {
+        if (worker.isConnected && worker.putSetting(namespace.cliName, key, value)) return true
         if (daemon.putSystemSetting(namespace.cliName, key, value)) return true
         return shellFallback.putSetting(namespace, key, value)
     }
@@ -129,6 +135,17 @@ class PanelPrivilegedBridge(
         return shellFallback.readSysfsOrProc(path)
     }
 
+    override fun readSysfsOrProcBatch(paths: List<String>): List<String?> {
+        if (paths.isEmpty()) return emptyList()
+        if (daemon.isConnected && paths.all(WatchdogPolicy::isAllowedReadPath)) {
+            val batch = daemon.readFilesBatch(paths)
+            if (batch != null && batch.size == paths.size) {
+                return batch
+            }
+        }
+        return paths.map { readSysfsOrProc(it) }
+    }
+
     override fun getDisplayBrightnessInfo(displayId: Int): DisplayBrightnessInfo? =
         worker.getBrightness(displayId) ?: shellFallback.getDisplayBrightnessInfo(displayId)
 
@@ -140,8 +157,10 @@ class PanelPrivilegedBridge(
         return shellFallback.setDisplayBrightness(displayId, linear)
     }
 
-    override fun updateSavedDisplayBrightness(displayId: Int, linear: Float): Boolean =
-        worker.setBrightness(displayId, linear, temporary = false)
+    override fun updateSavedDisplayBrightness(displayId: Int, linear: Float): Boolean {
+        onSavedBrightnessUpdated?.invoke(displayId, linear)
+        return worker.updateSavedBrightness(displayId, linear)
+    }
 
     override fun getImePinMode(): Int = worker.getPinScreenMode()
 
@@ -169,7 +188,15 @@ class PanelPrivilegedBridge(
 
     override fun setAirplaneMode(enabled: Boolean): Boolean = shellFallback.setAirplaneMode(enabled)
 
+    override fun isMicrophoneMuted(): Boolean? = worker.isMicrophoneMuted() ?: shellFallback.isMicrophoneMuted()
+
+    override fun setMicrophoneMuted(muted: Boolean): Boolean =
+        worker.setMicrophoneMuted(muted) || shellFallback.setMicrophoneMuted(muted)
+
     override fun getSurfaceFlingerFlips(): Long? {
+        if (worker.isConnected) {
+            worker.getSurfaceFlingerFlips()?.let { return it }
+        }
         daemon.getSurfaceFlingerFlips()?.let { return it.toLong() and 0xFFFF_FFFFL }
         return shellFallback.getSurfaceFlingerFlips()
     }

@@ -16,7 +16,7 @@ class InEffectTest {
 
     @Test fun sticksOffWinsOverEverything() {
         assertEquals(InEffect.SticksOff, of(sticksOn = false, manage = false, charging = true))
-        assertEquals("Sticks are off", InEffect.SticksOff.line)
+        assertNull(InEffect.SticksOff.line)
     }
 
     @Test fun manageOffIsTheThorsOwnColours() {

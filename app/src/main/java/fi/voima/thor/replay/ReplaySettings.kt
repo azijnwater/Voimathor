@@ -6,11 +6,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-enum class ClipLength(val seconds: Int, val label: String) {
-    S30(30, "30 s"),
-    M1(60, "1 min"),
-    M5(300, "5 min");
+enum class ClipLength(val seconds: Int) {
+    S30(30),
+    M1(60),
+    M5(300);
 
+    val label: String get() = fi.voima.thor.ui.seconds(seconds.toLong())
     val us: Long get() = seconds * 1_000_000L
 }
 
@@ -34,11 +35,19 @@ data class ReplayPrefs(
     val quality: ReplayQuality = ReplayQuality.P720_60,
     val audio: ReplayAudio = ReplayAudio.GAME,
 ) {
-    /** Stream bits per second the buffer holds, video plus audio. */
-    val bitsPerSecond: Long get() = quality.bitRate + if (audio == ReplayAudio.OFF) 0L else AUDIO_BIT_RATE.toLong()
+    /** Stream bits per second the live ring buffer holds: video plus uncompressed 48 kHz 16-bit stereo PCM audio. */
+    val bitsPerSecond: Long get() = quality.bitRate + if (audio == ReplayAudio.OFF) 0L else RAW_AUDIO_BIT_RATE.toLong()
+
+    /** Stream bits per second of a saved MP4 clip: video plus AAC-LC audio. */
+    val savedBitsPerSecond: Long get() = quality.bitRate + if (audio == ReplayAudio.OFF) 0L else AUDIO_BIT_RATE.toLong()
+
+    /** True when [other] uses the same capture process parameters (only clip length differs). */
+    fun sameCaptureAs(other: ReplayPrefs): Boolean = quality == other.quality && audio == other.audio
 
     companion object {
         const val AUDIO_BIT_RATE = 128_000
+        /** 48 kHz * 2 channels * 16 bits/sample = 1,536,000 bps for raw PCM buffered before deferred AAC encoding. */
+        const val RAW_AUDIO_BIT_RATE = 48_000 * 2 * 16
     }
 }
 
@@ -60,6 +69,12 @@ class ReplaySettings private constructor(private val prefs: SharedPreferences) {
         _state.value = next
     }
 
+    /** Clears persisted replay settings and emits defaults immediately. */
+    @Synchronized fun reset() {
+        prefs.edit().clear().commit()
+        _state.value = ReplayPrefs()
+    }
+
     private fun read(): ReplayPrefs {
         val d = ReplayPrefs()
         return ReplayPrefs(
@@ -75,13 +90,25 @@ class ReplaySettings private constructor(private val prefs: SharedPreferences) {
 
     companion object {
         @Volatile private var instance: ReplaySettings? = null
+        @Volatile private var instanceApp: Context? = null
 
-        fun get(context: Context): ReplaySettings = instance ?: synchronized(this) {
-            instance ?: ReplaySettings(context.applicationContext.getSharedPreferences("voima_replay", Context.MODE_PRIVATE))
-                .also { instance = it }
+        fun get(context: Context): ReplaySettings {
+            val app = context.applicationContext
+            instance?.takeIf { instanceApp === app }?.let { return it }
+            return synchronized(this) {
+                instance?.takeIf { instanceApp === app } ?: ReplaySettings(
+                    app.getSharedPreferences("voima_replay", Context.MODE_PRIVATE),
+                ).also {
+                    instance = it
+                    instanceApp = app
+                }
+            }
         }
 
         /** Test seam: the next [get] reads the store again. */
-        fun resetForTest() { instance = null }
+        fun resetForTest() {
+            instance = null
+            instanceApp = null
+        }
     }
 }

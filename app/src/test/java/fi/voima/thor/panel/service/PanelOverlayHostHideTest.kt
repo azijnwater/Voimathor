@@ -85,4 +85,20 @@ class PanelOverlayHostHideTest {
         assertTrue(host.isShowing)
         assertEquals(listOf(true, false, true), visibility)
     }
+
+    @Test
+    fun animatedHideEvaluatesShouldRestoreTouchLockLazilyAtDetach() {
+        var lockState = true
+        var evaluatedAtDetach = false
+        host.hide(immediate = false, shouldRestoreTouchLock = {
+            evaluatedAtDetach = true
+            lockState
+        })
+        assertFalse(evaluatedAtDetach)
+        lockState = false
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+
+        assertTrue(evaluatedAtDetach)
+        assertFalse(host.isShowing)
+    }
 }

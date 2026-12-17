@@ -33,14 +33,21 @@ interface PowerPort {
     fun ledger(state: HandBackState): Result<Unit>
 }
 
-class HelperPort(private val client: HelperClient, private val scope: CoroutineScope) : PowerPort {
+class HelperPort(
+    private val client: HelperClient,
+    private val scope: CoroutineScope,
+    private val fastRead: ((List<String>) -> List<String>?)? = null,
+) : PowerPort {
     override fun start() = client.start(HelperOwner.POWER)
     override fun stop(): HandBackState? = client.stop(HelperOwner.POWER).mapCatching(LedgerCodec::parse).getOrNull()
     override fun watch(onStatus: (HelperStatus) -> Unit) {
         scope.launch { client.status(HelperOwner.POWER).collect { onStatus(it) } }
     }
     override fun apply(steps: List<Step>) = client.apply(steps)
-    override fun read(paths: List<String>) = client.read(paths)
+    override fun read(paths: List<String>): Result<List<String>> {
+        fastRead?.invoke(paths)?.let { return Result.success(it) }
+        return client.read(paths)
+    }
     override fun shell(command: String) = client.shell(command)
     override fun fan(duty: Int?) = client.fan(duty)
     override fun ledger(state: HandBackState) = client.ledger(state)
@@ -68,6 +75,15 @@ data class Readings(
     val cpuC: Int? = null,
     val gpuC: Int? = null,
     val thermalStatus: Int = 0,
+    val batteryC: Double? = null,
+    val skinC: Double? = null,
+    /** Battery draw in watts; null while charging or unknown. */
+    val drawW: Double? = null,
+    val gpuBusy: Int? = null,
+    /** Busiest online CPU core %, or null when not sampled. */
+    val busiestCore: Int? = null,
+    /** An external display is connected. */
+    val docked: Boolean = false,
 ) {
     val hotterC: Int? get() = listOfNotNull(cpuC, gpuC).maxOrNull()
 }

@@ -26,7 +26,7 @@ class PowerSettingsTest {
         assertFalse(d.lowerClocksAsleep)
         assertNull(d.fanMode)
         assertEquals(FanStyle.CURVE, d.fanStyle)
-        assertEquals(listOf(FanPoint(30, 40), FanPoint(50, 50), FanPoint(80, 80), FanPoint(90, 100)), d.fanCurve)
+        assertEquals(PowerSettings.DEFAULT_CURVE, d.fanCurve)
         assertEquals(0, d.fanShift)
         assertEquals(78, d.holdTempC)
         assertFalse(d.perGame)
@@ -48,7 +48,9 @@ class PowerSettingsTest {
 
     @Test fun curveIsCleanedToItsLimits() {
         fun clean(vararg p: Pair<Int, Int>) = PowerSettings(fanCurve = p.map { FanPoint(it.first, it.second) }).normalized().fanCurve
-        assertEquals(listOf(FanPoint(20, 20), FanPoint(95, 100)), clean(10 to 5, 120 to 130))
+        assertEquals(listOf(FanPoint(20, 0), FanPoint(95, 100)), clean(10 to 5, 120 to 130))
+        // Zero-RPM points survive: 0 stays off, 10..19 % rises to the 20 % stall floor.
+        assertEquals(listOf(FanPoint(45, 0), FanPoint(50, 20), FanPoint(70, 60)), clean(45 to 0, 50 to 12, 70 to 60))
         assertEquals(listOf(FanPoint(40, 45), FanPoint(60, 60)), clean(60 to 58, 40 to 47))
         assertEquals("a repeated temperature is kept once", listOf(FanPoint(40, 40), FanPoint(60, 60)), clean(40 to 40, 40 to 80, 60 to 60))
         assertEquals("fewer than 2 points gives the default", PowerSettings.DEFAULT_CURVE, clean(50 to 50))
@@ -56,6 +58,22 @@ class PowerSettingsTest {
         val nine = (0 until 9).map { 30 + it * 5 to 50 }
         assertEquals(8, clean(*nine.toTypedArray()).size)
         assertEquals(65, clean(*nine.toTypedArray()).last().tempC)
+    }
+
+    @Test fun curvePointSpeedsAreOffOrTwentyToHundred() {
+        assertEquals(0, PowerSettings.pointPercent(0))
+        assertEquals(0, PowerSettings.pointPercent(7))
+        assertEquals(20, PowerSettings.pointPercent(10))
+        assertEquals(20, PowerSettings.pointPercent(19))
+        assertEquals(55, PowerSettings.pointPercent(56))
+        assertEquals(100, PowerSettings.pointPercent(140))
+        // The editor's - and + step through off: 25 -> 20 -> off -> 20.
+        assertEquals(20, PowerSettings.pointStepDown(25))
+        assertEquals(0, PowerSettings.pointStepDown(20))
+        assertEquals(0, PowerSettings.pointStepDown(0))
+        assertEquals(20, PowerSettings.pointStepUp(0))
+        assertEquals(25, PowerSettings.pointStepUp(20))
+        assertEquals(100, PowerSettings.pointStepUp(100))
     }
 
     @Test fun stepsAndRangesAreKept() {
@@ -87,10 +105,10 @@ class PowerSettingsTest {
     @Test fun allDefaultGameEntryIsRemoved() {
         val games = mapOf(
             "a.b" to GameSettings("a.b"),
-            "c.d" to GameSettings("c.d", fan = FanMode.SPORT),
+            "c.d" to GameSettings("c.d", fan = FanMode.PERFORMANCE),
             "g.h" to GameSettings("g.h", fan = FanMode.OFF),
         )
-        assertEquals(mapOf("c.d" to GameSettings("c.d", fan = FanMode.SPORT)), PowerSettings(games = games).normalized().games)
+        assertEquals(mapOf("c.d" to GameSettings("c.d", fan = FanMode.PERFORMANCE)), PowerSettings(games = games).normalized().games)
     }
 
     @Test fun missingSetupDropsTheSelectionAndGameBinding() {

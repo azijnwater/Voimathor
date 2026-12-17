@@ -59,9 +59,11 @@ object Banner {
 
     fun fanName(mode: FanMode): String = when (mode) {
         FanMode.OFF -> "Off"
-        FanMode.SILENT -> "Silent"
-        FanMode.SMART -> "Smart"
-        FanMode.SPORT -> "Sport"
+        FanMode.AUTO -> "Auto"
+        FanMode.PERFORMANCE -> "Performance"
+        FanMode.BALANCED -> "Balanced"
+        FanMode.QUIET -> "Quiet"
         FanMode.CUSTOM -> "Custom"
+        FanMode.STOCK -> "Thor stock"
     }
 }

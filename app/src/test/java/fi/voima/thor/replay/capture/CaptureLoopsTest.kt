@@ -63,16 +63,38 @@ class CaptureLoopsTest {
         capture.stop()
     }
 
-    @Test fun anEncoderThatStopsGivingOutputSendsEncoderAndCallsTheStopHook() {
+    @Test fun aStillOrOffScreenWithNoFramesForOverTenSecondsKeepsRunningAndResumes() {
         val clock = FakeClock()
-        val encoder = FakeEncoder(clock) // Accepts keyframe requests and never answers; each wait is 100 ms.
+        val encoder = FakeEncoder(clock) // No output during idle/screen-off; each wait advances fake clock by 100 ms.
         val sink = RecordingSink()
         val stopped = CountDownLatch(1)
         val capture = VideoCapture(FakeVideoPlatform(encoder), args, sink, onStop = { stopped.countDown() }, nowNs = clock.now)
         assertNull(capture.start())
+        val deadline = System.currentTimeMillis() + 2_000
+        while (clock.ns < 12_000_000_000L && System.currentTimeMillis() < deadline) Thread.sleep(5)
+        assertTrue("fake clock should have advanced past 12 s", clock.ns >= 12_000_000_000L)
+        assertFalse(stopped.await(50, TimeUnit.MILLISECONDS))
+        assertTrue(sink.failures.isEmpty())
+        assertTrue(encoder.keyframeRequests >= 10)
+        // Screen moves / wakes up again: a new keyframe flows to the sink.
+        synchronized(encoder.outputs) { encoder.outputs += buffer(1, 13_000_000L, key = true) }
+        val resumeDeadline = System.currentTimeMillis() + 2_000
+        while (synchronized(sink) { sink.samples.isEmpty() } && System.currentTimeMillis() < resumeDeadline) Thread.sleep(5)
+        assertEquals(listOf(13_000_000L), synchronized(sink) { sink.samples.map { it.ptsUs } })
+        assertTrue(synchronized(sink) { sink.failures.isEmpty() })
+        capture.stop()
+    }
+
+    @Test fun aKeyframeRequestErrorWhileIdleStillStopsCapture() {
+        val clock = FakeClock()
+        val encoder = FakeEncoder(clock)
+        val sink = RecordingSink()
+        val stopped = CountDownLatch(1)
+        val capture = VideoCapture(FakeVideoPlatform(encoder), args, sink, onStop = { stopped.countDown() }, nowNs = clock.now)
+        encoder.throwOnKeyframe = IllegalStateException("codec died on setParameters")
+        assertNull(capture.start())
         assertTrue(stopped.await(2, TimeUnit.SECONDS))
-        assertEquals(listOf(CaptureFailure.ENCODER), sink.failures)
-        assertTrue(encoder.keyframeRequests > 0)
+        assertEquals(listOf(CaptureFailure.ENCODER), synchronized(sink) { sink.failures.toList() })
         capture.stop()
     }
 
@@ -293,6 +315,82 @@ class CaptureLoopsTest {
         running.stop()
         assertEquals(1, loopback.closed)
         assertEquals(1, encoder.closed)
+    }
+
+    // Raw PCM audio feed & capture (deferred AAC encoding)
+
+    @Test fun rawAudioFeedEmitsFormatOnceAndPacksLittleEndianPcm() {
+        val clock = FakeClock()
+        val sink = RecordingSink()
+        val game = FakeSource().apply {
+            chunks += shortArrayOf(0x0102, -2, 0x1234, Short.MAX_VALUE)
+        }
+        val feed = RawAudioFeed(game, null, sink, clock.now, clock.sleep)
+        feed.step()
+        feed.step() // silence tick
+
+        assertEquals(
+            listOf(Track.AUDIO to TrackFormat(TrackFormat.MIME_AUDIO_RAW, sampleRate = SAMPLE_RATE, channels = CHANNELS)),
+            sink.formats,
+        )
+        assertEquals(2, sink.samples.size)
+        val first = sink.samples[0]
+        assertEquals(Track.AUDIO, first.track)
+        assertTrue(first.key)
+        assertEquals(
+            listOf<Byte>(0x02, 0x01, 0xFE.toByte(), 0xFF.toByte(), 0x34, 0x12, 0xFF.toByte(), 0x7F),
+            first.bytes,
+        )
+        val second = sink.samples[1]
+        assertEquals(TICK_SAMPLES * 2, second.bytes.size)
+        assertTrue(second.bytes.all { it == 0.toByte() })
+        assertTrue(second.ptsUs > first.ptsUs)
+    }
+
+    @Test fun rawAudioFeedMixesGameAndMonoMic() {
+        val clock = FakeClock()
+        val sink = RecordingSink()
+        val game = FakeSource().apply { chunks += ShortArray(TICK_SAMPLES) { 5 } }
+        val mic = FakeSource(channels = 1, clock = clock).apply { chunks += ShortArray(TICK_FRAMES) { 10 } }
+        val feed = RawAudioFeed(game, mic, sink, clock.now, { error("mic paces the loop") })
+        feed.step()
+
+        assertEquals(1, sink.formats.size)
+        assertEquals(1, sink.samples.size)
+        val bytes = sink.samples[0].bytes
+        assertEquals(TICK_SAMPLES * 2, bytes.size)
+        // Each stereo sample = 10 + 5 = 15 (0x0F, 0x00 in LE).
+        for (i in 0 until TICK_SAMPLES) {
+            assertEquals(15.toByte(), bytes[2 * i])
+            assertEquals(0.toByte(), bytes[2 * i + 1])
+        }
+    }
+
+    @Test fun rawPcmAudioCaptureNeverOpensEncoderAndStopsCleanlyOnSourceError() {
+        val events = Collections.synchronizedList(mutableListOf<String>())
+        val loopback = FakeSource(events = events, name = "loopback")
+        val platform = FakeAudioPlatform(loopback, mic = null, encoder = null)
+        val sink = RecordingSink()
+        val capture = AudioCapture(platform, withMic = false, sink, sleepNs = { Thread.sleep(1) }, rawPcm = true)
+
+        assertTrue(capture.start())
+        assertEquals("rawPcm mode must never open an AAC encoder", 0, platform.encodersOpened)
+
+        val sampleDeadline = System.currentTimeMillis() + 2_000
+        while (synchronized(sink) { sink.samples.isEmpty() } && System.currentTimeMillis() < sampleDeadline) {
+            Thread.sleep(5)
+        }
+        assertTrue(synchronized(sink) { sink.formats.singleOrNull()?.second?.isRawPcm == true })
+        assertTrue(synchronized(sink) { sink.samples.isNotEmpty() })
+
+        loopback.error = IllegalStateException("loopback died")
+        val closeDeadline = System.currentTimeMillis() + 2_000
+        while (events.isEmpty() && System.currentTimeMillis() < closeDeadline) Thread.sleep(5)
+        assertEquals(listOf("loopback closed"), events)
+        assertTrue(sink.failures.isEmpty())
+        capture.stop()
+        assertEquals(1, loopback.closed)
+        assertEquals(0, platform.encodersOpened)
     }
 
     private class FakeVideoPlatform(

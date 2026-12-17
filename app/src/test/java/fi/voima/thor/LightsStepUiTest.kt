@@ -149,7 +149,7 @@ class LightsStepUiTest {
     @Test fun aSticksRowShowsOnlyWhenTheSticksWereOffAtTheStart() {
         val lights = fresh(sticks = "0,0")
         show()
-        rule.onNodeWithText("Sticks are off").assertExists()
+        rule.onNodeWithText("Sticks are off").assertDoesNotExist()
         tap("Sticks")
         rule.runOnIdle { assertEquals("1,1", lights.sys.keys[LightSettings.KEY_ENABLED]) }
         // It stays after the sticks come on, so focus never jumps.

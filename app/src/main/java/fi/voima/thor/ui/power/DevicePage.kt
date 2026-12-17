@@ -1,14 +1,12 @@
 package fi.voima.thor.ui.power
 
+import fi.voima.thor.ui.percent
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,25 +16,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import fi.voima.thor.core.WifiDebugLog
+import fi.voima.thor.core.settings.VoimaSettings
 import fi.voima.thor.power.facade.BatteryHealth
 import fi.voima.thor.power.facade.DeviceReport
-import fi.voima.thor.power.facade.ImportResult
 import fi.voima.thor.power.facade.PowerCore
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
-import fi.voima.thor.ui.components.SmallButton
 import fi.voima.thor.ui.components.Status
 import fi.voima.thor.ui.components.StatusDot
+import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** The Device tab: section 13's readings, saved setups' backup and diagnostics. */
+/** Device health under System: section 13's readings. */
 @Composable
 internal fun DevicePage(core: PowerCore) {
     val ctx = LocalContext.current
@@ -47,8 +47,6 @@ internal fun DevicePage(core: PowerCore) {
     } else {
         DeviceReadings(r)
     }
-    SetupsBackup(core)
-    Diagnostics()
 }
 
 @Composable
@@ -56,7 +54,7 @@ private fun DeviceReadings(r: DeviceReport) {
     Section("Battery health") {
         val b = r.battery
         SettingRow(
-            b.healthPercent?.let { "$it % of its design capacity" } ?: b.healthText,
+            b.healthPercent?.let { "${percent(it)} of its design capacity" } ?: b.healthText,
             b.health?.text,
         ) { b.health?.let { StatusDot(it.status()) } }
         ValueRow("Design capacity", b.designText)
@@ -65,8 +63,29 @@ private fun DeviceReadings(r: DeviceReport) {
     }
     Section("Storage") {
         val s = r.storage
+        val ctx = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val settings = remember(ctx) { VoimaSettings.get(ctx) }
+        val appSettings by settings.state.collectAsState()
+        var diagStatus by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(appSettings.stopWifiDebugLog) {
+            diagStatus = withContext(Dispatchers.IO) { WifiDebugLog.status() }
+        }
+        val diagDetail = when (diagStatus) {
+            "stopped" -> "Stopped · saves ~1 GB/h of flash writes"
+            "running" -> "Running · ~1 GB/h of firmware flash writes"
+            else -> "Saves ~1 GB/h of firmware flash writes"
+        }
         SettingRow(s.wearText) { s.wear?.let { StatusDot(if (it <= 3) Status.OK else if (it <= 7) Status.WARN else Status.ERROR) } }
         ValueRow("Written since setup", s.writtenText)
+        ToggleRow("Stop Wi-Fi debug logging", appSettings.stopWifiDebugLog, diagDetail) { stop ->
+            settings.update { it.copy(stopWifiDebugLog = stop) }
+            scope.launch {
+                withContext(Dispatchers.IO) { WifiDebugLog.apply(stop) }
+                delay(150)
+                diagStatus = withContext(Dispatchers.IO) { WifiDebugLog.status() }
+            }
+        }
     }
     Section("Charging") {
         SettingRow(r.charging.text)
@@ -79,6 +98,7 @@ private fun DeviceReadings(r: DeviceReport) {
     Section("Cooling") {
         ValueRow("Fan", "${r.cooling.fanModeText} · ${r.cooling.fanSpeedText}")
         ValueRow("Temperatures", "CPU ${r.cooling.cpuText} · GPU ${r.cooling.gpuText}")
+        ValueRow("Board", r.cooling.boardText)
     }
     Section("Spec sheet") {
         val spec = r.spec
@@ -105,75 +125,18 @@ private fun ValueRow(label: String, value: String) {
     }
 }
 
-// ---- Saved setups backup --------------------------------------------------------------------------------------
-
-@Composable
-private fun SetupsBackup(core: PowerCore) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var confirmDelete by remember { mutableStateOf(false) }
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
-        uri ?: return@rememberLauncherForActivityResult
-        val json = core.exportSetups() ?: return@rememberLauncherForActivityResult ctx.toast("No saved setups to export")
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching { ctx.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) } != null }.getOrDefault(false)
-            }
-            ctx.toast(if (ok) "Exported your setups" else "Could not write the file")
-        }
-    }
-    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        uri ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            val json = withContext(Dispatchers.IO) {
-                runCatching { ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
-            }
-            ctx.toast(
-                when (val r = json?.let(core::importSetups)) {
-                    null -> "Could not read the file"
-                    is ImportResult.Imported -> r.text
-                    is ImportResult.Failed -> r.reason
-                },
-            )
-        }
-    }
-    Section("Saved setups") {
-        SettingRow("Back up or restore") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallButton("Import") { import.launch(arrayOf("application/json", "text/*")) }
-                SmallButton("Export") { export.launch("voimathor-setups.json") }
-            }
-        }
-        SettingRow("Delete all saved setups") {
-            if (confirmDelete) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallButton("Delete all") {
-                        confirmDelete = false
-                        core.deleteAllSetups()
-                    }
-                    SmallButton("Cancel") { confirmDelete = false }
-                }
-            } else {
-                SmallButton("Delete all") { confirmDelete = true }
-            }
-        }
-        if (confirmDelete) Txt("This cannot be undone.", style = VoimaType.Muted)
-    }
-}
-
 // ---- Diagnostics ----------------------------------------------------------------------------------------------
 
+/** Copies the power report; under System > Diagnostics. */
 @Composable
-private fun Diagnostics() {
+internal fun PowerDiagnosticsRow() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    Section("Diagnostics") {
-        SettingRow("Copy diagnostics", "Power's settings and what the Thor reads now", onClick = {
-            scope.launch {
-                val text = withContext(Dispatchers.IO) { VoimaPower.diagnosticsText(ctx) }
-                ctx.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Voimathor power", text))
-                ctx.toast("Diagnostics copied")
-            }
-        }) { ActionPill("Copy") }
-    }
+        SettingRow("Copy power diagnostics", "Power's settings and what the Thor reads now", onClick = {
+        scope.launch {
+            val text = withContext(Dispatchers.IO) { VoimaPower.diagnosticsText(ctx) }
+            ctx.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Voimathor power", text))
+            ctx.toast("Diagnostics copied")
+        }
+    }) { ActionPill("Copy") }
 }

@@ -29,7 +29,7 @@ enum class UpdateProblem(val title: String, val fix: String) {
     NO_RELEASE("No release published yet", "Check again later."),
     BAD_RELEASE("The latest release can't be installed", "The next nightly replaces it. Check again later."),
     BAD_DOWNLOAD("The download didn't match the release", "Check now to download it again."),
-    WRONG_KEY("The release is signed with a different key", "Android only installs updates signed with the key of the installed app. See docs/RELEASING.md."),
+    WRONG_KEY("The release is signed with a different key", "Android only installs updates signed with the key of the installed app. Back up your settings in System > Backup & reset, uninstall this copy, then install the release."),
     INSTALL_FAILED("Install failed", "Check now to try again."),
 }
 

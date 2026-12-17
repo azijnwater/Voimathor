@@ -1,0 +1,220 @@
+<title>Thor fan night test</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: one reading column (~70ch) with full-width chart and table blocks; summary first, evidence after. */
+:root {
+  --bg: #f5f6f8; --surface: #ffffff; --ink: #15181c; --muted: #56606b; --rule: #dce0e5; --grid: #e9ecef;
+  --accent: #1f6fd1; --s1: #257de0; --s2: #f47230; --s3: #00a07f; --band: rgba(31,111,209,0.06);
+  --good: #1d7f45; --warn: #a86200; --bad: #c2352f; --pill-bg: #eef1f4;
+  --sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #111316; --surface: #181b1f; --ink: #e7e9ec; --muted: #9aa3ad; --rule: #2a2f35; --grid: #23272c;
+  --accent: #5a9cf0; --s1: #338ced; --s2: #e76624; --s3: #00a888; --band: rgba(90,156,240,0.08);
+  --good: #4cc27c; --warn: #e0a03a; --bad: #f06b64; --pill-bg: #22262b; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #111316; --surface: #181b1f; --ink: #e7e9ec; --muted: #9aa3ad; --rule: #2a2f35; --grid: #23272c;
+  --accent: #5a9cf0; --s1: #338ced; --s2: #e76624; --s3: #00a888; --band: rgba(90,156,240,0.08);
+  --good: #4cc27c; --warn: #e0a03a; --bad: #f06b64; --pill-bg: #22262b; color-scheme: dark; }
+body { background: var(--bg); color: var(--ink); font: 16px/1.6 var(--sans);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+main { max-width: 980px; margin: 0 auto; padding-block: 40px 80px; display: grid; gap: 44px; }
+.prose { max-width: 68ch; display: grid; gap: 14px; min-width: 0; }
+h1, h2, h3 { font-weight: 600; line-height: 1.25; text-wrap: balance; margin: 0; }
+h1 { font-size: 2rem; letter-spacing: -0.01em; }
+h2 { font-size: 1.35rem; padding-top: 12px; border-top: 1px solid var(--rule); }
+h3 { font-size: 1.05rem; }
+p, ul, ol { margin: 0; }
+ul, ol { padding-left: 1.2em; display: grid; gap: 8px; }
+.eyebrow { font: 500 12px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.meta { color: var(--muted); font-size: 14px; }
+code, .num { font-family: var(--mono); font-size: 0.92em; }
+.num { font-variant-numeric: tabular-nums; }
+section { display: grid; gap: 18px; min-width: 0; }
+.verdicts { display: grid; gap: 10px; }
+.verdict { display: grid; grid-template-columns: 7.5rem 1fr; gap: 14px; align-items: baseline; padding: 12px 14px;
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; }
+.pill { font: 500 11px/1 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; padding: 5px 8px; border-radius: 99px;
+  background: var(--pill-bg); justify-self: start; white-space: nowrap; }
+.pill.good { color: var(--good); } .pill.warn { color: var(--warn); } .pill.bad { color: var(--bad); } .pill.info { color: var(--accent); }
+@media (max-width: 560px) { .verdict { grid-template-columns: 1fr; gap: 6px; } }
+figure { margin: 0; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 16px; display: grid; gap: 10px; min-width: 0; }
+figcaption { font-size: 14px; color: var(--muted); max-width: 75ch; }
+.chart { width: 100%; overflow: hidden; position: relative; }
+.chart svg { display: block; width: 100%; height: auto; }
+.chart text { fill: var(--muted); font: 11px var(--mono); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--muted); }
+.legend span::before { content: ""; display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--c); vertical-align: middle; margin-right: 6px; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px;
+  padding: 8px 10px; font: 12px/1.5 var(--mono); color: var(--ink); box-shadow: 0 4px 16px rgba(0,0,0,0.12); white-space: nowrap; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.tablewrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { padding: 7px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+th { font: 500 11px/1.3 var(--mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); background: var(--surface); position: sticky; top: 0; }
+td:first-child, th:first-child, td:nth-child(2), th:nth-child(2) { text-align: left; }
+td.note { text-align: left; color: var(--muted); white-space: normal; min-width: 14rem; }
+tr.grp td { font-weight: 600; text-align: left; background: var(--bg); color: var(--ink); }
+.callout { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 14px 16px; display: grid; gap: 8px; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+
+<main>
+  <header class="prose">
+    <div class="eyebrow">Voimathor · AYN Thor · night of 15–16 December 2026</div>
+    <h1>Thor fan night test</h1>
+    <p class="meta">About 7 hours of logged tests from 23:36 to 06:15. RACIT (Ratchet &amp; Clank: A Crack in Time, Axiom City), synthetic CPU loads and idle, across every fan mode. The Thor was on the charger at 100% the whole time. Build 048146d7, plus one test build.</p>
+  </header>
+
+  <section class="prose">
+    <h2>The short version</h2>
+    <!--SUMMARY-->
+  </section>
+
+  <section>
+    <div class="prose"><h2>The whole night</h2>
+    <p>Every 5-second sample from the on-device loggers, bucketed to 30 seconds. The shaded bands are the test steps. Hover or tap for values.</p></div>
+    <figure>
+      <div class="legend"><span style="--c: var(--s1)">Hottest big core °C</span><span style="--c: var(--s2)">Board (xo-therm) °C</span></div>
+      <div class="chart" id="tl"></div>
+      <figcaption>Top: temperatures. Middle: real fan duty from <code>/sys/class/gpio5_pwm2/duty</code>, logged from 23:41. Bottom: the hardware limiter's cap on the prime core (<code>dcvsh_freq_limit</code>), logged from 01:27; the core's own maximum is 3.19 GHz. Where the cap line drops, the chip is throttling, even though Android's clock readout still shows full speed.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <div class="prose"><h2>What the fan actually buys</h2>
+    <p>Two views of the same runs. More fan barely moves the board above about 60%, and it raises how fast the chip is allowed to run, with diminishing returns.</p></div>
+    <div class="pair">
+      <figure>
+        <div class="chart" id="sc1"></div>
+        <figcaption>Board temperature (median) vs fan speed, RACIT runs only. The one point off the line is the test build with the board guard starting at 74 °C.</figcaption>
+      </figure>
+      <figure>
+        <div class="legend"><span style="--c: var(--s1)">RACIT</span><span style="--c: var(--s2)">RACIT + 5 busy cores</span><span style="--c: var(--s3)">All 8 cores busy</span></div>
+        <div class="chart" id="sc2"></div>
+        <figcaption>Prime-core clock cap (median) vs fan speed. Only runs logged after 01:27 have the cap.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <div class="prose"><h2>Every run</h2><p>Medians over each step, after a minute to settle. Temperatures in °C, clock caps in GHz.</p></div>
+    <div class="tablewrap"><table id="tbl"></table></div>
+  </section>
+
+  <!--BODY-->
+</main>
+
+<script>
+const DATA = /*DATA*/null;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const hm = e => new Date(e * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs, parent) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; }
+
+function timeline() {
+  const box = document.getElementById("tl"); box.innerHTML = "";
+  const W = 940, L = 58, R = 12, panels = [
+    {keys: [["big", "--s1"], ["board", "--s2"]], lo: 50, hi: 100, ticks: [60, 70, 80, 90, 100], unit: "°C", h: 170},
+    {keys: [["fan", "--s1"]], lo: 0, hi: 100, ticks: [0, 50, 100], unit: "%", h: 80},
+    {keys: [["prime", "--s1"]], lo: 1, hi: 3.3, ticks: [1, 2, 3], unit: "GHz", h: 80},
+  ];
+  const gap = 18, top = 8, axisH = 22;
+  const H = top + panels.reduce((s, p) => s + p.h + gap, 0) + axisH - gap;
+  const svg = el("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Temperatures, fan speed and prime-core clock cap over the night"}, box);
+  const x = t => L + (t - DATA.t0) / (DATA.t1 - DATA.t0) * (W - L - R);
+  let y0 = top;
+  const ys = [];
+  for (const p of panels) {
+    const y = v => y0 + p.h - (Math.min(Math.max(v, p.lo), p.hi) - p.lo) / (p.hi - p.lo) * p.h;
+    ys.push({p, y, y0});
+    for (const b of DATA.bands) el("rect", {x: x(b.a), y: y0, width: Math.max(1, x(b.b) - x(b.a)), height: p.h, fill: css("--band")}, svg);
+    for (const t of p.ticks) {
+      el("line", {x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: css("--grid"), "stroke-width": 1}, svg);
+      const tx = el("text", {x: L - 6, y: y(t) + 4, "text-anchor": "end"}, svg); tx.textContent = t + (t === p.ticks[p.ticks.length - 1] ? " " + p.unit : "");
+    }
+    for (const [k, c] of p.keys) {
+      const pts = DATA.tl[k] || []; let d = "", prev = null;
+      for (const [t, v] of pts) { d += (prev !== null && t - prev > 90 ? "M" : (d ? "L" : "M")) + x(t).toFixed(1) + "," + y(v).toFixed(1); prev = t; }
+      el("path", {d, fill: "none", stroke: css(c), "stroke-width": 1.6, "stroke-linejoin": "round"}, svg);
+    }
+    y0 += p.h + gap;
+  }
+  const hourStart = Math.ceil(DATA.t0 / 3600) * 3600;
+  for (let t = hourStart; t <= DATA.t1; t += 3600) {
+    const tx = el("text", {x: x(t), y: H - 6, "text-anchor": "middle"}, svg); tx.textContent = hm(t);
+    el("line", {x1: x(t), x2: x(t), y1: H - axisH, y2: H - axisH + 4, stroke: css("--muted")}, svg);
+  }
+  const cross = el("line", {y1: top, y2: H - axisH, stroke: css("--muted"), "stroke-dasharray": "3 3", visibility: "hidden"}, svg);
+  const tip = document.createElement("div"); tip.className = "tip"; tip.hidden = true; box.appendChild(tip);
+  const idx = {}; for (const k in DATA.tl) idx[k] = new Map(DATA.tl[k]);
+  function move(ev) {
+    const r = svg.getBoundingClientRect(), sx = (ev.clientX - r.left) / r.width * W;
+    if (sx < L || sx > W - R) { leave(); return; }
+    const t = Math.round((DATA.t0 + (sx - L) / (W - L - R) * (DATA.t1 - DATA.t0)) / 30) * 30;
+    cross.setAttribute("x1", x(t)); cross.setAttribute("x2", x(t)); cross.setAttribute("visibility", "visible");
+    const band = DATA.bands.find(b => t >= b.a && t <= b.b);
+    const v = k => idx[k] && idx[k].has(t) ? idx[k].get(t) : null;
+    const f = (k, u, n = 1) => v(k) === null ? "–" : v(k).toFixed(n) + u;
+    tip.innerHTML = `<b>${hm(t)}</b>${band ? " · " + band.group + ", " + band.label : ""}<br>big core ${f("big", " °C")} · board ${f("board", " °C")}<br>battery ${f("batt", " °C")} · fan ${f("fan", " %", 0)}<br>prime cap ${f("prime", " GHz", 2)} · mid cap ${f("mid", " GHz", 2)}`;
+    tip.hidden = false;
+    const bx = box.getBoundingClientRect(), px = ev.clientX - bx.left;
+    tip.style.left = Math.min(px + 14, bx.width - tip.offsetWidth - 4) + "px"; tip.style.top = "8px";
+  }
+  function leave() { cross.setAttribute("visibility", "hidden"); tip.hidden = true; }
+  svg.addEventListener("pointermove", move); svg.addEventListener("pointerleave", leave);
+}
+
+function scatter(id, pts, xr, yr, xl, yl, yfmt) {
+  const box = document.getElementById(id); box.innerHTML = "";
+  const W = 440, H = 270, L = 58, R = 16, T = 12, B = 36;
+  const svg = el("svg", {viewBox: `0 0 ${W} ${H}`, role: "img"}, box);
+  const x = v => L + (v - xr[0]) / (xr[1] - xr[0]) * (W - L - R), y = v => T + (1 - (v - yr[0]) / (yr[1] - yr[0])) * (H - T - B);
+  for (const t of yr[2]) { el("line", {x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: css("--grid")}, svg); const tx = el("text", {x: L - 6, y: y(t) + 4, "text-anchor": "end"}, svg); tx.textContent = yfmt(t); }
+  for (const t of xr[2]) { const tx = el("text", {x: x(t), y: H - B + 16, "text-anchor": "middle"}, svg); tx.textContent = t + "%"; }
+  const xt = el("text", {x: (L + W - R) / 2, y: H - 4, "text-anchor": "middle"}, svg); xt.textContent = xl;
+  const yt = el("text", {x: 4, y: T + 2, "text-anchor": "start"}, svg); yt.textContent = ""; void yl;
+  const tip = document.createElement("div"); tip.className = "tip"; tip.hidden = true; box.appendChild(tip);
+  for (const p of pts) {
+    const c = el("circle", {cx: x(p.x), cy: y(p.y), r: 5.5, fill: css(p.c), stroke: css("--surface"), "stroke-width": 2}, svg);
+    const hit = el("circle", {cx: x(p.x), cy: y(p.y), r: 14, fill: "transparent"}, svg);
+    if (p.lab) { const tx = el("text", {x: x(p.x) + (p.dx || 9), y: y(p.y) + (p.dy || 4), "text-anchor": p.anchor || "start"}, svg); tx.textContent = p.lab; tx.style.fill = css("--ink"); }
+    hit.addEventListener("pointerenter", () => { tip.innerHTML = p.tip; tip.hidden = false; const bx = box.getBoundingClientRect(), sr = svg.getBoundingClientRect();
+      tip.style.left = Math.min((x(p.x) / W) * sr.width + 12, bx.width - tip.offsetWidth - 4) + "px"; tip.style.top = Math.max(0, (y(p.y) / H) * sr.height - 50) + "px"; });
+    hit.addEventListener("pointerleave", () => { tip.hidden = true; });
+    void c;
+  }
+}
+
+function charts() {
+  const tb = DATA.table;
+  const racit = tb.filter(r => r.group === "RACIT" && r.fan != null);
+  scatter("sc1", racit.map(r => ({x: r.fan, y: r.board, c: "--s2",
+      lab: r.label.includes("74") ? "guard 74 °C" : (r.fan < 2 ? "" : ""), tip: `${r.label} ${r.start}<br>fan ${r.fan.toFixed(0)} % · board ${r.board.toFixed(1)} °C`})),
+    [40, 85, [40, 50, 60, 70, 80]], [70, 76, [70, 72, 74, 76]], "fan speed", "board °C", v => v + " °C");
+  const col = {"RACIT": "--s1", "RACIT + 5 cores": "--s2", "All 8 cores": "--s3"};
+  const withCap = tb.filter(r => r.prime != null && col[r.group] && r.fan != null);
+  scatter("sc2", withCap.map(r => ({x: r.fan, y: r.prime, c: col[r.group], lab: "",
+      tip: `${r.group}, ${r.label} ${r.start}<br>fan ${r.fan.toFixed(0)} % · prime ${r.prime.toFixed(2)} GHz · mid ${r.mid.toFixed(2)} GHz`})),
+    [40, 85, [40, 50, 60, 70, 80]], [1.6, 2.4, [1.6, 1.8, 2.0, 2.2, 2.4]], "fan speed", "GHz", v => v.toFixed(1) + (v === 2.4 ? " GHz" : ""));
+  timeline();
+}
+
+function table() {
+  const t = document.getElementById("tbl");
+  const f = (v, n = 1) => v == null ? "–" : v.toFixed(n);
+  let h = "<thead><tr><th>Run</th><th>Time</th><th>Fan %</th><th>Big core</th><th>Big max</th><th>Board</th><th>Board max</th><th>Battery max</th><th>GPU</th><th>Mid cap</th><th>Prime cap</th><th>Notes</th></tr></thead><tbody>";
+  let g = null;
+  for (const r of DATA.table) {
+    if (r.group !== g) { g = r.group; h += `<tr class="grp"><td colspan="12">${g}</td></tr>`; }
+    h += `<tr><td>${r.label}</td><td>${r.start}–${r.end.slice(-5)}</td><td>${f(r.fan, 0)}</td><td>${f(r.big)}</td><td>${f(r.bigmax)}</td><td>${f(r.board)}</td><td>${f(r.boardmax)}</td><td>${f(r.batt, 0)}</td><td>${f(r.gpu)}</td><td>${f(r.mid, 2)}</td><td>${f(r.prime, 2)}</td><td class="note">${r.note}</td></tr>`;
+  }
+  t.innerHTML = h + "</tbody>";
+}
+table(); charts();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", charts);
+new MutationObserver(charts).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
+</script>

@@ -1,5 +1,6 @@
 package fi.voima.thor.lights
 
+import fi.voima.thor.ui.percent
 import fi.voima.thor.core.helper.HelperStatus
 import fi.voima.thor.core.About
 import fi.voima.thor.core.Problem
@@ -49,7 +50,7 @@ object LightsDiagnostics {
         line(LightSettings.KEY_ENABLED, d.now.sticks)
         line(LightSettings.KEY_COLOR, d.now.colour)
         line(LightSettings.KEY_BRIGHTNESS, d.now.brightness)
-        line("Brightness", "${d.now.brightnessPercent} %")
+        line("Brightness", percent(d.now.brightnessPercent))
 
         section("Running")
         line("In effect", inEffect(st.inEffect))

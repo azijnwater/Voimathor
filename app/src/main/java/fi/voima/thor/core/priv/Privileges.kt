@@ -18,7 +18,7 @@ import fi.voima.thor.core.root.RootClient
  * With PServer present, [grantAll] grants everything in one pass; each item also has a manual fallback.
  */
 enum class Grant(val title: String, val why: String) {
-    PSERVER("Root access", "Clocks, fan, radios and screens"),
+    PSERVER("Root access", "Built into the Thor. Clocks, fan, radios and screens"),
     OVERLAY("Display over other apps", "Bottom screen panel and in-game overlay"),
     USAGE("Usage access", "Per-game settings"),
     NOTIFICATIONS("Notifications", "Keeps Voimathor running"),

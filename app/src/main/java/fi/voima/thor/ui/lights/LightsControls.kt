@@ -1,5 +1,6 @@
 package fi.voima.thor.ui.lights
 
+import fi.voima.thor.ui.percent
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -39,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -160,7 +162,7 @@ fun PresetChip(name: String, look: Look, selected: Boolean, onClick: () -> Unit)
         Modifier.defaultMinSize(minHeight = 40.dp)
             .focusClick(ChipShape, role = Role.RadioButton, outset = if (selected) FilledFocusOutset else DpSize.Zero, onClick = onClick)
             .semantics { this.selected = selected }
-            .background(if (selected) Voima.Accent else Voima.Sunken, ChipShape)
+            .background(if (selected) Voima.AccentFill else Voima.Sunken, ChipShape)
             .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -174,12 +176,14 @@ fun PresetChip(name: String, look: Look, selected: Boolean, onClick: () -> Unit)
     }
 }
 
-/** Chips in one row that scrolls sideways; the padding keeps a selected chip's outer focus ring inside the clip. */
+/** Chips that wrap onto more lines, so none is cut off; the padding keeps a chip's outer focus ring in view. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun ChipStrip(content: @Composable () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 6.dp),
+fun ChipFlow(content: @Composable () -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) { content() }
 }
 
@@ -256,7 +260,7 @@ fun ColourPicker(colour: Rgb, quick: List<Pair<String, Rgb>>, onPick: (Rgb) -> U
             hsv.value,
             0..100,
             step = 5,
-            valueText = { "$it %" },
+            valueText = { percent(it) },
             track = Brush.horizontalGradient(listOf(Color.Black, hsv.copy(value = 100).rgb.color())),
             onClick = onClose,
         ) { show(hsv.shade(it)) }
@@ -283,8 +287,11 @@ private fun ColourField(hsv: Hsv, colour: Rgb, modifier: Modifier, onMove: (Hsv)
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     val current by rememberUpdatedState(hsv)
-    val shape = RoundedCornerShape(14.dp)
-    Canvas(
+    val shape = remember { RoundedCornerShape(14.dp) }
+    val v = hsv.value.coerceAtLeast(MIN_FIELD_VALUE) / 100f
+    val hues = remember(v) { (0..6).map { Rgb.hsv(it * 60.0, 1.0, v.toDouble()).color() } }
+    val shadeColors = remember(v) { listOf(Color.Transparent, Color(v, v, v)) }
+    Box(
         modifier.fillMaxWidth().height(FieldHeight)
             .semantics { contentDescription = "Colour field"; stateDescription = colour.hex }
             .focusMark(focused || FocusMarkPreview.showAll, shape, FilledFocusOutset)
@@ -320,20 +327,25 @@ private fun ColourField(hsv: Hsv, colour: Rgb, modifier: Modifier, onMove: (Hsv)
                     onMove(at(down.position))
                     drag(down.id) { onMove(at(it.position)); it.consume() }
                 }
+            }
+            .drawWithCache {
+                val inset = CursorInset.toPx()
+                val outline = shape.createOutline(size, layoutDirection, this)
+                val hueBrush = Brush.horizontalGradient(hues, startX = inset, endX = size.width - inset)
+                val shadeBrush = Brush.verticalGradient(shadeColors, startY = inset, endY = size.height - inset)
+                val rOuter = 12.dp.toPx()
+                val rMid = 10.dp.toPx()
+                val rInner = 8.dp.toPx()
+                onDrawBehind {
+                    drawOutline(outline, hueBrush)
+                    drawOutline(outline, shadeBrush)
+                    val c = Offset(inset + (size.width - 2 * inset) * hsv.hue / 359f, inset + (size.height - 2 * inset) * hsv.whiteness / 100f)
+                    drawCircle(Color.White, rOuter, c)
+                    drawCircle(Voima.Text, rMid, c)
+                    drawCircle(colour.color(), rInner, c)
+                }
             },
-    ) {
-        val v = hsv.value.coerceAtLeast(MIN_FIELD_VALUE) / 100f
-        val hues = (0..6).map { Rgb.hsv(it * 60.0, 1.0, v.toDouble()).color() }
-        // The colours span the area inside the cursor's inset, so the cursor stays whole at the edges and sits on its colour.
-        val inset = CursorInset.toPx()
-        val outline = shape.createOutline(size, layoutDirection, this)
-        drawOutline(outline, Brush.horizontalGradient(hues, startX = inset, endX = size.width - inset))
-        drawOutline(outline, Brush.verticalGradient(listOf(Color.Transparent, Color(v, v, v)), startY = inset, endY = size.height - inset))
-        val c = Offset(inset + (size.width - 2 * inset) * hsv.hue / 359f, inset + (size.height - 2 * inset) * hsv.whiteness / 100f)
-        drawCircle(Color.White, 12.dp.toPx(), c)
-        drawCircle(Voima.Text, 10.dp.toPx(), c)
-        drawCircle(colour.color(), 8.dp.toPx(), c)
-    }
+    )
 }
 
 @Composable

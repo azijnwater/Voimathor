@@ -5,7 +5,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -40,10 +42,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -52,7 +59,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -67,11 +73,14 @@ import fi.voima.thor.panel.host.LightChip
 import fi.voima.thor.panel.host.LightDot
 import fi.voima.thor.panel.host.LightsPanelContract
 import fi.voima.thor.panel.host.LightsPanelState
-import fi.voima.thor.panel.host.PerformanceOption
+import fi.voima.thor.panel.host.PowerPanelContract
 import fi.voima.thor.panel.host.ReplaySaveOption
+import fi.voima.thor.panel.host.THORS_OWN
 import fi.voima.thor.panel.model.DisplayMode
+import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
+import fi.voima.thor.ui.percent
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -99,9 +108,11 @@ sealed interface OptionLeadingVisual {
         val preserveNativeColors: Boolean = false,
     ) : OptionLeadingVisual
 
-    data class DualSwatch(
+    /** A two-tone theme preview: [surfaceColor] card with an [accentColor] pill; [splitColor] fills the right half. */
+    data class ThemeChip(
         val surfaceColor: Color,
         val accentColor: Color,
+        val splitColor: Color? = null,
     ) : OptionLeadingVisual
 }
 
@@ -112,6 +123,10 @@ data class PanelDialogOption(
     val subtitle: String? = null,
     val leading: OptionLeadingVisual? = null,
 )
+
+private const val FAN_OFF = 0
+
+private const val THORS_OWN_MODES = "$THORS_OWN modes"
 
 private val GRADIENT_DIVIDER_COLOR = Color(0x88E4E4ED)
 
@@ -125,6 +140,14 @@ private val RAINBOW_COLORS = listOf(
     Color(0xFFAF52DE),
     Color(0xFFFF3B30),
 )
+
+@OptIn(ExperimentalComposeUiApi::class)
+private fun Modifier.dialogCard(background: Color) = this
+    .clip(RoundedCornerShape(18.tdp))
+    .background(background)
+    .focusProperties { exit = { FocusRequester.Cancel } }
+    .focusGroup()
+    .pointerInput(Unit) { detectTapGestures { } }
 
 /**
  * Standard modal option dialog frame (§4.1):
@@ -143,10 +166,12 @@ fun PanelOptionDialogFrame(
     modifier: Modifier = Modifier,
     footer: (@Composable ColumnScope.() -> Unit)? = null,
     customBody: (@Composable ColumnScope.() -> Unit)? = null,
+    subtitle: String? = null,
+    /** False for options that act at once (take a screenshot): no radio column, no selected row. */
+    showRadio: Boolean = true,
 ) {
     val palette = LocalPanelPalette.current
-    val scrimInteraction = remember { MutableInteractionSource() }
-    val cardInteraction = remember { MutableInteractionSource() }
+    val style = LocalPanelStyle.current
     val initialFocusIndex = remember(options, selectedId) {
         options.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 } ?: 0
     }
@@ -162,11 +187,7 @@ fun PanelOptionDialogFrame(
         modifier = modifier
             .fillMaxSize()
             .background(palette.dialogScrim)
-            .clickable(
-                interactionSource = scrimInteraction,
-                indication = null,
-                onClick = onDismiss,
-            ),
+            .pointerInput(onDismiss) { detectTapGestures { onDismiss() } },
         contentAlignment = Alignment.Center,
     ) {
         val dialogWidth = min(301.tdp, maxWidth * 0.78f)
@@ -176,33 +197,41 @@ fun PanelOptionDialogFrame(
             modifier = Modifier
                 .width(dialogWidth)
                 .heightIn(max = dialogMaxHeight)
-                .clip(RoundedCornerShape(18.tdp))
-                .background(palette.dialogBackground)
-                .clickable(
-                    interactionSource = cardInteraction,
-                    indication = null,
-                    onClick = {},
-                )
+                .dialogCard(palette.dialogBackground)
                 .padding(vertical = 12.tdp),
         ) {
             Text(
-                text = title,
+                text = style.label(title),
                 color = palette.primary,
                 fontSize = 16.tsp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = if (style == PanelStyle.VOIMA) FontWeight.ExtraBold else FontWeight.Bold,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.tdp)
-                    .padding(bottom = 8.tdp),
+                    .padding(bottom = if (subtitle == null) 8.tdp else 2.tdp),
             )
+            if (subtitle != null) {
+                Text(
+                    text = style.label(subtitle),
+                    color = palette.secondary,
+                    fontSize = 12.tsp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.tdp)
+                        .padding(bottom = 8.tdp),
+                )
+            }
 
             if (options.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .heightIn(max = 320.tdp)
                         .verticalScroll(rememberScrollState()),
                 ) {
@@ -212,7 +241,8 @@ fun PanelOptionDialogFrame(
                         }
                         PanelOptionRow(
                             option = option,
-                            selected = option.id == selectedId,
+                            selected = showRadio && option.id == selectedId,
+                            showRadio = showRadio,
                             onClick = { onSelect(option.id) },
                             modifier = if (index == initialFocusIndex) {
                                 Modifier.focusRequester(initialFocusRequester)
@@ -256,8 +286,10 @@ private fun PanelOptionRow(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    showRadio: Boolean = true,
 ) {
     val palette = LocalPanelPalette.current
+    val style = LocalPanelStyle.current
     var focused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val verticalPad = if (option.subtitle != null) 6.dp else 0.dp
@@ -282,14 +314,15 @@ private fun PanelOptionRow(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
-                role = Role.RadioButton,
+                role = if (showRadio) Role.RadioButton else Role.Button,
                 onClick = onClick,
             )
             .padding(horizontal = 20.tdp, vertical = verticalPad),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         when (val leading = option.leading) {
-            is OptionLeadingVisual.Icon -> {
+            // Voima Style keeps these small radio lists plain: the words say enough.
+            is OptionLeadingVisual.Icon -> if (style == PanelStyle.AYN) {
                 PanelIconImage(
                     icon = leading.icon,
                     contentDescription = null,
@@ -298,11 +331,8 @@ private fun PanelOptionRow(
                 )
                 Spacer(modifier = Modifier.width(14.tdp))
             }
-            is OptionLeadingVisual.DualSwatch -> {
-                ThemeDualSwatch(
-                    surfaceColor = leading.surfaceColor,
-                    accentColor = leading.accentColor,
-                )
+            is OptionLeadingVisual.ThemeChip -> {
+                ThemeChip(leading)
                 Spacer(modifier = Modifier.width(14.tdp))
             }
             null -> Unit
@@ -310,16 +340,16 @@ private fun PanelOptionRow(
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = option.title,
+                text = style.label(option.title),
                 color = palette.primary,
                 fontSize = 14.tsp,
-                fontWeight = FontWeight.Normal,
+                fontWeight = if (style == PanelStyle.VOIMA) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (option.subtitle != null) {
                 Text(
-                    text = option.subtitle,
+                    text = style.label(option.subtitle),
                     color = palette.secondary,
                     fontSize = 10.9f.tsp,
                     maxLines = 1,
@@ -328,29 +358,40 @@ private fun PanelOptionRow(
             }
         }
 
-        Spacer(modifier = Modifier.width(12.tdp))
-        PanelRadioCheck(checked = selected)
+        if (showRadio) {
+            Spacer(modifier = Modifier.width(12.tdp))
+            PanelRadioCheck(checked = selected)
+        }
     }
 }
 
 @Composable
-private fun ThemeDualSwatch(
-    surfaceColor: Color,
-    accentColor: Color,
-) {
+private fun ThemeChip(chip: OptionLeadingVisual.ThemeChip) {
+    val palette = LocalPanelPalette.current
+    val shape = RoundedCornerShape(6.tdp)
     Box(
         modifier = Modifier
-            .size(20.tdp)
-            .clip(CircleShape)
-            .background(surfaceColor, CircleShape)
-            .border(1.5f.tdp, accentColor, CircleShape),
-        contentAlignment = Alignment.Center,
+            .size(width = 34.tdp, height = 22.tdp)
+            .clip(shape)
+            .background(chip.surfaceColor)
+            .then(
+                if (chip.splitColor != null) {
+                    Modifier.drawBehind {
+                        drawRect(chip.splitColor, topLeft = androidx.compose.ui.geometry.Offset(size.width / 2f, 0f))
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .border(1.dp, palette.secondary.copy(alpha = 0.35f), shape),
+        contentAlignment = Alignment.CenterEnd,
     ) {
         Box(
             modifier = Modifier
-                .size(9.tdp)
-                .clip(CircleShape)
-                .background(accentColor, CircleShape),
+                .padding(end = 4.tdp)
+                .size(width = 12.tdp, height = 12.tdp)
+                .clip(RoundedCornerShape(4.tdp))
+                .background(chip.accentColor),
         )
     }
 }
@@ -380,14 +421,8 @@ fun PanelDialogHost(
 
     when (dialog) {
         PanelDialog.PerformanceMode -> {
-            val options = remember(state.performanceOptions) {
-                val list = state.performanceOptions.ifEmpty {
-                    listOf(
-                        PerformanceOption(0, "Standard"),
-                        PerformanceOption(1, "Performance"),
-                        PerformanceOption(2, "High Performance"),
-                    )
-                }
+            val list = state.performanceOptions.ifEmpty { PowerPanelContract.STOCK_PERFORMANCE_OPTIONS }
+            val options = remember(list) {
                 list.map { opt ->
                     PanelDialogOption(
                         id = opt.id,
@@ -397,7 +432,8 @@ fun PanelDialogHost(
                 }
             }
             PanelOptionDialogFrame(
-                title = "Performance Mode",
+                title = LocalPanelStyle.current.pick("Performance Mode", "Performance"),
+                subtitle = THORS_OWN_MODES.takeIf { list.all { it.thorsOwn } },
                 options = options,
                 selectedId = state.performanceMode,
                 onSelect = { id ->
@@ -415,19 +451,22 @@ fun PanelDialogHost(
             var localFanSpeed by remember(state.customFanSpeed) {
                 mutableIntStateOf(state.customFanSpeed.coerceIn(35, 100))
             }
-            val options = remember(state.performanceMode) {
-                buildList {
-                    if (state.performanceMode != 2) {
-                        add(PanelDialogOption(0, "Turned Off", leading = OptionLeadingVisual.Icon(PanelIcons.fanOff)))
-                    }
-                    add(PanelDialogOption(1, "Quiet Mode", leading = OptionLeadingVisual.Icon(PanelIcons.fanQuiet)))
-                    add(PanelDialogOption(4, "Smart Mode", leading = OptionLeadingVisual.Icon(PanelIcons.fanSmart)))
-                    add(PanelDialogOption(5, "Sports Mode", leading = OptionLeadingVisual.Icon(PanelIcons.fanSport)))
-                    add(PanelDialogOption(6, "Custom", leading = OptionLeadingVisual.Icon(PanelIcons.fanCustom)))
+            val fanList = state.fanOptions.ifEmpty { PowerPanelContract.STOCK_FAN_OPTIONS }
+            val options = remember(state.performanceMode, fanList) {
+                // Max (id 2, stock and host alike) never lets the fan turn off.
+                fanList.filter { it.id != FAN_OFF || state.performanceMode != 2 }.map { opt ->
+                    PanelDialogOption(
+                        opt.id,
+                        opt.label,
+                        leading = OptionLeadingVisual.Icon(
+                            if (opt.iconRes != 0) PanelIcon.Drawable(opt.iconRes) else PanelIcons.forFanMode(opt.id),
+                        ),
+                    )
                 }
             }
             PanelOptionDialogFrame(
-                title = "Fan Control",
+                title = LocalPanelStyle.current.pick("Fan Control", "Fan"),
+                subtitle = THORS_OWN_MODES.takeIf { fanList.all { it.thorsOwn } },
                 options = options,
                 selectedId = localFanMode,
                 onSelect = { id ->
@@ -461,10 +500,14 @@ fun PanelDialogHost(
                                 value = localFanSpeed.toFloat(),
                                 onValueChange = { raw ->
                                     val speed = raw.roundToInt().coerceIn(35, 100)
-                                    localFanSpeed = speed
-                                    callbacks.onCustomFanSpeedChange(speed)
+                                    if (speed != localFanSpeed) {
+                                        localFanSpeed = speed
+                                        callbacks.onCustomFanSpeedChange(speed)
+                                    }
                                 },
-                                valueRange = 35f..100f,
+                                // The track runs 0..100 so the handle sits where the label's percent says; the Thor's
+                                // custom fan never runs below 35%, so the value stops there.
+                                valueRange = 0f..100f,
                                 colors = SliderDefaults.colors(
                                     thumbColor = palette.accent,
                                     activeTrackColor = palette.accent,
@@ -474,7 +517,7 @@ fun PanelDialogHost(
                             )
                             Spacer(modifier = Modifier.width(8.tdp))
                             Text(
-                                text = "$localFanSpeed%",
+                                text = percent(localFanSpeed),
                                 color = palette.primary,
                                 fontSize = 13.tsp,
                                 fontWeight = FontWeight.Bold,
@@ -496,7 +539,7 @@ fun PanelDialogHost(
                 )
             }
             PanelOptionDialogFrame(
-                title = "Focus Mode",
+                title = LocalPanelStyle.current.pick("Focus Mode", "Focus"),
                 options = options,
                 selectedId = state.focusLock,
                 onSelect = { id ->
@@ -511,13 +554,13 @@ fun PanelDialogHost(
         PanelDialog.ControllerStyle -> {
             val options = remember {
                 listOf(
-                    PanelDialogOption(ControllerStyle.DISABLED.modeValue, "Ban On Use", leading = OptionLeadingVisual.Icon(PanelIcons.controllerDisabled)),
-                    PanelDialogOption(ControllerStyle.XBOX.modeValue, "XBox Style", leading = OptionLeadingVisual.Icon(PanelIcons.controllerXbox)),
-                    PanelDialogOption(ControllerStyle.ODIN.modeValue, "Standard Style", leading = OptionLeadingVisual.Icon(PanelIcons.controllerStandard)),
+                    PanelDialogOption(ControllerStyle.DISABLED.modeValue, "Disabled", leading = OptionLeadingVisual.Icon(PanelIcons.controllerDisabled)),
+                    PanelDialogOption(ControllerStyle.XBOX.modeValue, "Xbox (ABXY)", leading = OptionLeadingVisual.Icon(PanelIcons.controllerXbox)),
+                    PanelDialogOption(ControllerStyle.ODIN.modeValue, "Nintendo (BAYX)", leading = OptionLeadingVisual.Icon(PanelIcons.controllerStandard)),
                 )
             }
             PanelOptionDialogFrame(
-                title = "Handle Style",
+                title = "Controller Layout",
                 options = options,
                 selectedId = state.controllerStyle.modeValue,
                 onSelect = { id ->
@@ -530,56 +573,26 @@ fun PanelDialogHost(
         }
 
         PanelDialog.ThemeMode -> {
-            val palette = LocalPanelPalette.current
-            val preserveStockIcons = palette.isDark
-            var localThemeId by remember(state.themeId) { mutableIntStateOf(state.themeId) }
-            val options = remember(preserveStockIcons, state.customAccentArgb) {
-                buildList {
-                    add(
-                        PanelDialogOption(
-                            id = PanelThemeId.FOLLOW_SYSTEM,
-                            title = "Follow System (Stock)",
-                            leading = OptionLeadingVisual.Icon(PanelIcons.themeSystem, preserveNativeColors = preserveStockIcons),
+            var localThemeId by remember(state.themeId) { mutableIntStateOf(PanelThemeId.migrate(state.themeId)) }
+            val options = remember(state.customAccentArgb) {
+                PanelThemes.ALL_THEME_IDS.map { id ->
+                    val resolved = PanelThemes.resolve(id, systemDark = true, customAccentArgb = state.customAccentArgb)
+                    val light = PanelThemes.resolve(id, systemDark = false)
+                    PanelDialogOption(
+                        id = id,
+                        title = PanelStyle.titleCase(PanelThemes.name(id)),
+                        leading = OptionLeadingVisual.ThemeChip(
+                            surfaceColor = if (id == PanelThemeId.FOLLOW_SYSTEM) light.panelBackground else resolved.panelBackground,
+                            accentColor = resolved.accent,
+                            splitColor = resolved.panelBackground.takeIf { id == PanelThemeId.FOLLOW_SYSTEM },
                         ),
                     )
-                    add(
-                        PanelDialogOption(
-                            id = PanelThemeId.STOCK_LIGHT,
-                            title = "Light (Stock)",
-                            leading = OptionLeadingVisual.Icon(PanelIcons.themeLight, preserveNativeColors = preserveStockIcons),
-                        ),
-                    )
-                    add(
-                        PanelDialogOption(
-                            id = PanelThemeId.STOCK_DARK,
-                            title = "Dark (Stock)",
-                            leading = OptionLeadingVisual.Icon(PanelIcons.themeDark, preserveNativeColors = preserveStockIcons),
-                        ),
-                    )
-                    for (id in PanelThemes.CUSTOM_THEME_IDS) {
-                        val resolved = PanelThemes.resolve(id, customAccentArgb = state.customAccentArgb)
-                        add(
-                            PanelDialogOption(
-                                id = id,
-                                title = resolved.name,
-                                leading = OptionLeadingVisual.DualSwatch(
-                                    surfaceColor = resolved.panelBackground,
-                                    accentColor = resolved.accent,
-                                ),
-                            ),
-                        )
-                    }
                 }
             }
-            val selectedThemeNormalized = if (localThemeId == PanelThemeId.LEGACY_DARK) {
-                PanelThemeId.STOCK_DARK
-            } else {
-                localThemeId
-            }
             PanelOptionDialogFrame(
-                title = "Theme Mode",
+                title = LocalPanelStyle.current.pick("Theme Mode", "Theme"),
                 options = options,
-                selectedId = selectedThemeNormalized,
+                selectedId = localThemeId,
                 onSelect = { id ->
                     localThemeId = id
                     callbacks.onSelectTheme(id)
@@ -591,7 +604,7 @@ fun PanelDialogHost(
                 },
                 onDismiss = callbacks.onDismissDialog,
                 modifier = modifier,
-                footer = if (PanelThemeId.supportsCustomAccent(selectedThemeNormalized)) {
+                footer = if (PanelThemeId.supportsCustomAccent(localThemeId)) {
                     {
                         AccentSwatchRow(
                             selectedAccentArgb = state.customAccentArgb,
@@ -613,7 +626,7 @@ fun PanelDialogHost(
                 )
             }
             PanelOptionDialogFrame(
-                title = "L2 / R2 Trigger Mode",
+                title = LocalPanelStyle.current.pick("L2 / R2 Trigger Mode", "Triggers"),
                 options = options,
                 selectedId = state.triggerMode.value,
                 onSelect = { id ->
@@ -626,35 +639,30 @@ fun PanelDialogHost(
         }
 
         PanelDialog.Screenshot -> {
+            // Each choice takes the screenshot at once. The default target lives in the app (Capture > Screenshots).
             val options = remember {
                 listOf(
-                    PanelDialogOption(0, "Top Screen", leading = OptionLeadingVisual.Icon(PanelIcons.displayTopOnly)),
-                    PanelDialogOption(1, "Bottom Screen", leading = OptionLeadingVisual.Icon(PanelIcons.displayBottomOnly)),
-                    PanelDialogOption(2, "Both Screens", leading = OptionLeadingVisual.Icon(PanelIcons.displayDual)),
+                    PanelDialogOption(0, "Capture Top Screen", leading = OptionLeadingVisual.Icon(PanelIcons.displayTopOnly)),
+                    PanelDialogOption(1, "Capture Bottom Screen", leading = OptionLeadingVisual.Icon(PanelIcons.displayBottomOnly)),
+                    PanelDialogOption(2, "Capture Both Screens", leading = OptionLeadingVisual.Icon(PanelIcons.displayDual)),
                 )
             }
-            var setAsDefault by remember { mutableStateOf(false) }
             PanelOptionDialogFrame(
-                title = "Capture Screenshot",
+                title = LocalPanelStyle.current.pick("Capture Screenshot", "Screenshot"),
                 options = options,
                 selectedId = state.screenshotDefaultTarget,
+                showRadio = false,
                 onSelect = { target ->
-                    callbacks.onCaptureScreenshot(target, state.screenshotCombineBoth, setAsDefault)
+                    callbacks.onCaptureScreenshot(target, state.screenshotCombineBoth)
                     scheduleDismiss(0L)
                 },
                 onDismiss = callbacks.onDismissDialog,
                 modifier = modifier,
                 footer = {
                     PanelToggleRow(
-                        label = "Combine both screens",
+                        label = "Join Both Screens",
                         checked = state.screenshotCombineBoth,
                         onCheckedChange = callbacks.onScreenshotCombineChange,
-                    )
-                    PanelDialogDivider()
-                    PanelToggleRow(
-                        label = "Set as default",
-                        checked = setAsDefault,
-                        onCheckedChange = { setAsDefault = it },
                     )
                 },
             )
@@ -672,6 +680,7 @@ fun PanelDialogHost(
                 title = "Record Screen",
                 options = options,
                 selectedId = -1,
+                showRadio = false,
                 onSelect = { target ->
                     callbacks.onStartScreenRecord(target)
                     scheduleDismiss(0L)
@@ -815,7 +824,7 @@ private fun AccentSwatchRow(
                         role = Role.RadioButton,
                         onClick = { onSelectAccent(preset.argb) },
                     )
-                    .semantics { contentDescription = preset.name },
+                    .semantics { contentDescription = preset.name; selected = isSelected },
             )
         }
     }
@@ -841,9 +850,7 @@ private fun LightsPickerDialog(
     val moreInteraction = remember { MutableInteractionSource() }
 
     LaunchedEffect(chips.size) {
-        if (chips.isNotEmpty()) {
-            runCatching { initialChipFocus.requestFocus() }
-        }
+        runCatching { initialChipFocus.requestFocus() }
     }
 
     PanelOptionDialogFrame(
@@ -899,6 +906,7 @@ private fun LightsPickerDialog(
                     label = "Sticks",
                     checked = lights.sticksOn,
                     onCheckedChange = onSetSticks,
+                    modifier = if (chips.isEmpty()) Modifier.focusRequester(initialChipFocus) else Modifier,
                 )
 
                 // 4. Brightness slider row
@@ -917,19 +925,20 @@ private fun LightsPickerDialog(
                         onValueChange = { pct, _ ->
                             onSetBrightness(pct.coerceAtLeast(LightsPanelContract.MIN_BRIGHTNESS))
                         },
-                        label = "Brightness",
-                        labelWidth = 76.tdp,
+                        leading = {
+                            Text("Brightness", color = palette.primary, fontSize = 13.tsp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.width(4.dp))
+                        },
                         icon = null,
                         isFillDimmed = !lights.sticksOn,
                         minValue = LightsPanelContract.MIN_BRIGHTNESS,
                         maxValue = LightsPanelContract.MAX_BRIGHTNESS,
-                        consumeHorizontalDpadDown = true,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
                     )
                     Text(
-                        text = "${lights.brightness.coerceIn(0, 100)} %",
+                        text = percent(lights.brightness.coerceIn(0, 100)),
                         color = palette.primary,
                         fontSize = 13.tsp,
                         maxLines = 1,
@@ -1028,40 +1037,49 @@ private fun SingleStickPreviewDot(
     size: Dp,
 ) {
     val palette = LocalPanelPalette.current
-    Canvas(modifier = Modifier.size(size)) {
-        val radius = this.size.minDimension / 2f
-        val center = Offset(this.size.width / 2f, this.size.height / 2f)
-        if (!lit) {
-            val stroke = 2.dp.toPx()
-            drawCircle(
-                color = palette.fourth,
-                radius = radius - stroke / 2f,
-                center = center,
-                style = Stroke(width = stroke),
-            )
-        } else {
-            if (rainbow) {
-                drawCircle(
-                    brush = Brush.sweepGradient(RAINBOW_COLORS, center = center),
-                    radius = radius,
-                    center = center,
-                )
-            } else {
-                drawCircle(
-                    color = Color(0xFF000000.toInt() or (rgb and 0x00FFFFFF)),
-                    radius = radius,
-                    center = center,
-                )
-            }
-            val borderStroke = 1.dp.toPx()
-            drawCircle(
-                color = palette.tertiary,
-                radius = radius - borderStroke / 2f,
-                center = center,
-                style = Stroke(width = borderStroke),
-            )
-        }
-    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .drawWithCache {
+                val radius = this.size.minDimension / 2f
+                val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                val unlitStrokeWidth = 2.dp.toPx()
+                val unlitStroke = Stroke(width = unlitStrokeWidth)
+                val borderStrokeWidth = 1.dp.toPx()
+                val borderStroke = Stroke(width = borderStrokeWidth)
+                val rainbowBrush = if (rainbow) Brush.sweepGradient(RAINBOW_COLORS, center = center) else null
+                onDrawBehind {
+                    if (!lit) {
+                        drawCircle(
+                            color = palette.fourth,
+                            radius = radius - unlitStrokeWidth / 2f,
+                            center = center,
+                            style = unlitStroke,
+                        )
+                    } else {
+                        if (rainbowBrush != null) {
+                            drawCircle(
+                                brush = rainbowBrush,
+                                radius = radius,
+                                center = center,
+                            )
+                        } else {
+                            drawCircle(
+                                color = Color(0xFF000000.toInt() or (rgb and 0x00FFFFFF)),
+                                radius = radius,
+                                center = center,
+                            )
+                        }
+                        drawCircle(
+                            color = palette.tertiary,
+                            radius = radius - borderStrokeWidth / 2f,
+                            center = center,
+                            style = borderStroke,
+                        )
+                    }
+                }
+            },
+    )
 }
 
 @Composable
@@ -1070,39 +1088,47 @@ private fun SplitStickChipDot(
     size: Dp,
 ) {
     val palette = LocalPanelPalette.current
-    Canvas(modifier = Modifier.size(size)) {
-        val radius = this.size.minDimension / 2f
-        val center = Offset(this.size.width / 2f, this.size.height / 2f)
-        if (dot.rainbow) {
-            drawCircle(
-                brush = Brush.sweepGradient(RAINBOW_COLORS, center = center),
-                radius = radius,
-                center = center,
-            )
-        } else {
-            val leftColor = Color(0xFF000000.toInt() or (dot.leftRgb and 0x00FFFFFF))
-            val rightColor = Color(0xFF000000.toInt() or (dot.rightRgb and 0x00FFFFFF))
-            drawArc(
-                color = leftColor,
-                startAngle = 90f,
-                sweepAngle = 180f,
-                useCenter = true,
-            )
-            drawArc(
-                color = rightColor,
-                startAngle = -90f,
-                sweepAngle = 180f,
-                useCenter = true,
-            )
-        }
-        val borderStroke = 1.dp.toPx()
-        drawCircle(
-            color = palette.tertiary,
-            radius = radius - borderStroke / 2f,
-            center = center,
-            style = Stroke(width = borderStroke),
-        )
-    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .drawWithCache {
+                val radius = this.size.minDimension / 2f
+                val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                val borderStrokeWidth = 1.dp.toPx()
+                val borderStroke = Stroke(width = borderStrokeWidth)
+                val rainbowBrush = if (dot.rainbow) Brush.sweepGradient(RAINBOW_COLORS, center = center) else null
+                onDrawBehind {
+                    if (rainbowBrush != null) {
+                        drawCircle(
+                            brush = rainbowBrush,
+                            radius = radius,
+                            center = center,
+                        )
+                    } else {
+                        val leftColor = Color(0xFF000000.toInt() or (dot.leftRgb and 0x00FFFFFF))
+                        val rightColor = Color(0xFF000000.toInt() or (dot.rightRgb and 0x00FFFFFF))
+                        drawArc(
+                            color = leftColor,
+                            startAngle = 90f,
+                            sweepAngle = 180f,
+                            useCenter = true,
+                        )
+                        drawArc(
+                            color = rightColor,
+                            startAngle = -90f,
+                            sweepAngle = 180f,
+                            useCenter = true,
+                        )
+                    }
+                    drawCircle(
+                        color = palette.tertiary,
+                        radius = radius - borderStrokeWidth / 2f,
+                        center = center,
+                        style = borderStroke,
+                    )
+                }
+            },
+    )
 }
 
 @Composable
@@ -1121,7 +1147,7 @@ private fun LightsPresetChip(
         modifier = modifier
             .heightIn(min = 46.tdp)
             .clip(shape)
-            .background(if (focused) palette.panelBackgroundSelected else palette.panelBackground)
+            .background(if (focused) palette.panelBackgroundSelected else LocalPanelCardColor.current)
             .then(
                 if (selected) {
                     Modifier.border(1.5.dp, palette.accent, shape)
@@ -1186,8 +1212,6 @@ private fun CloseBottomScreenTipDialog(
     var checkboxFocused by remember { mutableStateOf(false) }
     val confirmFocusRequester = remember { FocusRequester() }
 
-    val scrimInteraction = remember { MutableInteractionSource() }
-    val cardInteraction = remember { MutableInteractionSource() }
     val checkInteraction = remember { MutableInteractionSource() }
     val cancelInteraction = remember { MutableInteractionSource() }
     val confirmInteraction = remember { MutableInteractionSource() }
@@ -1200,11 +1224,7 @@ private fun CloseBottomScreenTipDialog(
         modifier = modifier
             .fillMaxSize()
             .background(palette.dialogScrim)
-            .clickable(
-                interactionSource = scrimInteraction,
-                indication = null,
-                onClick = onCancel,
-            ),
+            .pointerInput(onCancel) { detectTapGestures { onCancel() } },
         contentAlignment = Alignment.Center,
     ) {
         val dialogWidth = min(420.tdp, maxWidth * 0.80f)
@@ -1212,13 +1232,7 @@ private fun CloseBottomScreenTipDialog(
         Column(
             modifier = Modifier
                 .width(dialogWidth)
-                .clip(RoundedCornerShape(18.tdp))
-                .background(palette.dialogBackground)
-                .clickable(
-                    interactionSource = cardInteraction,
-                    indication = null,
-                    onClick = {},
-                )
+                .dialogCard(palette.dialogBackground)
                 .padding(top = 18.tdp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -1245,7 +1259,7 @@ private fun CloseBottomScreenTipDialog(
             Spacer(modifier = Modifier.height(14.tdp))
 
             Text(
-                text = "After closing the bottom screen, press the AYN key at any time to wake it again.",
+                text = "After closing the bottom screen, press the AYN button at any time to turn it back on.",
                 color = palette.primary,
                 fontSize = 14.tsp,
                 lineHeight = 18.tsp,
@@ -1282,7 +1296,7 @@ private fun CloseBottomScreenTipDialog(
                 PanelRadioCheck(checked = doNotShowAgain)
                 Spacer(modifier = Modifier.width(8.tdp))
                 Text(
-                    text = "Do not show again",
+                    text = panelLabel("Do not show again"),
                     color = palette.secondary,
                     fontSize = 13.tsp,
                 )
@@ -1387,7 +1401,7 @@ private fun CloseBottomScreenTipDialog(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Confirm",
+                        text = panelLabel("Turn Off Screen"),
                         color = palette.accent,
                         fontSize = 15.tsp,
                         fontWeight = FontWeight.Bold,

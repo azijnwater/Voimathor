@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class VoimaCore private constructor(private val app: Context) {
-    val settings = VoimaSettings.get(app)
+    val settings: VoimaSettings get() = VoimaSettings.get(app)
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     /** Runs [block] on the serial root worker. */
@@ -23,8 +23,16 @@ class VoimaCore private constructor(private val app: Context) {
 
     companion object {
         @Volatile private var instance: VoimaCore? = null
-        fun get(context: Context): VoimaCore = instance ?: synchronized(this) {
-            instance ?: VoimaCore(context.applicationContext).also { instance = it }
+        @Volatile private var instanceApp: Context? = null
+        fun get(context: Context): VoimaCore {
+            val app = context.applicationContext
+            instance?.takeIf { instanceApp === app }?.let { return it }
+            return synchronized(this) {
+                instance?.takeIf { instanceApp === app } ?: VoimaCore(app).also {
+                    instance = it
+                    instanceApp = app
+                }
+            }
         }
     }
 }

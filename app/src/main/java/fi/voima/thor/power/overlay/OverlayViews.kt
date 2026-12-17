@@ -65,10 +65,22 @@ import fi.voima.thor.ui.theme.VoimaType
 /** How the overlay looks: section 3's layout, size and background opacity. */
 data class OverlayStyle(val layout: OverlayLayout = OverlayLayout.ONE_LINE, val sizePercent: Int = 100, val opacityPercent: Int = 85)
 
+/**
+ * The overlay sits on a dark scrim over any game, light or dark, so it has its own colours: light text, and warn and
+ * hot tones bright enough to read on near-black (amber 11.7:1, red 6.8:1 on #101216).
+ */
+private object Scrim {
+    val Background = Color(0xFF101216)
+    val Text = Color(0xFFF2F3F5)
+    val Muted = Color(0xFFA9AEB8)
+    val Warn = Color(0xFFFFC24D)
+    val Hot = Color(0xFFFF6B6B)
+}
+
 private fun Tone.color(): Color = when (this) {
-    Tone.NORMAL -> Voima.Text
-    Tone.WARN -> Voima.Warn
-    Tone.HOT -> Voima.Error
+    Tone.NORMAL -> Scrim.Text
+    Tone.WARN -> Scrim.Warn
+    Tone.HOT -> Scrim.Hot
 }
 
 /**
@@ -87,8 +99,8 @@ fun OverlayPanel(
     onDragEnd: () -> Unit = {},
 ) {
     val k = style.sizePercent / 100f
-    val label = TextStyle(fontFamily = Nunito, fontWeight = FontWeight(800), fontSize = (11 * k).sp, lineHeight = (14 * k).sp, color = Voima.Muted)
-    val value = TextStyle(fontFamily = Mono, fontWeight = FontWeight(500), fontSize = (14 * k).sp, lineHeight = (18 * k).sp, color = Voima.Text)
+    val label = TextStyle(fontFamily = Nunito, fontWeight = FontWeight(800), fontSize = (11 * k).sp, lineHeight = (14 * k).sp, color = Scrim.Muted)
+    val value = TextStyle(fontFamily = Mono, fontWeight = FontWeight(500), fontSize = (14 * k).sp, lineHeight = (18 * k).sp, color = Scrim.Text)
     // The window follows the finger, so moves are measured from the grab point, not from the last event.
     val drag = if (onDrag == null) Modifier else Modifier.pointerInput(Unit) {
         var grab = Offset.Zero
@@ -101,7 +113,7 @@ fun OverlayPanel(
     val box = modifier
         .onSizeChanged(onSize)
         .then(drag)
-        .background(Voima.Raised.copy(alpha = style.opacityPercent / 100f), shape)
+        .background(Scrim.Background.copy(alpha = style.opacityPercent / 100f), shape)
         .padding(horizontal = (10 * k).dp, vertical = (5 * k).dp)
     if (style.layout == OverlayLayout.ONE_LINE) {
         FlowRow(box, horizontalArrangement = Arrangement.spacedBy((12 * k).dp), verticalArrangement = Arrangement.spacedBy((2 * k).dp)) {

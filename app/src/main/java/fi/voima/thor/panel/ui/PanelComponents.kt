@@ -41,7 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -52,7 +53,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
@@ -97,12 +97,13 @@ fun Modifier.verticalFill(spec: VerticalFillSpec, shape: Shape): Modifier =
     this
         .clip(shape)
         .background(spec.baseColor, shape)
-        .drawBehind {
-            if (spec.isGradient) {
-                val colorStops = spec.stops.map { it.fraction to it.color }.toTypedArray()
-                drawRect(brush = Brush.verticalGradient(colorStops = colorStops))
-            }
-        }
+        .then(
+            if (spec.isGradient) Modifier.drawWithCache {
+                val stops = spec.stops.map { it.fraction to it.color }.toTypedArray()
+                val gradient = Brush.verticalGradient(colorStops = stops)
+                onDrawBehind { drawRect(gradient) }
+            } else Modifier,
+        )
 
 /**
  * Reusable Thor panel tile button used on the Mode page, Settings quick-toggle grid, and nav bar.
@@ -155,7 +156,7 @@ fun PanelTileButton(
 
     Column(
         modifier = modifier
-            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .alpha(if (enabled) 1f else 0.45f)
             .clip(RoundedCornerShape(10.tdp))
             .background(focusBg)
             .onFocusChanged { focused = it.isFocused }
@@ -235,15 +236,17 @@ fun PanelTileButton(
                     .height(labelHeight),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = label,
-                    color = labelColor,
-                    fontSize = 11f.tsp * effectiveTextScale,
-                    lineHeight = 12.5f.tsp * effectiveTextScale,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = panelLabel(label),
+                        color = labelColor,
+                        fontSize = 11f.tsp * effectiveTextScale,
+                        lineHeight = 12.5f.tsp * effectiveTextScale,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
     }
@@ -271,7 +274,7 @@ fun PanelHorizontalSlider(
     minValue: Int = 0,
     maxValue: Int = 100,
     canFocus: Boolean = true,
-    consumeHorizontalDpadDown: Boolean = false,
+    leading: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalPanelPalette.current
     var focused by remember { mutableStateOf(false) }
@@ -309,16 +312,7 @@ fun PanelHorizontalSlider(
                 if (!isLeft && !isRight) return@onKeyEvent false
 
                 when (native.action) {
-                    AndroidKeyEvent.ACTION_DOWN -> {
-                        if (consumeHorizontalDpadDown &&
-                            (native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_LEFT ||
-                                native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_RIGHT)
-                        ) {
-                            true
-                        } else {
-                            false
-                        }
-                    }
+                    AndroidKeyEvent.ACTION_DOWN -> true
                     AndroidKeyEvent.ACTION_UP -> {
                         val delta = if (isLeft) -10 else 10
                         val next = (value + delta).coerceIn(minValue, maxValue)
@@ -330,6 +324,7 @@ fun PanelHorizontalSlider(
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        leading?.invoke()
         if (label != null && labelWidth > 0.dp) {
             Box(
                 modifier = Modifier
@@ -338,7 +333,7 @@ fun PanelHorizontalSlider(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = label,
+                    text = panelLabel(label),
                     color = palette.primary,
                     fontSize = 11.3f.tsp,
                     lineHeight = 13f.tsp,
@@ -384,8 +379,10 @@ fun PanelHorizontalSlider(
                             onHorizontalDrag = { change, _ ->
                                 change.consume()
                                 val pct = xToPercent(change.position.x)
-                                dragPercent = pct
-                                onValueChange(pct, true)
+                                if (pct != dragPercent) {
+                                    dragPercent = pct
+                                    onValueChange(pct, true)
+                                }
                             },
                             onDragEnd = {
                                 val finalPct = dragPercent
@@ -491,44 +488,52 @@ fun PanelRingGauge(
             modifier = Modifier.size(diameter),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val strokeWidth = size.minDimension * 0.055f
-                val inset = strokeWidth / 2f
-                val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
-                val topLeft = Offset(inset, inset)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val strokeWidth = size.minDimension * 0.055f
+                        val inset = strokeWidth / 2f
+                        val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+                        val topLeft = Offset(inset, inset)
+                        val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                        val dotCenter = Offset(size.width / 2f, inset)
+                        val dotRadius = strokeWidth * 0.425f
+                        onDrawBehind {
+                            // 360° background track
+                            drawArc(
+                                color = trackColor,
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = stroke,
+                            )
 
-                // 360° background track
-                drawArc(
-                    color = trackColor,
-                    startAngle = 0f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                )
+                            // Value arc from 12 o'clock (-90°)
+                            val sweep = animatedFraction.value * 360f
+                            if (sweep != 0f) {
+                                drawArc(
+                                    color = arcColor,
+                                    startAngle = -90f,
+                                    sweepAngle = sweep,
+                                    useCenter = false,
+                                    topLeft = topLeft,
+                                    size = arcSize,
+                                    style = stroke,
+                                )
+                            }
 
-                // Value arc from 12 o'clock (-90°)
-                val sweep = animatedFraction.value * 360f
-                if (sweep != 0f) {
-                    drawArc(
-                        color = arcColor,
-                        startAngle = -90f,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                    )
-                }
-
-                // 12 o'clock top cap dot
-                drawCircle(
-                    color = topDotColor,
-                    radius = strokeWidth * 0.425f,
-                    center = Offset(size.width / 2f, inset),
-                )
-            }
+                            // 12 o'clock top cap dot
+                            drawCircle(
+                                color = topDotColor,
+                                radius = dotRadius,
+                                center = dotCenter,
+                            )
+                        }
+                    },
+            )
 
             // Title (top 44% box)
             Box(
@@ -584,39 +589,48 @@ fun PanelRadioCheck(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
-    Canvas(modifier = modifier.size(18.tdp)) {
-        val diameter = size.minDimension
-        val center = Offset(size.width / 2f, size.height / 2f)
-        if (checked) {
-            drawCircle(
-                color = palette.accent,
-                radius = diameter / 2f,
-                center = center,
-            )
-            val path = Path().apply {
-                moveTo(size.width * 0.27f, size.height * 0.51f)
-                lineTo(size.width * 0.43f, size.height * 0.67f)
-                lineTo(size.width * 0.74f, size.height * 0.35f)
-            }
-            drawPath(
-                path = path,
-                color = palette.onAccent,
-                style = Stroke(
+    Box(
+        modifier = modifier
+            .size(18.tdp)
+            .drawWithCache {
+                val diameter = size.minDimension
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val checkPath = Path().apply {
+                    moveTo(size.width * 0.27f, size.height * 0.51f)
+                    lineTo(size.width * 0.43f, size.height * 0.67f)
+                    lineTo(size.width * 0.74f, size.height * 0.35f)
+                }
+                val checkStroke = Stroke(
                     width = diameter * 0.11f,
                     cap = StrokeCap.Round,
                     join = StrokeJoin.Round,
-                ),
-            )
-        } else {
-            val stroke = diameter * 0.08f
-            drawCircle(
-                color = palette.primary,
-                radius = (diameter * 0.90f - stroke) / 2f,
-                center = center,
-                style = Stroke(width = stroke),
-            )
-        }
-    }
+                )
+                val ringStrokeWidth = diameter * 0.08f
+                val ringStroke = Stroke(width = ringStrokeWidth)
+                val ringRadius = (diameter * 0.90f - ringStrokeWidth) / 2f
+                onDrawBehind {
+                    if (checked) {
+                        drawCircle(
+                            color = palette.accent,
+                            radius = diameter / 2f,
+                            center = center,
+                        )
+                        drawPath(
+                            path = checkPath,
+                            color = palette.onAccent,
+                            style = checkStroke,
+                        )
+                    } else {
+                        drawCircle(
+                            color = palette.primary,
+                            radius = ringRadius,
+                            center = center,
+                            style = ringStroke,
+                        )
+                    }
+                }
+            },
+    )
 }
 
 /** Standard dialog toggle row (`42` raw dp height, `20` raw dp H padding, `38 × 20` raw dp pill switch). */
@@ -659,7 +673,7 @@ fun PanelToggleRow(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = label,
+            text = panelLabel(label),
             color = palette.primary,
             fontSize = 13.tsp,
             fontWeight = FontWeight.Medium,
@@ -718,7 +732,7 @@ fun <T> PanelSegmentedRow(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = label,
+            text = panelLabel(label),
             color = palette.primary,
             fontSize = 13.tsp,
             fontWeight = FontWeight.Medium,
@@ -743,18 +757,22 @@ fun <T> PanelSegmentedRow(
                 val pillShape = RoundedCornerShape(8.tdp)
 
                 val pillBg = when {
-                    isSelected -> palette.accent
                     pillFocused -> palette.panelBackgroundSelected
+                    isSelected -> palette.accent
                     else -> Color.Transparent
                 }
-                val textColor = if (isSelected) palette.onAccent else palette.secondary
+                val textColor = when {
+                    pillFocused -> palette.primary
+                    isSelected -> palette.onAccent
+                    else -> palette.secondary
+                }
 
                 Box(
                     modifier = Modifier
                         .clip(pillShape)
                         .background(pillBg)
                         .then(
-                            if (pillFocused && !isSelected) {
+                            if (pillFocused) {
                                 Modifier.border(1.dp, palette.accent, pillShape)
                             } else {
                                 Modifier
@@ -781,7 +799,7 @@ fun <T> PanelSegmentedRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = optionLabel,
+                        text = panelLabel(optionLabel),
                         color = textColor,
                         fontSize = 11.tsp,
                         fontWeight = FontWeight.Bold,

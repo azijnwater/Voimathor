@@ -1,5 +1,6 @@
 package fi.voima.thor.lights
 
+import fi.voima.thor.core.Thor
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -19,7 +20,6 @@ import fi.voima.thor.core.helper.HelperOwner
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.settings.VoimaSettings
 import fi.voima.thor.core.About
-import fi.voima.thor.power.facade.PowerGate
 import fi.voima.thor.power.store.PowerStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +42,7 @@ class LightsHost(context: Context) {
         root = { key, value -> RootClient.shared.exec(putCommand(key, value)).isSuccess },
         loop = ExecutorLightsLoop(),
         now = SystemClock::elapsedRealtime,
-        supported = PowerGate.isThor(Build.MODEL, Build.SOC_MODEL),
+        supported = Thor.supported(),
         setupDone = { VoimaSettings.get(app).value.onboardingDone },
     )
 

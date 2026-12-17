@@ -26,6 +26,9 @@ import fi.voima.thor.power.store.GameSettings
 import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.Priority
 import fi.voima.thor.ui.components.ChoiceRow
+import fi.voima.thor.ui.components.NavRow
+import fi.voima.thor.ui.GuardDraft
+import fi.voima.thor.ui.rememberDraftGate
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.SecondaryButton
 import fi.voima.thor.ui.components.Section
@@ -37,9 +40,9 @@ import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private data class InstalledApp(val packageName: String, val label: String)
+internal data class InstalledApp(val packageName: String, val label: String)
 
-/** The Games tab: the per-game switch, the app list and the per-game editor (section 9). */
+/** The Games tab: the per-game switch, the games with their own settings, then every other app to add (section 9). */
 @Composable
 internal fun GamesPage(core: PowerCore, st: PowerState) {
     val ctx = LocalContext.current
@@ -70,23 +73,32 @@ internal fun GamesPage(core: PowerCore, st: PowerState) {
         ToggleRow("Per-game settings", s.perGame) { ctx.openGrant(core.setPerGame(it)) }
         ToggleRow("Banner when settings switch", s.banner) { core.setBanner(it) }
     }
-    Section("Apps") {
-        val loaded = apps
-        if (loaded == null) {
-            Txt("Loading apps…", style = VoimaType.Muted)
-            return@Section
-        }
-        TextInputRow("Search", query, placeholder = "App name") { query = it }
-        val q = query.trim()
-        val shown = (if (q.isEmpty()) loaded else loaded.filter { it.label.contains(q, ignoreCase = true) })
-            .sortedByDescending { it.packageName in s.games }
-        shown.forEach { app ->
+    val loaded = apps
+    if (loaded == null) {
+        Section("") { Txt("Loading apps…", style = VoimaType.Muted) }
+        return
+    }
+    val (configured, others) = loaded.partition { it.packageName in s.games }
+    Section("Your games") {
+        configured.forEach { app ->
             key(app.packageName) {
-                // Only games with their own settings carry a line: it says what they use.
-                SettingRow(app.label, s.games[app.packageName]?.let { gameSummary(it, s, st.screenHz) }, onClick = { editing = app.packageName })
+                NavRow(app.label, s.games[app.packageName]?.let { gameSummary(it, s, st.screenHz) }, value = "Edit") {
+                    editing = app.packageName
+                }
             }
         }
-        if (shown.isEmpty() && q.isNotEmpty()) Txt("No app called \"$q\".", style = VoimaType.Muted)
+        if (configured.isEmpty()) Txt("No game has its own settings yet. Add one below.", style = VoimaType.Muted)
+    }
+    Section("Add game") {
+        TextInputRow("Search", query, placeholder = "App name") { query = it }
+        val q = query.trim()
+        val shown = if (q.isEmpty()) others else others.filter { it.label.contains(q, ignoreCase = true) }
+        shown.forEach { app ->
+            key(app.packageName) { SettingRow(app.label, onClick = { editing = app.packageName }) }
+        }
+        if (shown.isEmpty()) {
+            Txt(if (q.isNotEmpty()) "No app called \"$q\"." else "Every app already has its own settings.", style = VoimaType.Muted)
+        }
     }
 }
 
@@ -97,19 +109,27 @@ internal fun gameSummary(g: GameSettings, s: PowerSettings, screenHz: Int?): Str
     g.overlay?.let { add(if (it) "Overlay shown" else "Overlay hidden") }
 }.joinToString(" · ").ifEmpty { "Default" }
 
-/** The per-game editor, inline. Every row but Target fps has a Default that follows the global setting. */
+/** An inherited choice, named with the value it inherits now: "Use global (Auto)". */
+internal fun inherited(global: String) = "Use global ($global)"
+
+internal fun onOff(on: Boolean) = if (on) "On" else "Off"
+
+/**
+ * The per-game editor, inline. Every row but Target fps can follow the global setting, and says what that is now.
+ * Save and Cancel sit at the top, so they are in view on entry. Leaving with unsaved changes asks first.
+ */
 @Composable
-private fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, existing: GameSettings?, onDone: () -> Unit) {
+internal fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, existing: GameSettings?, onDone: () -> Unit) {
     val s = st.settings
     val start = existing ?: GameSettings(app.packageName)
     var mode by remember(app.packageName) { mutableStateOf(start.mode) }
     var fan by remember(app.packageName) { mutableStateOf(start.fan) }
-    // No Default for the target: pre-filled from the global one and always saved as the game's own share.
+    // No global choice for the target: pre-filled from the global one and always saved as the game's own share.
     var share by remember(app.packageName) { mutableStateOf(start.share ?: s.frameShare) }
     var park by remember(app.packageName) { mutableStateOf(start.park) }
     var priority by remember(app.packageName) { mutableStateOf(start.priority) }
     var overlay by remember(app.packageName) { mutableStateOf(start.overlay) }
-    BackHandler(onBack = onDone)
+    var confirmRemove by remember(app.packageName) { mutableStateOf(false) }
 
     val modes: List<GameMode?> = buildList {
         add(null)
@@ -118,38 +138,67 @@ private fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, exist
         add(GameMode.Stock)
     }
     val auto = (mode ?: GameMode.Of(s.mode)) == GameMode.Of(PowerMode.AUTO)
+    fun draft() = GameSettings(
+        pkg = app.packageName,
+        mode = mode,
+        fan = fan,
+        share = share.takeIf { auto },
+        park = park.takeIf { auto },
+        priority = priority.takeIf { auto },
+        overlay = overlay,
+    )
+    // What Save would write on entry; any difference from it is unsaved.
+    val initial = remember(app.packageName) { draft() }
+    val dirty = draft() != initial
+    val gate = rememberDraftGate()
+    GuardDraft(gate, app.label, dirty) { core.saveGame(draft()); true }
+    BackHandler { gate.leave(onDone) }
 
     Section(app.label) {
-        ChoiceRow("Mode", null, modes, mode, { gameModeName(it, s) }) { mode = it }
-        ChoiceRow("Fan", null, listOf<FanMode?>(null) + FAN_MODES, fan, { it?.let(Banner::fanName) ?: "Default" }) { fan = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PrimaryButton("Save") {
+                core.saveGame(draft())
+                onDone()
+            }
+            SecondaryButton("Cancel", onClick = onDone)
+        }
+        ChoiceRow("Mode", null, modes, mode, { it?.let { m -> gameModeName(m, s) } ?: inherited(Banner.modeName(s.mode)) }) { mode = it }
+        ChoiceRow(
+            "Fan",
+            null,
+            listOf<FanMode?>(null) + FanMode.PROFILES,
+            fan,
+            { it?.let(Banner::fanName) ?: inherited(s.fanMode?.let(Banner::fanName) ?: "Thor's own") },
+        ) { fan = it }
         if (auto) {
             val offers = st.screenHz?.let { FrameTarget.offered(it) }.orEmpty()
             FrameTargetRow(offers, FrameTarget.resolve(share, st.screenHz).running) { share = it }
-            ChoiceRow("Park big cores", null, listOf(null, true, false), park, { when (it) { null -> "Default"; true -> "On"; false -> "Off" } }) { park = it }
-            ChoiceRow("Priority", null, listOf<Priority?>(null) + Priority.entries, priority, { it?.let(::priorityName) ?: "Default" }) { priority = it }
+            if (offers.isNotEmpty()) Txt("Auto keeps this game's own target, starting from the global one.", style = VoimaType.Muted)
+            ChoiceRow("Park big cores", PARK_DETAIL, listOf(null, true, false), park, { it?.let(::onOff) ?: inherited(onOff(s.park)) }) { park = it }
+            ChoiceRow("Priority", null, listOf<Priority?>(null) + Priority.entries, priority, { it?.let(::priorityName) ?: inherited(priorityName(s.priority)) }) {
+                priority = it
+            }
         }
-        ChoiceRow("Overlay", null, listOf(null, true, false), overlay, { when (it) { null -> "Default"; true -> "Show"; false -> "Hide" } }) { overlay = it }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PrimaryButton("Save") {
-                val game = GameSettings(
-                    pkg = app.packageName,
-                    mode = mode,
-                    fan = fan,
-                    share = share.takeIf { auto },
-                    park = park.takeIf { auto },
-                    priority = priority.takeIf { auto },
-                    overlay = overlay,
-                )
-                core.saveGame(game)
-                onDone()
-            }
-            if (existing != null) {
-                SecondaryButton("Remove") {
-                    core.removeGame(app.packageName)
-                    onDone()
+        ChoiceRow(
+            "Overlay",
+            null,
+            listOf(null, true, false),
+            overlay,
+            { when (it) { null -> inherited(if (s.overlay) "Show" else "Hide"); true -> "Show"; false -> "Hide" } },
+        ) { overlay = it }
+        if (existing != null) {
+            if (confirmRemove) {
+                Txt("Remove ${app.label}'s own settings? It follows the global settings again.", style = VoimaType.Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton("Remove") {
+                        core.removeGame(app.packageName)
+                        onDone()
+                    }
+                    SecondaryButton("Keep them") { confirmRemove = false }
                 }
+            } else {
+                Row { SecondaryButton("Remove from Your games") { confirmRemove = true } }
             }
-            SecondaryButton("Cancel", onClick = onDone)
         }
     }
 }
@@ -157,6 +206,6 @@ private fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, exist
 internal fun gameModeName(mode: GameMode?, s: PowerSettings): String = when (mode) {
     null -> "Default"
     GameMode.Stock -> "Stock (don't tune)"
-    is GameMode.Setup -> s.setups.firstOrNull { it.id == mode.id }?.name ?: "Saved setup"
+    is GameMode.Setup -> s.setups.firstOrNull { it.id == mode.id }?.name ?: "Saved profile"
     is GameMode.Of -> Banner.modeName(mode.mode)
 }

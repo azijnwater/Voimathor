@@ -1,0 +1,406 @@
+package fi.voima.thor.core.settings
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.dual.Assistant
+import fi.voima.thor.lights.ChargingRule
+import fi.voima.thor.lights.Effect
+import fi.voima.thor.lights.InGameLights
+import fi.voima.thor.lights.LightsSettings
+import fi.voima.thor.lights.LightsStore
+import fi.voima.thor.lights.Look
+import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.Speed
+import fi.voima.thor.lights.VoimaLights
+import fi.voima.thor.panel.controls.PanelPrefs
+import fi.voima.thor.panel.controls.ScreenshotTarget
+import fi.voima.thor.panel.model.PanelLayout
+import fi.voima.thor.panel.model.PanelLayoutStore
+import fi.voima.thor.panel.model.Readouts
+import fi.voima.thor.panel.model.StartPage
+import fi.voima.thor.panel.service.DirectBootOnboarding
+import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.power.auto.AutoMemory
+import fi.voima.thor.power.auto.PrefsMemoryStorage
+import fi.voima.thor.power.device.CustomGovernor
+import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.device.Limits
+import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.power.store.FanPoint
+import fi.voima.thor.power.store.FanStyle
+import fi.voima.thor.power.store.FrameShare
+import fi.voima.thor.power.store.GameMode
+import fi.voima.thor.power.store.GameSettings
+import fi.voima.thor.power.store.OverlayElement
+import fi.voima.thor.power.store.OverlayLayout
+import fi.voima.thor.power.store.OverlayPosition
+import fi.voima.thor.power.store.PowerSettings
+import fi.voima.thor.power.store.Priority
+import fi.voima.thor.power.store.QuickMenuScope
+import fi.voima.thor.replay.ClipLength
+import fi.voima.thor.replay.ReplayAudio
+import fi.voima.thor.replay.ReplayPrefs
+import fi.voima.thor.replay.ReplayQuality
+import fi.voima.thor.replay.ReplaySettings
+import fi.voima.thor.sleep.SleepHost
+import fi.voima.thor.sleep.SleepSettings
+import fi.voima.thor.sleep.VoimaSleep
+import fi.voima.thor.ui.setup.PanelFirstRun
+import fi.voima.thor.ui.setup.seedStarterTilesIfFresh
+import fi.voima.thor.core.VoimaCore
+import fi.voima.thor.update.Updater
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import fi.voima.thor.panel.theme.PanelStyle
+import fi.voima.thor.panel.theme.PanelThemeId
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class AppConfigResetAndBackupTest {
+    private lateinit var ctx: Context
+
+    @Before
+    fun setUp() {
+        ctx = ApplicationProvider.getApplicationContext()
+        VoimaSettings.resetForTest()
+        ReplaySettings.resetForTest()
+        AppConfigResetter.resetAll(ctx)
+    }
+
+    @Test
+    fun resetAllClearsEveryStoreIncludingCeAndDeAndEmitsDefaults() {
+        populateAllStores()
+
+        AppConfigResetter.resetAll(ctx)
+
+        // Core & Direct Boot onboarding
+        assertEquals(Settings(), VoimaSettings.get(ctx).value)
+        assertFalse(DirectBootOnboarding.isDone(ctx))
+        assertTrue(PanelFirstRun.replaceStock)
+        assertTrue(ctx.getSharedPreferences(Assistant.PREFS_NAME, Context.MODE_PRIVATE).all.isEmpty())
+
+        // Panel prefs (both CE and DE) + layout (both DE and legacy CE)
+        val runtime = PanelRuntime.get(ctx)
+        assertEquals(PanelLayout(), runtime.layout.value)
+        assertTrue(runtime.oledPixelShift)
+        assertFalse(runtime.oledIdleAutoDim)
+        assertEquals(0, runtime.overlayTransparencyPercent)
+        assertEquals(PanelRuntime.DEFAULT_BLUR_PERCENT, runtime.overlayBlurPercent)
+        assertTrue(runtime.replaceStockPreferred)
+        assertTrue(ctx.getSharedPreferences(PanelPrefs.PREFS_NAME, Context.MODE_PRIVATE).all.isEmpty())
+        assertTrue(
+            ctx.createDeviceProtectedStorageContext()
+                .getSharedPreferences(PanelPrefs.PREFS_NAME, Context.MODE_PRIVATE).all.isEmpty(),
+        )
+        assertTrue(ctx.getSharedPreferences(PanelLayoutStore.PREFS_NAME, Context.MODE_PRIVATE).all.isEmpty())
+        assertTrue(
+            ctx.createDeviceProtectedStorageContext()
+                .getSharedPreferences(PanelLayoutStore.PREFS_NAME, Context.MODE_PRIVATE).all.isEmpty(),
+        )
+
+        // Fresh starter tiles should seed again just like a clean install
+        assertTrue(seedStarterTilesIfFresh(VoimaCore.get(ctx), runtime))
+
+        // Power + Auto memory
+        assertEquals(PowerSettings(), VoimaPower.of(ctx).store.value)
+        assertTrue(ctx.getSharedPreferences(PrefsMemoryStorage.FILE, Context.MODE_PRIVATE).all.isEmpty())
+
+        // Lights
+        assertEquals(LightsSettings(), VoimaLights.of(ctx).store.value)
+        assertEquals(LightsSettings(), VoimaLights.of(ctx).state.value.settings)
+
+        // Replay
+        assertEquals(ReplayPrefs(), ReplaySettings.get(ctx).value)
+
+        // Sleep + auxiliary sleep stores
+        assertEquals(SleepSettings(), VoimaSleep.settings(ctx).value)
+        for (file in SleepHost.SLEEP_PREFS_FILES) {
+            assertTrue("Expected $file to be empty", ctx.getSharedPreferences(file, Context.MODE_PRIVATE).all.isEmpty())
+        }
+
+        // Updater
+        assertTrue(Updater.get(ctx).autoUpdate.value)
+    }
+
+    @Test
+    fun exportResetAndImportRoundTripsAllSettingsIncludingCeAndDe() {
+        populateAllStores()
+
+        val expectedCore = VoimaSettings.get(ctx).value
+        val expectedUpdater = Updater.get(ctx).autoUpdate.value
+        val runtime = PanelRuntime.get(ctx)
+        val expectedLayout = runtime.layout.value
+        val expectedTilesOrder = runtime.prefs.getString(PanelPrefs.KEY_QUICK_TILE_ORDER)
+        val expectedTilesDisabled = runtime.prefs.getString(PanelPrefs.KEY_DISABLED_QUICK_TILES)
+        val expectedPower = VoimaPower.of(ctx).store.value
+        val expectedSleep = VoimaSleep.settings(ctx).value
+        val expectedLights = VoimaLights.of(ctx).store.value
+        val expectedReplay = ReplaySettings.get(ctx).value
+
+        val json = AppConfigBackup.exportJson(ctx)
+        val root = JSONObject(json)
+        assertEquals(AppConfigBackup.FORMAT, root.getString("format"))
+        assertEquals(AppConfigBackup.SCHEMA_VERSION, root.getInt("schemaVersion"))
+
+        // Wipe everything back to defaults
+        AppConfigResetter.resetAll(ctx)
+        assertEquals(PowerSettings(), VoimaPower.of(ctx).store.value)
+        assertEquals(LightsSettings(), VoimaLights.of(ctx).store.value)
+        assertEquals(SleepSettings(), VoimaSleep.settings(ctx).value)
+        assertEquals(ReplayPrefs(), ReplaySettings.get(ctx).value)
+        assertFalse(runtime.oledIdleAutoDim)
+
+        // Simulate user already completed onboarding before importing
+        VoimaSettings.get(ctx).update { it.copy(onboardingDone = true) }
+
+        val result = AppConfigBackup.importJson(ctx, json)
+        assertEquals(ConfigImportResult.Success, result)
+
+        // Onboarding flag preserved; stopWifiDebugLog restored
+        assertTrue(VoimaSettings.get(ctx).value.onboardingDone)
+        assertEquals(expectedCore.stopWifiDebugLog, VoimaSettings.get(ctx).value.stopWifiDebugLog)
+        assertEquals(expectedUpdater, Updater.get(ctx).autoUpdate.value)
+
+        // Panel layout & CE+DE prefs restored
+        assertEquals(expectedLayout, runtime.layout.value)
+        assertEquals(expectedTilesOrder, runtime.prefs.getString(PanelPrefs.KEY_QUICK_TILE_ORDER))
+        assertEquals(expectedTilesDisabled, runtime.prefs.getString(PanelPrefs.KEY_DISABLED_QUICK_TILES))
+        assertEquals(false, runtime.oledPixelShift)
+        assertEquals(true, runtime.oledIdleAutoDim)
+        assertEquals(45, runtime.overlayTransparencyPercent)
+        assertEquals(65, runtime.overlayBlurPercent)
+        assertEquals(ScreenshotTarget.TOP.value, runtime.screenshotTargetMode)
+        assertEquals(true, runtime.screenshotCombineBoth)
+        assertEquals(30, runtime.recordFps)
+        assertEquals(false, runtime.replaceStockPreferred)
+        assertEquals(PanelStyle.VOIMA, runtime.panelStyle)
+        // The retired id 2 was migrated to Stock Dark on write.
+        assertEquals(PanelThemeId.STOCK_DARK, runtime.themeId)
+
+        // Verify DE mirror of voima_panel_prefs also has restored values
+        val dePanelPrefs = ctx.createDeviceProtectedStorageContext()
+            .getSharedPreferences(PanelPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+        assertFalse(dePanelPrefs.getBoolean(PanelPrefs.KEY_OLED_PIXEL_SHIFT, true))
+        assertTrue(dePanelPrefs.getBoolean(PanelPrefs.KEY_OLED_IDLE_AUTO_DIM, false))
+        assertEquals(45, dePanelPrefs.getInt(PanelPrefs.KEY_OVERLAY_TRANSPARENCY_PERCENT, 0))
+
+        // Power, saved profiles, per-game profiles, custom fan curve
+        assertEquals(expectedPower, VoimaPower.of(ctx).store.value)
+
+        // Sleep
+        assertEquals(expectedSleep, VoimaSleep.settings(ctx).value)
+
+        // Lights & custom presets
+        assertEquals(expectedLights, VoimaLights.of(ctx).store.value)
+
+        // Replay
+        assertEquals(expectedReplay, ReplaySettings.get(ctx).value)
+    }
+
+    @Test
+    fun anOldBackupKeepsTheCurrentStyleAndMigratesARetiredTheme() {
+        val runtime = PanelRuntime.get(ctx)
+        val root = JSONObject(AppConfigBackup.exportJson(ctx))
+        val panel = root.getJSONObject("panel")
+        panel.remove("panelStyle")
+        panel.put("themeId", PanelThemeId.PURE_OLED)
+        runtime.panelStyle = PanelStyle.VOIMA
+        VoimaSettings.get(ctx).update { it.copy(onboardingDone = true) }
+
+        assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, root.toString()))
+
+        assertEquals(PanelStyle.VOIMA, runtime.panelStyle)
+        assertEquals(PanelThemeId.DARK_OLED, runtime.themeId)
+    }
+
+    @Test
+    fun importRejectsCorruptEmptyAndUnsupportedSchemaWithoutMutatingState() {
+        val runtime = PanelRuntime.get(ctx)
+        runtime.oledIdleAutoDim = true
+        ReplaySettings.get(ctx).update { it.copy(length = ClipLength.M5) }
+
+        val badInputs = listOf(
+            "",
+            "{ not valid json",
+            """{"format":"other-app","schemaVersion":1}""",
+            """{"format":"voimathor-config","schemaVersion":99,"core":{},"panel":{},"power":{},"sleep":{},"lights":{},"replay":{}}""",
+            """{"format":"voimathor-config","schemaVersion":1,"core":{}}""",
+        )
+
+        for (bad in badInputs) {
+            val res = AppConfigBackup.importJson(ctx, bad)
+            assertTrue("Expected Error for input: $bad", res is ConfigImportResult.Error)
+        }
+
+        // Existing state must remain untouched
+        assertTrue(runtime.oledIdleAutoDim)
+        assertEquals(ClipLength.M5, ReplaySettings.get(ctx).value.length)
+    }
+
+    private fun populateAllStores() {
+        VoimaSettings.get(ctx).update { it.copy(onboardingDone = true, stopWifiDebugLog = true) }
+        DirectBootOnboarding.setDone(ctx, true)
+        ctx.getSharedPreferences(Assistant.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean("replayTilePlaced", true).commit()
+        PanelFirstRun.replaceStock = false
+
+        val runtime = PanelRuntime.get(ctx)
+        runtime.setLayout(
+            PanelLayout(
+                columns = 5,
+                rows = 3,
+                toggleNames = false,
+                fpsCard = false,
+                readouts = Readouts.LINE,
+                displayModes = false,
+                brightness = false,
+                volume = false,
+                startPage = StartPage.SETTINGS,
+            ),
+        )
+        // Also populate legacy CE layout prefs to ensure reset clears it too
+        ctx.getSharedPreferences(PanelLayoutStore.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putInt(PanelLayoutStore.KEY_COLUMNS, 5).commit()
+
+        runtime.prefs.putString(PanelPrefs.KEY_QUICK_TILE_ORDER, "wifi,bluetooth,instant_replay")
+        runtime.prefs.putString(PanelPrefs.KEY_DISABLED_QUICK_TILES, "mute")
+        runtime.prefs.putString(PanelPrefs.KEY_KNOWN_QUICK_TILES, "wifi,bluetooth,instant_replay,mute")
+        runtime.themeId = 2
+        runtime.panelStyle = PanelStyle.VOIMA
+        runtime.customAccentArgb = 0xFF123456.toInt()
+        runtime.overlayTransparencyPercent = 45
+        runtime.overlayCardTransparencyPercent = 25
+        runtime.overlayBlurPercent = 65
+        runtime.oledPixelShift = false
+        runtime.oledIdleAutoDim = true
+        runtime.replaceStockPreferred = false
+        runtime.hwShortPressEnabled = false
+        runtime.hwLongPressEnabled = false
+        runtime.rememberLastTab = false
+        runtime.rememberLastQuickTogglePage = false
+        runtime.noMoreCloseTip = true
+        runtime.showLedBrightnessSlider = false
+        runtime.showSwapScreensButton = false
+        runtime.showEditButton = false
+        runtime.showTasksButton = false
+        runtime.accurateGameFps = false
+        runtime.cpuFreqScalingMode = true
+        runtime.tempFahrenheit = true
+        runtime.screenshotTargetMode = ScreenshotTarget.TOP.value
+        runtime.screenshotCombineBoth = true
+        runtime.recordInternalAudio = false
+        runtime.recordMicrophone = true
+        runtime.recordFps = 30
+
+        val power = VoimaPower.of(ctx)
+        val savedSetup = power.createSetup("Quiet RPG", Limits(mapOf(0 to 1_500_000, 4 to 2_000_000), 500_000))
+        power.replaceSettings(
+            PowerSettings(
+                manage = true,
+                mode = PowerMode.CUSTOM,
+                frameShare = FrameShare.HALF,
+                priority = Priority.BALANCED,
+                park = true,
+                customLimits = Limits(mapOf(0 to 1_400_000), 450_000),
+                customGovernor = CustomGovernor.POWER_SAVE,
+                selectedSetup = savedSetup.id,
+                lowerClocksAsleep = true,
+                fanMode = FanMode.CUSTOM,
+                fanStyle = FanStyle.CURVE,
+                fanCurve = listOf(FanPoint(40, 20), FanPoint(65, 55), FanPoint(85, 95)),
+                fanShift = 10,
+                holdTempC = 68,
+                fanBatteryGuard = false,
+                perGame = true,
+                banner = false,
+                overlay = true,
+                overlayElements = setOf(OverlayElement.FPS, OverlayElement.POWER),
+                overlayLayout = OverlayLayout.BLOCK,
+                overlaySize = 115,
+                overlayOpacity = 70,
+                overlayPosition = OverlayPosition(120, 48),
+                quickMenu = true,
+                shortcut = listOf(102, 103),
+                quickMenuScope = QuickMenuScope.ALL_GAMES,
+                games = mapOf(
+                    "com.example.game" to GameSettings(
+                        pkg = "com.example.game",
+                        mode = GameMode.Setup(savedSetup.id),
+                        fan = FanMode.PERFORMANCE,
+                        share = FrameShare.THIRD,
+                        park = false,
+                        priority = Priority.SMOOTH,
+                        overlay = true,
+                    ),
+                ),
+                setups = listOf(savedSetup),
+            ),
+        )
+        AutoMemory(PrefsMemoryStorage(ctx)).remember("com.example.game", 60, 2)
+
+        val lights = VoimaLights.of(ctx)
+        lights.replaceSettings(
+            LightsSettings(
+                manage = true,
+                look = Look(
+                    effect = Effect.BREATHE,
+                    same = false,
+                    left = Rgb(0x11, 0x22, 0x33),
+                    right = Rgb(0xAA, 0xBB, 0xCC),
+                    speed = Speed.FAST,
+                    whileCharging = ChargingRule.BEAT,
+                ),
+                inGame = InGameLights.DIM,
+                flashOnReplaySave = false,
+            ),
+        )
+        lights.saveAsPreset()
+
+        ReplaySettings.get(ctx).update {
+            ReplayPrefs(
+                enabled = true,
+                length = ClipLength.M5,
+                quality = ReplayQuality.P1080_60,
+                audio = ReplayAudio.GAME_AND_MIC,
+            )
+        }
+
+        VoimaSleep.replaceSettings(
+            ctx,
+            SleepSettings(
+                enabled = true,
+                wifiOff = true,
+                bluetoothOff = true,
+                batterySaverOn = true,
+                delayMs = 5 * 60_000L,
+                batteryCondition = true,
+                batteryBelow = 40,
+                notChargingOnly = true,
+                timeCondition = true,
+                fromMinute = 22 * 60,
+                untilMinute = 6 * 60,
+                lidStayAsleep = true,
+                lidCharge = true,
+                syncthing = true,
+                syncthingPackage = "com.github.catfriend1.syncthingandroid",
+                basicSync = true,
+                syncAroundSleep = true,
+            ),
+        )
+        for (file in SleepHost.SLEEP_PREFS_FILES) {
+            if (file != "voima_sleep") {
+                ctx.getSharedPreferences(file, Context.MODE_PRIVATE).edit().putString("dummy", "1").commit()
+            }
+        }
+
+        Updater.get(ctx).setAutoUpdate(false)
+    }
+}

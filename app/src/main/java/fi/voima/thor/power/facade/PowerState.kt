@@ -3,6 +3,7 @@ package fi.voima.thor.power.facade
 import fi.voima.thor.power.auto.AutoStatus
 import fi.voima.thor.power.auto.FrameOffer
 import fi.voima.thor.power.auto.ResolvedTarget
+import fi.voima.thor.power.engine.AutoTier
 import fi.voima.thor.power.engine.Desired
 import fi.voima.thor.power.engine.Source
 import fi.voima.thor.power.engine.Tables
@@ -23,11 +24,6 @@ data class Grants(val usageAccess: Boolean = false, val overlay: Boolean = false
 }
 
 object PowerGate {
-    const val MODEL_PREFIX = "AYN Thor"
-    const val SOC = "QCS8550"
-
-    fun isThor(model: String?, soc: String?): Boolean = model?.startsWith(MODEL_PREFIX) == true && soc == SOC
-
     fun check(thor: Boolean, standalone: Boolean, setupDone: Boolean): Blocked? = when {
         !thor -> Blocked.NOT_THOR
         standalone -> Blocked.STANDALONE
@@ -59,6 +55,8 @@ data class PowerState(
     val fanPercent: Int?,
     val grants: Grants,
     val problem: String?,
+    /** The curve the Auto fan profile runs now; null while Auto isn't driving the fan. */
+    val autoFan: AutoTier? = null,
 ) {
     val helperUp: Boolean get() = helper is HelperStatus.Up
     val managing: Boolean get() = blocked == null && settings.manage

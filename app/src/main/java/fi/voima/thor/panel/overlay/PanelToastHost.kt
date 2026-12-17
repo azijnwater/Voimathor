@@ -1,14 +1,12 @@
 package fi.voima.thor.panel.overlay
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
@@ -16,7 +14,8 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import fi.voima.thor.core.Thor
-import fi.voima.thor.panel.controls.ThorSystemControls
+import androidx.compose.ui.graphics.toArgb
+import fi.voima.thor.panel.ui.ThorPanelUiState
 import fi.voima.thor.panel.root.PanelPrivilegedBridge
 import fi.voima.thor.panel.theme.ThorMetrics
 import kotlin.math.roundToInt
@@ -25,7 +24,7 @@ import kotlin.math.roundToInt
  * Custom bottom toast window.
  *
  * - Shown on Display 4, or falls back to Display 0 when the bottom screen is blanked (Mode 1).
- * - Background `#CC272727`, corner radius `30.75 × normalizedDensity` px, text `#FFFFFFFF` at
+ * - Stock background `#CC272727`, corner radius `30.75 × normalizedDensity` px, text `#FFFFFFFF` at
  *   `21.5 × normalizedDensity` px, padding `30.75 × normalizedDensity` H × `15.4 × normalizedDensity` V,
  *   vertical offset `y = round(123 × normalizedDensity)` px.
  * - Auto-dismisses after `2200 ms`; showing a new toast immediately dismisses any active toast.
@@ -33,6 +32,7 @@ import kotlin.math.roundToInt
 class PanelToastHost(
     private val context: Context,
     private val bridge: PanelPrivilegedBridge,
+    private val panelState: () -> ThorPanelUiState,
     private val isBottomBlanked: () -> Boolean,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -70,14 +70,17 @@ class PanelToastHost(
             val radiusPx = CORNER_RADIUS_FACTOR * normalizedDensity
             val textSizePx = TEXT_SIZE_FACTOR * normalizedDensity
 
+            val state = panelState()
             val tv = TextView(displayContext).apply {
                 this.text = text
-                setTextColor(TEXT_COLOR)
+                setTextColor(state.palette.toastText.toArgb())
+                gravity = Gravity.CENTER
+                maxWidth = w - 2 * padH
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
                 setPadding(padH, padV, padH, padV)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    setColor(BACKGROUND_COLOR)
+                    setColor(state.palette.toastBackground(state.cardTransparencyPercent).toArgb())
                     cornerRadius = radiusPx
                 }
             }
@@ -134,9 +137,6 @@ class PanelToastHost(
 
         const val TYPE_BOOT_PROGRESS: Int = 2021
         const val AUTO_DISMISS_MS: Long = 2_200L
-
-        const val BACKGROUND_COLOR: Int = 0xCC272727.toInt()
-        const val TEXT_COLOR: Int = Color.WHITE
 
         const val Y_OFFSET_FACTOR: Float = 123f
         const val CORNER_RADIUS_FACTOR: Float = 30.75f

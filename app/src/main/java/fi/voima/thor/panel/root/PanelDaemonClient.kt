@@ -40,9 +40,10 @@ class PanelDaemonClient(
     @Volatile private var lastSpawnAttemptElapsedMs: Long = 0L
     @Volatile private var permissionsBootstrapped: Boolean = false
     @Volatile private var lastReplaceStock: Boolean = true
+    @Volatile private var connected: Boolean = false
 
     val isConnected: Boolean
-        get() = synchronized(controlLock) { controlSocket?.isConnected == true }
+        get() = connected
 
     /**
      * Ensures the native daemon is running and this client is registered on the persistent
@@ -73,6 +74,7 @@ class PanelDaemonClient(
         synchronized(controlLock) {
             runCatching { controlSocket?.close() }
             controlSocket = null
+            connected = false
         }
     }
 
@@ -116,12 +118,9 @@ class PanelDaemonClient(
         }.getOrNull()
     }
 
-    fun updateWatchdogState(replaceStock: Boolean, osThemeActive: Boolean = false): Boolean {
+    fun updateWatchdogState(replaceStock: Boolean): Boolean {
         lastReplaceStock = replaceStock
-        val payload = PayloadWriter()
-            .writeBool(replaceStock)
-            .writeBool(osThemeActive)
-            .toByteArray()
+        val payload = buildUpdateWatchdogStatePayload(replaceStock)
         return callControl(DaemonOp.UPDATE_WATCHDOG_STATE, payload)?.isOk == true
     }
 
@@ -136,6 +135,45 @@ class PanelDaemonClient(
         val resp = callControl(DaemonOp.READ_FILE, payload) ?: return null
         if (!resp.isOk) return null
         return runCatching { PayloadReader(resp.payload).readString() }.getOrNull()
+    }
+
+    fun readFilesBatch(paths: List<String>): List<String?>? {
+        if (paths.isEmpty()) return emptyList()
+        if (paths.size > MAX_BATCH_READ_COUNT) return null
+        val payload = buildReadFilesBatchPayload(paths)
+        val resp = callControl(DaemonOp.READ_FILES_BATCH, payload) ?: return null
+        if (!resp.isOk) return null
+        return runCatching { decodeReadFilesBatchPayload(resp.payload, paths.size) }.getOrNull()
+    }
+
+    fun samplePower(
+        gpuBusyPath: String?,
+        cpuZonePaths: List<String>,
+        gpuZonePaths: List<String>,
+        battZonePaths: List<String>,
+        skinZonePaths: List<String>,
+        fanDutyPath: String?,
+        readProcStat: Boolean = true,
+    ): NativePowerSample? {
+        if (cpuZonePaths.size > MAX_SAMPLE_ZONES_PER_GROUP ||
+            gpuZonePaths.size > MAX_SAMPLE_ZONES_PER_GROUP ||
+            battZonePaths.size > MAX_SAMPLE_ZONES_PER_GROUP ||
+            skinZonePaths.size > MAX_SAMPLE_ZONES_PER_GROUP
+        ) {
+            return null
+        }
+        val payload = buildSamplePowerPayload(
+            gpuBusyPath = gpuBusyPath,
+            cpuZonePaths = cpuZonePaths,
+            gpuZonePaths = gpuZonePaths,
+            battZonePaths = battZonePaths,
+            skinZonePaths = skinZonePaths,
+            fanDutyPath = fanDutyPath,
+            readProcStat = readProcStat,
+        )
+        val resp = callControl(DaemonOp.SAMPLE_POWER, payload) ?: return null
+        if (!resp.isOk) return null
+        return runCatching { decodeSamplePowerPayload(resp.payload) }.getOrNull()
     }
 
     fun getSystemProp(key: String, defaultValue: String = ""): String? {
@@ -239,14 +277,14 @@ class PanelDaemonClient(
         synchronized(controlLock) {
             runCatching { controlSocket?.close() }
             controlSocket = null
+            connected = false
             val sock = openSocket(CONTROL_TIMEOUT_MS) ?: return false
             return try {
-                val payload = PayloadWriter()
-                    .writeString(context.packageName)
-                    .writeString(Thor.STOCK_ASSISTANT)
-                    .writeBool(replaceStockPreferred)
-                    .writeBool(false) // osThemeActive dropped
-                    .toByteArray()
+                val payload = buildRegisterClientPayload(
+                    appPackage = context.packageName,
+                    stockPackage = Thor.STOCK_ASSISTANT,
+                    replaceStockPreferred = replaceStockPreferred,
+                )
                 val req = DaemonRequest(DaemonOp.REGISTER_CLIENT, reqIdGen.getAndIncrement(), payload)
                 DaemonCodec.writeRequest(sock.outputStream, req)
                 val resp = DaemonCodec.readResponse(sock.inputStream)
@@ -261,6 +299,7 @@ class PanelDaemonClient(
                         false
                     } else {
                         controlSocket = sock
+                        connected = true
                         true
                     }
                 }
@@ -324,6 +363,7 @@ class PanelDaemonClient(
                 Log.w(TAG, "Control call op=$op failed; re-registering", e)
                 runCatching { sock.close() }
                 controlSocket = null
+                connected = false
                 tryConnectAndRegister(lastReplaceStock)
                 null
             }
@@ -365,7 +405,104 @@ class PanelDaemonClient(
         const val SPAWN_COOLDOWN_MS: Long = 1_500L
         const val SPAWN_POLL_ATTEMPTS: Int = 15
         const val SPAWN_POLL_INTERVAL_MS: Long = 50L
-        const val DEFAULT_SERVICE_COMPONENT: String = "fi.voima.thor/fi.voima.thor.panel.service.PanelService"
+        const val DEFAULT_SERVICE_COMPONENT: String = "fi.voima.thor/fi.voima.thor.panel.service.ThorPanelService"
         const val DEFAULT_START_ACTION: String = "fi.voima.thor.panel.action.START"
+        const val MAX_BATCH_READ_COUNT: Int = 128
+        const val MAX_SAMPLE_ZONES_PER_GROUP: Int = 64
+        private const val MAX_SAMPLE_CORES: Int = 256
+
+        internal fun buildReadFilesBatchPayload(paths: List<String>): ByteArray {
+            val w = PayloadWriter().writeI32(paths.size)
+            for (path in paths) {
+                w.writeString(path)
+            }
+            return w.toByteArray()
+        }
+
+        internal fun decodeReadFilesBatchPayload(payload: ByteArray, expectedCount: Int): List<String?> {
+            val r = PayloadReader(payload)
+            return List(expectedCount) {
+                val ok = r.readBool()
+                val text = r.readString()
+                if (ok) text else null
+            }
+        }
+
+        internal fun buildSamplePowerPayload(
+            gpuBusyPath: String?,
+            cpuZonePaths: List<String>,
+            gpuZonePaths: List<String>,
+            battZonePaths: List<String>,
+            skinZonePaths: List<String>,
+            fanDutyPath: String?,
+            readProcStat: Boolean,
+        ): ByteArray {
+            val w = PayloadWriter().writeString(gpuBusyPath.orEmpty())
+            fun writeList(list: List<String>) {
+                w.writeI32(list.size)
+                for (item in list) w.writeString(item)
+            }
+            writeList(cpuZonePaths)
+            writeList(gpuZonePaths)
+            writeList(battZonePaths)
+            writeList(skinZonePaths)
+            w.writeString(fanDutyPath.orEmpty())
+            w.writeBool(readProcStat)
+            return w.toByteArray()
+        }
+
+        internal fun decodeSamplePowerPayload(payload: ByteArray): NativePowerSample {
+            val r = PayloadReader(payload)
+            val gpuBusy = r.readI32().takeIf { it >= 0 }
+            val cpuC = r.readI32().takeIf { it != Int.MIN_VALUE }
+            val gpuC = r.readI32().takeIf { it != Int.MIN_VALUE }
+            val battMilliC = r.readI32().takeIf { it != Int.MIN_VALUE }
+            val skinMilliC = r.readI32().takeIf { it != Int.MIN_VALUE }
+            val fanDuty = r.readI32().takeIf { it >= 0 }
+            val coreCount = r.readI32()
+            if (coreCount < 0 || coreCount > MAX_SAMPLE_CORES) {
+                throw IOException("Invalid core count: $coreCount")
+            }
+            val cores = List(coreCount) {
+                NativeCoreStat(
+                    cpuId = r.readI32(),
+                    busyJiffies = r.readI64(),
+                    totalJiffies = r.readI64(),
+                )
+            }
+            return NativePowerSample(
+                gpuBusy = gpuBusy,
+                cpuC = cpuC,
+                gpuC = gpuC,
+                battMilliC = battMilliC,
+                skinMilliC = skinMilliC,
+                fanDuty = fanDuty,
+                cores = cores,
+            )
+        }
+
+        /**
+         * Wire payload for `REGISTER_CLIENT`. Includes the trailing reserved `false` byte
+         * (legacy `osThemeActive`) so live upgrades over an older running daemon still register cleanly.
+         */
+        internal fun buildRegisterClientPayload(
+            appPackage: String,
+            stockPackage: String,
+            replaceStockPreferred: Boolean,
+        ): ByteArray = PayloadWriter()
+            .writeString(appPackage)
+            .writeString(stockPackage)
+            .writeBool(replaceStockPreferred)
+            .writeBool(false) // reserved (legacy osThemeActive)
+            .toByteArray()
+
+        /**
+         * Wire payload for `UPDATE_WATCHDOG_STATE`. Includes the trailing reserved `false` byte
+         * (legacy `osThemeActive`) for live-upgrade compatibility with older running daemons.
+         */
+        internal fun buildUpdateWatchdogStatePayload(replaceStock: Boolean): ByteArray = PayloadWriter()
+            .writeBool(replaceStock)
+            .writeBool(false) // reserved (legacy osThemeActive)
+            .toByteArray()
     }
 }

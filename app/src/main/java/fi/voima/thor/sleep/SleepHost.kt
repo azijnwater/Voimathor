@@ -1,5 +1,6 @@
 package fi.voima.thor.sleep
 
+import fi.voima.thor.core.Thor
 import fi.voima.thor.core.Conflict
 import android.app.AlarmManager
 import android.app.PendingIntent
@@ -118,6 +119,30 @@ class SleepHost(
 
     /** "Dismiss": on the cycle thread, so it never interleaves with a wake's restore. */
     fun forgetPendingRestore() = onCycle { cycle.forgetPendingRestore() }
+
+    /** Replaces all sleep settings at once (e.g. config import) and reconciles live listeners. */
+    @Synchronized fun replaceSettings(next: SleepSettings) {
+        val before = store.value
+        store.update { next }
+        val after = store.value
+        if (before != after) settingsChanged(before, after)
+    }
+
+    /** Resets all sleep settings, logs, battery history, cycle record, sync mode, and lid memory. */
+    @Synchronized fun reset() {
+        val before = store.value
+        store.reset()
+        settingsChanged(before, store.value)
+        log.clear()
+        sessions.clear()
+        lidMemory.closed = null
+        forgetPendingRestore()
+        for (file in SLEEP_PREFS_FILES) {
+            if (file != SleepSettingsStore.FILE) {
+                app.getSharedPreferences(file, Context.MODE_PRIVATE).edit().clear().commit()
+            }
+        }
+    }
 
     /**
      * The delay's exact alarm fired. If the process was gone, [start] has settled the cycle first. Returns at once: the
@@ -330,7 +355,7 @@ class SleepHost(
             root = root,
             lid = lidNode,
             lidReadable = lidNode?.let { File(it.path).canRead() } == true,
-            isThor = isThor(),
+            isThor = Thor.supported(),
             powerButton = devices.powerButton(),
             docked = DisplayWatcher(app, lidHandler) {}.docked(),
             batterySaverControl = shell.readFlag("settings get global low_power") != null,
@@ -376,10 +401,14 @@ class SleepHost(
     companion object {
         const val STEP_LOCK_MS = 30_000L
 
-        /** `Build.MODEL` contains "thor", or the maker is AYN and the device is a Thor. */
-        fun isThor(model: String = Build.MODEL, manufacturer: String = Build.MANUFACTURER, device: String = Build.DEVICE) =
-            model.lowercase().contains("thor") ||
-                (manufacturer.lowercase().contains("ayn") && device.lowercase().contains("thor"))
+        internal val SLEEP_PREFS_FILES = listOf(
+            SleepSettingsStore.FILE,
+            "voima_sleep_log",
+            "voima_sleep_sync",
+            "voima_sleep_battery",
+            "voima_sleep_cycle",
+            "voima_sleep_lid",
+        )
     }
 }
 

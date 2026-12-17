@@ -3,8 +3,11 @@ package fi.voima.thor.panel.ui
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.view.KeyEvent as AndroidKeyEvent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -30,18 +33,32 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.core.content.res.ResourcesCompat
+import fi.voima.thor.R
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,11 +78,38 @@ import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.model.Readouts
 import fi.voima.thor.panel.model.TileOrder
 import fi.voima.thor.panel.theme.PanelPalette
+import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.theme.ThorMetrics
+import fi.voima.thor.ui.gigabytes
+import fi.voima.thor.ui.mhz
+import fi.voima.thor.ui.percent
+import fi.voima.thor.ui.temperature
+import fi.voima.thor.ui.watts
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
+
+/** Turn the live Settings carousel to [page] (clamped). [seq] tells repeated requests for the same page apart. */
+data class QuickTogglePageRequest(val page: Int, val seq: Long)
+
+/** Live tile-layout editor state mirrored onto Display 4 while editing on Display 0. */
+data class TileEditUiState(
+    val active: Boolean = false,
+    /** Key of the tile currently selected on the board or picked from Display 0's Available tray. */
+    val selectedKey: String? = null,
+    /** True when [selectedKey] is a new tile picked from Display 0's Available tray (not yet on the panel). */
+    val isPickingNewTile: Boolean = false,
+    /** Display label for [selectedKey] shown in the edit banner on Display 4. */
+    val selectedLabel: String? = null,
+    /** Appends an extra empty page of `+` slots when the user taps "+ Page". */
+    val extraEmptyPage: Boolean = false,
+)
 
 /** Render-ready item in the Settings quick-toggle grid. */
 data class QuickToggleTileUi(
@@ -74,6 +118,7 @@ data class QuickToggleTileUi(
     val active: Boolean = false,
     val enabled: Boolean = true,
     val icon: PanelIcon = PanelIcons.forTile(tile),
+    /** A muted second line under [label], such as "Thor's own" on a vendor mode. */
 )
 
 /**
@@ -84,12 +129,19 @@ data class QuickToggleTileUi(
 data class ThorPanelUiState(
     val palette: PanelPalette = PanelThemes.STOCK_DARK,
     val themeId: Int = PanelThemeId.STOCK_DARK,
+    val style: PanelStyle = PanelStyle.AYN,
     val customAccentArgb: Int = PanelThemes.DEFAULT_CUSTOM_ACCENT.toArgb(),
     val backgroundTransparencyPercent: Int = 0,
     val cardTransparencyPercent: Int = 0,
+    val oledPixelShift: Boolean = true,
+    val oledIdleAutoDim: Boolean = false,
     val layout: PanelLayout = PanelLayout.STANDARD,
     val activeTab: Int = 0,
+    /** False for a picture of the panel (the app's previews): nothing in it takes D-pad focus. */
+    val focusable: Boolean = true,
     val initialQuickTogglePage: Int = 0,
+    /** A one-shot request to turn the Settings carousel, handled only by the live panel ([ThorPanelCallbacks.onPageRequestHandled]). */
+    val pageRequest: QuickTogglePageRequest? = null,
     val showSwapScreensButton: Boolean = false,
     val showStickLightsSlider: Boolean = false,
     val showTasksButton: Boolean = true,
@@ -111,10 +163,13 @@ data class ThorPanelUiState(
     val refreshRateHz: Int = 120,
     val telemetry: TelemetrySnapshot = TelemetrySnapshot(),
     val tempFahrenheit: Boolean = false,
+    val availableTileKeys: Set<String> = PanelTile.allKeys,
     val quickTiles: List<QuickToggleTileUi> = emptyList(),
     val performanceOptions: List<PerformanceOption> = emptyList(),
     val performanceMode: Int = 0,
     val fanMode: Int = 4,
+    /** Fan modes in order; empty until the runtime reports them. */
+    val fanOptions: List<PerformanceOption> = emptyList(),
     val customFanSpeed: Int = 60,
     val controllerStyle: ControllerStyle = ControllerStyle.ODIN,
     val triggerMode: TriggerMode = TriggerMode.BOTH,
@@ -127,7 +182,13 @@ data class ThorPanelUiState(
     val replayDefaultOption: Int = 0,
     val replayEnabled: Boolean = false,
     val activeDialog: PanelDialog? = null,
+    val tileEdit: TileEditUiState = TileEditUiState(),
+    val setupPreviewActive: Boolean = false,
+    val setupCompanion: SetupCompanionState = SetupCompanionState(),
 )
+
+internal const val OLED_DIM_SCRIM_TAG: String = "oled_idle_dim_scrim"
+internal const val OLED_SHIFT_CONTENT_TAG: String = "oled_pixel_shift_content"
 
 /** Callbacks emitted by [ThorPanelScreen]. */
 data class ThorPanelCallbacks(
@@ -148,9 +209,14 @@ data class ThorPanelCallbacks(
     val onBottomVolumeChange: (percent: Int, temporary: Boolean) -> Unit = { _, _ -> },
     val onToggleRefreshRate: () -> Unit = {},
     val onToggleTempUnit: () -> Unit = {},
+    val onFanCardClick: () -> Unit = {},
+    val onTelemetryCardClick: () -> Unit = {},
     val onQuickTileClick: (PanelTile) -> Unit = {},
     val onQuickTileLongClick: (PanelTile) -> Unit = {},
+    /** Direct slot tap on Display 4 while [ThorPanelUiState.tileEdit] is active. */
+    val onEditSlotClick: (globalIndex: Int, tileKey: String?) -> Unit = { _, _ -> },
     val onQuickTogglePageChanged: (Int) -> Unit = {},
+    val onPageRequestHandled: (seq: Long) -> Unit = {},
     val onDismissDialog: () -> Unit = {},
     val onSelectPerformanceMode: (Int) -> Unit = {},
     val onSelectFanMode: (Int) -> Unit = {},
@@ -160,7 +226,7 @@ data class ThorPanelCallbacks(
     val onSelectTheme: (Int) -> Unit = {},
     val onSelectCustomAccent: (Int) -> Unit = {},
     val onSelectTriggerMode: (TriggerMode) -> Unit = {},
-    val onCaptureScreenshot: (target: Int, combineBoth: Boolean, setAsDefault: Boolean) -> Unit = { _, _, _ -> },
+    val onCaptureScreenshot: (target: Int, combineBoth: Boolean) -> Unit = { _, _ -> },
     val onScreenshotCombineChange: (Boolean) -> Unit = {},
     val onStartScreenRecord: (target: Int) -> Unit = {},
     val onRecordInternalAudioChange: (Boolean) -> Unit = {},
@@ -184,14 +250,94 @@ fun ThorPanelScreen(
     callbacks: ThorPanelCallbacks = ThorPanelCallbacks(),
     modifier: Modifier = Modifier,
 ) {
+    if (state.setupCompanion.active && state.setupCompanion.kind != SetupCompanionKind.LIVE_PANEL) {
+        PanelViewport(
+            palette = state.palette,
+            style = state.style,
+            cardAlpha = 1f,
+            modifier = modifier,
+        ) {
+            fi.voima.thor.ui.setup.SetupCompanionScreen(
+                state = state.setupCompanion,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        return
+    }
+
     val bgAlpha = ThorMetrics.surfaceAlpha(state.backgroundTransparencyPercent)
     val cardAlpha = ThorMetrics.surfaceAlpha(state.cardTransparencyPercent)
-    val effectiveTab = if (!state.layout.modePageShown) 1 else state.activeTab.coerceIn(0, 1)
-    val dialogOpen = state.activeDialog != null
-    val panelCanFocus = !dialogOpen
+    val editMode = state.tileEdit.active
+    val effectiveTab = if (editMode || !state.layout.modePageShown) 1 else state.activeTab.coerceIn(0, 1)
+    val dialogOpen = !editMode && state.activeDialog != null
+    val panelCanFocus = state.focusable && !dialogOpen
+
+    val pixelShiftActive = OledPixelShift.isActive(
+        enabled = state.oledPixelShift,
+        tileEditActive = editMode,
+        setupCompanionActive = state.setupCompanion.active,
+    )
+    val idleAutoDimActive = OledIdleAutoDim.isActive(
+        enabled = state.oledIdleAutoDim,
+        tileEditActive = editMode,
+        setupPreviewActive = state.setupPreviewActive,
+        setupCompanionActive = state.setupCompanion.active,
+    )
+
+    var shiftStep by remember { mutableIntStateOf(0) }
+    LaunchedEffect(pixelShiftActive) {
+        if (!pixelShiftActive) {
+            shiftStep = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(OledPixelShift.STEP_INTERVAL_MS)
+            shiftStep = (shiftStep + 1) % OledPixelShift.ORBIT.size
+        }
+    }
+
+    val interactionSignals = remember {
+        MutableSharedFlow<Unit>(
+            extraBufferCapacity = 1,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+    }
+    var isIdleDimmed by remember { mutableStateOf(false) }
+    fun recordPanelInteraction() {
+        if (!idleAutoDimActive) return
+        if (isIdleDimmed) isIdleDimmed = false
+        interactionSignals.tryEmit(Unit)
+    }
+
+    LaunchedEffect(idleAutoDimActive) {
+        if (!idleAutoDimActive) {
+            isIdleDimmed = false
+            return@LaunchedEffect
+        }
+        while (true) {
+            val interacted = withTimeoutOrNull(OledIdleAutoDim.IDLE_TIMEOUT_MS) {
+                interactionSignals.first()
+                true
+            } ?: false
+            if (!interacted) {
+                isIdleDimmed = true
+                interactionSignals.first()
+                isIdleDimmed = false
+            }
+        }
+    }
+
+    val dimScrimAlpha by animateFloatAsState(
+        targetValue = if (idleAutoDimActive && isIdleDimmed) OledIdleAutoDim.DIM_SCRIM_ALPHA else 0f,
+        animationSpec = tween(
+            durationMillis = if (isIdleDimmed) OledIdleAutoDim.DIM_FADE_IN_MS else OledIdleAutoDim.WAKE_FADE_OUT_MS,
+        ),
+        label = "oled_idle_dim_alpha",
+    )
 
     val perPage = state.layout.perPage
-    val pageCount = TileOrder.pageCount(state.quickTiles.size, perPage)
+    val basePageCount = TileOrder.pageCount(state.quickTiles.size, perPage)
+    val pageCount = if (editMode && state.tileEdit.extraEmptyPage) basePageCount + 1 else basePageCount
     val clampedInitialPage = TileOrder.clampPage(state.initialQuickTogglePage, pageCount)
     val pagerState = rememberPagerState(
         initialPage = clampedInitialPage,
@@ -202,102 +348,175 @@ fun ThorPanelScreen(
     LaunchedEffect(pagerState.currentPage) {
         callbacks.onQuickTogglePageChanged(pagerState.currentPage)
     }
+    // rememberPagerState's initialPage only applies when the pager is created; an open panel turns on request.
+    LaunchedEffect(state.pageRequest?.seq) {
+        val request = state.pageRequest ?: return@LaunchedEffect
+        pagerState.animateScrollToPage(TileOrder.clampPage(request.page, pageCount))
+        callbacks.onPageRequestHandled(request.seq)
+    }
 
-    PanelViewport(
-        palette = state.palette,
+    Box(
         modifier = modifier
-            .background(state.palette.primaryBackground.copy(alpha = bgAlpha))
-            .onPreviewKeyEvent { event ->
-                val native = event.nativeKeyEvent
-                if (native.action == AndroidKeyEvent.ACTION_UP && isBackKey(native.keyCode)) {
-                    if (dialogOpen) {
-                        callbacks.onDismissDialog()
-                    } else {
-                        callbacks.onDismissPanel()
-                    }
-                    return@onPreviewKeyEvent true
-                }
-                if (!dialogOpen && effectiveTab == 1 && native.action == AndroidKeyEvent.ACTION_DOWN) {
-                    if (native.keyCode == AndroidKeyEvent.KEYCODE_BUTTON_L1 && pagerState.currentPage > 0) {
-                        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
-                        return@onPreviewKeyEvent true
-                    }
-                    if (native.keyCode == AndroidKeyEvent.KEYCODE_BUTTON_R1 &&
-                        pagerState.currentPage < pageCount - 1
-                    ) {
-                        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-                        return@onPreviewKeyEvent true
+            .fillMaxSize()
+            .pointerInput(idleAutoDimActive) {
+                if (!idleAutoDimActive) return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                        recordPanelInteraction()
                     }
                 }
-                false
             },
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                PanelStatusBar(
-                    state = state.statusBar,
-                    onClockClick = callbacks.onClockClick,
-                    onRecordingBadgeClick = callbacks.onStopRecordingClick,
-                )
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(start = 15.tdp, end = 15.tdp, bottom = 5.tdp),
-                ) {
-                    if (effectiveTab == 0 && state.layout.modePageShown) {
-                        ModePage(
-                            state = state,
-                            callbacks = callbacks,
-                            cardAlpha = cardAlpha,
-                            canFocus = panelCanFocus,
-                        )
-                    } else {
-                        SettingsPage(
-                            state = state,
-                            callbacks = callbacks,
-                            pagerState = pagerState,
-                            pageCount = pageCount,
-                            cardAlpha = cardAlpha,
-                            canFocus = panelCanFocus,
-                        )
+        PanelViewport(
+            palette = state.palette,
+            style = state.style,
+            cardAlpha = cardAlpha,
+            modifier = Modifier
+                .background(state.palette.primaryBackground.copy(alpha = bgAlpha))
+                .onPreviewKeyEvent { event ->
+                    recordPanelInteraction()
+                    val native = event.nativeKeyEvent
+                    if (native.action == AndroidKeyEvent.ACTION_UP && isBackKey(native.keyCode)) {
+                        if (dialogOpen) {
+                            callbacks.onDismissDialog()
+                        } else {
+                            callbacks.onDismissPanel()
+                        }
+                        return@onPreviewKeyEvent true
                     }
+                    if (!dialogOpen && effectiveTab == 1 && native.action == AndroidKeyEvent.ACTION_DOWN) {
+                        if (native.keyCode == AndroidKeyEvent.KEYCODE_BUTTON_L1 && pagerState.currentPage > 0) {
+                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                            return@onPreviewKeyEvent true
+                        }
+                        if (native.keyCode == AndroidKeyEvent.KEYCODE_BUTTON_R1 &&
+                            pagerState.currentPage < pageCount - 1
+                        ) {
+                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                    false
+                },
+        ) {
+            val density = LocalDensity.current
+            val shiftOffset = if (pixelShiftActive) OledPixelShift.offsetForStep(shiftStep) else OledShiftOffset(0f, 0f)
+            val shiftXPx by animateFloatAsState(
+                targetValue = with(density) { shiftOffset.xDp.dp.toPx() },
+                animationSpec = tween(OledPixelShift.TRANSITION_DURATION_MS),
+                label = "oled_shift_x",
+            )
+            val shiftYPx by animateFloatAsState(
+                targetValue = with(density) { shiftOffset.yDp.dp.toPx() },
+                animationSpec = tween(OledPixelShift.TRANSITION_DURATION_MS),
+                label = "oled_shift_y",
+            )
+
+            Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag(OLED_SHIFT_CONTENT_TAG)
+                        .padding(
+                            horizontal = if (pixelShiftActive) OledPixelShift.MAX_OFFSET_X_DP.dp else 0.dp,
+                            vertical = if (pixelShiftActive) OledPixelShift.MAX_OFFSET_Y_DP.dp else 0.dp,
+                        )
+                        .graphicsLayer {
+                            translationX = shiftXPx
+                            translationY = shiftYPx
+                        },
+                ) {
+                    PanelStatusBar(
+                        state = state.statusBar,
+                        onClockClick = callbacks.onClockClick,
+                        onRecordingBadgeClick = callbacks.onStopRecordingClick,
+                        isEditingLayout = editMode,
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(start = 15.tdp, end = 15.tdp, bottom = 5.tdp),
+                    ) {
+                        if (state.layout.modePageShown) RetainedPage(effectiveTab == 0, state) { page ->
+                            ModePage(
+                                state = page,
+                                callbacks = callbacks,
+                                canFocus = panelCanFocus,
+                            )
+                        }
+                        RetainedPage(effectiveTab == 1, state) { page ->
+                            SettingsPage(
+                                state = page,
+                                callbacks = callbacks,
+                                pagerState = pagerState,
+                                pageCount = pageCount,
+                                canFocus = panelCanFocus,
+                            )
+                        }
+                    }
+
+                    PanelNavBar(
+                        modePageShown = state.layout.modePageShown,
+                        activeTab = effectiveTab,
+                        showTasksButton = state.showTasksButton,
+                        showEditButton = state.showEditButton,
+                        canFocus = panelCanFocus && !editMode,
+                        onSelectTab = if (editMode) ({}) else callbacks.onSelectTab,
+                        onTasksClick = if (editMode) ({}) else callbacks.onTasksClick,
+                        onEditClick = if (editMode) ({}) else callbacks.onEditClick,
+                        modifier = if (editMode) Modifier.alpha(0.45f) else Modifier,
+                    )
                 }
 
-                PanelNavBar(
-                    modePageShown = state.layout.modePageShown,
-                    activeTab = effectiveTab,
-                    showTasksButton = state.showTasksButton,
-                    showEditButton = state.showEditButton,
-                    cardAlpha = cardAlpha,
-                    canFocus = panelCanFocus,
-                    onSelectTab = callbacks.onSelectTab,
-                    onTasksClick = callbacks.onTasksClick,
-                    onEditClick = callbacks.onEditClick,
-                )
-            }
-
-            if (state.activeDialog != null) {
-                PanelDialogHost(
-                    dialog = state.activeDialog,
-                    state = state,
-                    callbacks = callbacks,
-                )
+                if (dialogOpen) {
+                    PanelDialogHost(
+                        dialog = state.activeDialog!!,
+                        state = state,
+                        callbacks = callbacks,
+                    )
+                }
             }
         }
+
+        if (dimScrimAlpha > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag(OLED_DIM_SCRIM_TAG)
+                    .graphicsLayer { alpha = dimScrimAlpha }
+                    .background(Color.Black),
+            )
+        }
     }
+}
+
+/** Keep a visited page composed until the overlay closes. Hidden pages skip measurement and drawing. */
+@Composable
+private fun RetainedPage(visible: Boolean, state: ThorPanelUiState, content: @Composable (ThorPanelUiState) -> Unit) {
+    var lastVisible by remember { mutableStateOf<ThorPanelUiState?>(null) }
+    if (visible) lastVisible = state
+    val page = lastVisible ?: return
+    Box(Modifier.layout { measurable, constraints ->
+        if (visible) {
+            val child = measurable.measure(constraints)
+            layout(child.width, child.height) { child.place(0, 0) }
+        } else {
+            layout(constraints.minWidth, constraints.minHeight) {}
+        }
+    }) { content(page) }
 }
 
 @Composable
 private fun ModePage(
     state: ThorPanelUiState,
     callbacks: ThorPanelCallbacks,
-    cardAlpha: Float,
     canFocus: Boolean,
 ) {
     val palette = LocalPanelPalette.current
-    val cardColor = palette.panelBackground.copy(alpha = cardAlpha)
+    val cardColor = LocalPanelCardColor.current
     val cardShape = RoundedCornerShape(20.tdp)
 
     val showDisplayModes = state.layout.displayModes
@@ -322,6 +541,7 @@ private fun ModePage(
                         .padding(top = 8.tdp)
                         .clip(cardShape)
                         .background(cardColor)
+                        .panelCardBorder(palette, cardShape)
                         .padding(vertical = 8.tdp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -335,7 +555,7 @@ private fun ModePage(
                     ) {
                         PanelTileButton(
                             icon = PanelIcons.displayDual,
-                            label = "Dual Screen",
+                            label = LocalPanelStyle.current.pick("Dual Screen", "Both"),
                             selected = state.displayMode == DisplayMode.DUAL,
                             variant = PanelTileVariant.MODE,
                             labelMaxWidth = maxLabelWidth,
@@ -366,7 +586,7 @@ private fun ModePage(
                         if (state.showSwapScreensButton) {
                             PanelTileButton(
                                 icon = PanelIcons.swapScreens,
-                                label = "Swap Screens",
+                                label = LocalPanelStyle.current.pick("Swap Screens", "Swap"),
                                 selected = false,
                                 variant = PanelTileVariant.MODE,
                                 labelMaxWidth = maxLabelWidth,
@@ -406,13 +626,14 @@ private fun ModePage(
                                 .fillMaxHeight()
                                 .clip(cardShape)
                                 .background(cardColor)
+                                .panelCardBorder(palette, cardShape)
                                 .padding(horizontal = 10.tdp, vertical = dynamicCardVerticalPad),
                             verticalArrangement = Arrangement.SpaceEvenly,
                         ) {
                             PanelHorizontalSlider(
                                 value = state.dualBrightness,
                                 onValueChange = callbacks.onDualBrightnessChange,
-                                label = "Dual Screen",
+                                label = LocalPanelStyle.current.pick("Dual Screen", "Both"),
                                 icon = PanelIcons.forBrightness(state.dualBrightness),
                                 isFillDimmed = !state.isDualBrightnessActive,
                                 canFocus = canFocus,
@@ -423,7 +644,7 @@ private fun ModePage(
                             PanelHorizontalSlider(
                                 value = state.topBrightness,
                                 onValueChange = callbacks.onTopBrightnessChange,
-                                label = "Top Screen",
+                                label = LocalPanelStyle.current.pick("Top Screen", "Top"),
                                 icon = PanelIcons.forBrightness(state.topBrightness),
                                 canFocus = canFocus,
                                 modifier = Modifier
@@ -433,7 +654,7 @@ private fun ModePage(
                             PanelHorizontalSlider(
                                 value = state.bottomBrightness,
                                 onValueChange = callbacks.onBottomBrightnessChange,
-                                label = "Bottom Screen",
+                                label = LocalPanelStyle.current.pick("Bottom Screen", "Bottom"),
                                 icon = PanelIcons.forBrightness(state.bottomBrightness),
                                 canFocus = canFocus,
                                 modifier = Modifier
@@ -455,7 +676,7 @@ private fun ModePage(
                                         }
                                         callbacks.onStickLightsSliderChange(coerced, temp)
                                     },
-                                    label = "Stick lights",
+                                    label = LocalPanelStyle.current.pick("Stick lights", "Sticks"),
                                     icon = PanelIcons.stickLights,
                                     isFillDimmed = stickDimmed,
                                     minValue = minStick,
@@ -475,13 +696,14 @@ private fun ModePage(
                                 .fillMaxHeight()
                                 .clip(cardShape)
                                 .background(cardColor)
+                                .panelCardBorder(palette, cardShape)
                                 .padding(horizontal = 10.tdp, vertical = dynamicCardVerticalPad),
                             verticalArrangement = Arrangement.SpaceEvenly,
                         ) {
                             PanelHorizontalSlider(
                                 value = state.dualVolume,
                                 onValueChange = callbacks.onDualVolumeChange,
-                                label = "Dual Screen",
+                                label = LocalPanelStyle.current.pick("Dual Screen", "Both"),
                                 icon = PanelIcons.forVolume(state.dualVolume),
                                 isFillDimmed = !state.isDualVolumeActive,
                                 canFocus = canFocus,
@@ -492,7 +714,7 @@ private fun ModePage(
                             PanelHorizontalSlider(
                                 value = state.topVolume,
                                 onValueChange = callbacks.onTopVolumeChange,
-                                label = "Top Screen",
+                                label = LocalPanelStyle.current.pick("Top Screen", "Top"),
                                 icon = PanelIcons.forVolume(state.topVolume),
                                 canFocus = canFocus,
                                 modifier = Modifier
@@ -502,7 +724,7 @@ private fun ModePage(
                             PanelHorizontalSlider(
                                 value = state.bottomVolume,
                                 onValueChange = callbacks.onBottomVolumeChange,
-                                label = "Bottom Screen",
+                                label = LocalPanelStyle.current.pick("Bottom Screen", "Bottom"),
                                 icon = PanelIcons.forVolume(state.bottomVolume),
                                 canFocus = canFocus,
                                 modifier = Modifier
@@ -523,11 +745,9 @@ private fun SettingsPage(
     callbacks: ThorPanelCallbacks,
     pagerState: androidx.compose.foundation.pager.PagerState,
     pageCount: Int,
-    cardAlpha: Float,
     canFocus: Boolean,
 ) {
-    val palette = LocalPanelPalette.current
-    val cardColor = palette.panelBackground.copy(alpha = cardAlpha)
+    val cardColor = LocalPanelCardColor.current
     val cardShape = RoundedCornerShape(20.tdp)
 
     val topWeight = when (state.layout.readouts) {
@@ -542,6 +762,7 @@ private fun SettingsPage(
     }
     val topRowBottomPad = if (state.layout.readouts == Readouts.OFF) 0.tdp else 5.tdp
 
+    val editMode = state.tileEdit.active
     Column(modifier = Modifier.fillMaxSize()) {
         // Top row: optional FPS card (0.40) + Quick Toggles card (0.60 or 1.00)
         Row(
@@ -560,11 +781,12 @@ private fun SettingsPage(
                     fps = state.telemetry.fps,
                     refreshRateHz = state.refreshRateHz,
                     cardColor = cardColor,
-                    canFocus = canFocus,
-                    onClick = callbacks.onToggleRefreshRate,
+                    canFocus = canFocus && !editMode,
+                    onClick = if (editMode) ({}) else callbacks.onToggleRefreshRate,
                     modifier = Modifier
                         .weight(0.40f)
-                        .fillMaxHeight(),
+                        .fillMaxHeight()
+                        .then(if (editMode) Modifier.alpha(0.55f) else Modifier),
                 )
             }
 
@@ -572,14 +794,16 @@ private fun SettingsPage(
                 tiles = state.quickTiles,
                 columns = state.layout.shownColumns,
                 rows = state.layout.shownRows,
-                showLabels = state.layout.toggleNames,
+                showLabels = state.layout.namesShown,
                 pagerState = pagerState,
                 pageCount = pageCount,
                 cardColor = cardColor,
                 cardShape = cardShape,
                 canFocus = canFocus,
+                tileEdit = state.tileEdit,
                 onTileClick = callbacks.onQuickTileClick,
                 onTileLongClick = callbacks.onQuickTileLongClick,
+                onEditSlotClick = callbacks.onEditSlotClick,
                 modifier = Modifier
                     .weight(if (state.layout.fpsCard) 0.60f else 1.0f)
                     .fillMaxHeight(),
@@ -593,12 +817,15 @@ private fun SettingsPage(
                 tempFahrenheit = state.tempFahrenheit,
                 cardColor = cardColor,
                 cardShape = cardShape,
-                canFocus = canFocus,
-                onToggleTempUnit = callbacks.onToggleTempUnit,
+                canFocus = canFocus && !editMode,
+                onToggleTempUnit = if (editMode) ({}) else callbacks.onToggleTempUnit,
+                onFanCardClick = if (editMode) ({}) else callbacks.onFanCardClick,
+                onTelemetryCardClick = if (editMode) ({}) else callbacks.onTelemetryCardClick,
                 modifier = Modifier
                     .weight(bottomWeight)
                     .fillMaxWidth()
-                    .padding(top = 5.tdp),
+                    .padding(top = 5.tdp)
+                    .then(if (editMode) Modifier.alpha(0.55f) else Modifier),
             )
         } else if (state.layout.readouts == Readouts.LINE) {
             OneLineTelemetryCard(
@@ -609,7 +836,8 @@ private fun SettingsPage(
                 modifier = Modifier
                     .weight(bottomWeight)
                     .fillMaxWidth()
-                    .padding(top = 5.tdp),
+                    .padding(top = 5.tdp)
+                    .then(if (editMode) Modifier.alpha(0.55f) else Modifier),
             )
         }
     }
@@ -629,13 +857,18 @@ private fun FpsRefreshCard(
     val interactionSource = remember { MutableInteractionSource() }
     val is120 = refreshRateHz >= 90
     val pillFill = if (is120) palette.fps120Fill else palette.fps60Fill
-    val pillLabel = if (is120) "120 HZ MODE" else "60 HZ MODE"
+    val style = LocalPanelStyle.current
+    val voima = style == PanelStyle.VOIMA
+    val hz = if (is120) 120 else 60
+    val pillLabel = style.pick("$hz HZ MODE", "$hz Hz")
     val clampedFps = fps.coerceIn(0, refreshRateHz.coerceAtLeast(60))
 
+    val fpsCardShape = RoundedCornerShape(20.tdp)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(20.tdp))
+            .clip(fpsCardShape)
             .background(if (focused) palette.panelBackgroundSelected else cardColor)
+            .panelCardBorder(palette, fpsCardShape)
             .onFocusChanged { focused = it.isFocused }
             .focusable(enabled = canFocus)
             .onPreviewKeyEvent { event ->
@@ -672,7 +905,7 @@ private fun FpsRefreshCard(
                     text = pillLabel,
                     color = palette.fpsPillText,
                     fontSize = 16.tsp,
-                    fontWeight = if (palette.isStock) FontWeight.Normal else FontWeight.SemiBold,
+                    fontWeight = if (voima) FontWeight.Bold else if (palette.isStock) FontWeight.Normal else FontWeight.SemiBold,
                     maxLines = 1,
                 )
             }
@@ -680,27 +913,39 @@ private fun FpsRefreshCard(
 
         // Middle 40%: Canvas-drawn live FPS counter
         val primaryArgb = palette.primary.toArgb()
+        val unitArgb = (if (voima) palette.secondary else palette.primary).toArgb()
+        val context = LocalContext.current
+        val nunito = remember(voima) {
+            if (voima) runCatching { ResourcesCompat.getFont(context, R.font.nunito) }.getOrNull() else null
+        }
+        val numberTypeface = nunito?.let { Typeface.create(it, 800, false) } ?: Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        val unitTypeface = nunito?.let { Typeface.create(it, 700, false) } ?: Typeface.DEFAULT
         val gapPx = with(LocalDensity.current) { 10.tdp.toPx() }
         val marginPx = with(LocalDensity.current) { 10.tdp.toPx() }
 
+        val numberPaint = remember(primaryArgb, numberTypeface) {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = primaryArgb
+                typeface = numberTypeface
+            }
+        }
+        val unitPaint = remember(unitArgb, unitTypeface) {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = unitArgb
+                typeface = unitTypeface
+            }
+        }
+        val fontMetrics = remember { Paint.FontMetrics() }
+        val numberText = clampedFps.toString()
         Canvas(
             modifier = Modifier
-                .weight(0.40f)
+                // Voima Style drops the "CURRENT FPS" caption; the number takes most of its room.
+                .weight(if (voima) 0.55f else 0.40f)
                 .fillMaxWidth(),
         ) {
-            val numberText = clampedFps.toString()
             val unitText = "FPS"
-
-            val numberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = primaryArgb
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                textSize = size.height * 0.75f
-            }
-            val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = primaryArgb
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-                textSize = size.height * 0.20f
-            }
+            numberPaint.textSize = size.height * 0.75f
+            unitPaint.textSize = size.height * 0.20f
 
             val rawWidth = numberPaint.measureText(numberText) + gapPx + unitPaint.measureText(unitText)
             val availableWidth = (size.width - marginPx).coerceAtLeast(1f)
@@ -719,23 +964,23 @@ private fun FpsRefreshCard(
             val scaledGap = gapPx * scale
             val totalW = numW + scaledGap + unitW
             val startX = (size.width - totalW) / 2f
-            val fm = numberPaint.fontMetrics
-            val baseline = size.height / 2f - (fm.ascent + fm.descent) / 2f
+            numberPaint.getFontMetrics(fontMetrics)
+            val baseline = size.height / 2f - (fontMetrics.ascent + fontMetrics.descent) / 2f
 
             drawContext.canvas.nativeCanvas.drawText(numberText, startX, baseline, numberPaint)
             drawContext.canvas.nativeCanvas.drawText(unitText, startX + numW + scaledGap, baseline, unitPaint)
         }
 
-        // Bottom 30%: "CURRENT FPS" caption
+        // Bottom 30%: "CURRENT FPS" caption (AYN Style only)
         Box(
             modifier = Modifier
-                .weight(0.30f)
+                .weight(if (voima) 0.15f else 0.30f)
                 .fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
+            if (!voima) Text(
                 text = "CURRENT FPS",
-                color = palette.tertiary,
+                color = if (palette.isDark) palette.tertiary else palette.secondary,
                 fontSize = 16.tsp,
                 fontWeight = FontWeight.Normal,
                 maxLines = 1,
@@ -755,22 +1000,33 @@ private fun QuickTogglesCard(
     cardColor: androidx.compose.ui.graphics.Color,
     cardShape: RoundedCornerShape,
     canFocus: Boolean,
+    tileEdit: TileEditUiState,
     onTileClick: (PanelTile) -> Unit,
     onTileLongClick: (PanelTile) -> Unit,
+    onEditSlotClick: (globalIndex: Int, tileKey: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
     val perPage = (columns * rows).coerceAtLeast(1)
+    val editMode = tileEdit.active
+    val pagerScope = rememberCoroutineScope()
 
     Column(
         modifier = modifier
             .clip(cardShape)
-            .background(cardColor),
+            .background(cardColor)
+            .then(
+                if (editMode) {
+                    Modifier.border(2.dp, palette.accent.copy(alpha = 0.7f), cardShape)
+                } else {
+                    Modifier.panelCardBorder(palette, cardShape)
+                },
+            ),
     ) {
         HorizontalPager(
             state = pagerState,
             modifier = Modifier
-                .weight(0.92f)
+                .weight(if (editMode) 0.89f else 0.92f)
                 .fillMaxWidth()
                 .padding(horizontal = 10.tdp),
         ) { pageIndex ->
@@ -800,6 +1056,7 @@ private fun QuickTogglesCard(
                 )
                 val textScale = PanelLayout.textScale(tileScale)
                 val labelMaxWidth = (cellW * 0.94f).dp
+                val slotShape = RoundedCornerShape(14.tdp)
 
                 Column(
                     modifier = Modifier.fillMaxSize(),
@@ -814,32 +1071,132 @@ private fun QuickTogglesCard(
                         ) {
                             for (c in 0 until columns) {
                                 val idx = r * columns + c
+                                val globalIndex = start + idx
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .fillMaxHeight(),
+                                        .fillMaxHeight()
+                                        .padding(if (editMode) 3.tdp else 0.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (idx < pageTiles.size) {
                                         val item = pageTiles[idx]
-                                        PanelTileButton(
-                                            icon = item.icon,
-                                            label = item.label,
-                                            selected = item.active,
-                                            variant = PanelTileVariant.QUICK_SETTING,
-                                            enabled = item.enabled,
-                                            showLabel = showLabels,
-                                            tileScale = tileScale,
-                                            textScale = textScale,
-                                            labelMaxWidth = labelMaxWidth,
-                                            canFocus = canFocus,
-                                            onClick = { onTileClick(item.tile) },
-                                            onLongClick = if (item.tile.supportsLongPress) {
-                                                { onTileLongClick(item.tile) }
-                                            } else {
-                                                null
-                                            },
-                                        )
+                                        val isSelected = editMode && tileEdit.selectedKey == item.tile.key
+                                        val isDropTarget = editMode && tileEdit.selectedKey != null && !isSelected
+                                        val slotModifier = when {
+                                            isSelected -> Modifier
+                                                .fillMaxSize()
+                                                .clip(slotShape)
+                                                .background(palette.accent.copy(alpha = 0.20f))
+                                                .border(2.5.dp, palette.accent, slotShape)
+                                            isDropTarget -> Modifier
+                                                .fillMaxSize()
+                                                .clip(slotShape)
+                                                .border(1.dp, palette.accent.copy(alpha = 0.35f), slotShape)
+                                            else -> Modifier
+                                        }
+                                        Box(
+                                            modifier = slotModifier,
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            PanelTileButton(
+                                                icon = item.icon,
+                                                label = item.label,
+                                                selected = item.active,
+                                                variant = PanelTileVariant.QUICK_SETTING,
+                                                enabled = if (editMode) true else item.enabled,
+                                                showLabel = showLabels,
+                                                tileScale = tileScale,
+                                                textScale = textScale,
+                                                labelMaxWidth = labelMaxWidth,
+                                                canFocus = canFocus,
+                                                onClick = {
+                                                    if (editMode) {
+                                                        onEditSlotClick(globalIndex, item.tile.key)
+                                                    } else {
+                                                        onTileClick(item.tile)
+                                                    }
+                                                },
+                                                onLongClick = if (!editMode && item.tile.supportsLongPress) {
+                                                    { onTileLongClick(item.tile) }
+                                                } else {
+                                                    null
+                                                },
+                                            )
+                                        }
+                                    } else if (editMode) {
+                                        val hasPick = tileEdit.selectedKey != null
+                                        val circleSize = 50.5f.tdp * tileScale
+                                        val topGap = 8f.tdp * tileScale
+                                        val labelHeight = 29f.tdp * tileScale
+                                        val strokeColor = if (hasPick) {
+                                            palette.accent
+                                        } else {
+                                            palette.secondary.copy(alpha = 0.55f)
+                                        }
+                                        val fillColor = if (hasPick) {
+                                            palette.accent.copy(alpha = 0.14f)
+                                        } else {
+                                            palette.fifth.copy(alpha = 0.55f)
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.tdp))
+                                                .clickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null,
+                                                    role = Role.Button,
+                                                ) {
+                                                    onEditSlotClick(globalIndex, null)
+                                                },
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            Spacer(modifier = Modifier.height(topGap))
+                                            Box(
+                                                modifier = Modifier.size(circleSize),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                                    val strokePx = (if (hasPick) 2.dp else 1.5.dp).toPx()
+                                                    val dashPx = 5.dp.toPx()
+                                                    val gapPx = 4.dp.toPx()
+                                                    val radius = (size.minDimension - strokePx) / 2f
+                                                    drawCircle(color = fillColor, radius = radius)
+                                                    drawCircle(
+                                                        color = strokeColor,
+                                                        radius = radius,
+                                                        style = Stroke(
+                                                            width = strokePx,
+                                                            pathEffect = PathEffect.dashPathEffect(
+                                                                floatArrayOf(dashPx, gapPx),
+                                                            ),
+                                                        ),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "+",
+                                                    color = if (hasPick) palette.accent else palette.secondary,
+                                                    fontSize = 22f.tsp * tileScale,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                            }
+                                            if (showLabels) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(labelMaxWidth)
+                                                        .height(labelHeight),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = "Add",
+                                                        color = if (hasPick) palette.accent else palette.secondary.copy(alpha = 0.8f),
+                                                        fontSize = 11f.tsp * textScale,
+                                                        lineHeight = 12.5f.tsp * textScale,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -849,26 +1206,49 @@ private fun QuickTogglesCard(
             }
         }
 
-        // Page indicator bar (weight 0.08, dots only when pageCount > 1)
+        // Page indicator bar (dots normally; numbered pills with generous room in edit mode)
         Box(
             modifier = Modifier
-                .weight(0.08f)
-                .fillMaxWidth(),
+                .weight(if (editMode) 0.11f else 0.08f)
+                .fillMaxWidth()
+                .padding(bottom = if (editMode) 3.tdp else 0.dp),
             contentAlignment = Alignment.Center,
         ) {
             if (pageCount > 1) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.tdp),
+                    horizontalArrangement = Arrangement.spacedBy(if (editMode) 12.tdp else 8.tdp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     for (i in 0 until pageCount) {
                         val isCurrent = i == pagerState.currentPage
-                        Box(
-                            modifier = Modifier
-                                .size(6.tdp)
-                                .clip(CircleShape)
-                                .background(if (isCurrent) palette.accent else palette.secondary),
-                        )
+                        if (editMode) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.tdp))
+                                    .background(
+                                        if (isCurrent) palette.accent else palette.secondary.copy(alpha = 0.25f),
+                                    )
+                                    .clickable {
+                                        pagerScope.launch { pagerState.animateScrollToPage(i) }
+                                    }
+                                    .padding(horizontal = 10.tdp, vertical = 2.tdp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "${i + 1}",
+                                    color = if (isCurrent) palette.activeTileIconTint else palette.primary,
+                                    fontSize = 11.tsp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.tdp)
+                                    .clip(CircleShape)
+                                    .background(if (isCurrent) palette.accent else palette.secondary),
+                            )
+                        }
                     }
                 }
             }
@@ -884,10 +1264,12 @@ private fun FullTelemetryRow(
     cardShape: RoundedCornerShape,
     canFocus: Boolean,
     onToggleTempUnit: () -> Unit,
+    onFanCardClick: () -> Unit,
+    onTelemetryCardClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
-    val tempDisplay = formatTemperature(telemetry.cpuTempC, tempFahrenheit)
+    val tempDisplay = temperature(telemetry.cpuTempC, tempFahrenheit)
 
     Row(
         modifier = modifier,
@@ -904,7 +1286,7 @@ private fun FullTelemetryRow(
                 icon = PanelIcons.temp,
                 iconTint = palette.tempIconTint(telemetry.cpuTempC),
                 iconFraction = 0.20f,
-                title = "TEMP",
+                title = LocalPanelStyle.current.pick("TEMP", "Temp"),
                 valueText = tempDisplay,
                 cardColor = cardColor,
                 cardShape = cardShape,
@@ -919,13 +1301,13 @@ private fun FullTelemetryRow(
                 icon = PanelIcons.fan,
                 iconTint = palette.fanIconTint,
                 iconFraction = 0.19f,
-                title = "FAN",
-                valueText = "${telemetry.fanPercent.coerceIn(0, 100)}%",
+                title = LocalPanelStyle.current.pick("FAN", "Fan"),
+                valueText = percent(telemetry.fanPercent.coerceIn(0, 100)),
                 cardColor = cardColor,
                 cardShape = cardShape,
-                clickable = false,
-                canFocus = false,
-                onClick = {},
+                clickable = true,
+                canFocus = canFocus,
+                onClick = onFanCardClick,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
@@ -933,18 +1315,38 @@ private fun FullTelemetryRow(
         }
 
         // Right 60%: 4 Ring Gauges (CPU, GPU, PWR, RAM)
+        var ringsFocused by remember { mutableStateOf(false) }
+        val ringsInteractionSource = remember { MutableInteractionSource() }
         Row(
             modifier = Modifier
                 .weight(0.60f)
                 .fillMaxHeight()
                 .clip(cardShape)
-                .background(cardColor)
+                .background(if (ringsFocused) palette.panelBackgroundSelected else cardColor)
+                .panelCardBorder(palette, cardShape)
+                .onFocusChanged { ringsFocused = it.isFocused }
+                .focusable(enabled = canFocus)
+                .onPreviewKeyEvent { event ->
+                    val native = event.nativeKeyEvent
+                    if (native.action == AndroidKeyEvent.ACTION_UP && isConfirmKey(native.keyCode)) {
+                        onTelemetryCardClick()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .clickable(
+                    interactionSource = ringsInteractionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onTelemetryCardClick,
+                )
                 .padding(12.tdp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val cpuFraction = if (telemetry.cpuMaxFreqGhz > 0f) {
-                (telemetry.cpuCurFreqGhz / telemetry.cpuMaxFreqGhz).coerceIn(0f, 1f)
+            val cpuFraction = if (telemetry.cpuMaxFreqMhz > 0f) {
+                (telemetry.cpuCurFreqMhz / telemetry.cpuMaxFreqMhz).coerceIn(0f, 1f)
             } else {
                 0f
             }
@@ -966,9 +1368,9 @@ private fun FullTelemetryRow(
 
             PanelRingGauge(
                 title = "CPU",
-                value = telemetry.cpuCurFreqGhz,
+                value = telemetry.cpuCurFreqMhz.roundToInt().toFloat(),
                 fraction = cpuFraction,
-                unit = "GHz",
+                unit = "MHz",
                 ringColor = palette.ringGaugeColors.cpuBase,
                 modifier = Modifier
                     .weight(1f)
@@ -976,7 +1378,7 @@ private fun FullTelemetryRow(
             )
             PanelRingGauge(
                 title = "GPU",
-                value = telemetry.gpuCurFreqMhz,
+                value = telemetry.gpuCurFreqMhz.roundToInt().toFloat(),
                 fraction = gpuFraction,
                 unit = "MHz",
                 ringColor = palette.ringGaugeColors.gpuBase,
@@ -985,8 +1387,8 @@ private fun FullTelemetryRow(
                     .fillMaxHeight(),
             )
             PanelRingGauge(
-                title = "PWR",
-                value = telemetry.powerWatts,
+                title = if (telemetry.powerWatts < 0f) "Charging" else LocalPanelStyle.current.pick("PWR", "Power"),
+                value = kotlin.math.abs(telemetry.powerWatts),
                 fraction = pwrFraction,
                 unit = "W",
                 ringColor = palette.ringGaugeColors.pwrBase,
@@ -1054,6 +1456,7 @@ private fun TelemetryStatCard(
         modifier = modifier
             .clip(cardShape)
             .background(if (focused && clickable) palette.panelBackgroundSelected else cardColor)
+            .panelCardBorder(palette, cardShape)
             .then(interactiveMod),
     ) {
         val density = LocalDensity.current
@@ -1107,19 +1510,21 @@ private fun OneLineTelemetryCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
+    val style = LocalPanelStyle.current
     val items = listOf(
-        "TEMP" to formatTemperature(telemetry.cpuTempC, tempFahrenheit),
-        "FAN" to "${telemetry.fanPercent.coerceIn(0, 100)}%",
-        "CPU" to "${fi.voima.thor.panel.model.RingGaugePolicy.formatValue(telemetry.cpuCurFreqGhz)}GHz",
-        "GPU" to "${fi.voima.thor.panel.model.RingGaugePolicy.formatValue(telemetry.gpuCurFreqMhz)}MHz",
-        "PWR" to "${fi.voima.thor.panel.model.RingGaugePolicy.formatValue(telemetry.powerWatts)}W",
-        "RAM" to "${fi.voima.thor.panel.model.RingGaugePolicy.formatValue(telemetry.ramUsedGb)}GB",
+        style.pick("TEMP", "Temp") to temperature(telemetry.cpuTempC, tempFahrenheit),
+        style.pick("FAN", "Fan") to percent(telemetry.fanPercent.coerceIn(0, 100)),
+        "CPU" to mhz(telemetry.cpuCurFreqMhz.roundToInt()),
+        "GPU" to mhz(telemetry.gpuCurFreqMhz.roundToInt()),
+        if (telemetry.powerWatts < 0f) "Charging" to watts(-telemetry.powerWatts.toDouble()) else style.pick("PWR", "Power") to watts(telemetry.powerWatts.toDouble()),
+        "RAM" to gigabytes(telemetry.ramUsedGb.toDouble()),
     )
 
     Row(
         modifier = modifier
             .clip(cardShape)
             .background(cardColor)
+            .panelCardBorder(palette, cardShape)
             .padding(horizontal = 8.tdp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
@@ -1153,14 +1558,15 @@ private fun PanelNavBar(
     activeTab: Int,
     showTasksButton: Boolean,
     showEditButton: Boolean,
-    cardAlpha: Float,
     canFocus: Boolean,
     onSelectTab: (Int) -> Unit,
     onTasksClick: () -> Unit,
     onEditClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
-    val cardColor = palette.panelBackground.copy(alpha = cardAlpha)
+    val cardColor = LocalPanelCardColor.current
+    val navShape = RoundedCornerShape(20.tdp)
 
     val items = buildList {
         if (modePageShown) {
@@ -1183,11 +1589,12 @@ private fun PanelNavBar(
     }
 
     BoxWithConstraints(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(start = 15.tdp, end = 15.tdp, top = 5.tdp, bottom = 15.tdp)
-            .clip(RoundedCornerShape(20.tdp))
+            .clip(navShape)
             .background(cardColor)
+            .panelCardBorder(palette, navShape)
             .padding(vertical = 5.tdp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1223,8 +1630,5 @@ private data class NavItem(
     val onClick: () -> Unit,
 )
 
-private fun formatTemperature(tempC: Float, fahrenheit: Boolean): String {
-    val value = if (fahrenheit) (tempC * 9f / 5f + 32f) else tempC
-    val rounded = if (value.isFinite()) value.roundToInt() else 0
-    return if (fahrenheit) "${rounded}℉" else "${rounded}℃"
-}
+private fun Modifier.panelCardBorder(palette: PanelPalette, shape: RoundedCornerShape): Modifier =
+    palette.cardBorder?.let { border(1.dp, it, shape) } ?: this

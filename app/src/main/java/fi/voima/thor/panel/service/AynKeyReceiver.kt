@@ -3,6 +3,7 @@ package fi.voima.thor.panel.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import fi.voima.thor.core.Thor
 
 /**
  * Static `DUMP`-guarded, Direct-Boot-aware [BroadcastReceiver] for the Thor physical AYN button
@@ -16,7 +17,7 @@ import android.content.Intent
 class AynKeyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != ThorPanelService.ACTION_AYN_BUTTON_KEY_EVENT) return
-        if (!DirectBootOnboarding.isDone(context)) return
+        if (!Thor.supported() || !DirectBootOnboarding.isDone(context)) return
         if (ThorPanelService.isRunning) return
 
         val actionDown = intent.getBooleanExtra(ThorPanelService.EXTRA_KEY_ACTION_DOWN, false)

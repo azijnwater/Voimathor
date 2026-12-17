@@ -1,26 +1,32 @@
 package fi.voima.thor
 
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
+import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.panel.model.PanelTile
+import fi.voima.thor.panel.model.TileOrder
 import fi.voima.thor.ui.assistant.PanelSettings
+import fi.voima.thor.ui.assistant.QuickToggleModel
 import fi.voima.thor.ui.assistant.QuickTogglesEditorContent
 import fi.voima.thor.ui.theme.VoimaTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -28,17 +34,19 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** The toggle editor as a user drives it: switches in the list, tiles on the panel, D-pad moves. */
+/** The tile editor as an owner drives it: one board page, the Available tray, taps, drags and the controller. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w832dp-h468dp-land-xxhdpi")
 class ToggleEditorUiTest {
     @get:Rule val rule = createComposeRule()
 
+    private val panel = PanelSettings(ApplicationProvider.getApplicationContext())
+
     private fun show() {
         // The panel's settings live in process-wide singletons that outlive a test, so start each one from the defaults.
-        val panel = PanelSettings(androidx.test.core.app.ApplicationProvider.getApplicationContext())
         panel.runtime.resetTileOrder()
+        panel.runtime.resetLayout()
         rule.setContent {
             VoimaTheme {
                 val snap = panel.snapshot.collectAsState().value
@@ -47,137 +55,163 @@ class ToggleEditorUiTest {
         }
     }
 
-    /** Panel tiles are the first node with a title; list rows come after (the list is right of the panel). */
-    private fun tile(title: String) = rule.onAllNodesWithText(title).onFirst()
+    private fun saved(): List<String> = QuickToggleModel(panel.readSnapshot()).activeKeys
+    private fun title(key: String) = PanelTile.fromKey(key)!!.defaultLabel
+    private fun node(text: String) = rule.onNodeWithText(text)
+    /** A board cell (cells carry their page and position; tray chips and rows do not). */
+    private fun tile(text: String) = rule.onNode(androidx.compose.ui.test.hasText(text) and
+        androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.StateDescription))
+    private fun gone(text: String) = rule.onAllNodes(androidx.compose.ui.test.hasText(text)).fetchSemanticsNodes().isEmpty()
+    private fun center(n: SemanticsNodeInteraction): Offset = with(rule.density) {
+        val b = n.getBoundsInRoot()
+        Offset(((b.left + b.right) / 2).toPx(), ((b.top + b.bottom) / 2).toPx())
+    }
+    private fun key(k: Key) = rule.onRoot().performKeyInput { pressKey(k) }
 
-    @Test fun switchAddsToPanelAndRemoves() {
+    /** The owner's case: Refresh Rate from Available goes in before the fourth tile; page 1's last tile spills over. */
+    @Test fun trayFiltersAndPlacesBeforeTheTappedTile() {
         show()
-        // The list is lazy; filter to the toggles not on the panel so Refresh Rate (Display) is on screen.
-        rule.onAllNodesWithText("Not on the panel").onFirst().performClick()
-        // Off by default: only the list row exists.
-        assertEquals(1, rule.onAllNodesWithText("Refresh Rate").fetchSemanticsNodes().size)
-        rule.onAllNodesWithText("Refresh Rate").onLast().performClick()
-        // Added at the end; the panel turns to that page, so the tile shows (and leaves the filtered list).
-        rule.waitUntil(2000) { rule.onAllNodesWithText("Refresh Rate").fetchSemanticsNodes().size == 1 && rule.onAllNodesWithContentDescription("Remove Refresh Rate").fetchSemanticsNodes().size == 1 }
-        // Once on, it leaves the "not on the panel" list; remove it with the tile's minus badge instead.
-        rule.onAllNodesWithContentDescription("Remove Refresh Rate").onFirst().performClick()
-        rule.waitUntil(2000) { rule.onAllNodesWithContentDescription("Remove Refresh Rate").fetchSemanticsNodes().isEmpty() }
-        assertEquals(1, rule.onAllNodesWithText("Refresh Rate").fetchSemanticsNodes().size)
+        val before = saved()
+        val refresh = PanelTile.REFRESH_RATE.key
+        assertFalse(refresh in before)
+        rule.onNode(hasSetTextAction()).performTextInput("refresh")
+        node("1 result").assertExists()
+        node("Refresh Rate").performClick()
+        node("Add at end").assertExists()
+        tile(title(before[3])).performClick()
+        rule.waitUntil(2000) { saved().getOrNull(3) == refresh }
+        assertEquals(before.take(3) + refresh + before.drop(3), saved())
+        // The footer names the tile pushed onto page 2.
+        rule.onNode(androidx.compose.ui.test.hasText("${title(before[7])} moved to page 2", substring = true)).assertExists()
+        node("Undo").performClick()
+        rule.waitUntil(2000) { saved() == before }
     }
 
-    @Test fun selectedTileMovesWithDpad() {
+    @Test fun tapMovesToTheChosenCellAndCancelKeepsOrder() {
         show()
-        // Performance sits left of Fan Control; once Fan Control moves left it is pushed one cell right.
-        val before = tile("Performance").getBoundsInRoot()
-        tile("Fan Control").requestFocus()
-        tile("Fan Control").performKeyInput { pressKey(Key.DirectionCenter) }
-        rule.onAllNodesWithText("Done").assertCountAtLeastOne()
-        tile("Fan Control").performKeyInput { pressKey(Key.DirectionLeft) }
-        rule.mainClock.advanceTimeBy(1000)
-        val after = tile("Performance").getBoundsInRoot()
-        assertTrue("pushed right: $before -> $after", after.left > before.left)
-        // B drops it; the move stays.
-        tile("Fan Control").performKeyInput { pressKey(Key.ButtonB) }
+        val before = saved()
+        tile(title(before[1])).performClick()
+        node("Cancel").performClick()
         rule.waitForIdle()
-        assertEquals(0, rule.onAllNodesWithText("Done").fetchSemanticsNodes().size)
-        assertEquals(after.left, tile("Performance").getBoundsInRoot().left)
+        assertEquals(before, saved())
+        tile(title(before[1])).performClick()
+        tile(title(before[0])).performClick()
+        rule.waitUntil(2000) { saved().take(2) == listOf(before[1], before[0]) }
+        assertEquals(before.drop(2), saved().drop(2))
     }
 
-    @Test fun xRemovesFocusedTileAndFocusMovesOn() {
+    /** A held tile dragged onto page 2's chip turns the board, then lands on the cell it is dropped on. */
+    @Test fun dragCarriesATileAcrossPages() {
         show()
-        tile("Fan Control").requestFocus()
-        tile("Fan Control").performKeyInput { pressKey(Key.ButtonX) }
-        rule.waitForIdle()
-        // Gone from the panel, and Clean Memory slid into its place with focus.
-        assertTrue("fan_control" !in savedOrder())
-        tile("Clean Memory").assertIsFocused()
-        tile("Clean Memory").performKeyInput { pressKey(Key.ButtonX) }
-        rule.waitForIdle()
-        assertTrue("clear_memory" !in savedOrder())
-    }
-
-    /** Saved order and the editor's title for each key (the default panel has a second page). */
-    private fun savedOrder(): List<String> {
-        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val panel = PanelSettings(ctx)
-        return fi.voima.thor.ui.assistant.QuickToggleModel(panel.readSnapshot()).activeKeys
-    }
-
-    private fun title(key: String): String {
-        return fi.voima.thor.panel.model.PanelTile.fromKey(key)!!.defaultLabel
-    }
-
-    /** The owner's case: page 1 is full and a tile from page 2 moves onto it with the D-pad, keeping focus. */
-    @Test fun dpadMovesTileFromPageTwoOntoFullPageOne() {
-        show()
-        val before = savedOrder()
-        assertTrue("default panel needs a second page: ${before.size}", before.size > 8)
-        val key = before[8]
-        val name = title(key)
-        tile(name).requestFocus()
-        tile(name).performKeyInput { pressKey(Key.DirectionCenter) }
-        tile(name).performKeyInput { pressKey(Key.DirectionUp) }
-        rule.mainClock.advanceTimeBy(1000)
-        tile(name).assertIsFocused()
-        tile(name).performKeyInput { pressKey(Key.ButtonB) }
-        rule.waitUntil(3000) { savedOrder().indexOf(key) == 4 }
-        // Page 1's last tile was pushed onto page 2; nothing was lost.
-        assertEquals(before.toSet(), savedOrder().toSet())
-        assertEquals(before[7], savedOrder()[8])
-        tile(name).assertIsFocused()
-    }
-
-    /**
-     * Touch: page 1 is scrolled out of view, as on the device. Hold a page-2 tile, drag it to the top edge of the
-     * panel and hold there: the pages scroll under the finger and the tile lands on page 1.
-     */
-    @Test fun dragToTopEdgeScrollsAndMovesTileOntoPageOne() {
-        show()
-        val before = savedOrder()
-        val key = before[9]
-        val name = title(key)
-        tile(name).performScrollTo()
-        rule.waitForIdle()
-        val from = tile(name).getBoundsInRoot()
-        val top = rule.onAllNodesWithText("Panel").onFirst().getBoundsInRoot().bottom
-        // A held drag asks for a frame every frame (the edge scroll), so drive the clock by hand.
+        val before = saved()
+        assertTrue("default panel needs a second page: ${before.size}", before.size > 10)
+        val start = center(tile(title(before[1])))
+        val chip = center(node("2 · ${(before.size - 8).coerceAtMost(8)}"))
         rule.mainClock.autoAdvance = false
-        tile(name).performTouchInput {
-            down(center)
-            advanceEventTime(1000)
-            val up = ((top - from.top).toPx() + 12.dp.toPx())
-            for (step in 1..10) moveTo(center.copy(y = center.y + (up - center.y) * step / 10))
-        }
-        rule.mainClock.advanceTimeBy(3000)
-        tile(name).performTouchInput { up() }
-        rule.mainClock.advanceTimeBy(500)
-        rule.mainClock.autoAdvance = true
-        rule.waitUntil(3000) { savedOrder().indexOf(key) in 0..7 }
-        assertEquals(before.toSet(), savedOrder().toSet())
-    }
-
-    /**
-     * A tile moved with the D-pad onto a page out of view brings the pages along, so it stays on screen. Bounds in
-     * root are clipped to what shows, so a tile's visible height says how much of it is in view.
-     */
-    @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
-    @Test fun dpadMoveScrollsThePagesToFollowTheTile() {
-        show()
-        val before = savedOrder()
-        val name = title(before[4])
-        val full = tile(name).getBoundsInRoot().let { it.bottom - it.top }
-        // At the Thor's real height page 2 starts mostly out of view; otherwise this test proves nothing.
-        val page2 = tile(title(before[8])).getBoundsInRoot()
-        assertTrue("page 2 already in view: $page2", page2.bottom - page2.top < full * 0.5f)
-        tile(name).requestFocus()
-        tile(name).performKeyInput { pressKey(Key.DirectionCenter) }
-        tile(name).performKeyInput { pressKey(Key.DirectionDown) }
+        rule.onRoot().performTouchInput { down(start) }
+        rule.mainClock.advanceTimeBy(1000)
+        rule.onRoot().performTouchInput { moveTo(start + Offset(4f, 4f)); moveTo(chip) }
+        // Let the hover reach composition before the dwell clock starts.
+        rule.waitForIdle()
         rule.mainClock.advanceTimeBy(1500)
-        val moved = tile(name).getBoundsInRoot()
-        assertTrue("moved tile not fully in view: $moved of $full", moved.bottom - moved.top >= full * 0.95f)
-        tile(name).assertIsFocused()
+        // Still held over the chip, which is already the current page, so letting the clock run turns nothing further.
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        // Page 2 shows with the held tile on its first cell; before[10] now sits at index 10.
+        val drop = center(tile(title(before[10])))
+        rule.onRoot().performTouchInput { moveTo(drop); up() }
+        rule.waitUntil(3000) { saved().indexOf(before[1]) == 10 }
+        assertEquals(before - before[1], saved() - before[1])
     }
 
-    private fun androidx.compose.ui.test.SemanticsNodeInteractionCollection.assertCountAtLeastOne() =
-        assertTrue(fetchSemanticsNodes().isNotEmpty())
+    @Test fun controllerMovesAcrossPagesAndXRemovesWithFocusRecovery() {
+        show()
+        val before = saved()
+        tile(title(before[4])).requestFocus()
+        key(Key.DirectionCenter)
+        key(Key.DirectionDown)
+        rule.waitForIdle()
+        node("2 · ${(before.size - 8).coerceAtMost(8)}").assertExists()
+        tile(title(before[4])).assertIsFocused()
+        key(Key.DirectionCenter)
+        rule.waitUntil(2000) { saved().indexOf(before[4]) == 8 }
+        assertEquals(before[8], saved()[7])
+        assertEquals(before[9], saved()[9])
+
+        // X removes the focused tile; its successor slides in and takes focus.
+        val now = saved()
+        key(Key.ButtonL1)
+        tile(title(now[1])).requestFocus()
+        key(Key.ButtonX)
+        rule.waitUntil(2000) { now[1] !in saved() }
+        tile(title(now[2])).assertIsFocused()
+    }
+
+    @Test fun resetCanBeUndone() {
+        show()
+        val before = saved()
+        tile(title(before[1])).performClick()
+        tile(title(before[0])).performClick()
+        rule.waitUntil(2000) { saved().first() == before[1] }
+        val edited = saved()
+        node("More").performClick()
+        node("Reset tiles").performClick()
+        node("Restore default tiles? Grid and appearance stay the same.").assertExists()
+        node("Reset").performClick()
+        rule.waitUntil(2000) { saved() == before }
+        node("Undo").performClick()
+        rule.waitUntil(2000) { saved() == edited }
+    }
+
+    @Test fun lastTileCannotBeRemoved() {
+        val supported = panel.runtime.uiState.value.availableTileKeys
+        show()
+        val only = saved().first()
+        panel.runtime.prefs.updateTiles(supported) { s -> s.copy(disabled = s.order.toSet() - only) }
+        rule.waitUntil(2000) { !gone("1 tile · 1 page") }
+        tile(title(only)).performClick()
+        node("Keep at least one tile").assertExists()
+        assertTrue(gone("Remove"))
+        node("Cancel").performClick()
+        tile(title(only)).requestFocus()
+        key(Key.ButtonX)
+        node("Keep at least one tile").assertExists()
+        assertEquals(listOf(only), saved())
+    }
+
+    @Test fun tilesOfferAccessibleMoveAndRemove() {
+        show()
+        val before = saved()
+        val actions = tile(title(before[0])).fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        val labels = actions.map { it.label }
+        assertTrue(labels.toString(), labels.containsAll(listOf("Move after", "Move to page 2", "Remove")))
+        assertFalse("first tile has nothing before it", "Move before" in labels)
+        rule.runOnIdle { actions.first { it.label == "Move after" }.action() }
+        rule.waitUntil(2000) { saved().take(2) == listOf(before[1], before[0]) }
+    }
+
+    /** Grid & labels reflows the board at once, previews the edited page and undoes on its own. */
+    @Test fun gridChangesReflowTheBoardAndUndo() {
+        show()
+        val tiles = saved().size
+        node("Grid & labels").performClick()
+        node("Columns").requestFocus()
+        key(Key.DirectionLeft)
+        rule.waitUntil(2000) { panel.runtime.layout.value.shownColumns == 3 }
+        node("Page 1 of ${(tiles + 5) / 6}").assertExists()
+        node("Preview panel").performClick()
+        node("Show board").assertExists()
+        node("Undo").performClick()
+        rule.waitUntil(2000) { panel.runtime.layout.value.shownColumns == 4 }
+        assertEquals(tiles, saved().size)
+    }
+
+    @Test fun capturedOrderPacksOnlySupportedTiles() {
+        val keys = PanelTile.defaultOrder
+        val supported = keys.take(24).toSet()
+        val active = QuickToggleModel.activeKeys(keys, setOf(keys[3]), supported)
+        assertEquals(listOf(8, 8, 7), active.chunked(8).map { it.size })
+        assertEquals(keys[23], active.last())
+        assertEquals(3, TileOrder.pageCount(active.size, 8))
+    }
 }

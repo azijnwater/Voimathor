@@ -68,7 +68,7 @@ class SleepPageTest {
 
         press("Manage sleep")
         rule.runOnIdle { assertTrue(settings.enabled) }
-        press("Wi-Fi")
+        press("Turn off Wi-Fi")
         rule.runOnIdle { assertTrue(settings.wifiOff) }
 
         press("Conditions")
@@ -90,7 +90,7 @@ class SleepPageTest {
         // The back pill names the page it returns to.
         press("Sleep")
         rule.onNodeWithText("Manage sleep").assertExists()
-        rule.onNodeWithText("2 on").assertExists()
+        rule.onNodeWithText("Battery below 35%, 23:15 to ${String.format(java.util.Locale.US, "%02d:%02d", settings.untilMinute / 60, settings.untilMinute % 60)}").assertExists()
         press("Activity")
         rule.onNodeWithText("Copy diagnostics").assertExists()
     }
@@ -106,7 +106,7 @@ class SleepPageTest {
         absent("Battery Saver")
         press("Sleep")
 
-        press("Apps and sync")
+        press("Apps & sync")
         // The apps line appears once the first status poll is back.
         waitFor("Works with Syncthing-Fork, BasicSync.")
         rule.onNodeWithText("Sync before sleep and after wake").assertExists()
@@ -115,6 +115,39 @@ class SleepPageTest {
 
         press("Activity")
         absent("Detailed diagnostics")
+    }
+
+    @Test fun sectionsRunFromWhenToSleepToHistory() {
+        show()
+        frames()
+        val tops = listOf("Sleep after", "Turn off Wi-Fi", "Turn off Bluetooth", "Apps & sync", "Battery drain", "Activity").map {
+            rule.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y
+        }
+        assertEquals(tops.sorted(), tops)
+    }
+
+    @Test fun conditionsSayWhichRulesAreOn() {
+        val none = fi.voima.thor.sleep.SleepSettings()
+        assertEquals("Any time", fi.voima.thor.ui.sleep.conditionSummary(none.copy(batteryCondition = false, notChargingOnly = false, timeCondition = false)))
+        assertEquals(
+            "Battery below 30%, not charging, 22:00 to 07:30",
+            fi.voima.thor.ui.sleep.conditionSummary(
+                none.copy(batteryCondition = true, batteryBelow = 30, notChargingOnly = true, timeCondition = true, fromMinute = 22 * 60, untilMinute = 7 * 60 + 30),
+            ),
+        )
+    }
+
+    @Test fun syncSaysWhatIsMissing() {
+        val missing = fi.voima.thor.sleep.AppStatus(installed = false, version = null, state = null, usable = false)
+        val old = fi.voima.thor.sleep.AppStatus(installed = true, version = "3.10", state = null, usable = true)
+        assertEquals("Needs BasicSync 3.19 or newer, which is not installed.", fi.voima.thor.ui.sleep.syncNeeds(missing, on = false))
+        assertEquals("Turn on BasicSync above first.", fi.voima.thor.ui.sleep.syncNeeds(old, on = false))
+        assertEquals("Needs BasicSync 3.19 or newer; version 3.10 is installed.", fi.voima.thor.ui.sleep.syncNeeds(old, on = true))
+    }
+
+    @Test fun foldedActivityShowsItsFirstStepAndTheRestOnPress() {
+        assertEquals("Screen off", fi.voima.thor.ui.sleep.activityPreview(listOf("Screen off")))
+        assertEquals("Screen off\n2 more. Press to show all.", fi.voima.thor.ui.sleep.activityPreview(listOf("Screen off", "Wi-Fi off", "Asleep")))
     }
 
     private fun absent(text: String) =

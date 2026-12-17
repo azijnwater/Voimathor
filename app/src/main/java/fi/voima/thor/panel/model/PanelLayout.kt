@@ -23,7 +23,7 @@ enum class StartPage {
 
     companion object {
         fun fromName(value: String?): StartPage =
-            entries.firstOrNull { it.name == value } ?: MODE
+            entries.firstOrNull { it.name == value } ?: SETTINGS
     }
 }
 
@@ -43,7 +43,7 @@ data class PanelLayout(
     val displayModes: Boolean = true,
     val brightness: Boolean = true,
     val volume: Boolean = true,
-    val startPage: StartPage = StartPage.MODE,
+    val startPage: StartPage = StartPage.SETTINGS,
 ) {
     /** Maximum columns allowed for the current [fpsCard] and [toggleNames] combination. */
     val maxColumns: Int
@@ -54,12 +54,19 @@ data class PanelLayout(
             else -> 7
         }
 
-    /** Maximum rows allowed for the current [readouts] and [toggleNames] combination. */
+    /**
+     * Whether tiles show their names. Icons-only tiles are hard to tell apart, so they are drawn only from
+     * [ICONS_ONLY_MIN_COLUMNS] columns; below that names show even when [toggleNames] is off.
+     */
+    val namesShown: Boolean
+        get() = toggleNames || shownColumns < ICONS_ONLY_MIN_COLUMNS
+
+    /** Maximum rows allowed for the current [readouts] and [namesShown] combination. */
     val maxRows: Int
         get() = when (readouts) {
-            Readouts.FULL -> if (toggleNames) 2 else 3
+            Readouts.FULL -> if (namesShown) 2 else 3
             Readouts.LINE -> 3
-            Readouts.OFF -> if (toggleNames) 3 else 4
+            Readouts.OFF -> if (namesShown) 3 else 4
         }
 
     /** Draw-time column count clamped to `[MIN_COLUMNS, maxColumns]`. */
@@ -80,6 +87,7 @@ data class PanelLayout(
 
     companion object {
         const val MIN_COLUMNS: Int = 3
+        const val ICONS_ONLY_MIN_COLUMNS: Int = 5
         const val MIN_ROWS: Int = 1
         const val DEFAULT_COLUMNS: Int = 4
         const val DEFAULT_ROWS: Int = 2

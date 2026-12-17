@@ -152,6 +152,15 @@ object TileOrder {
         return state.copy(disabled = nextDisabled.toSet())
     }
 
+    /** Place at a final visible index without disturbing hidden keys relative to other unaffected keys. */
+    fun place(state: TileOrderState, key: String, index: Int, supported: Set<String>): TileOrderState {
+        if (key !in supported || key !in state.order) return state
+        val enabled = state.copy(disabled = state.disabled - key)
+        val active = enabled.enabledKeys(supported)
+        val anchor = active[index.coerceIn(0, active.lastIndex)]
+        return move(enabled, state.order.indexOf(key), state.order.indexOf(anchor))
+    }
+
     /** Moves a tile within [TileOrderState.order] from [fromIndex] to [toIndex]. */
     fun move(state: TileOrderState, fromIndex: Int, toIndex: Int): TileOrderState {
         if (fromIndex == toIndex) return state

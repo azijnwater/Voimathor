@@ -1,27 +1,29 @@
 package fi.voima.thor.panel.root
 
-import fi.voima.thor.panel.model.StockRestorePolicy
+import java.io.File
+import java.nio.file.Files
 
 /**
- * Pure JVM-testable validators and watchdog/backoff policies mirroring `voima_panel_daemon.cpp`.
+ * Pure JVM-testable validators mirroring `voima_panel_daemon.cpp` and guarding `PanelWorkerMain`.
  */
 object WatchdogPolicy {
-    const val ORPHAN_EXIT_MS: Long = 15_000L
-    const val RESTART_GRACE_MS: Long = 3_000L
-    const val RAPID_CRASH_UPTIME_MS: Long = 3_000L
-    const val RAPID_CRASH_LIMIT: Int = 8
-    const val UNREGISTERED_RESPAWN_LIMIT: Int = 6
-    const val INTERACTIVE_RESPAWN_INTERVAL_MS: Long = 1_500L
-    const val SLEEP_WINDOW_MS: Long = 10 * 60_000L
-    const val SLEEP_MAX_RESPAWNS_PER_WINDOW: Int = 5
-    const val SLEEP_PAUSED_POLL_MS: Long = 30_000L
-    const val ESCAPE_RESET_MS: Long = 60_000L
-
-    val SLEEP_BACKOFF_MS: LongArray = longArrayOf(5_000L, 15_000L, 30_000L, 60_000L)
-    val ESCAPE_BACKOFF_MS: LongArray = longArrayOf(3_000L, 3_000L, 15_000L, 60_000L, 300_000L)
-
     const val ALLOWED_WRITABLE_PROP: String = "sys.temp.disabled.touch"
     const val SCREENSHOT_DIR_PREFIX: String = "/sdcard/Pictures/Screenshots/"
+    const val RECORDING_DIR_SDCARD_PREFIX: String = "/sdcard/Movies/"
+    const val RECORDING_DIR_EMULATED_PREFIX: String = "/storage/emulated/0/Movies/"
+
+    private val SCREENSHOT_DIR_PREFIXES = listOf(
+        SCREENSHOT_DIR_PREFIX,
+        "/storage/emulated/0/Pictures/Screenshots/",
+    )
+    private val RECORDING_DIR_PREFIXES = listOf(
+        RECORDING_DIR_SDCARD_PREFIX,
+        RECORDING_DIR_EMULATED_PREFIX,
+    )
+    private val DEFAULT_STORAGE_ROOTS = listOf(
+        File("/storage/emulated/0"),
+        File("/sdcard"),
+    )
 
     private val PACKAGE_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$""")
     private val SETTING_KEY_REGEX = Regex("""^[A-Za-z0-9_.:-]{1,128}$""")
@@ -32,7 +34,7 @@ object WatchdogPolicy {
 
     fun isAllowedReadPath(path: String): Boolean {
         if (path.isEmpty() || path.contains("..")) return false
-        return path.startsWith("/sys/") || path == "/proc/stat"
+        return path.startsWith("/sys/") || path == "/proc/stat" || path == "/proc/meminfo"
     }
 
     fun isAllowedWritableProp(key: String): Boolean = key == ALLOWED_WRITABLE_PROP
@@ -43,135 +45,54 @@ object WatchdogPolicy {
 
     fun isValidScreenshotPath(path: String): Boolean {
         if (path.isEmpty() || path.contains("..")) return false
-        if (!path.startsWith(SCREENSHOT_DIR_PREFIX)) return false
+        val prefix = SCREENSHOT_DIR_PREFIXES.firstOrNull { path.startsWith(it) } ?: return false
         if (!path.endsWith(".png", ignoreCase = true)) return false
-        val name = path.removePrefix(SCREENSHOT_DIR_PREFIX)
+        val name = path.removePrefix(prefix)
+        return name.isNotEmpty() && !name.contains('/') && !name.contains('\\')
+    }
+
+    fun isValidRecordingPath(path: String): Boolean {
+        if (path.isEmpty() || path.contains("..")) return false
+        val prefix = RECORDING_DIR_PREFIXES.firstOrNull { path.startsWith(it) } ?: return false
+        if (!path.endsWith(".mp4", ignoreCase = true)) return false
+        val name = path.removePrefix(prefix)
         return name.isNotEmpty() && !name.contains('/') && !name.contains('\\')
     }
 
     /**
-     * Focus-lock safety predicate:
-     * Reset `screen_focus_lock` and `enable_system_key_focus_lock` ONLY when the pre-restore
-     * `dual_screen_display_mode` was a single-screen mode.
+     * Canonicalizes [path] and its parent directory against [storageRoots] + [relativeSubdir]
+     * to reject symlinks escaping the expected external storage directory.
      */
-    fun shouldResetFocusLockOnRestore(dualScreenDisplayModeRaw: String?): Boolean =
-        StockRestorePolicy.shouldResetFocusLock(dualScreenDisplayModeRaw)
-}
-
-sealed interface WatchdogAction {
-    data class Wait(val delayMs: Long) : WatchdogAction
-    data class Respawn(val nextDelayMs: Long) : WatchdogAction
-    data class RestoreStockAndExit(val reason: String) : WatchdogAction
-}
-
-/**
- * Pure state machine implementing the crash/uninstall watchdog, circuit breakers,
- * sleeping backoff/window cap, and stock-escape backoff schedule.
- */
-class WatchdogTracker {
-    var connected: Boolean = false
-        private set
-    var connectedAtMs: Long = 0L
-        private set
-    var disconnectedAtMs: Long = 0L
-        private set
-    var rapidCrashCount: Int = 0
-        private set
-    var unregisteredRespawnAttempts: Int = 0
-        private set
-    var sleepBackoffIndex: Int = 0
-        private set
-    var sleepRespawnPaused: Boolean = false
-        private set
-
-    private val sleepRespawnTimestamps = ArrayDeque<Long>()
-    private var escapeBackoffIndex: Int = 0
-    private var lastEscapeAtMs: Long = 0L
-
-    fun onConnected(nowMs: Long) {
-        connected = true
-        connectedAtMs = nowMs
-        disconnectedAtMs = 0L
-        unregisteredRespawnAttempts = 0
-        sleepBackoffIndex = 0
-        sleepRespawnPaused = false
-    }
-
-    fun onDisconnected(nowMs: Long) {
-        val uptime = if (connected && connectedAtMs > 0L) nowMs - connectedAtMs else 0L
-        connected = false
-        disconnectedAtMs = nowMs
-        if (uptime < WatchdogPolicy.RAPID_CRASH_UPTIME_MS) {
-            rapidCrashCount++
-        } else {
-            rapidCrashCount = 0
+    fun isCanonicalPathUnderSubdir(
+        path: String,
+        relativeSubdir: String,
+        storageRoots: List<File> = DEFAULT_STORAGE_ROOTS,
+    ): Boolean {
+        val file = File(path)
+        val parent = file.parentFile ?: return false
+        if (runCatching { Files.isSymbolicLink(file.toPath()) || Files.isSymbolicLink(parent.toPath()) }.getOrDefault(false)) {
+            return false
+        }
+        val canonicalParent = runCatching { parent.canonicalPath }.getOrNull() ?: return false
+        val canonicalFile = runCatching { file.canonicalPath }.getOrNull() ?: return false
+        val normalizedSubdir = relativeSubdir.trim('/')
+        return storageRoots.any { root ->
+            val canonicalRoot = runCatching { root.canonicalPath }.getOrNull() ?: return@any false
+            val expectedDir = "$canonicalRoot${File.separator}$normalizedSubdir"
+            canonicalParent == expectedDir &&
+                canonicalFile.startsWith("$expectedDir${File.separator}")
         }
     }
 
-    fun onWake() {
-        sleepRespawnPaused = false
-        sleepBackoffIndex = 0
-    }
+    fun isCanonicalScreenshotPath(
+        path: String,
+        storageRoots: List<File> = DEFAULT_STORAGE_ROOTS,
+    ): Boolean = isValidScreenshotPath(path) &&
+        isCanonicalPathUnderSubdir(path, "Pictures/Screenshots", storageRoots)
 
-    fun evaluateDisconnect(
-        nowMs: Long,
-        interactive: Boolean,
-        replaceStockPreferred: Boolean,
-        packageInstalledAndEnabled: Boolean,
-    ): WatchdogAction {
-        if (connected) return WatchdogAction.Wait(0L)
-
-        val graceEnd = disconnectedAtMs + WatchdogPolicy.RESTART_GRACE_MS
-        if (nowMs < graceEnd) {
-            return WatchdogAction.Wait(graceEnd - nowMs)
-        }
-        if (!replaceStockPreferred) {
-            return WatchdogAction.RestoreStockAndExit("user_opted_out")
-        }
-        if (!packageInstalledAndEnabled) {
-            return WatchdogAction.RestoreStockAndExit("uninstalled_or_disabled")
-        }
-        if (rapidCrashCount >= WatchdogPolicy.RAPID_CRASH_LIMIT) {
-            return WatchdogAction.RestoreStockAndExit("rapid_crash_circuit_breaker")
-        }
-        if (unregisteredRespawnAttempts >= WatchdogPolicy.UNREGISTERED_RESPAWN_LIMIT) {
-            return WatchdogAction.RestoreStockAndExit("unregistered_respawn_circuit_breaker")
-        }
-
-        if (!interactive) {
-            while (sleepRespawnTimestamps.isNotEmpty() &&
-                nowMs - sleepRespawnTimestamps.first() > WatchdogPolicy.SLEEP_WINDOW_MS
-            ) {
-                sleepRespawnTimestamps.removeFirst()
-            }
-            if (sleepRespawnTimestamps.size >= WatchdogPolicy.SLEEP_MAX_RESPAWNS_PER_WINDOW) {
-                sleepRespawnPaused = true
-                return WatchdogAction.Wait(WatchdogPolicy.SLEEP_PAUSED_POLL_MS)
-            }
-            unregisteredRespawnAttempts++
-            sleepRespawnTimestamps.addLast(nowMs)
-            val idx = sleepBackoffIndex.coerceAtMost(WatchdogPolicy.SLEEP_BACKOFF_MS.lastIndex)
-            val delay = WatchdogPolicy.SLEEP_BACKOFF_MS[idx]
-            if (sleepBackoffIndex < WatchdogPolicy.SLEEP_BACKOFF_MS.lastIndex) {
-                sleepBackoffIndex++
-            }
-            return WatchdogAction.Respawn(delay)
-        }
-
-        unregisteredRespawnAttempts++
-        return WatchdogAction.Respawn(WatchdogPolicy.INTERACTIVE_RESPAWN_INTERVAL_MS)
-    }
-
-    fun nextEscapeBackoffMs(nowMs: Long): Long {
-        if (lastEscapeAtMs > 0L && nowMs - lastEscapeAtMs >= WatchdogPolicy.ESCAPE_RESET_MS) {
-            escapeBackoffIndex = 0
-        }
-        val idx = escapeBackoffIndex.coerceAtMost(WatchdogPolicy.ESCAPE_BACKOFF_MS.lastIndex)
-        val delay = WatchdogPolicy.ESCAPE_BACKOFF_MS[idx]
-        if (escapeBackoffIndex < WatchdogPolicy.ESCAPE_BACKOFF_MS.lastIndex) {
-            escapeBackoffIndex++
-        }
-        lastEscapeAtMs = nowMs
-        return delay
-    }
+    fun isCanonicalRecordingPath(
+        path: String,
+        storageRoots: List<File> = DEFAULT_STORAGE_ROOTS,
+    ): Boolean = isValidRecordingPath(path) &&
+        isCanonicalPathUnderSubdir(path, "Movies", storageRoots)
 }

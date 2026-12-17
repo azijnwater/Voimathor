@@ -1,5 +1,6 @@
 package fi.voima.thor.sleep
 
+import fi.voima.thor.ui.percent
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -40,8 +41,8 @@ class SleepConditions(
         return buildList {
             if (s.batteryCondition) {
                 val p = reading.percent
-                if (p == null) add("Battery level unknown (needs below ${s.batteryBelow} %)")
-                else if (p >= s.batteryBelow) add("Battery is $p % (needs below ${s.batteryBelow} %)")
+                if (p == null) add("Battery level unknown (needs below ${percent(s.batteryBelow)})")
+                else if (p >= s.batteryBelow) add("Battery is ${percent(p)} (needs below ${percent(s.batteryBelow)})")
             }
             if (s.notChargingOnly && reading.charging) add("Charging")
             if (s.timeCondition && !inWindow(minuteOfDay(), s.fromMinute, s.untilMinute)) {

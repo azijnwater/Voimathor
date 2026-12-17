@@ -1,0 +1,65 @@
+package fi.voima.thor.core
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+
+@RunWith(RobolectricTestRunner::class)
+class ConflictsTest {
+    @Test
+    fun powerAndPanelDetectMultiplePackagesWithoutDuplicates() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val shadowPm = shadowOf(ctx.packageManager)
+
+        assertTrue(Conflict.POWER.pkgs.size >= 2)
+        assertTrue(Conflict.PANEL.pkgs.size >= 3)
+        assertFalse(Conflict.POWER.installed(ctx))
+        assertFalse(Conflict.PANEL.installed(ctx))
+
+        // Install every package for POWER and PANEL; each subsystem must be reported once.
+        for (pkg in Conflict.POWER.pkgs + Conflict.PANEL.pkgs) {
+            shadowPm.installPackage(
+                PackageInfo().apply {
+                    packageName = pkg
+                    applicationInfo = ApplicationInfo().apply {
+                        packageName = pkg
+                        enabled = true
+                    }
+                },
+            )
+        }
+
+        assertTrue(Conflict.POWER.installed(ctx))
+        assertTrue(Conflict.PANEL.installed(ctx))
+        assertFalse(Conflict.SLEEP.installed(ctx))
+        assertEquals(listOf(Conflict.POWER, Conflict.PANEL), Conflict.installed(ctx))
+    }
+
+    @Test
+    fun secondaryPackageAloneTriggersConflict() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val shadowPm = shadowOf(ctx.packageManager)
+
+        val secondaryPower = Conflict.POWER.pkgs.drop(1).first()
+        shadowPm.installPackage(
+            PackageInfo().apply {
+                packageName = secondaryPower
+                applicationInfo = ApplicationInfo().apply {
+                    packageName = secondaryPower
+                    enabled = true
+                }
+            },
+        )
+
+        assertTrue(Conflict.POWER.installed(ctx))
+        assertEquals(listOf(Conflict.POWER), Conflict.installed(ctx))
+    }
+}

@@ -42,12 +42,42 @@ class Helper(
 
     val fanRewrites: Int get() = keeper.rewrites
     val dumpTimeouts: Int get() = dumps.timeouts
+    val needsTick: Boolean get() = keeper.driving || tracker.isCapturing
+
+    /** Recommended delay before the next [tick]: 100 ms while ramping/capturing/recovering, 500 ms when fan is steady. */
+    val tickIntervalMs: Long
+        get() = when {
+            !needsTick -> 0L
+            tracker.isCapturing || !keeper.steady -> FAST_TICK_MS
+            else -> STEADY_TICK_MS
+        }
 
     /**
      * Called with true when power first sends a request, and false when it releases: [tick] serves only power (the
-     * fan keeper and the button chords), so the ticker runs only while power holds the helper. Serving thread only.
+     * fan keeper and the button chords), so tests observe power's hold through this hook. Serving thread only.
      */
     var onPowerHeld: (Boolean) -> Unit = {}
+
+    /**
+     * Called when [needsTick] changes: true while the fan keeper is driving or button-chord capture is active,
+     * false when neither needs periodic ticks.
+     */
+    var onTickNeeded: (Boolean) -> Unit = {}
+
+    private var lastTickNeeded = false
+    private var lastTickIntervalMs = 0L
+
+    private fun updateTicker() {
+        val now = needsTick
+        val interval = tickIntervalMs
+        if (now != lastTickNeeded || (now && interval < lastTickIntervalMs)) {
+            lastTickNeeded = now
+            lastTickIntervalMs = interval
+            onTickNeeded(now)
+        } else {
+            lastTickIntervalMs = interval
+        }
+    }
 
     /** Serves one connection until it closes, then hands back each owner held. Returns the hand-back's outcomes. */
     fun serve(input: InputStream, output: OutputStream): List<StepOutcome> {
@@ -61,10 +91,13 @@ class Helper(
         return HelperOwner.entries.filter { it in held }.flatMap { handBack(it) }
     }
 
-    /** Every [FanKeeper.TICK_MS] from the helper's ticker thread. */
+    /** Every tick from the helper's ticker thread. */
     fun tick() {
         keeper.tick()
-        tracker.tick()?.let { buttons.emit(it) }
+        tracker.tick()?.let {
+            buttons.emit(it)
+            updateTicker()
+        }
     }
 
     internal fun handle(line: String): String = try {
@@ -73,13 +106,13 @@ class Helper(
         when (r) {
             Request.Ping -> Wire.ok("pong")
             is Request.Release -> release(r.who)
-            is Request.Read -> Wire.ok(r.paths.map { io.read(it).orEmpty() })
+            is Request.Read -> Wire.okMapped(r.paths) { io.read(it).orEmpty() }
             is Request.Apply -> Wire.ok(io.run(r.steps).map { it.field() })
             is Request.Shell -> Wire.ok(io.shell(r.command)?.firstLine)
-            is Request.Fan -> { keeper.target(r.duty); Wire.ok() }
+            is Request.Fan -> { keeper.target(r.duty); updateTicker(); Wire.ok() }
             is Request.Ledger -> { ledger = r.state; Wire.ok() }
             is Request.Shortcut -> { tracker.shortcut(r.codes); buttons.update(); Wire.ok() }
-            is Request.Capture -> { tracker.capture(r.on); buttons.update(); Wire.ok() }
+            is Request.Capture -> { tracker.capture(r.on); buttons.update(); updateTicker(); Wire.ok() }
             is Request.Frames -> Wire.ok(FrameCodec.fields(frames.read(r.pkg, r.targetFps, r.refreshHz)))
             Request.FramesStop -> { frames.stop(); Wire.ok() }
             is Request.LightsLook -> { lights.play(r.look, r.startMs, r.beat); Wire.ok() }
@@ -106,6 +139,7 @@ class Helper(
         return when (who) {
             HelperOwner.POWER -> {
                 val restored = powerHandBack().restored
+                updateTicker()
                 onPowerHeld(false)
                 Wire.ok(LedgerCodec.fields(restored))
             }
@@ -121,6 +155,8 @@ class Helper(
     companion object {
         /** A frame read makes up to three dumps; after one times out the rest return at once, so the app's death is seen within a second. */
         const val DUMP_TIMEOUT_MS = 750L
+        const val FAST_TICK_MS = 100L
+        const val STEADY_TICK_MS = 500L
     }
 
     /**

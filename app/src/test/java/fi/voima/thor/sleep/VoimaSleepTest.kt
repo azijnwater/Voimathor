@@ -20,6 +20,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowBuild
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.Collections
@@ -35,6 +36,9 @@ class VoimaSleepTest {
     private val appWake = VoimaSleep.onRealWake
 
     @Before fun setUp() {
+        // Sleep starts only on a Thor.
+        ShadowBuild.setModel("AYN Thor")
+        ShadowBuild.setSystemOnChipModel("QCS8550")
         RootClient.shared.transport = RootTransport { null }
         VoimaSettings.resetForTest()
         shadowOf(power).setIsInteractive(true)

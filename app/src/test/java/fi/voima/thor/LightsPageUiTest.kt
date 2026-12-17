@@ -151,7 +151,7 @@ class LightsPageUiTest {
         rule.onNodeWithText("Brightness").requestFocus()
         repeat(3) { key(Key.DirectionLeft) }
         rule.runOnIdle { assertEquals("0.85", lights.sys.keys[LightSettings.KEY_BRIGHTNESS]) }
-        rule.onNodeWithText("85 %").assertExists()
+        rule.onNodeWithText("85%").assertExists()
         key(Key.DirectionRight)
         rule.runOnIdle { assertEquals("0.9", lights.sys.keys[LightSettings.KEY_BRIGHTNESS]) }
         repeat(3) { key(Key.DirectionRight) }
@@ -209,11 +209,11 @@ class LightsPageUiTest {
         lights.core.setLeft(Rgb.parse("#A000FF")!!)
         show()
         rule.onNodeWithText("Custom").assertIsSelected()
-        rule.onNodeWithText("Save as preset").requestFocus()
+        rule.onNodeWithText("Save as new").requestFocus()
         key(Key.DirectionCenter)
         rule.onNodeWithText("Preset 1").assertIsSelected()
 
-        rule.onNodeWithText("Edit presets").requestFocus()
+        rule.onNodeWithText("All presets").requestFocus()
         key(Key.DirectionCenter)
         rule.onAllNodesWithText("Rename")[1].requestFocus()
         key(Key.DirectionCenter)
@@ -227,6 +227,27 @@ class LightsPageUiTest {
         // Built-ins are listed with no actions.
         rule.onNodeWithText("Temperature").assertExists()
         rule.onAllNodesWithText("Delete for good").assertCountEquals(1)
+    }
+
+    @Test fun capacityCountsOnlyYourPresetsAndBuiltInsAreGroupedApart() {
+        LightsUiFakes.install(ctx)
+        show()
+        // The Lights page names the preset in use beside All presets, and says nothing about capacity.
+        rule.onNodeWithText("In use: ${Presets.MY_COLOURS}").assertExists()
+        assertTrue(rule.onAllNodesWithText("of ${Presets.MAX_OWN}", substring = true).fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithText("All presets").requestFocus()
+        key(Key.DirectionCenter)
+        rule.onNodeWithText("Yours · 1 of ${Presets.MAX_OWN}").assertExists()
+        rule.onNodeWithText("Built in").assertExists()
+    }
+
+    @Test fun effectAndColoursSitBesideThePreview() {
+        LightsUiFakes.install(ctx)
+        show()
+        val top = { t: String -> rule.onNodeWithText(t).fetchSemanticsNode().positionInRoot.y }
+        // In the preview card, above the presets.
+        assertTrue(top("Effect") < top("Presets"))
+        assertTrue(top("Brightness") < top("Effect"))
     }
 
     @Test fun theOpenLightsExtraSelectsTheLightsPage() {

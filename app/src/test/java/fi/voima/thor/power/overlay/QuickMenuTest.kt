@@ -50,9 +50,9 @@ class QuickMenuTest {
             listOf(PowerWrite.Game(GameSettings(GAME, mode = GameMode.Stock)), PowerWrite.PerGameOn),
             writes(thisGame, QuickRowId.MODE, "Stock"),
         )
-        val on = thisGame.copy(perGame = true, games = mapOf(GAME to GameSettings(GAME, fan = FanMode.SPORT)))
+        val on = thisGame.copy(perGame = true, games = mapOf(GAME to GameSettings(GAME, fan = FanMode.PERFORMANCE)))
         assertEquals(
-            listOf(PowerWrite.Game(GameSettings(GAME, fan = FanMode.SPORT, mode = GameMode.Of(PowerMode.MAX)))),
+            listOf(PowerWrite.Game(GameSettings(GAME, fan = FanMode.PERFORMANCE, mode = GameMode.Of(PowerMode.MAX)))),
             writes(on, QuickRowId.MODE, "Max"),
         )
     }
@@ -108,8 +108,9 @@ class QuickMenuTest {
     @Test fun fanAlwaysWritesTheGlobalFan() {
         assertNull(row(thisGame, QuickRowId.FAN).selected)
         assertEquals("Thor's own", row(thisGame, QuickRowId.FAN).value)
-        assertEquals(listOf(PowerWrite.Fan(FanMode.SPORT)), writes(thisGame, QuickRowId.FAN, "Sport"))
-        assertEquals(listOf(PowerWrite.Fan(FanMode.SILENT)), writes(allGames, QuickRowId.FAN, "Silent"))
+        assertEquals(listOf(PowerWrite.Fan(FanMode.PERFORMANCE)), writes(thisGame, QuickRowId.FAN, "Performance"))
+        assertEquals(listOf(PowerWrite.Fan(FanMode.QUIET)), writes(allGames, QuickRowId.FAN, "Quiet"))
+        assertEquals(listOf("Auto", "Performance", "Balanced", "Quiet", "Custom"), row(allGames, QuickRowId.FAN).choices.map { it.label })
     }
 
     @Test fun overlay() {

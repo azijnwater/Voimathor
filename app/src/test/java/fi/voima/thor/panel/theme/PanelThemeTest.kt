@@ -9,6 +9,20 @@ import org.junit.Test
 
 class PanelThemeTest {
     @Test
+    fun toastKeepsStockContrastAndFollowsCustomAccents() {
+        for (stock in listOf(PanelThemes.STOCK_DARK, PanelThemes.STOCK_LIGHT)) {
+            assertEquals(0xCC272727.toInt(), stock.toastBackground(100).toArgb())
+            assertEquals(Color.White, stock.toastText)
+        }
+        val red = PanelThemes.resolve(PanelThemeId.DARK)
+        val blue = PanelThemes.resolve(PanelThemeId.DARK, customAccentArgb = Color.Blue.toArgb())
+        assertTrue(red.toastBackground(0) != blue.toastBackground(0))
+        assertTrue(red.toastBackground(100).alpha in 0.64f..0.66f)
+        assertTrue(red.toastBackground(0).alpha > red.toastBackground(100).alpha)
+        assertEquals(red.primary, red.toastText)
+    }
+
+    @Test
     fun stockDarkAndLightHexValuesAreExact() {
         val dark = PanelThemes.resolve(PanelThemeId.STOCK_DARK)
         assertTrue(dark.isDark)
@@ -29,7 +43,7 @@ class PanelThemeTest {
         assertEquals(0xFFF64646.toInt(), dark.error.toArgb())
         assertEquals(0xFFFFFFFF.toInt(), dark.onError.toArgb())
 
-        // Legacy ID 2 maps to Stock Dark
+        // Retired ID 2 resolves as Stock Dark
         assertEquals(dark, PanelThemes.resolve(PanelThemeId.LEGACY_DARK))
 
         val light = PanelThemes.resolve(PanelThemeId.STOCK_LIGHT)
@@ -39,7 +53,7 @@ class PanelThemeTest {
         assertEquals(0xFFE7E5E5.toInt(), light.panelBackground.toArgb())
         assertEquals(0xFFD5D5D5.toInt(), light.panelBackgroundSelected.toArgb())
         assertEquals(0xFF434343.toInt(), light.primary.toArgb())
-        assertEquals(0xFF787777.toInt(), light.secondary.toArgb())
+        assertEquals(0xFF5E5D5D.toInt(), light.secondary.toArgb()) // AYN #787777 darkened to pass 4.5:1
         assertEquals(0xFFD0D0D0.toInt(), light.tertiary.toArgb())
         assertEquals(0xFFEBEBEB.toInt(), light.fourth.toArgb())
         assertEquals(0xFFFDFDFD.toInt(), light.fifth.toArgb())
@@ -57,63 +71,120 @@ class PanelThemeTest {
     }
 
     @Test
-    fun allNineCustomDarkPalettesMatchSpec() {
-        assertEquals(9, PanelThemes.CUSTOM_THEME_IDS.size)
+    fun everyThemeIsListedOnceWithAUniqueName() {
+        val ids = PanelThemes.THEME_GROUPS.flatMap { it.ids }
+        assertEquals(ids.toSet().size, ids.size)
+        assertEquals(PanelThemes.ALL_THEME_IDS, ids)
+        assertEquals(17, ids.size)
+        assertFalse(PanelThemeId.LEGACY_DARK in ids)
+        assertFalse(PanelThemeId.PURE_OLED in ids)
+        val names = ids.map(PanelThemes::name)
+        assertEquals(names.toSet().size, names.size)
+    }
 
+    @Test
+    fun customPalettesMatchSpec() {
+        // bg, panel, fourth, selected, primary, secondary, accent, error
         val expected = mapOf(
-            PanelThemeId.DARK to listOf(0xFF121212, 0xFF1C1C1E, 0xFF2C2C2E, 0xFF48484A, 0xFFFFFFFF, 0xFFA4A4A6, 0xFFCC0000, 0xFFCF6679),
-            PanelThemeId.DARK_OLED to listOf(0xFF000000, 0xFF161618, 0xFF26262A, 0xFF323235, 0xFFE3E3E8, 0xFF919195, 0xFFCC0000, 0xFFCF6679),
-            PanelThemeId.NORSE_FOREST to listOf(0xFF040C08, 0xFF06140C, 0xFF0B2015, 0xFF102B1D, 0xFFE2EBE5, 0xFF7BA68C, 0xFFE5B842, 0xFFD94336),
-            PanelThemeId.MJOLNIR_STEEL to listOf(0xFF101418, 0xFF161E26, 0xFF1F2B36, 0xFF2A3A48, 0xFFE2EBF2, 0xFF8FA3B5, 0xFF00E5FF, 0xFFE53935),
-            PanelThemeId.VALHALLA_SUNSET to listOf(0xFF140E0A, 0xFF1E1610, 0xFF2B2018, 0xFF3B2C21, 0xFFF4E8D1, 0xFFBCAAA4, 0xFFFFA726, 0xFFD84315),
-            PanelThemeId.AURORA_BOREALIS to listOf(0xFF0A0A14, 0xFF121222, 0xFF1B1B32, 0xFF262645, 0xFFE6E6FA, 0xFF9FA8DA, 0xFF00F5D4, 0xFFFF5252),
-            PanelThemeId.RETRO_PHOSPHOR to listOf(0xFF141712, 0xFF1C2219, 0xFF263022, 0xFF33402E, 0xFFC0D890, 0xFF708850, 0xFF8BAC0F, 0xFFE57373),
-            PanelThemeId.ROYAL_ASGARD to listOf(0xFF000000, 0xFF12110E, 0xFF1C1A16, 0xFF2A2721, 0xFFF7F3E9, 0xFFC5BCA8, 0xFFFFD700, 0xFFD32F2F),
-            PanelThemeId.NIFLHEIM_DUSK to listOf(0xFF181926, 0xFF24273A, 0xFF363A4F, 0xFF494D64, 0xFFCAD3F5, 0xFFA5ADCB, 0xFFC6A0F6, 0xFFED8796),
+            PanelThemeId.DARK to listOf(0xFF121214, 0xFF1E1E21, 0xFF2C2C30, 0xFF45454A, 0xFFFFFFFF, 0xFFA8A8AD, 0xFF2F74D8, 0xFFFF6B7A),
+            PanelThemeId.DARK_OLED to listOf(0xFF000000, 0xFF000000, 0xFF121216, 0xFF1C1F26, 0xFFE8E8ED, 0xFF9A9CA6, 0xFF2F74D8, 0xFFFF6B7A),
+            PanelThemeId.FOREST to listOf(0xFF0E2419, 0xFF163526, 0xFF1F4733, 0xFF2A5A41, 0xFFE6F2EA, 0xFF9CC4AC, 0xFF8FE3A6, 0xFFFF8A80),
+            PanelThemeId.STEEL to listOf(0xFF2A3038, 0xFF38404A, 0xFF47505C, 0xFF56606E, 0xFFF1F4F7, 0xFFBAC3CD, 0xFF9CD3FF, 0xFFFF8A80),
+            PanelThemeId.SUNSET to listOf(0xFF2B1222, 0xFF3E1B30, 0xFF522540, 0xFF66304F, 0xFFFFEDE5, 0xFFE0B2B8, 0xFFFF8C5A, 0xFFFF5C7A),
+            PanelThemeId.AURORA to listOf(0xFF071A2B, 0xFF0C2740, 0xFF123555, 0xFF1A456B, 0xFFE4F3FF, 0xFF93B8D6, 0xFF3EF0B4, 0xFFFF6B81),
+            PanelThemeId.PHOSPHOR to listOf(0xFF050805, 0xFF0B110B, 0xFF142014, 0xFF1D2E1D, 0xFFD8E6D3, 0xFF9AA89A, 0xFF7CFF4F, 0xFFFF6E6E),
+            PanelThemeId.GOLD to listOf(0xFF17120A, 0xFF251C0E, 0xFF342814, 0xFF45361C, 0xFFF7EFDD, 0xFFC9B48A, 0xFFF2B630, 0xFFFF6E5E),
+            PanelThemeId.DUSK to listOf(0xFF181926, 0xFF24273A, 0xFF363A4F, 0xFF494D64, 0xFFCAD3F5, 0xFFA5ADCB, 0xFFC6A0F6, 0xFFED8796),
+            PanelThemeId.ARCADE to listOf(0xFF140A26, 0xFF21103D, 0xFF2E1752, 0xFF3D1F6B, 0xFFF5EDFF, 0xFFC3A9E8, 0xFFFF4FB0, 0xFFFFD23F),
+            PanelThemeId.SAKURA to listOf(0xFFF6E4EA, 0xFFFFF7F9, 0xFFF0D5DE, 0xFFFBE3EA, 0xFF3A1E28, 0xFF7A4B5A, 0xFFC2255C, 0xFFB3261E),
+            PanelThemeId.PAPER to listOf(0xFFE8E8E6, 0xFFFAFAF8, 0xFFE0E0DD, 0xFFEFEFEC, 0xFF141414, 0xFF55554F, 0xFF1F1F1F, 0xFFC62828),
+            PanelThemeId.SAND to listOf(0xFFEAE0CC, 0xFFFAF5EA, 0xFFE6DAC2, 0xFFF2E8D3, 0xFF2B2416, 0xFF6B5D41, 0xFFA0522D, 0xFFB3261E),
         )
-
+        val light = setOf(PanelThemeId.SAKURA, PanelThemeId.PAPER, PanelThemeId.SAND)
         for ((id, hexes) in expected) {
             val p = PanelThemes.resolve(id)
-            assertTrue(p.isDark)
+            assertEquals(id !in light, p.isDark)
             assertFalse(p.isStock)
             assertEquals(hexes[0].toInt(), p.primaryBackground.toArgb())
             assertEquals(hexes[1].toInt(), p.panelBackground.toArgb())
             assertEquals(hexes[2].toInt(), p.fourth.toArgb())
-            assertEquals(hexes[2].toInt(), p.fifth.toArgb())
-            assertEquals(hexes[2].toInt(), p.dialogBackground.toArgb())
             assertEquals(hexes[3].toInt(), p.panelBackgroundSelected.toArgb())
             assertEquals(hexes[4].toInt(), p.primary.toArgb())
             assertEquals(hexes[5].toInt(), p.secondary.toArgb())
-            assertEquals(hexes[5].toInt(), p.tertiary.toArgb())
             assertEquals(hexes[6].toInt(), p.accent.toArgb())
-            assertEquals(hexes[6].toInt(), p.sliderFill.toArgb())
-            assertEquals(hexes[6].toInt(), p.lightning.toArgb())
             assertEquals(hexes[7].toInt(), p.error.toArgb())
+            // Light themes draw dialogs on the panel colour.
+            if (id in light) assertEquals(p.panelBackground, p.dialogBackground)
         }
-
-        // Niflheim Dusk has dark onError
-        val niflheim = PanelThemes.resolve(PanelThemeId.NIFLHEIM_DUSK)
-        assertEquals(0xFF181926.toInt(), niflheim.onError.toArgb())
+        val oled = PanelThemes.resolve(PanelThemeId.DARK_OLED)
+        assertEquals(0xFF15161A.toInt(), oled.dialogBackground.toArgb())
+        assertEquals(0xFF262A33.toInt(), oled.cardBorder?.toArgb())
     }
 
     @Test
-    fun accentPresetsAndOnAccentLuminanceRuleMatchSpec() {
-        assertEquals(13, PanelThemes.ACCENT_PRESETS.size)
-        val expectedHexes = listOf(
-            0xFFCC0000, 0xFFFF5252, 0xFFFF760A, 0xFFFF7043, 0xFFFFA726, 0xFFFFCA28,
-            0xFF66BB6A, 0xFF26A69A, 0xFF03DAC5, 0xFF29B6F6, 0xFF42A5F5, 0xFF7E57C2, 0xFFEC407A,
-        ).map { it.toInt() }
-        assertEquals(expectedHexes, PanelThemes.ACCENT_PRESETS.map { it.argb })
+    fun retiredThemeIdsMigrateToTheirReplacement() {
+        assertEquals(PanelThemeId.STOCK_DARK, PanelThemeId.migrate(PanelThemeId.LEGACY_DARK))
+        assertEquals(PanelThemeId.DARK_OLED, PanelThemeId.migrate(PanelThemeId.PURE_OLED))
+        assertEquals(PanelThemeId.DEFAULT, PanelThemeId.migrate(9999))
+        PanelThemes.ALL_THEME_IDS.forEach { assertEquals(it, PanelThemeId.migrate(it)) }
+        // A stored Pure Black OLED choice keeps its custom accent and renders as Dark OLED.
+        val accent = 0xFF42A5F5.toInt()
+        assertEquals(
+            PanelThemes.resolve(PanelThemeId.DARK_OLED, customAccentArgb = accent),
+            PanelThemes.resolve(PanelThemeId.PURE_OLED, customAccentArgb = accent),
+        )
+        assertTrue(PanelThemeId.supportsCustomAccent(PanelThemeId.DARK_OLED))
+        assertEquals(PanelThemeId.STOCK_DARK, PanelThemeId.toSystemThemeMode(PanelThemeId.PURE_OLED))
+        assertEquals(PanelThemeId.STOCK_LIGHT, PanelThemeId.toSystemThemeMode(PanelThemeId.PAPER))
+    }
 
-        // Dark accent (Crimson, luminance < 0.45) -> white onAccent
+    @Test
+    fun textAndFillsMeetContrast() {
+        for (id in PanelThemes.ALL_THEME_IDS) {
+            for (systemDark in listOf(true, false)) {
+                val p = PanelThemes.resolve(id, systemDark)
+                assertTrue("${p.name} primary", PanelThemes.contrast(p.primary, p.panelBackground) >= 4.5f)
+                assertTrue("${p.name} secondary", PanelThemes.contrast(p.secondary, p.panelBackground) >= 4.5f)
+                // AYN's stock palettes keep their own accent; Voimathor's themes keep fill text at 4.5:1.
+                if (!p.isStock) assertTrue("${p.name} on accent", PanelThemes.contrast(p.onAccent, p.accent) >= 4.5f)
+            }
+        }
+        for (preset in PanelThemes.ACCENT_PRESETS) {
+            val p = PanelThemes.resolve(PanelThemeId.DARK, customAccentArgb = preset.color.toArgb())
+            assertTrue("${preset.name} on Dark", PanelThemes.contrast(p.onAccent, p.accent) >= 3f)
+        }
+    }
+
+    @Test
+    fun voimathorPaletteMatchesSpec() {
+        val voimathor = PanelThemes.resolve(PanelThemeId.VOIMATHOR)
+        assertFalse(voimathor.isDark)
+        assertFalse(voimathor.isStock)
+        assertFalse(voimathor.supportsCustomAccent)
+        assertFalse(PanelThemeId.supportsCustomAccent(PanelThemeId.VOIMATHOR))
+        assertEquals("Voimathor", voimathor.name)
+        assertEquals(0xFFE4E5EA.toInt(), voimathor.primaryBackground.toArgb())
+        assertEquals(0xFFF8F9FB.toInt(), voimathor.panelBackground.toArgb())
+        assertEquals(0xFFE8EEF8.toInt(), voimathor.panelBackgroundSelected.toArgb())
+        assertEquals(0xFF1B1C20.toInt(), voimathor.primary.toArgb())
+        assertEquals(0xFF5A5E66.toInt(), voimathor.secondary.toArgb())
+        assertEquals(0xFFD24C4C.toInt(), voimathor.error.toArgb())
+        assertEquals(null, voimathor.cardBorder)
+        assertEquals(PanelThemeId.STOCK_LIGHT, PanelThemeId.toSystemThemeMode(PanelThemeId.VOIMATHOR))
+    }
+
+    @Test
+    fun accentPresetsAndOnAccentPickTheBetterContrast() {
+        assertEquals(14, PanelThemes.ACCENT_PRESETS.size)
+        assertEquals(0xFF2F74D8.toInt(), PanelThemes.ACCENT_PRESETS.first().argb)
+        assertEquals(PanelThemes.DEFAULT_CUSTOM_ACCENT, PanelThemes.ACCENT_PRESETS.first().color)
+
+        // Crimson: white reads better.
         val darkCrimson = PanelThemes.resolve(PanelThemeId.DARK, customAccentArgb = 0xFFCC0000.toInt())
         assertEquals(0xFFFFFFFF.toInt(), darkCrimson.onAccent.toArgb())
-
-        // Bright accent (Amber #FFFFCA28, luminance > 0.45) -> primaryBackground (#FF121212)
+        // Amber: the theme's dark background reads better.
         val darkAmber = PanelThemes.resolve(PanelThemeId.DARK, customAccentArgb = 0xFFFFCA28.toInt())
-        assertEquals(0xFF121212.toInt(), darkAmber.onAccent.toArgb())
-
-        // Dark OLED with Cyan Teal (#FF03DAC5, luminance > 0.45) -> #FF000000
+        assertEquals(0xFF121214.toInt(), darkAmber.onAccent.toArgb())
         val oledCyan = PanelThemes.resolve(PanelThemeId.DARK_OLED, customAccentArgb = 0xFF03DAC5.toInt())
         assertEquals(0xFF000000.toInt(), oledCyan.onAccent.toArgb())
     }
@@ -137,21 +208,21 @@ class PanelThemeTest {
         assertEquals(0xFF76CA40.toInt(), stockDark.ringGaugeColors.ramBase.toArgb())
         assertEquals(150, (stockDark.ringGaugeColors.cpuArc.toArgb() ushr 24) and 0xFF)
 
-        // Stock TEMP icon thresholds: <51, 51..70, 71..85, >=86
-        assertEquals(0xFF818184.toInt(), stockDark.tempIconTint(50.9f).toArgb())
-        assertEquals(0xFFF6A6A6.toInt(), stockDark.tempIconTint(51.0f).toArgb())
-        assertEquals(0xFFF6A6A6.toInt(), stockDark.tempIconTint(70.9f).toArgb())
-        assertEquals(0xFFF67474.toInt(), stockDark.tempIconTint(71.0f).toArgb())
-        assertEquals(0xFFF67474.toInt(), stockDark.tempIconTint(85.9f).toArgb())
-        assertEquals(0xFFF64646.toInt(), stockDark.tempIconTint(86.0f).toArgb())
+        // Stock TEMP icon thresholds: <75, 75..84, 85..94, >=95
+        assertEquals(0xFF818184.toInt(), stockDark.tempIconTint(74.9f).toArgb())
+        assertEquals(0xFFF6A6A6.toInt(), stockDark.tempIconTint(75.0f).toArgb())
+        assertEquals(0xFFF6A6A6.toInt(), stockDark.tempIconTint(84.9f).toArgb())
+        assertEquals(0xFFF67474.toInt(), stockDark.tempIconTint(85.0f).toArgb())
+        assertEquals(0xFFF67474.toInt(), stockDark.tempIconTint(94.9f).toArgb())
+        assertEquals(0xFFF64646.toInt(), stockDark.tempIconTint(95.0f).toArgb())
         assertEquals(0xFF818184.toInt(), stockDark.fanIconTint.toArgb())
 
         // Custom TEMP & FAN tints
-        val custom = PanelThemes.resolve(PanelThemeId.NORSE_FOREST)
-        assertEquals(custom.secondary, custom.tempIconTint(45f))
-        assertEquals(custom.accent, custom.tempIconTint(60f))
-        assertEquals(custom.error.copy(alpha = 0.85f), custom.tempIconTint(75f))
-        assertEquals(custom.error, custom.tempIconTint(90f))
+        val custom = PanelThemes.resolve(PanelThemeId.FOREST)
+        assertEquals(custom.secondary, custom.tempIconTint(74.9f))
+        assertEquals(PanelThemes.TEMP_WARM, custom.tempIconTint(75f))
+        assertEquals(PanelThemes.TEMP_HOT, custom.tempIconTint(85f))
+        assertEquals(custom.error, custom.tempIconTint(95f))
         assertEquals(custom.secondary, custom.fanIconTint)
         assertEquals(custom.accent, custom.ringGaugeColors.cpuBase)
     }

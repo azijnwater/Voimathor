@@ -3,6 +3,7 @@ package fi.voima.thor.replay.capture
 import android.os.Process
 import android.util.Log
 import fi.voima.thor.replay.Track
+import fi.voima.thor.replay.TrackFormat
 
 internal const val SAMPLE_RATE = 48_000
 internal const val CHANNELS = 2
@@ -75,52 +76,40 @@ interface PcmSource {
     fun close()
 }
 
-/**
- * Feeds the AAC encoder one chunk per tick. Without a microphone, the tick schedule paces it and it takes what the
- * loopback has buffered. With one, the microphone's blocking read paces it and the loopback is mixed in. A tick with
- * no sound at all sends silence, so the track has no holes.
- */
-class AudioFeed(
+/** Shared PCM reader/mixer/clock used by both [AudioFeed] (live AAC) and [RawAudioFeed] (deferred AAC). */
+private class PcmChunkReader(
     private val loopback: PcmSource?,
     private val mic: PcmSource?,
-    private val encoder: Encoder,
     private val nowNs: () -> Long,
     private val sleepNs: (Long) -> Unit,
 ) {
-    @Volatile private var running = true
     private val pacer = TickPacer(TICK_NS)
     private val clock = AudioClock(SAMPLE_RATE)
-    private val chunk = ShortArray(TickPacer.MAX_TAKE * TICK_SAMPLES)
+    val chunk = ShortArray(TickPacer.MAX_TAKE * TICK_SAMPLES)
     private val game = ShortArray(TICK_SAMPLES)
     private val mono = ShortArray(TICK_FRAMES)
+    private var readDrained = false
+    var lastPtsUs: Long = 0L
+        private set
 
-    fun stop() {
-        running = false
+    fun readNext(): Int {
+        val readSamples = if (mic != null) readWithMic(mic) else readGame()
+        val samples = if (readSamples > 0) readSamples else TICK_SAMPLES.also { chunk.fill(0, 0, it) }
+        // Stamped before any encoder/sink handoff, so a dropped chunk still moves the count on.
+        lastPtsUs = clock.stamp(samples / CHANNELS, nowNs() / 1_000, readDrained)
+        return samples
     }
-
-    fun run(): Throwable? = runUntilStopped({ running }, ::step)
-
-    fun step() {
-        val read = if (mic != null) readWithMic(mic) else readGame()
-        val samples = if (read.samples > 0) read.samples else TICK_SAMPLES.also { chunk.fill(0, 0, it) }
-        // Stamped before the wait for an input buffer, so a dropped chunk still moves the count on.
-        val ptsUs = clock.stamp(samples / CHANNELS, nowNs() / 1_000, read.drained)
-        val index = encoder.dequeueInput(INPUT_WAIT_US)
-        if (index >= 0) encoder.queueInput(index, chunk, samples, ptsUs)
-    }
-
-    /** [drained]: nothing more was buffered behind these samples, so they ended now. */
-    private class Read(val samples: Int, val drained: Boolean)
 
     /** Up to [TickPacer.MAX_TAKE] ticks each wake, so sound left over from a stall drains. */
-    private fun readGame(): Read {
+    private fun readGame(): Int {
         sleepNs(pacer.delayNs(nowNs()))
         pacer.wake(nowNs())
         val n = loopback?.readNow(chunk, chunk.size) ?: 0
-        return Read(n, drained = n < chunk.size)
+        readDrained = n < chunk.size
+        return n
     }
 
-    private fun readWithMic(mic: PcmSource): Read {
+    private fun readWithMic(mic: PcmSource): Int {
         val startNs = nowNs()
         val micSamples = if (mic.channels == CHANNELS) {
             mic.readBlocking(chunk, TICK_SAMPLES)
@@ -129,9 +118,78 @@ class AudioFeed(
             Pcm.widen(mono, frames, chunk)
             frames * CHANNELS
         }
-        val waited = nowNs() - startNs >= WAITED_NS
+        readDrained = nowNs() - startNs >= WAITED_NS
         val gameSamples = loopback?.readNow(game, TICK_SAMPLES) ?: 0
-        return Read(Pcm.mixInto(chunk, micSamples, game, gameSamples), drained = waited)
+        return Pcm.mixInto(chunk, micSamples, game, gameSamples)
+    }
+}
+
+/**
+ * Feeds the AAC encoder one chunk per tick. Without a microphone, the tick schedule paces it and it takes what the
+ * loopback has buffered. With one, the microphone's blocking read paces it and the loopback is mixed in. A tick with
+ * no sound at all sends silence, so the track has no holes.
+ */
+class AudioFeed(
+    loopback: PcmSource?,
+    mic: PcmSource?,
+    private val encoder: Encoder,
+    nowNs: () -> Long,
+    sleepNs: (Long) -> Unit,
+) {
+    @Volatile private var running = true
+    private val reader = PcmChunkReader(loopback, mic, nowNs, sleepNs)
+
+    fun stop() {
+        running = false
+    }
+
+    fun run(): Throwable? = runUntilStopped({ running }, ::step)
+
+    fun step() {
+        val samples = reader.readNext()
+        val index = encoder.dequeueInput(INPUT_WAIT_US)
+        if (index >= 0) encoder.queueInput(index, reader.chunk, samples, reader.lastPtsUs)
+    }
+}
+
+/**
+ * Streams raw 16-bit little-endian stereo 48 kHz PCM straight into [sink] on a single thread without running a live
+ * software AAC encoder. AAC encoding is deferred to clip save time, eliminating continuous `media.swcodec` CPU load.
+ */
+class RawAudioFeed(
+    loopback: PcmSource?,
+    mic: PcmSource?,
+    private val sink: CaptureSink,
+    nowNs: () -> Long,
+    sleepNs: (Long) -> Unit,
+) {
+    @Volatile private var running = true
+    private val reader = PcmChunkReader(loopback, mic, nowNs, sleepNs)
+    private val pcmBytes = ByteArray(TickPacer.MAX_TAKE * TICK_SAMPLES * 2)
+    private var formatSent = false
+
+    fun stop() {
+        running = false
+    }
+
+    fun run(): Throwable? = runUntilStopped({ running }, ::step)
+
+    fun step() {
+        val samples = reader.readNext()
+        val byteLen = Pcm.packLittleEndian(reader.chunk, samples, pcmBytes)
+        if (!formatSent) {
+            sink.format(Track.AUDIO, RAW_PCM_FORMAT)
+            formatSent = true
+        }
+        sink.sample(Track.AUDIO, key = true, reader.lastPtsUs, pcmBytes, byteLen)
+    }
+
+    companion object {
+        val RAW_PCM_FORMAT = TrackFormat(
+            mime = TrackFormat.MIME_AUDIO_RAW,
+            sampleRate = SAMPLE_RATE,
+            channels = CHANNELS,
+        )
     }
 }
 

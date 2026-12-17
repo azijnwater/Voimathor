@@ -1,0 +1,69 @@
+epoch,step,detail
+1797374400,seg,Quiet
+1797375404,seg,Balanced
+1797376142,seg,Performance
+1797376882,seg,Auto
+1797377628,step,1 RACIT Thor stock 20m
+1797377638,mode,stock fan_mode=4
+1797378841,step,2 RACIT Off guarded <=10m
+1797378850,mode,off fan_mode=0
+1797378891,off-abort,big=95400 board=75784 batt=310
+1797378899,mode,quiet fan_mode=6
+1797378899,step,3 RACIT Quiet recovery 15m
+1797379799,step,4 RACIT+mid/prime stress Quiet 15m
+1797379799,stress-start,15 min cores 3 4 5 6 7
+1797380237,note,night script stopped ~01:17 to fix dim detection; step-4 stress keeps running to 01:25
+1797380715,step,5 RACIT+mid/prime stress Perf 15m
+1797380725,mode,perf fan_mode=6
+1797380725,stress-start,15 min cores 3 4 5 6 7
+1797380873,note,switched to night-b.sh (dcvs-aware plan)
+1797380874,step,5 finish RACIT+5-core stress Perf
+1797381648,stress-end,start 01:25:28 burners: 10728 10729 10730 10731 10732 limit 15 min cores 3 4 5 6 7 end 01:40:30 reason: time 
+1797381648,step,6 RACIT+5-core stress Stock 15m
+1797381658,mode,stock fan_mode=4
+1797381658,stress-start,15 min cores 3 4 5 6 7
+1797382563,stress-end,start 01:41:01 burners: 14190 14191 14193 14194 14195 limit 15 min cores 3 4 5 6 7 end 01:56:01 reason: time 
+1797382563,step,7 RACIT+5-core stress Quiet 15m (dcvs)
+1797382573,mode,quiet fan_mode=6
+1797382573,stress-start,15 min cores 3 4 5 6 7
+1797383479,stress-end,start 01:56:17 burners: 17542 17543 17544 17545 17546 limit 15 min cores 3 4 5 6 7 end 02:11:18 reason: time 
+1797383479,step,8 guard74 RACIT Quiet 25m
+1797383479,install-start,guard74
+1797383511,install-done,guard74 pid=20865 fan_mode=6
+1797383559,note,night-b stopped 02:13: panel missing after install; taps hit DroidDeck switch-games dialog
+1797383612,note,guard74 Quiet in effect since ~02:13 (panel re-shown by hand)
+1797383612,step,8 guard74 RACIT Quiet 25m
+1797385120,step,9 prod reinstall, RACIT Quiet 20m
+1797385120,install-start,prod
+1797385157,panel,re-shown
+1797385158,install-done,prod pid=26523 fan_mode=6
+1797385168,mode,quiet fan_mode=6
+1797386373,step,10 RACIT Performance 20m (dcvs)
+1797386386,mode,perf fan_mode=6
+1797387595,step,11 RACIT Thor stock 15m (dcvs)
+1797387606,mode,stock fan_mode=4
+1797388508,step,12 home idle Quiet 15m (cooldown)
+1797388513,home, topResumedActivity=ActivityRecord{68934b0 u0 rip.moth.cocoonshell/.MainActivity} t919}
+1797388517,panel,re-shown
+1797388525,mode,quiet fan_mode=6
+1797389427,step,13 CPU all-core Quiet 15m + idle
+1797389427,stress-start,15 min cores 
+1797390335,stress-end,start 03:50:30 burners: 10166 10167 10168 10169 10170 10171 10172 10173 limit 15 min cores 0 1 2 3 4 5 6 7 end 04:05:31 reason: time 
+1797390936,step,14 CPU all-core Perf 15m + idle
+1797390948,mode,perf fan_mode=6
+1797390948,stress-start,15 min cores 
+1797391859,stress-end,start 04:15:52 burners: 15442 15443 15444 15445 15446 15447 15448 15449 limit 15 min cores 0 1 2 3 4 5 6 7 end 04:30:52 reason: time 
+1797392469,step,15 CPU all-core Stock 15m + idle
+1797392483,mode,stock fan_mode=4
+1797392483,stress-start,15 min cores 
+1797393393,stress-end,start 04:41:27 burners: 20909 20910 20911 20912 20913 20914 20915 20916 limit 15 min cores 0 1 2 3 4 5 6 7 end 04:56:26 reason: time 
+1797394000,step,16 prime-only Quiet 15m + idle
+1797394019,mode,quiet fan_mode=6
+1797394020,stress-start,15 min cores 7
+1797394936,stress-end,start 05:07:03 burners: 26272 limit 15 min cores 7 end 05:22:05 reason: time 
+1797395543,step,17 RACIT Quiet, held to morning
+1797395553,game, topResumedActivity=ActivityRecord{f3bb34f u0 com.racit.android.independent/com.racacit.recomp.LauncherActivity} t981}
+1797395567,mode,quiet fan_mode=6
+1797395680,note,RACIT gameplay resumed 05:34:40 via recents (monkey opened the LauncherActivity menu); heat-up from board 56 C on Quiet
+1797395795,mode,stock fan_mode=4
+1797396077,mode,quiet fan_mode=6

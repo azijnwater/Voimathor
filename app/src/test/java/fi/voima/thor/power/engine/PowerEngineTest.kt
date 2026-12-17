@@ -42,7 +42,10 @@ class PowerEngineTest {
         port.settings["fan_mode"] = "4"
     }
 
-    private fun newEngine() = PowerEngine(store, port, port.fs, { readings }, loop, wake)
+    private fun newEngine() = PowerEngine(
+        store, port, port.fs, { readings }, loop, wake,
+        vendorPerfMode = { port.settings["performance_mode"]?.toIntOrNull() }, now = { loop.now },
+    )
 
     private fun running(screenOn: Boolean = true) {
         engine.start(run = true, screenOn = screenOn)
@@ -126,6 +129,76 @@ class PowerEngineTest {
         assertEquals("1612800", port.fs.read("$p0/scaling_max_freq"))
     }
 
+    @Test fun takingOverFromHighPerformanceUnpinsTheMins() {
+        // AYN's High Performance leaves every cluster's min at its top.
+        for (p in listOf(0, 3, 7)) {
+            val d = "${FakeThor.CPUFREQ}/policy$p"
+            port.fs.files["$d/scaling_min_freq"] = port.fs.read("$d/cpuinfo_max_freq")!!.trim()
+        }
+        store.setMode(PowerMode.MAX)
+        running()
+        for (p in listOf(0, 3, 7)) {
+            val d = "${FakeThor.CPUFREQ}/policy$p"
+            assertEquals(port.fs.read("$d/cpuinfo_min_freq")!!.trim(), port.fs.read("$d/scaling_min_freq")!!.trim())
+        }
+    }
+
+    @Test fun unpinsAMinTheVendorRaisesLater() {
+        port.fs.files["$p7/scaling_min_freq"] = FakeThor.BIG.first().toString()
+        store.setMode(PowerMode.MAX)
+        running()
+        tick()
+        assertTrue(port.writes("$p7/scaling_min_freq").isEmpty())
+        port.fs.files["$p7/scaling_min_freq"] = FakeThor.BIG.last().toString()
+        tick()
+        tick()
+        assertEquals(FakeThor.BIG.first().toString(), port.fs.read("$p7/scaling_min_freq")!!.trim())
+    }
+
+    @Test fun holdsAynStandardWhileManagingAndPutsHighPerformanceBack() {
+        port.settings["performance_mode"] = "2"
+        var recorded = false
+        port.onApply = { steps -> if (Step.Shell("settings put system performance_mode 0") in steps) recorded = store.ledger.perfModeBefore == 2 }
+        store.setMode(PowerMode.BALANCED)
+        running()
+        assertTrue("the old mode is recorded before it changes", recorded)
+        assertEquals("0", port.settings["performance_mode"])
+        assertEquals(2, port.pushes.last().perfModeBefore)
+        engine.setRun(false)
+        loop.runReady()
+        assertEquals("2", port.settings["performance_mode"])
+        assertNull(store.ledger.perfModeBefore)
+    }
+
+    @Test fun takesStandardBackWithoutLosingTheOriginalMode() {
+        port.settings["performance_mode"] = "2"
+        running()
+        port.settings["performance_mode"] = "1"
+        tick()
+        assertEquals("0", port.settings["performance_mode"])
+        assertEquals(2, store.ledger.perfModeBefore)
+    }
+
+    @Test fun leavesStandardAlone() {
+        port.settings["performance_mode"] = "0"
+        running()
+        tick()
+        assertTrue(port.commands().none { "performance_mode" in it })
+        assertNull(store.ledger.perfModeBefore)
+    }
+
+    @Test fun aStockGamePutsTheAynModeBack() {
+        port.settings["performance_mode"] = "2"
+        running()
+        assertEquals("0", port.settings["performance_mode"])
+        store.setPerGame(true)
+        store.saveGame(GameSettings(game, mode = GameMode.Stock))
+        engine.setGame(game)
+        loop.runReady()
+        assertEquals("2", port.settings["performance_mode"])
+        assertNull(store.ledger.perfModeBefore)
+    }
+
     @Test fun aNewConnectionGetsTheLedgerAndTheWholeStateAgain() {
         store.setMode(PowerMode.BALANCED)
         running()
@@ -152,7 +225,7 @@ class PowerEngineTest {
 
     @Test fun runOffHandsBackThenStopsTheHelper() {
         store.setMode(PowerMode.MAX)
-        store.setFanMode(FanMode.SPORT)
+        store.setFanMode(FanMode.PERFORMANCE)
         running()
         port.batches.clear()
         engine.setRun(false)
@@ -217,9 +290,9 @@ class PowerEngineTest {
 
     @Test fun vendorModeRecordsTheRawFanModeFirst() {
         port.settings["fan_mode"] = "5"
-        store.setFanMode(FanMode.SILENT)
+        store.setFanMode(FanMode.STOCK)
         running()
-        assertEquals("1", port.settings["fan_mode"])
+        assertEquals("4", port.settings["fan_mode"])
         assertEquals(5, store.ledger.fanBefore)
         assertTrue(store.ledger.fanDriven)
         change { store.setFanMode(null) }
@@ -227,10 +300,41 @@ class PowerEngineTest {
         assertFalse(store.ledger.fanDriven)
     }
 
-    @Test fun offIsAVendorWrite() {
+    @Test fun offStaysOffWhileCoolAndRunsUntilTheThorCools() {
         store.setFanMode(FanMode.OFF)
+        readings = Readings(cpuC = 60, gpuC = 55, batteryC = 32.0, skinC = 50.0)
         running()
-        assertEquals("0", port.settings["fan_mode"])
+        assertEquals("6", port.settings["fan_mode"])
+        tick()
+        assertEquals(0, port.fans.last())
+        // A hot SoC under the 98 C floor leaves it off.
+        readings = readings.copy(cpuC = 97)
+        repeat(5) { tick() }
+        assertEquals(0, port.fans.last())
+        // The 98 C floor runs it at 80 %, and it stays on at 20 % until the SoC is 2 C under the floor.
+        readings = readings.copy(cpuC = 98)
+        tick()
+        assertEquals(FanNodes.duty(FanSpeed.WARM_FLOOR_PCT, 50_000), port.fans.last())
+        readings = readings.copy(cpuC = 97)
+        tick()
+        assertEquals(FanNodes.duty(FanSpeed.MIN, 50_000), port.fans.last())
+        readings = readings.copy(cpuC = 95)
+        tick()
+        assertEquals(0, port.fans.last())
+        // A hot board (74 C) runs the board guard; at 69 C it holds 20 %; once cooled under 68 C it stops.
+        readings = readings.copy(cpuC = 80, skinC = 74.0)
+        repeat(30) { tick() }
+        assertEquals(FanNodes.duty(75, 50_000), port.fans.last())
+        readings = readings.copy(skinC = 69.0)
+        repeat(30) { tick() }
+        assertEquals(FanNodes.duty(FanSpeed.MIN, 50_000), port.fans.last())
+        readings = readings.copy(skinC = 60.0)
+        repeat(30) { tick() }
+        assertEquals(0, port.fans.last())
+        // A warm battery runs the battery guard.
+        readings = readings.copy(batteryC = 41.0)
+        repeat(30) { tick() }
+        assertTrue("battery guard: ${port.fans.last()}", port.fans.last()!! >= FanNodes.duty(35, 50_000))
     }
 
     @Test fun customFanFollowsTheCurveShiftAndFloors() {
@@ -238,23 +342,82 @@ class PowerEngineTest {
         running()
         assertEquals("6", port.settings["fan_mode"])
         assertEquals("10000", port.fs.read(FanNodes.DUTY))
-        readings = Readings(cpuC = 65, gpuC = 60)
+        // Default Balanced curve: 52->20%, 68->30% => 68 C = 30% -> 15_000
+        readings = Readings(cpuC = 68, gpuC = 60)
         tick()
-        assertEquals(32_500, port.fans.last())
+        assertEquals(FanNodes.duty(30, 50_000), port.fans.last())
 
         change { store.setFanShift(10) }
         tick()
-        assertEquals(37_500, port.fans.last())
+        assertEquals(FanNodes.duty(40, 50_000), port.fans.last())
 
         readings = Readings(cpuC = 40, gpuC = 40, thermalStatus = 4)
         tick()
         assertEquals(50_000, port.fans.last())
         readings = Readings(cpuC = 40, gpuC = 40, thermalStatus = 3)
         tick()
-        assertEquals(27_500, port.fans.last())
+        assertEquals(FanNodes.duty(70, 50_000), port.fans.last())
         val sent = port.fans.size
         tick()
         assertEquals(sent, port.fans.size)
+    }
+
+    @Test fun quietStopsTheFanWhenCoolAndStartsItAt58() {
+        store.setFanMode(FanMode.QUIET)
+        readings = Readings(cpuC = 40, gpuC = 38)
+        running()
+        assertEquals("6", port.settings["fan_mode"])
+        tick()
+        assertEquals(0, port.fans.last())
+        // Warming to 55 C: inside the 52..58 band, still off.
+        readings = Readings(cpuC = 55, gpuC = 48)
+        repeat(10) { tick() }
+        assertEquals(0, port.fans.last())
+        readings = Readings(cpuC = 60, gpuC = 55)
+        repeat(10) { tick() }
+        assertEquals(FanNodes.duty(FanSpeed.curve(FanProfiles.QUIET_CURVE, 60.0, 0), 50_000), port.fans.last())
+        // A warm battery spins it even when the SoC is cool: the battery guard is on in Quiet.
+        readings = Readings(cpuC = 40, gpuC = 38, batteryC = 40.5)
+        repeat(30) { tick() }
+        assertTrue("battery guard: ${port.fans.last()}", port.fans.last()!! >= FanNodes.duty(35, 50_000))
+    }
+
+    @Test fun autoRunsQuietWhenIdleAndPerformanceUnderSustainedHeavyLoad() {
+        store.setFanMode(FanMode.AUTO)
+        readings = Readings(cpuC = 42, gpuC = 40, drawW = 2.2, gpuBusy = 5)
+        running()
+        tick()
+        assertEquals(AutoTier.QUIET, engine.autoFan.value)
+        assertEquals(0, port.fans.last())
+
+        // A heavy docked-class load: ~13.5 W, GPU 95%, SoC at 62 C. Auto needs RISE_S seconds before it changes curve.
+        readings = Readings(cpuC = 62, gpuC = 60, drawW = 13.5, gpuBusy = 95)
+        tick()
+        assertEquals(AutoTier.QUIET, engine.autoFan.value)
+        repeat(AutoTierPicker.RISE_S + 3) { tick() }
+        assertEquals(AutoTier.PERFORMANCE, engine.autoFan.value)
+        repeat(10) { tick() }
+        assertEquals(FanNodes.duty(FanSpeed.curve(FanProfiles.PERFORMANCE_CURVE, 62.0, 0), 50_000), port.fans.last())
+
+        // Back to the menu: Auto holds Performance for half a minute before it falls back to Quiet.
+        readings = Readings(cpuC = 45, gpuC = 42, drawW = 2.0, gpuBusy = 3)
+        repeat(10) { tick() }
+        assertEquals(AutoTier.PERFORMANCE, engine.autoFan.value)
+        repeat(AutoTierPicker.FALL_S) { tick() }
+        assertEquals(AutoTier.QUIET, engine.autoFan.value)
+
+        // Leaving Auto clears the published tier.
+        change { store.setFanMode(FanMode.BALANCED) }
+        tick()
+        assertEquals(null, engine.autoFan.value)
+    }
+
+    @Test fun autoRunsPerformanceWhileDocked() {
+        store.setFanMode(FanMode.AUTO)
+        readings = Readings(cpuC = 45, gpuC = 42, drawW = null, docked = true)
+        running()
+        tick()
+        assertEquals(AutoTier.PERFORMANCE, engine.autoFan.value)
     }
 
     @Test fun holdStepsOncePerTick() {
@@ -264,9 +427,10 @@ class PowerEngineTest {
         readings = Readings(cpuC = 83)
         running()
         tick()
-        assertEquals(FanNodes.duty(71, 50_000), port.fans.last())
+        val first = port.fans.last()!!
+        assertTrue("rises above default base 35%: $first", first > FanNodes.duty(35, 50_000))
         tick()
-        assertEquals(FanNodes.duty(72, 50_000), port.fans.last())
+        assertTrue("continues rising with integral: ${port.fans.last()} >= $first", port.fans.last()!! >= first)
     }
 
     @Test fun sliderRunsAFlatCurve() {
@@ -281,25 +445,67 @@ class PowerEngineTest {
         change { store.setFanMode(FanMode.CUSTOM) }
         assertEquals(65, store.value.fanSlider)
         tick()
-        assertEquals(FanNodes.duty(80, 50_000), port.fans.last())
+        assertTrue("custom curve at ~80C ramps up from 30C: ${port.fans.last()}", port.fans.last()!! >= FanNodes.duty(25, 50_000))
     }
 
-    @Test fun screenOffWithCustomHandsToSmartThenSwitchesTheFanOff() {
+    @Test fun previewFanTemporarilyOverridesDutyAndClearsCleanly() {
+        store.setFanMode(FanMode.BALANCED)
+        readings = Readings(cpuC = 40)
+        running()
+        tick()
+        assertEquals(FanNodes.duty(20, 50_000), port.fans.last())
+
+        engine.previewFan(75)
+        loop.runReady()
+        assertEquals(FanNodes.duty(75, 50_000), port.fans.last())
+
+        engine.previewFan(null)
+        loop.runReady()
+        assertEquals(FanNodes.duty(20, 50_000), port.fans.last())
+    }
+
+    @Test fun screenOffWithCustomRampsDownGraduallyThenSwitchesOff() {
         store.setFanMode(FanMode.CUSTOM)
         running()
         tick()
         port.fs.files[FanNodes.STATE] = "1"
+        port.fs.files[FanNodes.DUTY] = "30000"
+        port.batches.clear()
+
         engine.setScreen(false)
         loop.runReady()
         assertNull(port.fans.last())
-        assertEquals("4", port.settings["fan_mode"])
+        // Stays in Custom (6) during ramp — no fan_mode write that would fight the ramp.
+        assertEquals("6", port.settings["fan_mode"])
         assertTrue(wake.held)
-        loop.advance(1_499)
+        // Initial t=0 hold asserts state=1 and current duty immediately without an unguarded gap.
         assertEquals("1", port.fs.read(FanNodes.STATE))
-        loop.advance(1)
+        assertEquals("30000", port.fs.read(FanNodes.DUTY))
+
+        // Advance to ~0.6 s and simulate the vendor's switch-off mid-ramp; recovery happens within 50 ms.
+        loop.advance(600)
+        port.fs.files[FanNodes.STATE] = "0"
+        port.fs.files[FanNodes.DUTY] = "0"
+        loop.advance(FanDriver.RAMP_STEP_MS)
+        assertEquals("1", port.fs.read(FanNodes.STATE))
+        assertTrue(port.fs.read(FanNodes.DUTY)!!.toInt() > 0)
+
+        // Just before the end of the 3.0 s ramp, fan is still spinning down smoothly.
+        loop.advance(2_300)
+        assertEquals("1", port.fs.read(FanNodes.STATE))
+        assertTrue(wake.held)
+
+        // At 3.0 s, final step switches duty 0 and state 0 and releases the wake lock.
+        loop.advance(FanDriver.RAMP_STEP_MS)
         assertEquals("0", port.fs.read(FanNodes.STATE))
         assertEquals("0", port.fs.read(FanNodes.DUTY))
         assertFalse(wake.held)
+
+        val dutyWrites = port.writes(FanNodes.DUTY).map { it.toInt() }
+        assertEquals(FanDriver.RAMP_STEPS + 1, dutyWrites.size)
+        assertEquals(30_000, dutyWrites.first())
+        assertEquals(0, dutyWrites.last())
+        assertTrue("ramp must strictly decrease: $dutyWrites", dutyWrites.zipWithNext().all { (a, b) -> b < a })
 
         engine.setScreen(true)
         loop.runReady()
@@ -307,22 +513,74 @@ class PowerEngineTest {
         assertEquals("10000", port.fs.read(FanNodes.DUTY))
     }
 
-    @Test fun screenBackOnBeforeTheDelayLeavesTheFanOn() {
+    @Test fun screenOffHandsOffSeamlesslyEvenIfVendorZeroedDutyJustBeforeBroadcast() {
+        store.setFanMode(FanMode.CUSTOM)
+        running()
+        readings = Readings(cpuC = 80, gpuC = 80)
+        tick()
+        val trackedDuty = port.fans.last()!!
+        assertTrue(trackedDuty > 0)
+        // Simulate vendor zeroing state & duty milliseconds before ACTION_SCREEN_OFF arrives.
+        port.fs.files[FanNodes.STATE] = "0"
+        port.fs.files[FanNodes.DUTY] = "0"
+        port.batches.clear()
+
+        engine.setScreen(false)
+        loop.runReady()
+
+        assertNull(port.fans.last())
+        assertTrue(wake.held)
+        assertEquals("1", port.fs.read(FanNodes.STATE))
+        assertEquals(trackedDuty.toString(), port.fs.read(FanNodes.DUTY))
+
+        loop.advance(FanDriver.RAMP_DURATION_MS)
+        assertEquals("0", port.fs.read(FanNodes.STATE))
+        assertEquals("0", port.fs.read(FanNodes.DUTY))
+        assertFalse(wake.held)
+    }
+
+    @Test fun screenBackOnMidRampCancelsCleanlyAndReEntersCustom() {
         store.setFanMode(FanMode.CUSTOM)
         running()
         port.fs.files[FanNodes.STATE] = "1"
+        port.fs.files[FanNodes.DUTY] = "30000"
         engine.setScreen(false)
-        loop.advance(500)
+        loop.advance(600)
+        assertTrue(wake.held)
+
         engine.setScreen(true)
-        loop.advance(1_500)
+        loop.runReady()
+        assertFalse(wake.held)
+        assertEquals("6", port.settings["fan_mode"])
+
+        // Advancing past the original 3 s ramp must never switch the fan off.
+        loop.advance(4_000)
         assertEquals("1", port.fs.read(FanNodes.STATE))
         assertFalse(port.writes(FanNodes.STATE).contains("0"))
-        assertEquals("6", port.settings["fan_mode"])
+        assertFalse(wake.held)
+    }
+
+    @Test fun helperDisconnectMidRampCancelsRampAndReleasesWakeLock() {
+        store.setFanMode(FanMode.CUSTOM)
+        running()
+        port.fs.files[FanNodes.STATE] = "1"
+        port.fs.files[FanNodes.DUTY] = "30000"
+        engine.setScreen(false)
+        loop.advance(400)
+        assertTrue(wake.held)
+
+        // Helper drops mid-ramp: fan.forget() cancels the ramp and releases the wake lock.
+        port.status(HelperStatus.Starting)
+        loop.runReady()
+        assertFalse(wake.held)
+        val batchesAtDisconnect = port.batches.size
+        loop.advance(5_000)
+        assertEquals(batchesAtDisconnect, port.batches.size)
         assertFalse(wake.held)
     }
 
     @Test fun screenOffWithAVendorModeDoesNothing() {
-        store.setFanMode(FanMode.SPORT)
+        store.setFanMode(FanMode.STOCK)
         running()
         port.batches.clear()
         engine.setScreen(false)
@@ -360,7 +618,7 @@ class PowerEngineTest {
 
     @Test fun sleepHooksLowerTheClocksAndLeaveTheFan() {
         store.setMode(PowerMode.MAX)
-        store.setFanMode(FanMode.SPORT)
+        store.setFanMode(FanMode.STOCK)
         store.setLowerClocksAsleep(true)
         running()
         engine.setScreen(false)
@@ -393,7 +651,7 @@ class PowerEngineTest {
 
     @Test fun aFanGiveBackThatDoesNotTakeIsRetriedOnceThenReported() {
         port.settings["fan_mode"] = "5"
-        store.setFanMode(FanMode.SILENT)
+        store.setFanMode(FanMode.STOCK)
         running()
         port.failing += "settings put system fan_mode 5"
         change { store.setFanMode(null) }

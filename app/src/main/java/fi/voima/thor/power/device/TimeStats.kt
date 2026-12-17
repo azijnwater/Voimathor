@@ -17,10 +17,12 @@ data class FrameWindow(val frames: Long, val fps: Double, val late: Long)
 /** SurfaceFlinger's `--timestats` dump (section 16). */
 object TimeStats {
     val DUMP_ARGS = listOf("--timestats", "-dump", "-maxlayers", "16")
+    val DUMP_AND_CLEAR_ARGS = listOf("--timestats", "-dump", "-maxlayers", "16", "-clear")
     const val ENABLE = "dumpsys SurfaceFlinger --timestats -enable"
     const val CLEAR = "dumpsys SurfaceFlinger --timestats -clear"
     const val DISABLE = "dumpsys SurfaceFlinger --timestats -disable -clear"
     val DUMP = "dumpsys SurfaceFlinger " + DUMP_ARGS.joinToString(" ")
+    val DUMP_AND_CLEAR = "dumpsys SurfaceFlinger " + DUMP_AND_CLEAR_ARGS.joinToString(" ")
 
     private val SKIPPED = listOf("StatusBar", "NavigationBar", "ScreenDecor", "Voimathor", "fi.voima.thor", "Wallpaper", "InputMethod")
 

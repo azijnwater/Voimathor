@@ -52,6 +52,7 @@ object CaptureMain {
             return
         }
         stayOutOfTheGamesWay()
+        disableCloseGuard()
         liftHiddenApiChecks()
         Looper.prepareMainLooper()
         // Only audio needs a Context, and building the system one loads a good part of the framework.
@@ -94,7 +95,12 @@ object CaptureMain {
             return
         }
         if (args.audio != ReplayAudio.OFF) {
-            audio = AudioCapture(AndroidAudioPlatform(context), withMic = args.audio == ReplayAudio.GAME_AND_MIC, sink).takeIf { it.start() }
+            audio = AudioCapture(
+                platform = AndroidAudioPlatform(context),
+                withMic = args.audio == ReplayAudio.GAME_AND_MIC,
+                sink = sink,
+                rawPcm = true,
+            ).takeIf { it.start() }
         }
         Log.i(TAG, "capturing ${args.width}x${args.height}@${args.fps} ${args.bitRate}bps audio=${args.audio} (${if (audio != null) "on" else "none"})")
 
@@ -112,6 +118,14 @@ object CaptureMain {
             .onFailure { Log.w(TAG, "could not join the background cpuset", it) }
     }
 
+    private fun disableCloseGuard() {
+        runCatching {
+            Class.forName("dalvik.system.CloseGuard")
+                .getMethod("setEnabled", Boolean::class.javaPrimitiveType)
+                .invoke(null, false)
+        }
+    }
+
     /** Every class descriptor starts with "L", so this exempts them all. Runs before any reflection on hidden classes. */
     private fun liftHiddenApiChecks() {
         runCatching {
@@ -126,8 +140,12 @@ object CaptureMain {
      * The hardware renderer is turned off first: this process never draws.
      */
     private fun systemContext(): Context? = runCatching {
-        runCatching { Class.forName("android.view.ThreadedRenderer").getMethod("disable", Boolean::class.javaPrimitiveType).invoke(null, true) }
-            .onFailure { Log.w(TAG, "hardware renderer not disabled", it) }
+        runCatching {
+            val disable = Class.forName("android.view.ThreadedRenderer").methods.firstOrNull {
+                it.name == "disable" && it.parameterTypes.contentEquals(arrayOf(Boolean::class.javaPrimitiveType))
+            }
+            disable?.invoke(null, true)
+        }
         val activityThreadClass = Class.forName("android.app.ActivityThread")
         val activityThread = activityThreadClass.getMethod("systemMain").invoke(null)
         activityThreadClass.getMethod("getSystemContext").invoke(activityThread) as Context
@@ -140,25 +158,30 @@ object CaptureMain {
  */
 class StreamSink(stream: OutputStream, private val onBroken: () -> Unit) : CaptureSink {
     private val out = DataOutputStream(BufferedOutputStream(stream, 1 shl 16))
+    private val headerBuf = ByteArray(RecordCodec.HEADER_SIZE)
     private var broken = false
     private var lastFlush = 0L
+    private var audioSamplesSinceFlushCheck = 0
 
     override fun format(track: Track, format: TrackFormat) = guarded { RecordCodec.write(out, Record.Format(track, format)); out.flush() }
 
     override fun sample(track: Track, key: Boolean, ptsUs: Long, bytes: ByteArray, length: Int) = guarded {
-        RecordCodec.writeSample(out, track, key, ptsUs, bytes, length)
-        // A few writes a second instead of one per frame; a save misses at most the last 100 ms.
-        val now = System.nanoTime()
-        if (now - lastFlush > FLUSH_NS) {
-            out.flush()
-            lastFlush = now
+        RecordCodec.writeSample(out, track, key, ptsUs, bytes, length, headerBuf)
+        // Batch socket writes to ~4 flushes/s instead of per frame; a save misses at most the last 250 ms.
+        if (track == Track.VIDEO || ++audioSamplesSinceFlushCheck >= 8) {
+            audioSamplesSinceFlushCheck = 0
+            val now = System.nanoTime()
+            if (now - lastFlush > FLUSH_NS) {
+                out.flush()
+                lastFlush = now
+            }
         }
     }
 
     override fun fail(reason: CaptureFailure) = guarded { RecordCodec.write(out, Record.Failed(reason)); out.flush() }
 
     private companion object {
-        const val FLUSH_NS = 100_000_000L
+        const val FLUSH_NS = 250_000_000L
     }
 
     @Synchronized private fun guarded(block: () -> Unit) {

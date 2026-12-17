@@ -4,13 +4,15 @@
 package fi.voima.thor.service
 
 import fi.voima.thor.core.Conflict
+import fi.voima.thor.core.Thor
+import fi.voima.thor.core.VoimaCore
+import fi.voima.thor.core.WifiDebugLog
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.UserManager
-import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.dual.Assistant
 import fi.voima.thor.dual.ReplayPanel
 import fi.voima.thor.lights.VoimaLights
@@ -22,12 +24,14 @@ import fi.voima.thor.update.Updater
 object VoimaService {
     private const val OLD_CHANNEL = "voima"
     private var watching: BroadcastReceiver? = null
+    @Volatile private var wifiLogApplied = false
 
     /**
      * Starts Voimathor's own background work: sleep, lights, power and the updater, once setup is finished (lights run
      * a pending hand-back before). Allowed while an activity is visible or the app's foreground service is running.
      */
     fun start(context: Context) {
+        if (!Thor.supported()) return
         val unlocked = runCatching {
             context.getSystemService(UserManager::class.java)?.isUserUnlocked != false
         }.getOrDefault(true)
@@ -37,18 +41,23 @@ object VoimaService {
         watchStandaloneApps(context.applicationContext)
         VoimaSleep.start(context)
         VoimaLights.start(context)
-        val onboardingDone = VoimaCore.get(context).settings.value.onboardingDone
+        val settings = VoimaCore.get(context).settings.value
+        val onboardingDone = settings.onboardingDone
         DirectBootOnboarding.setDone(context, onboardingDone)
         if (onboardingDone) {
             VoimaPower.start(context)
             Updater.get(context).start()
+            if (settings.stopWifiDebugLog && !wifiLogApplied) {
+                wifiLogApplied = true
+                Thread({ WifiDebugLog.apply(stop = true) }, "voima-cnss-stop").apply { isDaemon = true }.start()
+            }
         }
     }
 
     /** Sleep and power stop as soon as a conflicting app arrives, and start again once it is gone. */
     @Synchronized private fun watchStandaloneApps(app: Context) {
         if (watching != null) return
-        watching = StandaloneWatch.register(app, setOf(Conflict.SLEEP.pkg, Conflict.POWER.pkg)) {
+        watching = StandaloneWatch.register(app, Conflict.SLEEP.pkgs + Conflict.POWER.pkgs) {
             VoimaSleep.start(app)
             if (VoimaCore.get(app).settings.value.onboardingDone) VoimaPower.start(app)
         }
@@ -76,6 +85,7 @@ object StandaloneWatch {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (!Thor.supported()) return
         when (intent.action) {
             Intent.ACTION_LOCKED_BOOT_COMPLETED -> {
                 if (DirectBootOnboarding.isDone(context)) {

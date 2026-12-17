@@ -115,7 +115,7 @@ class OverlayUiTest {
         row("Priority").press(listOf(Key.DirectionDown, Key.DirectionDown))
         row("Fan").assertIsFocused()
         row("Fan").press(listOf(Key.DirectionRight))
-        rule.runOnIdle { assertEquals("from the vendor's own fan, Right picks the first", FanMode.SILENT, settings.fanMode) }
+        rule.runOnIdle { assertEquals("from the vendor's own fan, Right picks the first", FanMode.AUTO, settings.fanMode) }
 
         row("Fan").press(listOf(Key.DirectionUp))
         row("Park big cores").assertIsFocused()

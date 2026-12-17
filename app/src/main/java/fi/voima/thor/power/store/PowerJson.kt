@@ -29,7 +29,7 @@ internal object PowerJson {
         GameSettings(
             pkg = pkg,
             mode = o.str("mode")?.let(::mode),
-            fan = o.str("fan")?.let { enumOrNull<FanMode>(it) },
+            fan = o.str("fan")?.let { FanMode.fromName(it) },
             share = o.str("share")?.let { enumOrNull<FrameShare>(it) },
             park = if (o.has("park")) o.optBoolean("park") else null,
             priority = o.str("priority")?.let { enumOrNull<Priority>(it) },
@@ -65,6 +65,7 @@ internal object PowerJson {
         if (l.fanDriven) put("fanDriven", true)
         l.fanBefore?.let { put("fanBefore", it) }
         put("offline", JSONArray(l.offlineCores.sorted()))
+        l.perfModeBefore?.let { put("perfModeBefore", it) }
     }.toString()
 
     fun ledger(text: String?): Ledger {
@@ -78,6 +79,7 @@ internal object PowerJson {
             fanDriven = o.optBoolean("fanDriven"),
             fanBefore = if (o.has("fanBefore")) o.optInt("fanBefore") else null,
             offlineCores = offline?.let { a -> (0 until a.length()).map { a.optInt(it, -1) }.filter { it >= 0 }.toSet() }.orEmpty(),
+            perfModeBefore = if (o.has("perfModeBefore")) o.optInt("perfModeBefore") else null,
         )
     }
 

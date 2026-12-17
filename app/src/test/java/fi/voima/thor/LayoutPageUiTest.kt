@@ -20,7 +20,10 @@ import fi.voima.thor.panel.model.Readouts
 import fi.voima.thor.panel.model.StartPage
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.ui.assistant.PanelSettings
-import fi.voima.thor.ui.assistant.LayoutPage
+import fi.voima.thor.ui.assistant.ButtonPage
+import fi.voima.thor.ui.assistant.ModeControlsPage
+import fi.voima.thor.ui.assistant.QuickToggleModel
+import fi.voima.thor.ui.assistant.TileGridControls
 import fi.voima.thor.ui.theme.VoimaTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -31,7 +34,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** Bottom screen > Layout driven with the controller: D-pad steps the steppers, A flips switches and picks chips. */
+/** Bottom screen's grid, Mode controls and opening pages driven with the controller: D-pad steps the steppers, A flips switches and picks chips. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w832dp-h1400dp-land-xxhdpi")
@@ -56,7 +59,12 @@ class LayoutPageUiTest {
         rule.setContent {
             VoimaTheme {
                 val snap = panel.snapshot.collectAsState().value
-                Column(Modifier.verticalScroll(rememberScrollState())) { LayoutPage(panel, snap) }
+                val layout = runtime.layout.collectAsState().value
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    TileGridControls(layout, QuickToggleModel(snap).activeKeys.size) { runtime.updateLayout(it) }
+                    ModeControlsPage(panel, snap)
+                    ButtonPage(panel, snap)
+                }
             }
         }
     }
@@ -90,7 +98,12 @@ class LayoutPageUiTest {
 
     @Test fun switchesHideParts() {
         show()
-        press("Toggle names", Key.DirectionCenter)
+        // Icons-only tiles need five columns: at four the names switch is not offered.
+        assertEquals(0, rule.onAllNodesWithText("Tile names").fetchSemanticsNodes().size)
+        press("FPS and refresh rate", Key.DirectionCenter)
+        press("Columns", Key.DirectionRight)
+        assertEquals(5, layout.shownColumns)
+        press("Tile names", Key.DirectionCenter)
         assertFalse(layout.toggleNames)
         assertEquals(1, rule.onAllNodesWithText("Swap screens button").fetchSemanticsNodes().size)
         press("Display modes", Key.DirectionCenter)
@@ -111,5 +124,46 @@ class LayoutPageUiTest {
         rule.waitUntil(3000) { !panel.snapshot.value.rememberLastTab }
         press("Last page", Key.DirectionCenter)
         rule.waitUntil(3000) { panel.snapshot.value.rememberLastTab }
+    }
+
+    @Test fun clampedGridReturnsWhenSpaceIsAvailable() {
+        show()
+        runtime.setLayout(PanelLayout(columns = 7, rows = 4))
+        press("Columns", Key.DirectionRight)
+        press("Rows", Key.DirectionRight)
+        assertEquals(7 to 4, layout.columns to layout.rows)
+        press("FPS and refresh rate", Key.DirectionCenter)
+        press("Tile names", Key.DirectionCenter)
+        press("Off", Key.DirectionCenter)
+        assertEquals(28, layout.perPage)
+    }
+
+    /** Each limit names what to turn off for more room, and a saved larger grid is kept, not erased. */
+    @Test fun gridExplainsWhatLimitsIt() {
+        show()
+        node("Hide the FPS card for more columns").assertExists()
+        node("Shorten Temperature and load for more rows").assertExists()
+        assertEquals(1, rule.onAllNodesWithText("4 × 2 · 8 tiles per page", substring = true).fetchSemanticsNodes().size)
+        runtime.setLayout(PanelLayout(columns = 7, rows = 4))
+        rule.waitForIdle()
+        assertEquals(1, rule.onAllNodesWithText("7 columns saved for when there is room", substring = true).fetchSemanticsNodes().size)
+        press("FPS and refresh rate", Key.DirectionCenter)
+        assertEquals(1, rule.onAllNodesWithText("Hide tile names for more columns", substring = true).fetchSemanticsNodes().size)
+        assertEquals(7, layout.columns)
+    }
+
+    /** With every Mode control off, both pages say why the panel opens on Settings and how to bring Mode back. */
+    @Test fun hiddenModeExplainsItself() {
+        show()
+        press("Display modes", Key.DirectionCenter)
+        press("Brightness", Key.DirectionCenter)
+        press("Volume", Key.DirectionCenter)
+        assertFalse(layout.modePageShown)
+        node("Mode page hidden").assertExists()
+        node("Opens on Settings").assertExists()
+        assertEquals(0, rule.onAllNodesWithText("Opens on").fetchSemanticsNodes().size)
+        press("Volume", Key.DirectionCenter)
+        assertEquals(0, rule.onAllNodesWithText("Mode page hidden").fetchSemanticsNodes().size)
+        node("Opens on").assertExists()
     }
 }

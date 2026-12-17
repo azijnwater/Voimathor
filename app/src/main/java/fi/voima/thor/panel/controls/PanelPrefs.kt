@@ -3,6 +3,9 @@ package fi.voima.thor.panel.controls
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.UserManager
+import fi.voima.thor.panel.model.TileOrder
+import fi.voima.thor.panel.theme.PanelStyle
+import fi.voima.thor.panel.model.TileOrderState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,6 +109,15 @@ class PanelPrefs(
 
     fun remove(key: String) = mutateLocked(key) { it.remove(key) }
 
+    /** Clears all persisted panel preferences across both CE and DE storage and bumps [revision]. */
+    fun clearAll() = synchronized(lock) {
+        if (isUserUnlocked()) {
+            runCatching { ceProvider().edit().clear().commit() }
+        }
+        runCatching { deProvider().edit().clear().commit() }
+        _revision.value += 1
+    }
+
     // --- Typed accessors for Thor hardware / panel control state ---
 
     var dualBrightnessActive: Boolean
@@ -172,9 +184,26 @@ class PanelPrefs(
         get() = getInt(KEY_SCREENSHOT_TARGET_MODE, ScreenshotTarget.ASK.value)
         set(value) = putInt(KEY_SCREENSHOT_TARGET_MODE, value)
 
+    var panelStyle: PanelStyle
+        get() = PanelStyle.fromId(getInt(KEY_PANEL_STYLE, PanelStyle.AYN.id))
+        set(value) = putInt(KEY_PANEL_STYLE, value.id)
+
+    /** Stores [PanelStyle.initial] once, on the first start after install or upgrade. */
+    fun seedPanelStyle(onboardingDone: Boolean) {
+        if (!contains(KEY_PANEL_STYLE)) panelStyle = PanelStyle.initial(onboardingDone)
+    }
+
     var screenshotCombineBoth: Boolean
         get() = getBoolean(KEY_SCREENSHOT_COMBINE_BOTH, false)
         set(value) = putBoolean(KEY_SCREENSHOT_COMBINE_BOTH, value)
+
+    var oledPixelShift: Boolean
+        get() = getBoolean(KEY_OLED_PIXEL_SHIFT, true)
+        set(value) = putBoolean(KEY_OLED_PIXEL_SHIFT, value)
+
+    var oledIdleAutoDim: Boolean
+        get() = getBoolean(KEY_OLED_IDLE_AUTO_DIM, false)
+        set(value) = putBoolean(KEY_OLED_IDLE_AUTO_DIM, value)
 
     private fun activeReadPrefsLocked(): SharedPreferences {
         if (isUserUnlocked()) {
@@ -187,7 +216,29 @@ class PanelPrefs(
         return deProvider()
     }
 
-    private fun mutateLocked(key: String, applyOp: (SharedPreferences.Editor) -> Unit) = synchronized(lock) {
+    fun tileOrder(supported: Set<String>): TileOrderState = synchronized(lock) {
+        val prefs = activeReadPrefsLocked()
+        TileOrder.normalize(
+            prefs.getString(KEY_QUICK_TILE_ORDER, null),
+            prefs.getString(KEY_DISABLED_QUICK_TILES, null),
+            prefs.getString(KEY_KNOWN_QUICK_TILES, null),
+            supported,
+        )
+    }
+
+    fun updateTiles(supported: Set<String>, change: (TileOrderState) -> TileOrderState): TileOrderState =
+        synchronized(lock) {
+            val current = tileOrder(supported)
+            val state = change(current)
+            mutateLocked(KEY_QUICK_TILE_ORDER, KEY_DISABLED_QUICK_TILES, KEY_KNOWN_QUICK_TILES) {
+                it.putString(KEY_QUICK_TILE_ORDER, state.orderCsv())
+                    .putString(KEY_DISABLED_QUICK_TILES, state.disabledCsv())
+                    .putString(KEY_KNOWN_QUICK_TILES, state.knownCsv())
+            }
+            state
+        }
+
+    private fun mutateLocked(vararg keys: String, applyOp: (SharedPreferences.Editor) -> Unit) = synchronized(lock) {
         if (isUserUnlocked()) {
             val ce = runCatching { ceProvider() }.getOrNull()
             if (ce != null) {
@@ -202,7 +253,7 @@ class PanelPrefs(
         // Locked / Direct Boot: write to DE and mark key dirty for merge on unlock.
         val de = deProvider()
         val dirtyKeys = de.getStringSet(KEY_DE_DIRTY_KEYS, emptySet()).orEmpty().toMutableSet()
-        dirtyKeys.add(key)
+        dirtyKeys.addAll(keys)
         de.edit().apply {
             applyOp(this)
             putBoolean(KEY_DE_DIRTY, true)
@@ -293,10 +344,13 @@ class PanelPrefs(
         const val KEY_SCREENSHOT_TARGET_MODE = "screenshot_target_mode"
         const val KEY_SCREENSHOT_COMBINE_BOTH = "screenshot_combine_both"
         const val KEY_APP_THEME_MODE = "app_theme_mode"
+        const val KEY_PANEL_STYLE = "panel_style"
         const val KEY_CUSTOM_ACCENT_ARGB = "custom_accent_argb"
         const val KEY_OVERLAY_TRANSPARENCY_PERCENT = "overlay_transparency_percent"
         const val KEY_OVERLAY_CARD_TRANSPARENCY_PERCENT = "overlay_card_transparency_percent"
         const val KEY_OVERLAY_BLUR_PERCENT = "overlay_blur_percent"
+        const val KEY_OLED_PIXEL_SHIFT = "oled_pixel_shift"
+        const val KEY_OLED_IDLE_AUTO_DIM = "oled_idle_auto_dim"
         const val KEY_DUAL_BRIGHTNESS_ACTIVE = "dual_brightness_active"
         const val KEY_DUAL_VOLUME_ACTIVE = "dual_volume_active"
         const val KEY_DUAL_VOLUME_PERCENT = "dual_volume_percent"

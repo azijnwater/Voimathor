@@ -2,9 +2,11 @@ package fi.voima.thor.ui.assistant
 
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -15,128 +17,109 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import fi.voima.thor.dual.Assistant
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
-import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.ColorSwatch
+import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.SecondaryButton
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
+import fi.voima.thor.ui.components.SmallButton
 import fi.voima.thor.ui.components.Stepper
+import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.percent
 import fi.voima.thor.ui.theme.VoimaType
 import kotlin.math.roundToInt
 
-private enum class ThemeSource(val label: String) { STOCK("Stock"), CUSTOM("Custom") }
-
-private val StockThemes = listOf(PanelThemeId.FOLLOW_SYSTEM, PanelThemeId.STOCK_LIGHT, PanelThemeId.STOCK_DARK)
-
-private val PaletteThemes = PanelThemes.CUSTOM_THEME_IDS
-
-internal fun themeLabel(themeId: Int): String = when (themeId) {
-    PanelThemeId.FOLLOW_SYSTEM -> "Follow system"
-    PanelThemeId.STOCK_LIGHT -> "Light"
-    PanelThemeId.LEGACY_DARK, PanelThemeId.STOCK_DARK -> "Dark"
-    PanelThemeId.DARK -> "Dark"
-    PanelThemeId.DARK_OLED -> "Dark OLED"
-    PanelThemeId.NORSE_FOREST -> "Norse forest"
-    PanelThemeId.MJOLNIR_STEEL -> "Mjölnir steel"
-    PanelThemeId.VALHALLA_SUNSET -> "Valhalla sunset"
-    PanelThemeId.AURORA_BOREALIS -> "Aurora borealis"
-    PanelThemeId.RETRO_PHOSPHOR -> "Retro phosphor"
-    PanelThemeId.ROYAL_ASGARD -> "Royal Asgard"
-    PanelThemeId.NIFLHEIM_DUSK -> "Niflheim dusk"
-    else -> "Dark"
-}
+internal fun themeLabel(themeId: Int): String = PanelThemes.name(themeId)
 
 private fun hex(argb: Int) = String.format("#%06X", 0xFFFFFF and argb)
 
 /** Look & theme settings for the Thor bottom-screen panel. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AppearancePage(panel: PanelSettings, s: PanelSettingsSnapshot) {
-    val selected = if (s.themeId == PanelThemeId.LEGACY_DARK) PanelThemeId.STOCK_DARK else s.themeId
-    val isStock = PanelThemeId.isStock(selected)
-    val active = if (isStock) ThemeSource.STOCK else ThemeSource.CUSTOM
-
-    var lastStock by rememberSaveable { mutableIntStateOf(if (isStock) selected else PanelThemeId.STOCK_DARK) }
-    var lastCustom by rememberSaveable { mutableIntStateOf(if (!isStock) selected else PanelThemeId.DARK) }
-    LaunchedEffect(selected) {
-        if (isStock) lastStock = selected else lastCustom = selected
+    val context = LocalContext.current
+    val selected = PanelThemeId.migrate(s.themeId)
+    // The preview sits beside the controls, so it stays in view while a palette or accent opens below; on the narrow
+    // bottom screen it sits above them.
+    val preview: @Composable () -> Unit = {
+        Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PanelPreview(width = 164.dp, blurPercent = s.overlayBlurPercent)
+            Txt("${s.panelStyle.title}, ${themeLabel(selected)}", style = VoimaType.BodyStrong)
+            SmallButton("Show on bottom screen") { Assistant.showSettings(context) }
+        }
     }
-    fun setTheme(id: Int) = panel.write { themeId = id }
-
-    Section("Theme") {
-        ChoiceRow(
-            "Theme",
-            null,
-            ThemeSource.entries,
-            active,
-            { it.label },
-        ) { src ->
-            when (src) {
-                ThemeSource.STOCK -> setTheme(lastStock)
-                ThemeSource.CUSTOM -> setTheme(lastCustom)
+    val controls: @Composable () -> Unit = {
+        Section("Style") {
+            Column(Modifier.padding(vertical = 10.dp)) {
+                PanelStylePicker(s.panelStyle) { style -> panel.write { panelStyle = style } }
             }
         }
-        when (active) {
-            ThemeSource.STOCK -> ChoiceRow(
-                "Light or dark",
-                null,
-                StockThemes,
-                selected,
-                ::themeLabel,
-            ) { setTheme(it) }
-            ThemeSource.CUSTOM -> ChoiceRow(
-                "Palette",
-                null,
-                PaletteThemes,
-                selected,
-                ::themeLabel,
-            ) { setTheme(it) }
+        Section("Theme") {
+            Column(Modifier.padding(vertical = 10.dp)) {
+                ThemeSwatchGrid(selected, s.customAccentArgb, onSelect = { id -> panel.write { themeId = id } })
+            }
         }
         if (PanelThemeId.supportsCustomAccent(selected)) {
-            AccentSettings(panel, s)
+            Section("Accent colour") { AccentSettings(panel, s) }
+        }
+        Section("Transparency and blur") {
+            PercentStepper("Background transparency", s.overlayTransparencyPercent) { v ->
+                panel.write { overlayTransparencyPercent = v }
+            }
+            val transparent = s.overlayTransparencyPercent > 0
+            PercentStepper(
+                "Background blur",
+                s.overlayBlurPercent,
+                enabled = transparent,
+                detail = if (transparent) null else "Raise background transparency to see blur.",
+            ) { v -> panel.write { overlayBlurPercent = v } }
+            PercentStepper("Card transparency", s.overlayCardTransparencyPercent, detail = "Dialogs stay opaque.") { v ->
+                panel.write { overlayCardTransparencyPercent = v }
+            }
+        }
+        Section("OLED protection") {
+            ToggleRow("Pixel shift", s.oledPixelShift, "Moves the panel a few pixels while open") { v ->
+                panel.write { oledPixelShift = v }
+            }
+            ToggleRow("Dim when idle", s.oledIdleAutoDim, "After 60 s without a touch") { v ->
+                panel.write { oledIdleAutoDim = v }
+            }
         }
     }
-
-    Section("Transparency") {
-        PercentStepper(
-            "Background transparency",
-            null,
-            s.overlayTransparencyPercent,
-            0,
-            100,
-        ) { v -> panel.write { overlayTransparencyPercent = v } }
-        PercentStepper(
-            "Card transparency",
-            null,
-            s.overlayCardTransparencyPercent,
-            0,
-            100,
-        ) { v -> panel.write { overlayCardTransparencyPercent = v } }
-        PercentStepper(
-            "Blur",
-            null,
-            s.overlayBlurPercent,
-            0,
-            100,
-        ) { v -> panel.write { overlayBlurPercent = v } }
+    if (compactWidth()) {
+        Column {
+            preview()
+            controls()
+        }
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.Top) {
+            preview()
+            Column(Modifier.weight(1f)) { controls() }
+        }
     }
 }
 
 @Composable
-private fun PercentStepper(label: String, detail: String?, value: Int, min: Int, max: Int, onSet: (Int) -> Unit) {
+private fun PercentStepper(
+    label: String,
+    value: Int,
+    enabled: Boolean = true,
+    detail: String? = null,
+    onSet: (Int) -> Unit,
+) {
     Stepper(
-        label,
-        "$value%",
-        detail,
-        onDec = { (value - 5).coerceIn(min, max).let { if (it != value) onSet(it) } },
-        onInc = { (value + 5).coerceIn(min, max).let { if (it != value) onSet(it) } },
+        label, "$value%", detail, enabled,
+        onDec = { if (value > 0) onSet((value - 5).coerceAtLeast(0)) },
+        onInc = { if (value < 100) onSet((value + 5).coerceAtMost(100)) },
     )
 }
 
@@ -150,10 +133,12 @@ private fun AccentSettings(panel: PanelSettings, s: PanelSettingsSnapshot) {
     LaunchedEffect(accent) { if (Color(accent) !in presetColors) customSwatch = accent }
     var editing by rememberSaveable { mutableStateOf(false) }
 
-    Txt("Accent colour", style = VoimaType.BodyStrong)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         presetColors.forEach { c ->
-            ColorSwatch(c, selected = c.toArgb() == accent) { panel.write { customAccentArgb = c.toArgb() } }
+            ColorSwatch(c, selected = c.toArgb() == accent) {
+                editing = false
+                panel.write { customAccentArgb = c.toArgb() }
+            }
         }
     }
     val isCustom = accent == customSwatch && Color(accent) !in presetColors
@@ -173,6 +158,7 @@ private fun AccentSettings(panel: PanelSettings, s: PanelSettingsSnapshot) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccentEditor(initial: Int, onCancel: () -> Unit, onSave: (Int) -> Unit) {
     val initHsv = remember(initial) { FloatArray(3).also { AndroidColor.colorToHSV(initial, it) } }
@@ -187,9 +173,9 @@ private fun AccentEditor(initial: Int, onCancel: () -> Unit, onSave: (Int) -> Un
         Txt(if (changed) "${hex(working)} (was ${hex(initial)})" else hex(working), style = VoimaType.Metric)
     }
     Stepper("Hue", "${hue.roundToInt()}°", onDec = { hue = (hue - 5f).coerceIn(0f, 360f) }, onInc = { hue = (hue + 5f).coerceIn(0f, 360f) })
-    Stepper("Saturation", "${(sat * 100).roundToInt()}%", onDec = { sat = (sat - 0.02f).coerceIn(0f, 1f) }, onInc = { sat = (sat + 0.02f).coerceIn(0f, 1f) })
-    Stepper("Brightness", "${(bri * 100).roundToInt()}%", onDec = { bri = (bri - 0.02f).coerceIn(0f, 1f) }, onInc = { bri = (bri + 0.02f).coerceIn(0f, 1f) })
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Stepper("Saturation", percent((sat * 100).roundToInt()), onDec = { sat = (sat - 0.02f).coerceIn(0f, 1f) }, onInc = { sat = (sat + 0.02f).coerceIn(0f, 1f) })
+    Stepper("Brightness", percent((bri * 100).roundToInt()), onDec = { bri = (bri - 0.02f).coerceIn(0f, 1f) }, onInc = { bri = (bri + 0.02f).coerceIn(0f, 1f) })
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PrimaryButton("Save colour") { onSave(working) }
         SecondaryButton("Undo changes") { hue = initHsv[0]; sat = initHsv[1]; bri = initHsv[2] }
         SecondaryButton("Close") { onCancel() }

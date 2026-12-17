@@ -1,5 +1,7 @@
 package fi.voima.thor.lights
 
+import kotlin.math.abs
+
 /** The `Settings.System` keys lights use (section 12). */
 object LightSettings {
     const val KEY_ENABLED = "joystick_light_enabled"
@@ -20,8 +22,9 @@ fun interface SettingsWriter {
 
 /**
  * Section 6's player, in the helper. [play] replaces what plays; a static frame is written once, an animated one up
- * to [FPS] times a second, skipping a frame equal to the last write unless a second has passed since it. The thread
- * starts at the first [play] and sleeps without a timeout whenever nothing animates, so an idle player never wakes.
+ * to [FPS] times a second, skipping frames whose max per-channel RGB delta from the last write is below
+ * [MIN_COLOR_DELTA] unless [KEEP_MS] has passed since the last write. The thread starts at the first [play] and sleeps
+ * without a timeout whenever nothing animates, so an idle player never wakes.
  *
  * Every write happens under [lock], so once [stop] or [handBack] returns no frame lands after it.
  *
@@ -54,8 +57,7 @@ class LightsPlayer(
     private var wasAnimated = false
 
     private val frame = CharArray(VALUE_LENGTH)
-    private val written = CharArray(VALUE_LENGTH)
-    private var hasWritten = false
+    private var lastWrittenPair: StickPair? = null
     private var lastWriteAt = 0L
 
     /** Colour writes since the helper started, for diagnostics. */
@@ -108,7 +110,10 @@ class LightsPlayer(
     /** One write of a shared hardware value. */
     fun put(key: String, value: String?): Boolean {
         require(key in LightSettings.SHARED) { "not a lights key: $key" }
-        return synchronized(lock) { settings.put(key, value) }
+        return synchronized(lock) {
+            if (key == LightSettings.KEY_COLOR) lastWrittenPair = null
+            settings.put(key, value)
+        }
     }
 
     fun ledger(ledger: LightsLedger) = synchronized(lock) { this.ledger = ledger }
@@ -116,6 +121,7 @@ class LightsPlayer(
     /** Section 7 in the helper: stops playing, then puts back the ledger's colour. Returns whether each write worked. */
     fun handBack(): List<Boolean> = synchronized(lock) {
         stop()
+        lastWrittenPair = null
         val l = ledger
         ledger = LightsLedger()
         if (l.colourRecorded) listOf(settings.put(LightSettings.KEY_COLOR, l.colourBefore)) else emptyList()
@@ -129,7 +135,7 @@ class LightsPlayer(
         val look = look ?: return null
         val temperature = look.effect == Effect.TEMPERATURE && !beat
         // The app can't know Temperature's colour, so it doesn't watch the key; each reading writes the frame again
-        // when a second has passed, which undoes a vendor rewrite within TEMP_MS.
+        // when KEEP_MS has passed, which undoes a vendor rewrite within TEMP_MS.
         val reading = temperature && now >= nextTempAt
         if (reading) {
             readHeat(now - startMs)
@@ -138,10 +144,11 @@ class LightsPlayer(
         val inputs = Inputs(battery, charging, heat ?: Heat.steady(COOL_C))
         val elapsed = now - startMs
         val animated = Effects.animated(look, inputs, elapsed, beat)
-        // The frame after an animation ends is drawn too, so a fade settles on its last colour.
-        if (dirty || reading || (animated || wasAnimated) && now >= nextFrameAt) {
-            // A failed write stays due and is tried again within a second.
-            dirty = !draw(Effects.frame(look, inputs, elapsed, beat), now, force = dirty)
+        // The frame after an animation ends is drawn too, so a fade settles on its exact last colour.
+        val settling = wasAnimated && !animated
+        if (dirty || reading || settling || animated && now >= nextFrameAt) {
+            // A failed write stays due and is tried again after KEEP_MS.
+            dirty = !draw(Effects.frame(look, inputs, elapsed, beat), now, force = dirty, exact = settling)
         }
         wasAnimated = animated
         var wake = if (dirty) now + KEEP_MS else Long.MAX_VALUE
@@ -161,12 +168,21 @@ class LightsPlayer(
     }
 
     /** False when the write failed. */
-    private fun draw(pair: StickPair, now: Long, force: Boolean): Boolean {
+    private fun draw(pair: StickPair, now: Long, force: Boolean, exact: Boolean = false): Boolean {
+        val prev = lastWrittenPair
+        if (!force && prev != null && now - lastWriteAt < KEEP_MS) {
+            if (exact) {
+                if (pair == prev) return true
+            } else if (maxDelta(pair, prev) < MIN_COLOR_DELTA) {
+                return true
+            }
+        }
         encode(pair)
-        if (!force && hasWritten && frame.contentEquals(written) && now - lastWriteAt < KEEP_MS) return true
-        hasWritten = settings.put(LightSettings.KEY_COLOR, String(frame))
-        if (!hasWritten) return false
-        frame.copyInto(written)
+        if (!settings.put(LightSettings.KEY_COLOR, String(frame))) {
+            lastWrittenPair = null
+            return false
+        }
+        lastWrittenPair = pair
         lastWriteAt = now
         writes++
         val second = now / 1000
@@ -177,6 +193,12 @@ class LightsPlayer(
         }
         perSecond[slot]++
         return true
+    }
+
+    private fun maxDelta(a: StickPair, b: StickPair): Int {
+        val left = maxOf(abs(a.left.r - b.left.r), abs(a.left.g - b.left.g), abs(a.left.b - b.left.b))
+        val right = maxOf(abs(a.right.r - b.right.r), abs(a.right.g - b.right.g), abs(a.right.b - b.right.b))
+        return maxOf(left, right)
     }
 
     /** `#ffRRGGBB,#ffRRGGBB` into [frame], without a formatter. */
@@ -219,9 +241,10 @@ class LightsPlayer(
 
     companion object {
         const val THREAD = "lights"
-        const val FPS = 30
-        const val KEEP_MS = 1_000L
+        const val FPS = 10
+        const val KEEP_MS = 5_000L
         const val TEMP_MS = 5_000L
+        const val MIN_COLOR_DELTA = 4
 
         /** Before the first temperature reading, Temperature shows its coolest colour. */
         private const val COOL_C = 35.0

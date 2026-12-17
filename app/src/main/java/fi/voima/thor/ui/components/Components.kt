@@ -20,6 +20,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,7 +42,8 @@ import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowDropUp
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -64,6 +67,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -87,6 +91,13 @@ val RowShape = RoundedCornerShape(18.dp)
 /** Pills: segmented controls, buttons, switches. */
 val ChipShape = RoundedCornerShape(50)
 val CardShape = RoundedCornerShape(20.dp)
+
+/** Below this screen width (the 468 dp bottom screen) the app uses its compact layouts. */
+val CompactWidth = 600.dp
+
+/** Whether the app runs on a compact screen (see [CompactWidth]): stack side-by-side layouts, wrap chip groups. */
+@Composable
+fun compactWidth(): Boolean = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp < CompactWidth
 
 /**
  * The focus mark: a light accent tint filling the element's shape (behind its content, so rows with no background of
@@ -264,12 +275,19 @@ private val RowTitleMin = 120.dp
 
 /** A row that opens a sub-page: current [value] (if any) and a chevron on the right. */
 @Composable
-fun NavRow(label: String, detail: String? = null, icon: ImageVector? = null, value: String? = null, onClick: () -> Unit) {
-    SettingRow(label, detail, onClick = onClick, icon = icon) {
+fun NavRow(
+    label: String,
+    detail: String? = null,
+    icon: ImageVector? = null,
+    value: String? = null,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    SettingRow(label, detail, modifier, onClick = onClick, icon = icon) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (value != null) Txt(value, style = VoimaType.BodyStrong.copy(color = Voima.Muted), maxLines = 1)
             Spacer(Modifier.width(6.dp))
-            RowIcon(Icons.Rounded.PlayArrow, tint = Voima.Text, size = 16.dp)
+            RowIcon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, tint = Voima.Text, size = 22.dp)
         }
     }
 }
@@ -302,7 +320,19 @@ fun ToggleRow(
  * them, A selects.
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun <T> ChoiceChips(options: List<T>, selected: T?, label: (T) -> String, modifier: Modifier = Modifier, onSelect: (T) -> Unit) {
+    if (compactWidth()) {
+        // On the narrow bottom screen the set wraps, so no chip sits off screen.
+        FlowRow(
+            modifier.background(Voima.Sunken, WrappedChipsShape).padding(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            options.forEach { o -> Chip(label(o), o == selected) { onSelect(o) } }
+        }
+        return
+    }
     // One line, as Cocoon's pills; a set wider than the row scrolls (D-pad focus scrolls it along).
     Row(
         modifier.background(Voima.Sunken, ChipShape)
@@ -312,6 +342,8 @@ fun <T> ChoiceChips(options: List<T>, selected: T?, label: (T) -> String, modifi
         options.forEach { o -> Chip(label(o), o == selected) { onSelect(o) } }
     }
 }
+
+private val WrappedChipsShape = RoundedCornerShape(23.dp)
 
 /** One segment of a [ChoiceChips] pill. */
 @Composable
@@ -335,7 +367,7 @@ fun CheckChip(text: String, checked: Boolean, onClick: () -> Unit) {
         Modifier.defaultMinSize(minHeight = 40.dp)
             .focusClick(ChipShape, role = Role.Checkbox, outset = if (checked) FilledFocusOutset else DpSize.Zero, onClick = onClick)
             .semantics { toggleableState = androidx.compose.ui.state.ToggleableState(checked) }
-            .background(if (checked) Voima.Accent else Voima.Sunken, ChipShape)
+            .background(if (checked) Voima.AccentFill else Voima.Sunken, ChipShape)
             .padding(start = if (checked) 10.dp else 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -368,13 +400,17 @@ fun <T> ChoiceRow(
         return
     }
     var open by rememberSaveable(label) { mutableStateOf(false) }
+    // B closes the list before it leaves the page.
+    androidx.activity.compose.BackHandler(enabled = open) { open = false }
     Column {
         SettingRow(label, detail, onClick = { open = !open }, icon = icon) {
             Row(
                 Modifier.widthIn(max = 320.dp).background(Voima.Sunken.copy(alpha = 0.6f), ChipShape).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Txt(selected?.let(optionLabel) ?: "Choose", Modifier.weight(1f, fill = false), style = VoimaType.BodyStrong, maxLines = 1)
+                @Suppress("UNCHECKED_CAST")
+                val shown = if (selected in options) optionLabel(selected as T) else "Choose"
+                Txt(shown, Modifier.weight(1f, fill = false), style = VoimaType.BodyStrong, maxLines = 1)
                 RowIcon(if (open) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown, size = 24.dp)
             }
         }
@@ -579,7 +615,16 @@ fun StatusDot(status: Status, modifier: Modifier = Modifier) {
 fun PrimaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         modifier.defaultMinSize(minHeight = 40.dp).focusClick(ChipShape, enabled = enabled, outset = FilledFocusOutset, onClick = onClick)
-            .background(if (enabled) Voima.Accent else Voima.Sunken, ChipShape).padding(horizontal = 20.dp, vertical = 9.dp),
+            .background(if (enabled) Voima.AccentFill else Voima.Sunken, ChipShape).padding(horizontal = 20.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) { Txt(text, style = VoimaType.BodyStrong.copy(color = if (enabled) Voima.OnAccent else Voima.Muted)) }
+}
+
+@Composable
+fun DangerButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        modifier.defaultMinSize(minHeight = 40.dp).focusClick(ChipShape, enabled = enabled, outset = FilledFocusOutset, onClick = onClick)
+            .background(if (enabled) Voima.Error else Voima.Sunken, ChipShape).padding(horizontal = 20.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) { Txt(text, style = VoimaType.BodyStrong.copy(color = if (enabled) Voima.OnAccent else Voima.Muted)) }
 }
@@ -613,7 +658,7 @@ fun SmallButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = 
 @Composable
 fun ActionPill(text: String, accent: Boolean = false) {
     Box(
-        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 34.dp).background(if (accent) Voima.Accent else Voima.Sunken, ChipShape)
+        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 34.dp).background(if (accent) Voima.AccentFill else Voima.Sunken, ChipShape)
             .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) { Txt(text, style = VoimaType.BodyStrong.copy(color = if (accent) Voima.OnAccent else Voima.Text), maxLines = 1) }
@@ -634,19 +679,64 @@ fun ColorSwatch(color: Color, selected: Boolean, modifier: Modifier = Modifier, 
 
 private fun Color.luminance(): Float = 0.2126f * red + 0.7152f * green + 0.0722f * blue
 
-/** The top of a sub-page: a back pill naming the page it returns to (B does the same), then the sub-page title. */
+/**
+ * The top of a sub-page: a back pill naming the page it returns to (B does the same), then the sub-page title. Inside
+ * the app shell the shell pins it above the scrolling content, so the title never scrolls away.
+ */
 @Composable
 fun SubPageHeader(parent: String, title: String, onBack: () -> Unit) {
     androidx.activity.compose.BackHandler(onBack = onBack)
+    val nav = fi.voima.thor.ui.LocalNav.current
+    if (nav == null) {
+        SubPageTitle(parent, title, onBack)
+        return
+    }
+    val back by androidx.compose.runtime.rememberUpdatedState(onBack)
+    androidx.compose.runtime.DisposableEffect(nav, parent, title) {
+        val header = fi.voima.thor.ui.PinnedHeader(parent, title) { back() }
+        nav.header = header
+        onDispose { if (nav.header === header) nav.header = null }
+    }
+}
+
+/** The drawn row of a [SubPageHeader]. */
+@Composable
+fun SubPageTitle(parent: String, title: String, onBack: () -> Unit) {
     Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.focusClick(ChipShape, onClick = onBack).background(Voima.Sunken, ChipShape).padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RowIcon(Icons.Rounded.ChevronLeft, size = 22.dp)
+            RowIcon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, size = 22.dp)
             Txt(parent, style = VoimaType.BodyStrong)
         }
         Spacer(Modifier.width(14.dp))
         Txt(title, style = VoimaType.Heading)
+    }
+}
+
+/**
+ * Save, Discard or Keep editing, while [gate] holds a way out of a page with an unsaved draft. Save asks for focus
+ * first, so A keeps the work; B (dismiss) is Keep editing.
+ */
+@Composable
+fun DraftPrompt(gate: fi.voima.thor.ui.DraftGate) {
+    if (gate.pending == null) return
+    val draft = gate.draft ?: return
+    val first = remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.ui.window.Dialog(onDismissRequest = gate::keep) {
+        Column(
+            Modifier.background(Voima.Raised, RowShape).padding(24.dp).widthIn(max = 460.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Txt("Save changes to ${draft.name}?", style = VoimaType.Heading)
+            Txt("Leaving now loses them.", style = VoimaType.Muted)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrimaryButton("Save", Modifier.focusRequester(first)) { gate.save() }
+                SecondaryButton("Discard") { gate.discard() }
+                SecondaryButton("Keep editing") { gate.keep() }
+            }
+        }
+        LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     }
 }

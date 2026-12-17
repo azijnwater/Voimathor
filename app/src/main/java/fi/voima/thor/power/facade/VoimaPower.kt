@@ -17,9 +17,20 @@ import kotlinx.coroutines.flow.StateFlow
  */
 object VoimaPower {
     @Volatile private var instance: PowerHost? = null
+    @Volatile private var instanceApp: Context? = null
 
-    private fun host(context: Context): PowerHost = instance ?: synchronized(this) {
-        instance ?: PowerHost(context).also { instance = it }
+    /** Optional hook notified when foreground game presence changes (e.g. for smart stick lights). */
+    @Volatile var onForegroundGameChanged: ((Context, Boolean) -> Unit)? = null
+
+    private fun host(context: Context): PowerHost {
+        val app = context.applicationContext
+        instance?.takeIf { instanceApp === app }?.let { return it }
+        return synchronized(this) {
+            instance?.takeIf { instanceApp === app } ?: PowerHost(app).also {
+                instance = it
+                instanceApp = app
+            }
+        }
     }
 
     /** The state, setters, setups and hooks. */
@@ -94,4 +105,16 @@ object VoimaPower {
 
     /** The Device page's readings: read once per collection, live rows every 2 s. Collect it while the page shows. */
     fun device(context: Context): Flow<DeviceReport> = host(context).device()
+
+    /** Resets live power state if initialized, or clears `voima_power` and `voima_power_auto` directly. */
+    fun reset(context: Context) {
+        val app = context.applicationContext
+        val live = instance?.takeIf { instanceApp === app }
+        if (live != null) {
+            live.reset()
+            return
+        }
+        app.getSharedPreferences(fi.voima.thor.power.store.PowerStore.FILE, Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences(fi.voima.thor.power.auto.PrefsMemoryStorage.FILE, Context.MODE_PRIVATE).edit().clear().commit()
+    }
 }

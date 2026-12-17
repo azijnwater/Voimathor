@@ -63,8 +63,7 @@ class FrameReader(private val surface: SurfaceDump) {
             surface.dump(ENABLE)
             enabled = true
         }
-        val text = surface.dump(TimeStats.DUMP_ARGS)
-        surface.dump(CLEAR)
+        val text = surface.dump(TimeStats.DUMP_AND_CLEAR_ARGS)
         val layer = text?.let { TimeStats.gameLayer(TimeStats.parse(it, pkg), pkg) } ?: return null
         return TimeStats.window(layer.presents, TimeStats.lateLimitMs(targetFps, refreshHz))
     }
@@ -78,7 +77,6 @@ class FrameReader(private val surface: SurfaceDump) {
     companion object {
         private const val PREFIX = "dumpsys SurfaceFlinger "
         private val ENABLE = args(TimeStats.ENABLE)
-        private val CLEAR = args(TimeStats.CLEAR)
         private val DISABLE = args(TimeStats.DISABLE)
         private fun args(command: String): List<String> = command.removePrefix(PREFIX).split(' ').filter { it.isNotEmpty() }
     }

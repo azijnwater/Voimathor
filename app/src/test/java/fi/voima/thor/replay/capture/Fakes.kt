@@ -5,7 +5,7 @@ import fi.voima.thor.replay.Track
 import fi.voima.thor.replay.TrackFormat
 import java.util.ArrayDeque
 
-class FakeClock(var ns: Long = 1_000_000_000L) {
+class FakeClock(@Volatile var ns: Long = 1_000_000_000L) {
     val now: () -> Long = { ns }
     val sleep: (Long) -> Unit = { ns += it }
 }
@@ -30,11 +30,12 @@ class RecordingSink : CaptureSink {
 open class FakeEncoder(private val clock: FakeClock? = null, private val events: MutableList<String>? = null) : Encoder {
     val outputs = ArrayDeque<EncoderOutput>()
     val released = mutableListOf<Int>()
-    var keyframeRequests = 0
+    @Volatile var keyframeRequests = 0
     var inputAvailable = true
     val queued = mutableListOf<Pair<Long, ShortArray>>()
     var closed = 0
-    var throwOnDequeue: Throwable? = null
+    @Volatile var throwOnDequeue: Throwable? = null
+    @Volatile var throwOnKeyframe: Throwable? = null
 
     override fun dequeueOutput(timeoutUs: Long): EncoderOutput {
         throwOnDequeue?.let { throw it }
@@ -49,7 +50,10 @@ open class FakeEncoder(private val clock: FakeClock? = null, private val events:
 
     override fun release(index: Int) { released += index }
 
-    override fun requestKeyframe() { keyframeRequests++ }
+    override fun requestKeyframe() {
+        throwOnKeyframe?.let { throw it }
+        keyframeRequests++
+    }
 
     override fun dequeueInput(timeoutUs: Long): Int {
         if (!inputAvailable) clock?.let { it.ns += timeoutUs * 1_000 }

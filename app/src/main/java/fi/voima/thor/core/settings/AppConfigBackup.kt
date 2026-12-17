@@ -1,0 +1,562 @@
+package fi.voima.thor.core.settings
+
+import android.content.Context
+import fi.voima.thor.lights.ChargingRule
+import fi.voima.thor.lights.Effect
+import fi.voima.thor.lights.InGameLights
+import fi.voima.thor.lights.LightsSettings
+import fi.voima.thor.lights.LightsStore
+import fi.voima.thor.lights.Look
+import fi.voima.thor.lights.Preset
+import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.Speed
+import fi.voima.thor.lights.VoimaLights
+import fi.voima.thor.panel.controls.PanelPrefs
+import fi.voima.thor.panel.model.PanelLayout
+import fi.voima.thor.panel.model.Readouts
+import fi.voima.thor.panel.model.StartPage
+import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.panel.theme.PanelStyle
+import fi.voima.thor.panel.theme.PanelThemeId
+import fi.voima.thor.power.device.CustomGovernor
+import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.device.Limits
+import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.power.store.FanStyle
+import fi.voima.thor.power.store.FrameShare
+import fi.voima.thor.power.store.OverlayElement
+import fi.voima.thor.power.store.OverlayLayout
+import fi.voima.thor.power.store.OverlayPosition
+import fi.voima.thor.power.store.PowerJson
+import fi.voima.thor.power.store.PowerSettings
+import fi.voima.thor.power.store.Priority
+import fi.voima.thor.power.store.QuickMenuScope
+import fi.voima.thor.replay.ClipLength
+import fi.voima.thor.replay.ReplayAudio
+import fi.voima.thor.replay.ReplayPrefs
+import fi.voima.thor.replay.ReplayQuality
+import fi.voima.thor.replay.ReplaySettings
+import fi.voima.thor.sleep.SleepSettings
+import fi.voima.thor.sleep.VoimaSleep
+import fi.voima.thor.update.Updater
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+
+/** Outcome of importing a Voimathor configuration backup JSON file. */
+sealed interface ConfigImportResult {
+    data object Success : ConfigImportResult
+    data class Error(val message: String) : ConfigImportResult
+}
+
+/**
+ * Versioned full-configuration export and import (`schemaVersion = 1`) covering every user-configurable
+ * Voimathor store (panel CE+DE prefs & layout, power/fan/game profiles, sleep, lights, replay, core, updater).
+ *
+ * Excludes transient runtime state/logs and never touches Android permissions or user media.
+ */
+object AppConfigBackup {
+    const val FORMAT = "voimathor-config"
+    const val SCHEMA_VERSION = 1
+
+    fun suggestedFileName(date: LocalDate = LocalDate.now()): String =
+        "voimathor-config-${date.format(DateTimeFormatter.ISO_LOCAL_DATE)}.json"
+
+    /** Serializes all user-configurable Voimathor settings into pretty-printed versioned JSON. */
+    fun exportJson(context: Context): String {
+        val app = context.applicationContext
+        val root = JSONObject().apply {
+            put("format", FORMAT)
+            put("schemaVersion", SCHEMA_VERSION)
+            put("core", exportCore(VoimaSettings.get(app).value))
+            put("updater", exportUpdater(Updater.get(app).autoUpdate.value))
+            put("panel", exportPanel(PanelRuntime.get(app)))
+            put("power", exportPower(VoimaPower.of(app).store.value))
+            put("sleep", exportSleep(VoimaSleep.settings(app).value))
+            put("lights", exportLights(VoimaLights.of(app).store.value))
+            put("replay", exportReplay(ReplaySettings.get(app).value))
+        }
+        return root.toString(2)
+    }
+
+    /**
+     * Validates [json] completely before mutating any store. On success, writes to both CE and DE
+     * stores where applicable and refreshes all live in-memory repositories immediately.
+     */
+    fun importJson(context: Context, json: String): ConfigImportResult {
+        val parsed = parse(json).getOrElse { err ->
+            return ConfigImportResult.Error(err.message ?: "This file isn't a valid Voimathor backup.")
+        }
+        val app = context.applicationContext
+
+        // 1. Core (keep onboardingDone as-is so importing never locks the user out)
+        VoimaSettings.get(app).update { it.copy(stopWifiDebugLog = parsed.stopWifiDebugLog) }
+
+        // 2. Updater
+        Updater.get(app).setAutoUpdate(parsed.autoUpdate)
+
+        // 3. Panel (PanelPrefs mirrors every write to both CE and DE; PanelLayoutStore writes DE)
+        applyPanel(PanelRuntime.get(app), parsed.panel)
+
+        // 4. Power
+        VoimaPower.of(app).replaceSettings(parsed.power)
+
+        // 5. Sleep
+        VoimaSleep.replaceSettings(app, parsed.sleep)
+
+        // 6. Lights
+        VoimaLights.of(app).replaceSettings(parsed.lights)
+
+        // 7. Replay
+        ReplaySettings.get(app).update { parsed.replay }
+
+        return ConfigImportResult.Success
+    }
+
+    /** Validates [json] without modifying any app settings. */
+    fun validate(json: String): ConfigImportResult =
+        parse(json).fold(
+            onSuccess = { ConfigImportResult.Success },
+            onFailure = { ConfigImportResult.Error(it.message ?: "This file isn't a valid Voimathor backup.") },
+        )
+
+    // ---- Export helpers --------------------------------------------------------------------------------------------
+
+    private fun exportCore(s: Settings) = JSONObject().apply {
+        put("stopWifiDebugLog", s.stopWifiDebugLog)
+    }
+
+    private fun exportUpdater(autoUpdate: Boolean) = JSONObject().apply {
+        put("autoUpdate", autoUpdate)
+    }
+
+    private fun exportPanel(runtime: PanelRuntime): JSONObject {
+        val layout = runtime.layout.value
+        val prefs = runtime.prefs
+        return JSONObject().apply {
+            put("layout", JSONObject().apply {
+                put("columns", layout.columns)
+                put("rows", layout.rows)
+                put("toggleNames", layout.toggleNames)
+                put("fpsCard", layout.fpsCard)
+                put("readouts", layout.readouts.name)
+                put("displayModes", layout.displayModes)
+                put("brightness", layout.brightness)
+                put("volume", layout.volume)
+                put("startPage", layout.startPage.name)
+            })
+            put("tiles", JSONObject().apply {
+                prefs.getString(PanelPrefs.KEY_QUICK_TILE_ORDER)?.let { put("order", it) }
+                prefs.getString(PanelPrefs.KEY_DISABLED_QUICK_TILES)?.let { put("disabled", it) }
+                prefs.getString(PanelPrefs.KEY_KNOWN_QUICK_TILES)?.let { put("known", it) }
+            })
+            put("themeId", runtime.themeId)
+            put("panelStyle", runtime.panelStyle.id)
+            put("customAccentArgb", runtime.customAccentArgb)
+            put("overlayTransparencyPercent", runtime.overlayTransparencyPercent)
+            put("overlayCardTransparencyPercent", runtime.overlayCardTransparencyPercent)
+            put("overlayBlurPercent", runtime.overlayBlurPercent)
+            put("oledPixelShift", runtime.oledPixelShift)
+            put("oledIdleAutoDim", runtime.oledIdleAutoDim)
+            put("replaceStockPreferred", runtime.replaceStockPreferred)
+            put("hwShortPressEnabled", runtime.hwShortPressEnabled)
+            put("hwLongPressEnabled", runtime.hwLongPressEnabled)
+            put("rememberLastTab", runtime.rememberLastTab)
+            put("rememberLastQuickTogglePage", runtime.rememberLastQuickTogglePage)
+            put("noMoreCloseTip", runtime.noMoreCloseTip)
+            put("showLedBrightnessSlider", runtime.showLedBrightnessSlider)
+            put("showSwapScreensButton", runtime.showSwapScreensButton)
+            put("showEditButton", runtime.showEditButton)
+            put("showTasksButton", runtime.showTasksButton)
+            put("accurateGameFps", runtime.accurateGameFps)
+            put("cpuFreqScalingMode", runtime.cpuFreqScalingMode)
+            put("tempFahrenheit", runtime.tempFahrenheit)
+            put("screenshotTargetMode", runtime.screenshotTargetMode)
+            put("screenshotCombineBoth", runtime.screenshotCombineBoth)
+            put("recordInternalAudio", runtime.recordInternalAudio)
+            put("recordMicrophone", runtime.recordMicrophone)
+            put("recordFps", runtime.recordFps)
+        }
+    }
+
+    private fun exportPower(s: PowerSettings) = JSONObject().apply {
+        put("manage", s.manage)
+        put("mode", s.mode.name)
+        put("frameShare", s.frameShare.name)
+        put("priority", s.priority.name)
+        put("park", s.park)
+        put("customCpu", JSONObject().apply {
+            s.customLimits.cpuKhz.toSortedMap().forEach { (policy, khz) -> put(policy.toString(), khz) }
+        })
+        s.customLimits.gpuKhz?.let { put("customGpu", it) }
+        put("customGovernor", s.customGovernor.name)
+        s.selectedSetup?.let { put("selectedSetup", it) }
+        put("lowerClocksAsleep", s.lowerClocksAsleep)
+        s.fanMode?.let { put("fanMode", it.value) }
+        put("fanStyle", s.fanStyle.name)
+        put("fanCurve", JSONArray().apply {
+            s.fanCurve.forEach { p -> put(JSONObject().put("tempC", p.tempC).put("percent", p.percent)) }
+        })
+        put("fanShift", s.fanShift)
+        put("holdTempC", s.holdTempC)
+        put("fanBatteryGuard", s.fanBatteryGuard)
+        put("fanSlider", s.fanSlider)
+        put("fanSliderOn", s.fanSliderOn)
+        put("perGame", s.perGame)
+        put("banner", s.banner)
+        put("overlay", s.overlay)
+        put("overlayElements", JSONArray(s.overlayElements.map { it.name }.sorted()))
+        put("overlayLayout", s.overlayLayout.name)
+        put("overlaySize", s.overlaySize)
+        put("overlayOpacity", s.overlayOpacity)
+        s.overlayPosition?.let { pos ->
+            put("overlayPosition", JSONObject().put("x", pos.x).put("y", pos.y))
+        }
+        put("quickMenu", s.quickMenu)
+        put("shortcut", JSONArray(s.shortcut))
+        put("quickMenuScope", s.quickMenuScope.name)
+        put("games", JSONArray(PowerJson.games(s.games.values)))
+        put("setups", JSONArray(PowerJson.setups(s.setups)))
+    }
+
+    private fun exportSleep(s: SleepSettings) = JSONObject().apply {
+        put("enabled", s.enabled)
+        put("wifiOff", s.wifiOff)
+        put("bluetoothOff", s.bluetoothOff)
+        put("batterySaverOn", s.batterySaverOn)
+        put("delayMs", s.delayMs)
+        put("batteryCondition", s.batteryCondition)
+        put("batteryBelow", s.batteryBelow)
+        put("notChargingOnly", s.notChargingOnly)
+        put("timeCondition", s.timeCondition)
+        put("fromMinute", s.fromMinute)
+        put("untilMinute", s.untilMinute)
+        put("lidStayAsleep", s.lidStayAsleep)
+        put("lidCharge", s.lidCharge)
+        put("syncthing", s.syncthing)
+        s.syncthingPackage?.let { put("syncthingPackage", it) }
+        put("basicSync", s.basicSync)
+        put("syncAroundSleep", s.syncAroundSleep)
+    }
+
+    private fun exportLights(s: LightsSettings) = JSONObject().apply {
+        put("manage", s.manage)
+        put("look", JSONObject().apply {
+            put("effect", s.look.effect.name)
+            put("same", s.look.same)
+            put("left", s.look.left.hex)
+            put("right", s.look.right.hex)
+            put("speed", s.look.speed.name)
+            put("whileCharging", s.look.whileCharging.name)
+        })
+        put("presets", JSONArray(LightsStore.presetsJson(s.presets)))
+        put("inGame", s.inGame.name)
+        put("flashOnReplaySave", s.flashOnReplaySave)
+    }
+
+    private fun exportReplay(s: ReplayPrefs) = JSONObject().apply {
+        put("enabled", s.enabled)
+        put("length", s.length.name)
+        put("quality", s.quality.name)
+        put("audio", s.audio.name)
+    }
+
+    // ---- Parse & validate ------------------------------------------------------------------------------------------
+
+    private data class PanelBackup(
+        val layout: PanelLayout,
+        val tileOrder: String?,
+        val disabledTiles: String?,
+        val knownTiles: String?,
+        val themeId: Int,
+        /** Null in backups written before the style split: the current style stays. */
+        val panelStyle: PanelStyle?,
+        val customAccentArgb: Int,
+        val overlayTransparencyPercent: Int,
+        val overlayCardTransparencyPercent: Int,
+        val overlayBlurPercent: Int,
+        val oledPixelShift: Boolean,
+        val oledIdleAutoDim: Boolean,
+        val replaceStockPreferred: Boolean,
+        val hwShortPressEnabled: Boolean,
+        val hwLongPressEnabled: Boolean,
+        val rememberLastTab: Boolean,
+        val rememberLastQuickTogglePage: Boolean,
+        val noMoreCloseTip: Boolean,
+        val showLedBrightnessSlider: Boolean,
+        val showSwapScreensButton: Boolean,
+        val showEditButton: Boolean,
+        val showTasksButton: Boolean,
+        val accurateGameFps: Boolean,
+        val cpuFreqScalingMode: Boolean,
+        val tempFahrenheit: Boolean,
+        val screenshotTargetMode: Int,
+        val screenshotCombineBoth: Boolean,
+        val recordInternalAudio: Boolean,
+        val recordMicrophone: Boolean,
+        val recordFps: Int,
+    )
+
+    private data class ParsedBackup(
+        val stopWifiDebugLog: Boolean,
+        val autoUpdate: Boolean,
+        val panel: PanelBackup,
+        val power: PowerSettings,
+        val sleep: SleepSettings,
+        val lights: LightsSettings,
+        val replay: ReplayPrefs,
+    )
+
+    private fun parse(json: String): Result<ParsedBackup> = runCatching {
+        val trimmed = json.trim()
+        if (trimmed.isEmpty()) error("This file is empty.")
+        val root = runCatching { JSONObject(trimmed) }.getOrNull()
+            ?: error("Could not read this file as JSON.")
+
+        val format = root.optString("format", "")
+        if (format != FORMAT) {
+            error("This doesn't look like a Voimathor config backup.")
+        }
+        val version = root.optInt("schemaVersion", -1)
+        if (version != SCHEMA_VERSION) {
+            error("Unsupported backup version ($version). Update Voimathor and try again.")
+        }
+
+        val coreObj = root.optJSONObject("core") ?: error("Backup is missing the core section.")
+        val panelObj = root.optJSONObject("panel") ?: error("Backup is missing the panel section.")
+        val powerObj = root.optJSONObject("power") ?: error("Backup is missing the power section.")
+        val sleepObj = root.optJSONObject("sleep") ?: error("Backup is missing the sleep section.")
+        val lightsObj = root.optJSONObject("lights") ?: error("Backup is missing the lights section.")
+        val replayObj = root.optJSONObject("replay") ?: error("Backup is missing the replay section.")
+        val updaterObj = root.optJSONObject("updater")
+
+        ParsedBackup(
+            stopWifiDebugLog = coreObj.optBoolean("stopWifiDebugLog", false),
+            autoUpdate = updaterObj?.optBoolean("autoUpdate", true) ?: true,
+            panel = parsePanel(panelObj),
+            power = parsePower(powerObj),
+            sleep = parseSleep(sleepObj),
+            lights = parseLights(lightsObj),
+            replay = parseReplay(replayObj),
+        )
+    }
+
+    private fun parsePanel(o: JSONObject): PanelBackup {
+        val lo = o.optJSONObject("layout") ?: JSONObject()
+        val dLayout = PanelLayout()
+        val layout = PanelLayout(
+            columns = lo.optInt("columns", dLayout.columns),
+            rows = lo.optInt("rows", dLayout.rows),
+            toggleNames = lo.optBoolean("toggleNames", dLayout.toggleNames),
+            fpsCard = lo.optBoolean("fpsCard", dLayout.fpsCard),
+            readouts = Readouts.fromName(lo.optStringOrNull("readouts") ?: dLayout.readouts.name),
+            displayModes = lo.optBoolean("displayModes", dLayout.displayModes),
+            brightness = lo.optBoolean("brightness", dLayout.brightness),
+            volume = lo.optBoolean("volume", dLayout.volume),
+            startPage = StartPage.fromName(lo.optStringOrNull("startPage") ?: dLayout.startPage.name),
+        )
+        val tiles = o.optJSONObject("tiles")
+        return PanelBackup(
+            layout = layout,
+            tileOrder = tiles?.optStringOrNull("order"),
+            disabledTiles = tiles?.optStringOrNull("disabled"),
+            knownTiles = tiles?.optStringOrNull("known"),
+            themeId = PanelThemeId.migrate(o.optInt("themeId", PanelThemeId.DEFAULT)),
+            panelStyle = if (o.has("panelStyle")) PanelStyle.fromId(o.optInt("panelStyle")) else null,
+            customAccentArgb = o.optInt("customAccentArgb", 0xFF4A8FF0.toInt()),
+            overlayTransparencyPercent = o.optInt("overlayTransparencyPercent", 0).coerceIn(0, 100),
+            overlayCardTransparencyPercent = o.optInt("overlayCardTransparencyPercent", 0).coerceIn(0, 100),
+            overlayBlurPercent = o.optInt("overlayBlurPercent", PanelRuntime.DEFAULT_BLUR_PERCENT).coerceIn(0, 100),
+            oledPixelShift = o.optBoolean("oledPixelShift", true),
+            oledIdleAutoDim = o.optBoolean("oledIdleAutoDim", false),
+            replaceStockPreferred = o.optBoolean("replaceStockPreferred", true),
+            hwShortPressEnabled = o.optBoolean("hwShortPressEnabled", true),
+            hwLongPressEnabled = o.optBoolean("hwLongPressEnabled", true),
+            rememberLastTab = o.optBoolean("rememberLastTab", true),
+            rememberLastQuickTogglePage = o.optBoolean("rememberLastQuickTogglePage", true),
+            noMoreCloseTip = o.optBoolean("noMoreCloseTip", false),
+            showLedBrightnessSlider = o.optBoolean("showLedBrightnessSlider", true),
+            showSwapScreensButton = o.optBoolean("showSwapScreensButton", true),
+            showEditButton = o.optBoolean("showEditButton", true),
+            showTasksButton = o.optBoolean("showTasksButton", true),
+            accurateGameFps = o.optBoolean("accurateGameFps", true),
+            cpuFreqScalingMode = o.optBoolean("cpuFreqScalingMode", false),
+            tempFahrenheit = o.optBoolean("tempFahrenheit", false),
+            screenshotTargetMode = o.optInt("screenshotTargetMode", fi.voima.thor.panel.controls.ScreenshotTarget.ASK.value),
+            screenshotCombineBoth = o.optBoolean("screenshotCombineBoth", false),
+            recordInternalAudio = o.optBoolean("recordInternalAudio", true),
+            recordMicrophone = o.optBoolean("recordMicrophone", false),
+            recordFps = if (o.optInt("recordFps", 60) == 30) 30 else 60,
+        )
+    }
+
+    private fun parsePower(o: JSONObject): PowerSettings {
+        val d = PowerSettings()
+        val cpuMap = buildMap {
+            val co = o.optJSONObject("customCpu")
+            if (co != null) {
+                val keys = co.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val policy = k.toIntOrNull() ?: continue
+                    val khz = co.optInt(k, -1)
+                    if (khz > 0) put(policy, khz)
+                }
+            }
+        }
+        val elements = o.optJSONArray("overlayElements")?.let { arr ->
+            (0 until arr.length()).mapNotNull { enumOrNull<OverlayElement>(arr.optString(it)) }.toSet()
+        } ?: d.overlayElements
+        val shortcut = o.optJSONArray("shortcut")?.let { arr ->
+            (0 until arr.length()).map { arr.optInt(it) }
+        } ?: d.shortcut
+        val pos = o.optJSONObject("overlayPosition")?.let { po ->
+            if (po.has("x") && po.has("y")) OverlayPosition(po.optInt("x"), po.optInt("y")) else null
+        }
+        val curve = o.optJSONArray("fanCurve")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                val po = arr.optJSONObject(i) ?: return@mapNotNull null
+                if (po.has("tempC") && po.has("percent")) fi.voima.thor.power.store.FanPoint(po.optInt("tempC"), po.optInt("percent")) else null
+            }.takeIf { it.isNotEmpty() }
+        } ?: o.optStringOrNull("fanCurve")?.let { PowerJson.curve(it) } ?: d.fanCurve
+        val games = o.optJSONArray("games")?.let { PowerJson.games(it.toString()) }?.associateBy { it.pkg } ?: emptyMap()
+        val setups = o.optJSONArray("setups")?.let { PowerJson.setups(it.toString()) } ?: emptyList()
+
+        return PowerSettings(
+            manage = o.optBoolean("manage", d.manage),
+            mode = o.optStringOrNull("mode")?.let { enumOrNull<PowerMode>(it) } ?: d.mode,
+            frameShare = o.optStringOrNull("frameShare")?.let { enumOrNull<FrameShare>(it) } ?: d.frameShare,
+            priority = o.optStringOrNull("priority")?.let { enumOrNull<Priority>(it) } ?: d.priority,
+            park = o.optBoolean("park", d.park),
+            customLimits = Limits(
+                cpuKhz = cpuMap,
+                gpuKhz = if (o.has("customGpu") && !o.isNull("customGpu")) o.optInt("customGpu") else null,
+            ),
+            customGovernor = o.optStringOrNull("customGovernor")?.let { enumOrNull<CustomGovernor>(it) } ?: d.customGovernor,
+            selectedSetup = o.optStringOrNull("selectedSetup"),
+            lowerClocksAsleep = o.optBoolean("lowerClocksAsleep", d.lowerClocksAsleep),
+            fanMode = if (o.has("fanMode") && !o.isNull("fanMode")) FanMode.of(o.optInt("fanMode")) else null,
+            fanStyle = o.optStringOrNull("fanStyle")?.let { enumOrNull<FanStyle>(it) } ?: d.fanStyle,
+            fanCurve = curve,
+            fanShift = o.optInt("fanShift", d.fanShift),
+            holdTempC = o.optInt("holdTempC", d.holdTempC),
+            fanBatteryGuard = o.optBoolean("fanBatteryGuard", d.fanBatteryGuard),
+            fanSlider = o.optInt("fanSlider", d.fanSlider),
+            fanSliderOn = o.optBoolean("fanSliderOn", d.fanSliderOn),
+            perGame = o.optBoolean("perGame", d.perGame),
+            banner = o.optBoolean("banner", d.banner),
+            overlay = o.optBoolean("overlay", d.overlay),
+            overlayElements = elements,
+            overlayLayout = o.optStringOrNull("overlayLayout")?.let { enumOrNull<OverlayLayout>(it) } ?: d.overlayLayout,
+            overlaySize = o.optInt("overlaySize", d.overlaySize),
+            overlayOpacity = o.optInt("overlayOpacity", d.overlayOpacity),
+            overlayPosition = pos,
+            quickMenu = o.optBoolean("quickMenu", d.quickMenu),
+            shortcut = shortcut,
+            quickMenuScope = o.optStringOrNull("quickMenuScope")?.let { enumOrNull<QuickMenuScope>(it) } ?: d.quickMenuScope,
+            games = games,
+            setups = setups,
+        ).normalized()
+    }
+
+    private fun parseSleep(o: JSONObject): SleepSettings {
+        val d = SleepSettings()
+        return SleepSettings(
+            enabled = o.optBoolean("enabled", d.enabled),
+            wifiOff = o.optBoolean("wifiOff", d.wifiOff),
+            bluetoothOff = o.optBoolean("bluetoothOff", d.bluetoothOff),
+            batterySaverOn = o.optBoolean("batterySaverOn", d.batterySaverOn),
+            delayMs = o.optLong("delayMs", d.delayMs),
+            batteryCondition = o.optBoolean("batteryCondition", d.batteryCondition),
+            batteryBelow = o.optInt("batteryBelow", d.batteryBelow),
+            notChargingOnly = o.optBoolean("notChargingOnly", d.notChargingOnly),
+            timeCondition = o.optBoolean("timeCondition", d.timeCondition),
+            fromMinute = o.optInt("fromMinute", d.fromMinute),
+            untilMinute = o.optInt("untilMinute", d.untilMinute),
+            lidStayAsleep = o.optBoolean("lidStayAsleep", d.lidStayAsleep),
+            lidCharge = o.optBoolean("lidCharge", d.lidCharge),
+            syncthing = o.optBoolean("syncthing", d.syncthing),
+            syncthingPackage = o.optStringOrNull("syncthingPackage"),
+            basicSync = o.optBoolean("basicSync", d.basicSync),
+            syncAroundSleep = o.optBoolean("syncAroundSleep", d.syncAroundSleep),
+        ).normalized()
+    }
+
+    private fun parseLights(o: JSONObject): LightsSettings {
+        val d = LightsSettings()
+        val lo = o.optJSONObject("look")
+        val dl = Look()
+        val look = if (lo != null) {
+            Look(
+                effect = lo.optStringOrNull("effect")?.let { enumOrNull<Effect>(it) } ?: dl.effect,
+                same = lo.optBoolean("same", dl.same),
+                left = Rgb.parse(lo.optStringOrNull("left")) ?: dl.left,
+                right = Rgb.parse(lo.optStringOrNull("right")) ?: dl.right,
+                speed = lo.optStringOrNull("speed")?.let { enumOrNull<Speed>(it) } ?: dl.speed,
+                whileCharging = lo.optStringOrNull("whileCharging")?.let { enumOrNull<ChargingRule>(it) } ?: dl.whileCharging,
+            )
+        } else {
+            dl
+        }
+        val presets: List<Preset> = o.optJSONArray("presets")?.let { LightsStore.presets(it.toString()) } ?: emptyList()
+        return LightsSettings(
+            manage = o.optBoolean("manage", d.manage),
+            look = look,
+            presets = presets,
+            inGame = o.optStringOrNull("inGame")?.let { enumOrNull<InGameLights>(it) } ?: d.inGame,
+            flashOnReplaySave = o.optBoolean("flashOnReplaySave", d.flashOnReplaySave),
+        )
+    }
+
+    private fun parseReplay(o: JSONObject): ReplayPrefs {
+        val d = ReplayPrefs()
+        return ReplayPrefs(
+            enabled = o.optBoolean("enabled", d.enabled),
+            length = o.optStringOrNull("length")?.let { enumOrNull<ClipLength>(it) } ?: d.length,
+            quality = o.optStringOrNull("quality")?.let { enumOrNull<ReplayQuality>(it) } ?: d.quality,
+            audio = o.optStringOrNull("audio")?.let { enumOrNull<ReplayAudio>(it) } ?: d.audio,
+        )
+    }
+
+    private fun applyPanel(runtime: PanelRuntime, p: PanelBackup) {
+        runtime.setLayout(p.layout)
+        val prefs = runtime.prefs
+        prefs.putString(PanelPrefs.KEY_QUICK_TILE_ORDER, p.tileOrder)
+        prefs.putString(PanelPrefs.KEY_DISABLED_QUICK_TILES, p.disabledTiles)
+        prefs.putString(PanelPrefs.KEY_KNOWN_QUICK_TILES, p.knownTiles)
+        runtime.themeId = p.themeId
+        p.panelStyle?.let { runtime.panelStyle = it }
+        runtime.customAccentArgb = p.customAccentArgb
+        runtime.overlayTransparencyPercent = p.overlayTransparencyPercent
+        runtime.overlayCardTransparencyPercent = p.overlayCardTransparencyPercent
+        runtime.overlayBlurPercent = p.overlayBlurPercent
+        runtime.oledPixelShift = p.oledPixelShift
+        runtime.oledIdleAutoDim = p.oledIdleAutoDim
+        runtime.replaceStockPreferred = p.replaceStockPreferred
+        runtime.hwShortPressEnabled = p.hwShortPressEnabled
+        runtime.hwLongPressEnabled = p.hwLongPressEnabled
+        runtime.rememberLastTab = p.rememberLastTab
+        runtime.rememberLastQuickTogglePage = p.rememberLastQuickTogglePage
+        runtime.noMoreCloseTip = p.noMoreCloseTip
+        runtime.showLedBrightnessSlider = p.showLedBrightnessSlider
+        runtime.showSwapScreensButton = p.showSwapScreensButton
+        runtime.showEditButton = p.showEditButton
+        runtime.showTasksButton = p.showTasksButton
+        runtime.accurateGameFps = p.accurateGameFps
+        runtime.cpuFreqScalingMode = p.cpuFreqScalingMode
+        runtime.tempFahrenheit = p.tempFahrenheit
+        runtime.screenshotTargetMode = p.screenshotTargetMode
+        runtime.screenshotCombineBoth = p.screenshotCombineBoth
+        runtime.recordInternalAudio = p.recordInternalAudio
+        runtime.recordMicrophone = p.recordMicrophone
+        runtime.recordFps = p.recordFps
+    }
+
+    private fun JSONObject.optStringOrNull(key: String): String? =
+        if (has(key) && !isNull(key)) optString(key).takeIf { it.isNotEmpty() } else null
+
+    private inline fun <reified E : Enum<E>> enumOrNull(name: String): E? =
+        enumValues<E>().firstOrNull { it.name == name }
+}

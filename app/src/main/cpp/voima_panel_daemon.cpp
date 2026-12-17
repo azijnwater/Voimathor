@@ -27,9 +27,11 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <list>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -40,6 +42,9 @@ constexpr int32_t kProtocolVersion = 1;
 constexpr size_t kHeaderSize = 12;
 constexpr uint32_t kMaxPayloadBytes = 256 * 1024;
 constexpr size_t kMaxReadFileBytes = 64 * 1024;
+constexpr int32_t kMaxBatchReadCount = 128;
+constexpr int32_t kMaxSampleZonesPerGroup = 64;
+constexpr size_t kMaxCachedFds = 64;
 constexpr const char* kWakeLockTag = "voima_stock_bcast";
 constexpr const char* kAllowedWritableProp = "sys.temp.disabled.touch";
 
@@ -61,6 +66,8 @@ constexpr uint32_t kOpGetSfFlips = 15;
 constexpr uint32_t kOpGetDiagnostics = 16;
 constexpr uint32_t kOpShutdown = 17;
 constexpr uint32_t kOpResumeStockAssistant = 18;
+constexpr uint32_t kOpReadFilesBatch = 19;
+constexpr uint32_t kOpSamplePower = 20;
 
 constexpr int32_t kStatusOk = 0;
 constexpr int32_t kStatusBadRequest = -1;
@@ -164,6 +171,16 @@ void appendI32(std::vector<uint8_t>& out, int32_t v) {
     appendU32(out, static_cast<uint32_t>(v));
 }
 
+void appendU64(std::vector<uint8_t>& out, uint64_t v) {
+    for (int i = 0; i < 8; ++i) {
+        out.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
+    }
+}
+
+void appendI64(std::vector<uint8_t>& out, int64_t v) {
+    appendU64(out, static_cast<uint64_t>(v));
+}
+
 void appendU8(std::vector<uint8_t>& out, uint8_t v) {
     out.push_back(v);
 }
@@ -178,6 +195,14 @@ uint32_t readU32(const uint8_t* p) {
            (static_cast<uint32_t>(p[1]) << 8) |
            (static_cast<uint32_t>(p[2]) << 16) |
            (static_cast<uint32_t>(p[3]) << 24);
+}
+
+uint64_t readU64(const uint8_t* p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) {
+        v |= static_cast<uint64_t>(p[i]) << (i * 8);
+    }
+    return v;
 }
 
 struct PayloadReader {
@@ -202,6 +227,13 @@ struct PayloadReader {
         if (pos + 4 > size) return false;
         out = static_cast<int32_t>(readU32(data + pos));
         pos += 4;
+        return true;
+    }
+
+    bool readI64(int64_t& out) {
+        if (pos + 8 > size) return false;
+        out = static_cast<int64_t>(readU64(data + pos));
+        pos += 8;
         return true;
     }
 
@@ -409,6 +441,277 @@ bool readSmallFile(const std::string& path, std::string& out, size_t maxBytes) {
     return true;
 }
 
+enum class ReadFileResult {
+    Ok,
+    Forbidden,
+    IoError,
+};
+
+bool isAllowedCanonicalReadPath(const std::string& canonical) {
+    return canonical.rfind("/sys/", 0) == 0 ||
+           canonical == "/proc/stat" ||
+           canonical == "/proc/meminfo";
+}
+
+// Scans `out` from `scanPos` for `/proc/stat`'s leading `cpu*` lines. Once a non-`cpu` line
+// follows at least one `cpu` line, truncates `out` right before that line and returns true.
+bool truncateAfterProcStatCpuLines(std::string& out, size_t& scanPos, bool& sawCpuLine) {
+    while (scanPos < out.size()) {
+        size_t nl = out.find('\n', scanPos);
+        size_t lineEnd = (nl == std::string::npos) ? out.size() : nl;
+        size_t i = scanPos;
+        while (i < lineEnd && (out[i] == ' ' || out[i] == '\t')) ++i;
+        size_t rem = lineEnd - i;
+        if (nl == std::string::npos && rem < 3) {
+            return false;
+        }
+        bool isCpu = (rem >= 3 && out[i] == 'c' && out[i + 1] == 'p' && out[i + 2] == 'u');
+        if (isCpu) {
+            sawCpuLine = true;
+        } else if (sawCpuLine) {
+            out.resize(scanPos);
+            return true;
+        }
+        if (nl == std::string::npos) {
+            return false;
+        }
+        scanPos = nl + 1;
+    }
+    return false;
+}
+
+bool preadFileFromStart(int fd, std::string& out, size_t maxBytes, bool truncateProcStat, bool singleReadHint) {
+    out.clear();
+    char buf[4096];
+    off_t offset = 0;
+    size_t scanPos = 0;
+    bool sawCpuLine = false;
+    while (out.size() < maxBytes) {
+        size_t toRead = std::min(sizeof(buf), maxBytes - out.size());
+        ssize_t n = pread(fd, buf, toRead, offset);
+        if (n > 0) {
+            out.append(buf, static_cast<size_t>(n));
+            offset += n;
+            if (truncateProcStat && truncateAfterProcStatCpuLines(out, scanPos, sawCpuLine)) {
+                return true;
+            }
+            if (singleReadHint && static_cast<size_t>(n) < toRead) {
+                return true;
+            }
+        } else if (n == 0) {
+            return true;
+        } else if (errno == EINTR) {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Thread-safe LRU cache of up to kMaxCachedFds read-only FDs for validated /sys/, /proc/stat, and
+// /proc/meminfo paths. Uses realpath() once on cache miss and pread(..., 0) on cache hit.
+class CachedFdReader {
+public:
+    ~CachedFdReader() { clear(); }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (auto& e : lru_) {
+            if (e.fd >= 0) close(e.fd);
+        }
+        lru_.clear();
+        index_.clear();
+    }
+
+    size_t size() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return lru_.size();
+    }
+
+    ReadFileResult readAllowed(const std::string& path, std::string& out, size_t maxBytes) {
+        return readWithValidator(path, out, maxBytes, isAllowedCanonicalReadPath, true);
+    }
+
+    ReadFileResult readWithValidator(
+        const std::string& path,
+        std::string& out,
+        size_t maxBytes,
+        bool (*validator)(const std::string&),
+        bool rejectDotDot) {
+        if (path.empty() || (rejectDotDot && path.find("..") != std::string::npos)) {
+            return ReadFileResult::Forbidden;
+        }
+
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = index_.find(path);
+        if (it != index_.end()) {
+            lru_.splice(lru_.begin(), lru_, it->second);
+            Entry& entry = *it->second;
+            if (preadFileFromStart(entry.fd, out, maxBytes, entry.isProcStat, entry.isSysfs)) {
+                return ReadFileResult::Ok;
+            }
+            // Evict and reopen once on read error.
+            std::string canonical = entry.canonical;
+            bool isProcStat = entry.isProcStat;
+            bool isSysfs = entry.isSysfs;
+            close(entry.fd);
+            lru_.erase(it->second);
+            index_.erase(it);
+
+            int fd = open(canonical.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd < 0) return ReadFileResult::IoError;
+            if (!preadFileFromStart(fd, out, maxBytes, isProcStat, isSysfs)) {
+                close(fd);
+                return ReadFileResult::IoError;
+            }
+            insertLocked(path, canonical, fd, isProcStat, isSysfs);
+            return ReadFileResult::Ok;
+        }
+
+        char resolved[PATH_MAX];
+        if (realpath(path.c_str(), resolved) == nullptr) {
+            return ReadFileResult::IoError;
+        }
+        std::string canonical(resolved);
+        if (!validator(canonical)) {
+            return ReadFileResult::Forbidden;
+        }
+
+        int fd = open(canonical.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            return ReadFileResult::IoError;
+        }
+        bool isProcStat = (canonical == "/proc/stat");
+        bool isSysfs = (canonical.rfind("/sys/", 0) == 0);
+        if (!preadFileFromStart(fd, out, maxBytes, isProcStat, isSysfs)) {
+            close(fd);
+            return ReadFileResult::IoError;
+        }
+        insertLocked(path, canonical, fd, isProcStat, isSysfs);
+        return ReadFileResult::Ok;
+    }
+
+private:
+    struct Entry {
+        std::string key;
+        std::string canonical;
+        int fd;
+        bool isProcStat;
+        bool isSysfs;
+    };
+
+    void insertLocked(const std::string& key, const std::string& canonical, int fd, bool isProcStat, bool isSysfs) {
+        if (lru_.size() >= kMaxCachedFds) {
+            Entry& oldest = lru_.back();
+            if (oldest.fd >= 0) close(oldest.fd);
+            index_.erase(oldest.key);
+            lru_.pop_back();
+        }
+        lru_.push_front({key, canonical, fd, isProcStat, isSysfs});
+        index_[key] = lru_.begin();
+    }
+
+    mutable std::mutex mu_;
+    std::list<Entry> lru_;
+    std::unordered_map<std::string, std::list<Entry>::iterator> index_;
+};
+
+// Matches SamplePaths.parseLeadingInt (first contiguous ASCII digit run).
+bool parseLeadingInt(const std::string& s, int32_t& out) {
+    size_t i = 0;
+    while (i < s.size() && !isdigit(static_cast<unsigned char>(s[i]))) ++i;
+    if (i == s.size()) return false;
+    int64_t v = 0;
+    while (i < s.size() && isdigit(static_cast<unsigned char>(s[i]))) {
+        if (v < 1'000'000) v = v * 10 + (s[i] - '0');
+        ++i;
+    }
+    out = static_cast<int32_t>(v);
+    return true;
+}
+
+// Matches Kotlin trim().toIntOrNull().
+bool parseExactInt32(const std::string& raw, int32_t& out) {
+    std::string s = trimString(raw);
+    if (s.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    long long v = strtoll(s.c_str(), &end, 10);
+    if (errno != 0 || end == s.c_str() || *end != '\0') return false;
+    if (v < INT32_MIN || v > INT32_MAX) return false;
+    out = static_cast<int32_t>(v);
+    return true;
+}
+
+// Matches ThermalZones.parseTempC scaled to millidegrees Celsius (valid in -20.0..150.0 C).
+bool parseThermalMilliC(int32_t raw, int32_t& outMilliC) {
+    int64_t a = raw < 0 ? -static_cast<int64_t>(raw) : static_cast<int64_t>(raw);
+    int64_t milliC = 0;
+    if (a >= 1000) {
+        milliC = static_cast<int64_t>(raw);
+    } else if (a >= 150) {
+        milliC = static_cast<int64_t>(raw) * 100LL;
+    } else {
+        milliC = static_cast<int64_t>(raw) * 1000LL;
+    }
+    if (milliC < -20'000 || milliC > 150'000) return false;
+    outMilliC = static_cast<int32_t>(milliC);
+    return true;
+}
+
+struct CpuCoreStat {
+    int32_t cpuId;
+    int64_t busy;
+    int64_t total;
+};
+
+// Matches ProcStat.parse: idle = f3 + f4, busy = f0 + f1 + f2 + f5 + f6 + f7, total = busy + idle.
+std::vector<CpuCoreStat> parseProcStatCores(const std::string& text) {
+    std::vector<CpuCoreStat> out;
+    out.reserve(8);
+    size_t pos = 0;
+    const size_t len = text.size();
+    while (pos < len) {
+        size_t nl = text.find('\n', pos);
+        size_t end = (nl == std::string::npos) ? len : nl;
+        size_t i = pos;
+        while (i < end && static_cast<unsigned char>(text[i]) <= ' ') ++i;
+        if (i + 3 < end && text[i] == 'c' && text[i + 1] == 'p' && text[i + 2] == 'u' &&
+            text[i + 3] >= '0' && text[i + 3] <= '9') {
+            i += 3;
+            int32_t cpu = 0;
+            while (i < end && text[i] >= '0' && text[i] <= '9') {
+                cpu = cpu * 10 + (text[i++] - '0');
+            }
+            if (i < end && static_cast<unsigned char>(text[i]) <= ' ') {
+                int64_t f[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                int count = 0;
+                while (i < end && count < 8) {
+                    while (i < end && static_cast<unsigned char>(text[i]) <= ' ') ++i;
+                    if (i >= end || text[i] < '0' || text[i] > '9') break;
+                    int64_t v = 0;
+                    while (i < end && text[i] >= '0' && text[i] <= '9') {
+                        v = v * 10 + (text[i++] - '0');
+                    }
+                    f[count++] = v;
+                }
+                if (count >= 4) {
+                    int64_t idle = f[3] + f[4];
+                    int64_t busy = f[0] + f[1] + f[2] + f[5] + f[6] + f[7];
+                    out.push_back({cpu, busy, busy + idle});
+                }
+            }
+        } else if (!out.empty() &&
+                   (i + 2 >= end || text[i] != 'c' || text[i + 1] != 'p' || text[i + 2] != 'u')) {
+            break;
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    return out;
+}
+
 uid_t lookupPackageUid(const std::string& pkg) {
     std::string content;
     if (!readSmallFile("/data/system/packages.list", content, 512 * 1024)) {
@@ -496,6 +799,7 @@ bool suppressStockAssistant(DaemonContext& ctx, uint64_t epoch);
 bool resumeStockAssistant(DaemonContext& ctx);
 void performStockRestore(DaemonContext& ctx, const char* reason);
 bool isStockTccServicesRunning(DaemonContext& ctx);
+ReadFileResult readAllowedCachedFile(DaemonContext& ctx, const std::string& path, std::string& out, size_t maxBytes);
 
 struct DaemonContext {
     // Stock operations run by the stock worker; a host test swaps them for fakes.
@@ -503,10 +807,13 @@ struct DaemonContext {
     bool (*resumeOp)(DaemonContext&) = resumeStockAssistant;
     void (*restoreOp)(DaemonContext&, const char*) = performStockRestore;
     bool (*tccRunningOp)(DaemonContext&) = isStockTccServicesRunning;
+    ReadFileResult (*readFileOp)(DaemonContext&, const std::string&, std::string&, size_t) = readAllowedCachedFile;
+
+    CachedFdReader fileCache;
 
     std::string appPkg = "fi.voima.thor";
     std::string stockPkg = "com.odin.dualscreen.assistant";
-    std::string serviceComponent = "fi.voima.thor/fi.voima.thor.panel.service.PanelService";
+    std::string serviceComponent = "fi.voima.thor/fi.voima.thor.panel.service.ThorPanelService";
     std::string startAction = "fi.voima.thor.panel.action.START";
     uid_t allowedAppUid = 0;
 
@@ -521,7 +828,6 @@ struct DaemonContext {
     int64_t disconnectedAtMs = 0;
 
     bool replaceStockPreferred = true;
-    bool osThemeActive = false;
     bool interactive = true;
     bool suppressionActive = false;
 
@@ -572,6 +878,10 @@ struct DaemonContext {
         }
     }
 };
+
+ReadFileResult readAllowedCachedFile(DaemonContext& ctx, const std::string& path, std::string& out, size_t maxBytes) {
+    return ctx.fileCache.readAllowed(path, out, maxBytes);
+}
 
 void releaseBroadcastWakeLock() {
     writeTextFile("/sys/power/wake_unlock", kWakeLockTag);
@@ -1034,11 +1344,18 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
         case kOpRegisterClient: {
             std::string appPkg, stockPkg;
             bool replaceStock = true;
-            bool osThemeActive = false;
             if (!r.readString(appPkg) || !r.readString(stockPkg) ||
-                !r.readBool(replaceStock) || !r.readBool(osThemeActive)) {
+                !r.readBool(replaceStock)) {
                 sendResponse(fd, reqId, kStatusBadRequest, reply);
                 return;
+            }
+            // Accept optional trailing reserved byte (legacy osThemeActive) for live-upgrade compatibility.
+            if (r.pos < r.size) {
+                bool reserved = false;
+                if (!r.readBool(reserved) || r.pos != r.size) {
+                    sendResponse(fd, reqId, kStatusBadRequest, reply);
+                    return;
+                }
             }
             if (!isValidPackageName(appPkg) || !isValidPackageName(stockPkg)) {
                 sendResponse(fd, reqId, kStatusBadRequest, reply);
@@ -1058,7 +1375,6 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
                 ctx.appPkg = appPkg;
                 ctx.stockPkg = stockPkg;
                 ctx.replaceStockPreferred = replaceStock;
-                ctx.osThemeActive = osThemeActive;
                 ctx.unregisteredRespawnAttempts = 0;
                 ctx.nextRespawnAtMs = 0;
                 ctx.sleepBackoffIndex = 0;
@@ -1077,15 +1393,21 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
         }
         case kOpUpdateWatchdogState: {
             bool replaceStock = true;
-            bool osThemeActive = false;
-            if (!r.readBool(replaceStock) || !r.readBool(osThemeActive)) {
+            if (!r.readBool(replaceStock)) {
                 sendResponse(fd, reqId, kStatusBadRequest, reply);
                 return;
+            }
+            // Accept optional trailing reserved byte (legacy osThemeActive) for live-upgrade compatibility.
+            if (r.pos < r.size) {
+                bool reserved = false;
+                if (!r.readBool(reserved) || r.pos != r.size) {
+                    sendResponse(fd, reqId, kStatusBadRequest, reply);
+                    return;
+                }
             }
             {
                 std::lock_guard<std::mutex> lock(ctx.mu);
                 ctx.replaceStockPreferred = replaceStock;
-                ctx.osThemeActive = osThemeActive;
             }
             sendResponse(fd, reqId, kStatusOk, reply);
             return;
@@ -1119,23 +1441,156 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
                 sendResponse(fd, reqId, kStatusForbidden, reply);
                 return;
             }
-            char resolved[PATH_MAX];
-            if (realpath(path.c_str(), resolved) == nullptr) {
-                sendResponse(fd, reqId, kStatusIoError, reply);
-                return;
-            }
-            std::string canonical(resolved);
-            bool allowed = (canonical.rfind("/sys/", 0) == 0) || (canonical == "/proc/stat");
-            if (!allowed) {
+            std::string content;
+            ReadFileResult res = ctx.readFileOp(ctx, path, content, kMaxReadFileBytes);
+            if (res == ReadFileResult::Forbidden) {
                 sendResponse(fd, reqId, kStatusForbidden, reply);
                 return;
             }
-            std::string content;
-            if (!readSmallFile(canonical, content, kMaxReadFileBytes)) {
+            if (res != ReadFileResult::Ok) {
                 sendResponse(fd, reqId, kStatusIoError, reply);
                 return;
             }
             appendString(reply, trimString(content));
+            sendResponse(fd, reqId, kStatusOk, reply);
+            return;
+        }
+        case kOpReadFilesBatch: {
+            int32_t count = 0;
+            if (!r.readI32(count) || count < 0 || count > kMaxBatchReadCount) {
+                sendResponse(fd, reqId, kStatusBadRequest, reply);
+                return;
+            }
+            std::vector<std::string> paths;
+            paths.reserve(static_cast<size_t>(count));
+            for (int32_t i = 0; i < count; ++i) {
+                std::string p;
+                if (!r.readString(p)) {
+                    sendResponse(fd, reqId, kStatusBadRequest, reply);
+                    return;
+                }
+                paths.push_back(std::move(p));
+            }
+            std::string content;
+            for (const auto& p : paths) {
+                ReadFileResult res = ctx.readFileOp(ctx, p, content, kMaxReadFileBytes);
+                if (res == ReadFileResult::Ok) {
+                    appendU8(reply, 1);
+                    appendString(reply, trimString(content));
+                } else {
+                    appendU8(reply, 0);
+                    appendString(reply, "");
+                }
+            }
+            sendResponse(fd, reqId, kStatusOk, reply);
+            return;
+        }
+        case kOpSamplePower: {
+            auto readPathList = [&r](std::vector<std::string>& out) -> bool {
+                int32_t n = 0;
+                if (!r.readI32(n) || n < 0 || n > kMaxSampleZonesPerGroup) return false;
+                out.reserve(static_cast<size_t>(n));
+                for (int32_t i = 0; i < n; ++i) {
+                    std::string p;
+                    if (!r.readString(p)) return false;
+                    out.push_back(std::move(p));
+                }
+                return true;
+            };
+
+            std::string gpuBusyPath;
+            std::vector<std::string> cpuZones, gpuZones, battZones, skinZones;
+            std::string fanDutyPath;
+            bool readProcStat = false;
+            if (!r.readString(gpuBusyPath) ||
+                !readPathList(cpuZones) ||
+                !readPathList(gpuZones) ||
+                !readPathList(battZones) ||
+                !readPathList(skinZones) ||
+                !r.readString(fanDutyPath) ||
+                !r.readBool(readProcStat)) {
+                sendResponse(fd, reqId, kStatusBadRequest, reply);
+                return;
+            }
+
+            std::string content;
+            int32_t gpuBusy = -1;
+            if (!gpuBusyPath.empty() &&
+                ctx.readFileOp(ctx, gpuBusyPath, content, kMaxReadFileBytes) == ReadFileResult::Ok) {
+                int32_t v = 0;
+                if (parseLeadingInt(content, v)) {
+                    gpuBusy = std::max<int32_t>(0, std::min<int32_t>(100, v));
+                }
+            }
+
+            auto hottestC = [&](const std::vector<std::string>& zones) -> int32_t {
+                bool found = false;
+                int32_t maxRaw = INT32_MIN;
+                for (const auto& z : zones) {
+                    if (z.empty()) continue;
+                    if (ctx.readFileOp(ctx, z, content, kMaxReadFileBytes) != ReadFileResult::Ok) continue;
+                    int32_t raw = 0;
+                    if (!parseExactInt32(content, raw)) continue;
+                    if (!found || raw > maxRaw) {
+                        maxRaw = raw;
+                        found = true;
+                    }
+                }
+                if (!found) return INT32_MIN;
+                int64_t a = maxRaw < 0 ? -static_cast<int64_t>(maxRaw) : static_cast<int64_t>(maxRaw);
+                return (a >= 1000) ? (maxRaw / 1000) : maxRaw;
+            };
+
+            auto hottestMilliC = [&](const std::vector<std::string>& zones) -> int32_t {
+                bool found = false;
+                int32_t maxMilli = INT32_MIN;
+                for (const auto& z : zones) {
+                    if (z.empty()) continue;
+                    if (ctx.readFileOp(ctx, z, content, kMaxReadFileBytes) != ReadFileResult::Ok) continue;
+                    int32_t raw = 0;
+                    int32_t milli = 0;
+                    if (!parseExactInt32(content, raw) || !parseThermalMilliC(raw, milli)) continue;
+                    if (!found || milli > maxMilli) {
+                        maxMilli = milli;
+                        found = true;
+                    }
+                }
+                return found ? maxMilli : INT32_MIN;
+            };
+
+            int32_t cpuC = hottestC(cpuZones);
+            int32_t gpuC = hottestC(gpuZones);
+            int32_t battMilliC = hottestMilliC(battZones);
+            int32_t skinMilliC = hottestMilliC(skinZones);
+
+            int32_t fanDuty = -1;
+            if (!fanDutyPath.empty() &&
+                ctx.readFileOp(ctx, fanDutyPath, content, kMaxReadFileBytes) == ReadFileResult::Ok) {
+                int32_t d = 0;
+                if (parseExactInt32(content, d) && d >= 0) {
+                    fanDuty = d;
+                }
+            }
+
+            std::vector<CpuCoreStat> cores;
+            if (readProcStat &&
+                ctx.readFileOp(ctx, "/proc/stat", content, kMaxReadFileBytes) == ReadFileResult::Ok) {
+                cores = parseProcStatCores(content);
+            }
+
+            reply.reserve(28 + cores.size() * 20);
+            appendI32(reply, gpuBusy);
+            appendI32(reply, cpuC);
+            appendI32(reply, gpuC);
+            appendI32(reply, battMilliC);
+            appendI32(reply, skinMilliC);
+            appendI32(reply, fanDuty);
+            appendI32(reply, static_cast<int32_t>(cores.size()));
+            for (const auto& c : cores) {
+                appendI32(reply, c.cpuId);
+                appendI64(reply, c.busy);
+                appendI64(reply, c.total);
+            }
             sendResponse(fd, reqId, kStatusOk, reply);
             return;
         }
@@ -1679,6 +2134,14 @@ int main(int argc, char** argv) {
                 }
                 if (op == kOpRegisterClient) {
                     handleRequest(ctx, cfd, true, op, reqId, payload);
+                    bool adopted = false;
+                    {
+                        std::lock_guard<std::mutex> lock(ctx.mu);
+                        adopted = (ctx.controlFd == cfd);
+                    }
+                    if (!adopted) {
+                        close(cfd);
+                    }
                 } else if (isSlowOp(op)) {
                     {
                         std::lock_guard<std::mutex> lock(ctx.mu);

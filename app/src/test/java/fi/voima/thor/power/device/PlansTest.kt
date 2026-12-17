@@ -1,6 +1,7 @@
 package fi.voima.thor.power.device
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,6 +36,26 @@ class ModeCapsTest {
         val caps = ModeCaps.of(PowerMode.CUSTOM, policies, gpu, Limits(mapOf(0 to 1500000, 3 to 9_999_999), gpuKhz = 500000))
         assertEquals(Caps(mapOf(0 to 1401600, 3 to 2803200, 7 to 3187200), 4), caps)
         assertEquals(Caps(mapOf(0 to 2016000, 3 to 2803200, 7 to 3187200), 0), ModeCaps.of(PowerMode.CUSTOM, policies, gpu))
+    }
+
+    @Test fun boostIsTheTopForAutoMaxCustomAndHandBackButNotTheBaseForBalancedAndSaver() {
+        val fs = FakeThor.fs()
+        for ((id, table) in listOf(3 to FakeThor.MID, 7 to FakeThor.BIG)) {
+            fs.files["${FakeThor.CPUFREQ}/policy$id/scaling_available_frequencies"] = table.dropLast(1).joinToString(" ")
+            fs.files["${FakeThor.CPUFREQ}/policy$id/scaling_boost_frequencies"] = "${table.last()}"
+        }
+        val boosted = ThorLayout.policies(fs)
+        for (mode in listOf(PowerMode.AUTO, PowerMode.MAX, PowerMode.CUSTOM)) {
+            assertEquals(mode.name, mapOf(0 to 2016000, 3 to 2803200, 7 to 3187200), ModeCaps.of(mode, boosted, gpu).cpuKhz)
+        }
+        assertEquals(3187200, ModeCaps.of(PowerMode.CUSTOM, boosted, gpu, Limits(mapOf(7 to 3_200_000))).cpuKhz[7])
+        // 80 % of 2611200, the mid cluster's top below boost; 80 % of the boost step would be 2304000.
+        assertEquals(2016000, ModeCaps.of(PowerMode.BALANCED, boosted, gpu).cpuKhz[3])
+        assertEquals(Caps(mapOf(0 to 1094400, 3 to 1401600, 7 to 1804800), 6), ModeCaps.of(PowerMode.BATTERY_SAVER, boosted, gpu))
+        val handBack = PowerPlans.handBack(boosted, gpu, (0..7).toList(), HandBackState())
+        for ((id, top) in listOf(3 to 2803200, 7 to 3187200)) {
+            assertTrue(Step.Write("${FakeThor.CPUFREQ}/policy$id/scaling_max_freq", "$top", PowerPlans.WRITABLE, PowerPlans.STOCK_MODE) in handBack)
+        }
     }
 
     @Test fun noGpuMeansNoGpuCap() {
@@ -78,6 +99,23 @@ class PowerPlansTest {
             ),
             steps,
         )
+    }
+
+    @Test fun aMinPinnedAtTheTopGoesToTheBottomEvenUnderAFullCap() {
+        val top = policies[0].top
+        val steps = PowerPlans.cpuCap(policies[0], top, currentMinKhz = top)
+        assertEquals(
+            listOf(
+                Step.Write("$p0/scaling_min_freq", "307200", "666", "444"),
+                Step.Write("$p0/scaling_max_freq", top.toString(), "666", "444"),
+            ),
+            steps,
+        )
+    }
+
+    @Test fun aMinAtTheBottomIsLeftAlone() {
+        val steps = PowerPlans.cpuCap(policies[0], policies[0].top, currentMinKhz = 307200)
+        assertEquals(listOf(Step.Write("$p0/scaling_max_freq", policies[0].top.toString(), "666", "444")), steps)
     }
 
     @Test fun gpuWritesMinSlowestBeforeMaxAndLocksBoth() {
@@ -148,14 +186,14 @@ class PowerPlansTest {
         val shell = PowerPlans.handBack(policies, gpu, listOf(0, 7), state).filterIsInstance<Step.Shell>().map { it.command }
         assertEquals(
             FrameCap.clear("com.example.game").map { (it as Step.Shell).command } +
-                FanPlans.vendorMode(FanMode.SMART).filterIsInstance<Step.Shell>().map { it.command },
+                FanPlans.vendorRaw(FanPlans.VENDOR_SMART).filterIsInstance<Step.Shell>().map { it.command },
             shell,
         )
     }
 }
 
 class FanPlansTest {
-    @Test fun smartBouncesThroughSilentThenSetsQuickSetAndReadsBack() {
+    @Test fun stockBouncesThroughSilentThenSetsQuickSetAndReadsBack() {
         assertEquals(
             listOf(
                 Step.Shell("settings put system fan_mode 1"),
@@ -163,17 +201,15 @@ class FanPlansTest {
                 Step.Shell("settings put system is_quick_set_performance_and_fan_enable 1"),
                 Step.ExpectOutput("settings get system fan_mode", "4"),
             ),
-            FanPlans.vendorMode(FanMode.SMART),
+            FanPlans.vendorRaw(FanPlans.VENDOR_SMART),
         )
     }
 
-    @Test fun otherModesBounceThroughSmart() {
-        for (mode in listOf(FanMode.SILENT, FanMode.SPORT, FanMode.OFF)) {
-            val steps = FanPlans.vendorMode(mode)
-            assertEquals(Step.Shell("settings put system fan_mode 4"), steps[0])
-            assertEquals(Step.Shell("settings put system fan_mode ${mode.value}"), steps[1])
-        }
-        assertThrows(IllegalArgumentException::class.java) { FanPlans.vendorMode(FanMode.CUSTOM) }
+    @Test fun anotherVendorModeBouncesThroughSmart() {
+        val steps = FanPlans.vendorRaw(0)
+        assertEquals(Step.Shell("settings put system fan_mode 4"), steps[0])
+        assertEquals(Step.Shell("settings put system fan_mode 0"), steps[1])
+        assertThrows(IllegalArgumentException::class.java) { FanPlans.vendorRaw(FanPlans.VENDOR_CUSTOM) }
     }
 
     @Test fun enterCustomSetsTheVendorSpeedThenPassthroughAndTheEntryDutyInOneCommand() {
@@ -207,10 +243,27 @@ class FanPlansTest {
         )
     }
 
-    @Test fun fanModeValues() {
-        assertEquals(listOf(0, 1, 4, 5, 6), FanMode.entries.map { it.value })
-        assertEquals(FanMode.SPORT, FanMode.of(5))
+    @Test fun fanModeValuesAndLegacyMigration() {
+        assertEquals(listOf(0, 1, 4, 5, 6, 7, 8), FanMode.entries.map { it.value })
+        assertEquals(listOf(FanMode.AUTO, FanMode.PERFORMANCE, FanMode.BALANCED, FanMode.QUIET, FanMode.CUSTOM), FanMode.PROFILES)
+        // Stored ints are the shipped vendor values: Silent 1, Smart 4, Sport 5, Custom 6.
+        assertEquals(FanMode.OFF, FanMode.of(0))
+        assertEquals(FanMode.QUIET, FanMode.of(1))
+        assertEquals(FanMode.AUTO, FanMode.of(4))
+        assertEquals(FanMode.PERFORMANCE, FanMode.of(5))
+        assertEquals(FanMode.CUSTOM, FanMode.of(6))
+        assertEquals(FanMode.STOCK, FanMode.of(7))
+        assertEquals(FanMode.BALANCED, FanMode.of(8))
         assertEquals(null, FanMode.of(2))
+        // Per-game JSON names, old and current.
+        assertEquals(FanMode.QUIET, FanMode.fromName("SILENT"))
+        assertEquals(FanMode.AUTO, FanMode.fromName("SMART"))
+        assertEquals(FanMode.PERFORMANCE, FanMode.fromName("SPORT"))
+        assertEquals(FanMode.BALANCED, FanMode.fromName("LONGEVITY"))
+        FanMode.entries.forEach { assertEquals(it, FanMode.fromName(it.name)) }
+        assertEquals(null, FanMode.fromName("TURBO"))
+        assertTrue((FanMode.PROFILES + FanMode.OFF).all { it.voimaDriven })
+        assertFalse(FanMode.STOCK.voimaDriven)
     }
 }
 

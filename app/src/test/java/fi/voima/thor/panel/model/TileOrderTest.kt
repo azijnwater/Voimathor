@@ -46,10 +46,12 @@ class TileOrderTest {
             "prevent_accidental_home",
             "clear_all_tasks",
             "sleep",
+            "displays_off",
+            "mic_mute",
         )
-        assertEquals(35, PanelTile.entries.size)
+        assertEquals(37, PanelTile.entries.size)
         assertEquals(expectedKeys, PanelTile.defaultOrder)
-        assertEquals(35, PanelTile.allKeys.size)
+        assertEquals(37, PanelTile.allKeys.size)
 
         for (key in expectedKeys) {
             assertNotNull("Expected tile for key $key", PanelTile.fromKey(key))
@@ -72,6 +74,8 @@ class TileOrderTest {
             "theme_mode",
             "instant_replay",
             "sleep",
+            "displays_off",
+            "mic_mute",
         )
         assertEquals(expectedDefaultOn, PanelTile.defaultEnabledKeys)
         assertTrue(PanelTile.FOCUS_LOCK.dualScreenOnly)

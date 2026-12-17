@@ -1,6 +1,7 @@
 package fi.voima.thor.panel.controls
 
 import android.content.SharedPreferences
+import fi.voima.thor.panel.theme.PanelStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -137,5 +138,80 @@ class PanelPrefsTest {
 
         assertTrue(latch.await(3, TimeUnit.SECONDS))
         assertEquals((1..10).toList(), order)
+    }
+
+    @Test
+    fun `oled protection prefs have safe defaults and mirror across CE and DE`() {
+        val ce = InMemorySharedPreferences()
+        val de = InMemorySharedPreferences()
+        var unlocked = true
+        val prefs = PanelPrefs(
+            ceProvider = {
+                if (!unlocked) throw IllegalStateException("CE unavailable before unlock")
+                ce
+            },
+            deProvider = { de },
+            isUserUnlocked = { unlocked },
+        )
+
+        // Safe defaults: subtle pixel shift ON, idle auto-dim OFF.
+        assertTrue(prefs.oledPixelShift)
+        assertFalse(prefs.oledIdleAutoDim)
+
+        // Unlocked writes mirror to both CE and DE.
+        prefs.oledPixelShift = false
+        prefs.oledIdleAutoDim = true
+        assertFalse(ce.getBoolean(PanelPrefs.KEY_OLED_PIXEL_SHIFT, true))
+        assertFalse(de.getBoolean(PanelPrefs.KEY_OLED_PIXEL_SHIFT, true))
+        assertTrue(ce.getBoolean(PanelPrefs.KEY_OLED_IDLE_AUTO_DIM, false))
+        assertTrue(de.getBoolean(PanelPrefs.KEY_OLED_IDLE_AUTO_DIM, false))
+
+        // Locked (Direct Boot) mutation merges into CE on unlock.
+        unlocked = false
+        prefs.oledPixelShift = true
+        prefs.oledIdleAutoDim = false
+        assertFalse(ce.getBoolean(PanelPrefs.KEY_OLED_PIXEL_SHIFT, true))
+        assertTrue(ce.getBoolean(PanelPrefs.KEY_OLED_IDLE_AUTO_DIM, false))
+
+        unlocked = true
+        prefs.onUserUnlocked()
+        assertTrue(prefs.oledPixelShift)
+        assertFalse(prefs.oledIdleAutoDim)
+        assertTrue(ce.getBoolean(PanelPrefs.KEY_OLED_PIXEL_SHIFT, false))
+        assertFalse(ce.getBoolean(PanelPrefs.KEY_OLED_IDLE_AUTO_DIM, true))
+    }
+
+    @Test
+    fun `panel style seeds once, AYN Style for upgrades and Voima Style for fresh installs`() {
+        fun prefs(): PanelPrefs {
+            val ce = InMemorySharedPreferences()
+            val de = InMemorySharedPreferences()
+            return PanelPrefs(ceProvider = { ce }, deProvider = { de }, isUserUnlocked = { true })
+        }
+
+        val upgrade = prefs()
+        upgrade.seedPanelStyle(onboardingDone = true)
+        assertEquals(PanelStyle.AYN, upgrade.panelStyle)
+
+        val fresh = prefs()
+        fresh.seedPanelStyle(onboardingDone = false)
+        assertEquals(PanelStyle.VOIMA, fresh.panelStyle)
+
+        // Later starts never overwrite a stored or chosen style.
+        fresh.panelStyle = PanelStyle.AYN
+        fresh.seedPanelStyle(onboardingDone = false)
+        assertEquals(PanelStyle.AYN, fresh.panelStyle)
+        upgrade.seedPanelStyle(onboardingDone = false)
+        assertEquals(PanelStyle.AYN, upgrade.panelStyle)
+    }
+
+    @Test
+    fun `an unknown stored style id reads as AYN Style`() {
+        val ce = InMemorySharedPreferences()
+        val prefs = PanelPrefs(ceProvider = { ce }, deProvider = { InMemorySharedPreferences() }, isUserUnlocked = { true })
+        prefs.putInt(PanelPrefs.KEY_PANEL_STYLE, 42)
+        assertEquals(PanelStyle.AYN, prefs.panelStyle)
+        prefs.panelStyle = PanelStyle.VOIMA
+        assertEquals(PanelStyle.VOIMA.id, ce.getInt(PanelPrefs.KEY_PANEL_STYLE, -1))
     }
 }

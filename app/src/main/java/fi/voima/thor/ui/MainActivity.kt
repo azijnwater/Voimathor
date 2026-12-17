@@ -20,9 +20,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,16 +33,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lightbulb
-import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -57,17 +51,23 @@ import androidx.compose.ui.semantics.semantics
 import fi.voima.thor.panel.overlay.PanelOverlayHost
 import fi.voima.thor.R
 import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.core.Thor
 import fi.voima.thor.core.VoimaCore
+import fi.voima.thor.core.settings.AppConfigResetter
 import fi.voima.thor.service.VoimaService
 import fi.voima.thor.update.Updater
 import fi.voima.thor.ui.assistant.BottomScreenPage
 import fi.voima.thor.ui.components.RowIcon
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.focusClick
-import fi.voima.thor.ui.screens.AboutScreen
+import fi.voima.thor.ui.components.compactWidth
+import fi.voima.thor.ui.assistant.AssistantTab
+import fi.voima.thor.ui.components.SubPageTitle
+import fi.voima.thor.ui.power.PowerTab
+import fi.voima.thor.ui.screens.CaptureScreen
 import fi.voima.thor.ui.screens.HomeScreen
 import fi.voima.thor.ui.screens.PowerScreen
-import fi.voima.thor.ui.screens.SetupScreen
+import fi.voima.thor.ui.screens.SystemScreen
 import fi.voima.thor.ui.lights.LightsPage
 import fi.voima.thor.ui.sleep.SleepPage
 import fi.voima.thor.ui.setup.SetupWizard
@@ -75,30 +75,32 @@ import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaTheme
 import fi.voima.thor.ui.theme.VoimaType
 
-enum class Dest(val label: String, val icon: ImageVector) {
-    HOME("Home", Icons.Rounded.Home),
-    POWER("Power", Icons.Rounded.Bolt),
-    SLEEP("Sleep", Icons.Rounded.Bedtime),
-    LIGHTS("Lights", Icons.Rounded.Lightbulb),
-    BOTTOM_SCREEN("Bottom screen", Icons.Rounded.ViewAgenda),
-    SETUP("Setup", Icons.Rounded.Build),
-    ABOUT("About", Icons.Rounded.Info),
-}
-
 class MainActivity : ComponentActivity() {
     /** Bumped when the panel's Edit button asks for the Bottom screen page (the panel's settings). */
     private val openAssistantSettings = mutableStateOf(0)
 
-    /** Bumped when the Quick Settings tile's long press asks for the Power page. */
+    /** Bumped when the Quick Settings tile's long press or panel asks for the Power page. */
     private val openPower = mutableStateOf(0)
+
+    /** Bumped when the panel asks for the Power > Fan tab. */
+    private val openFan = mutableStateOf(0)
 
     /** Bumped when the panel's Lights dialog asks for the Lights page ([EXTRA_OPEN_LIGHTS]). */
     private val openLights = mutableStateOf(0)
 
+    /** Bumped when the panel asks for the Sleep page. */
+    private val openSleep = mutableStateOf(0)
+
     private fun handle(intent: android.content.Intent?) {
         if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_ASSISTANT_SETTINGS, false) == true) openAssistantSettings.value++
-        if (intent?.action == android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES) openPower.value++
+        if (intent?.action == android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES ||
+            intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_POWER, false) == true
+        ) {
+            openPower.value++
+        }
+        if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_FAN, false) == true) openFan.value++
         if (intent?.getBooleanExtra(EXTRA_OPEN_LIGHTS, false) == true) openLights.value++
+        if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_SLEEP, false) == true) openSleep.value++
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
@@ -108,6 +110,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!Thor.supported()) return
         // Finishes a power switch that waited for a grant, or opens the next grant page it still needs.
         VoimaPower.onResume(this)?.let { runCatching { startActivity(it) } }
         Updater.get(this).windowOpen = true
@@ -115,6 +118,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        if (!Thor.supported()) return
         Updater.get(this).windowOpen = false
     }
 
@@ -127,9 +131,27 @@ class MainActivity : ComponentActivity() {
             VoimaTheme {
                 val settings by core.settings.state.collectAsState()
                 var rerun by rememberSaveable { mutableStateOf(false) }
-                // Setup is mandatory: until it is finished the wizard is the whole app.
-                if (!settings.onboardingDone || rerun) SetupWizard(core) { rerun = false }
-                else AppShell(core, openAssistantSettings.value, openPower = openPower.value, openLights = openLights.value) { rerun = true }
+                // Leaving a rerun, either way, lands back on System where it was started.
+                var backToSystem by rememberSaveable { mutableStateOf(false) }
+                val leaveRerun = { rerun = false; backToSystem = true }
+                // Setup is mandatory: until it is finished the wizard is the whole app; a rerun can be left. Off a
+                // Thor the wizard only says so, even when a restored backup marks setup finished.
+                if (!settings.onboardingDone || !Thor.supported()) SetupWizard(core) { rerun = false; backToSystem = false }
+                else if (rerun) SetupWizard(core, exit = leaveRerun, finished = leaveRerun)
+                else AppShell(
+                    core, openAssistantSettings.value,
+                    start = if (backToSystem) Dest.SYSTEM else Dest.HOME,
+                    openPower = openPower.value,
+                    openFan = openFan.value,
+                    openLights = openLights.value,
+                    openSleep = openSleep.value,
+                    rerunSetup = { rerun = true },
+                    onResetAll = {
+                        rerun = false
+                        backToSystem = false
+                        AppConfigResetter.resetAll(this@MainActivity)
+                    },
+                )
             }
         }
     }
@@ -147,17 +169,23 @@ fun AppShell(
     openAssistantSettings: Int = 0,
     start: Dest = Dest.HOME,
     openPower: Int = 0,
+    openFan: Int = 0,
     openLights: Int = 0,
+    openSleep: Int = 0,
+    onResetAll: () -> Unit = {},
     rerunSetup: () -> Unit,
 ) {
-    var dest by rememberSaveable { mutableStateOf(start) }
-    // The panel's Edit button: open the toggle editor (once per press, not on every return to the page).
-    var editToggles by remember { mutableStateOf(false) }
+    val nav = rememberAppNav(start)
+    val dest = nav.route.dest
+    // Each outside request routes once per press (a counter), including while the window is already open.
     androidx.compose.runtime.LaunchedEffect(openAssistantSettings) {
-        if (openAssistantSettings > 0) { dest = Dest.BOTTOM_SCREEN; editToggles = true }
+        if (openAssistantSettings > 0) nav.go(AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.QUICK_TOGGLES.name))
     }
-    androidx.compose.runtime.LaunchedEffect(openPower) { if (openPower > 0) dest = Dest.POWER }
-    androidx.compose.runtime.LaunchedEffect(openLights) { if (openLights > 0) dest = Dest.LIGHTS }
+    androidx.compose.runtime.LaunchedEffect(openPower) { if (openPower > 0) nav.select(Dest.POWER) }
+    androidx.compose.runtime.LaunchedEffect(openFan) { if (openFan > 0) nav.go(AppRoute(Dest.POWER, PowerTab.FAN.name)) }
+    androidx.compose.runtime.LaunchedEffect(openLights) { if (openLights > 0) nav.select(Dest.LIGHTS) }
+    androidx.compose.runtime.LaunchedEffect(openSleep) { if (openSleep > 0) nav.select(Dest.SLEEP) }
+    androidx.activity.compose.BackHandler(enabled = nav.canGoBack) { nav.back() }
     val railFocus = remember { Dest.entries.associateWith { FocusRequester() } }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // Start with focus on the selected rail item so the first D-pad press is meaningful.
@@ -168,32 +196,33 @@ fun AppShell(
             if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             val i = dest.ordinal
             when (e.key) {
-                Key.ButtonL1 -> { dest = Dest.entries[(i - 1).mod(Dest.entries.size)]; true }
-                Key.ButtonR1 -> { dest = Dest.entries[(i + 1).mod(Dest.entries.size)]; true }
+                Key.ButtonL1 -> { nav.select(Dest.entries[(i - 1).mod(Dest.entries.size)]); true }
+                Key.ButtonR1 -> { nav.select(Dest.entries[(i + 1).mod(Dest.entries.size)]); true }
                 else -> false
             }
         },
     ) {
-        // Header, as Cocoon's settings: a pill with the mark, then the app name.
+        // On the bottom screen (about 468 dp wide) the full rail would leave the pages too narrow: icons only there.
+        val compact = compactWidth()
+        // The app bar: the mark, the app's name (the rail names the page; on the icon-only rail the page name shows
+        // here instead), and Close.
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.background(Voima.Sunken, fi.voima.thor.ui.components.ChipShape).padding(horizontal = 8.dp, vertical = 4.dp)) {
-                Image(painterResource(R.drawable.ic_mark), contentDescription = null, modifier = Modifier.size(20.dp))
+                Image(painterResource(R.drawable.ic_mark), contentDescription = "Voimathor", modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(10.dp))
-            Txt("Voimathor", style = VoimaType.Title.copy(fontSize = 20.sp, lineHeight = 26.sp))
+            Txt(if (compact) dest.label else "Voimathor", style = VoimaType.Title.copy(fontSize = 20.sp, lineHeight = 26.sp), maxLines = 1)
             Spacer(Modifier.weight(1f))
             // Closes the window only; the services (panel, power, sleep) keep running.
             val activity = ctx as? android.app.Activity
             Box(
                 Modifier.size(40.dp)
-                    .focusClick(fi.voima.thor.ui.components.ChipShape) { activity?.finishAndRemoveTask() }
+                    .focusClick(fi.voima.thor.ui.components.ChipShape) { nav.gate.leave { activity?.finishAndRemoveTask() } }
                     .background(Voima.Sunken, androidx.compose.foundation.shape.CircleShape)
-                    .semantics { contentDescription = "Close Voimathor" },
+                    .semantics { contentDescription = CloseLabel },
                 contentAlignment = Alignment.Center,
             ) { RowIcon(Icons.Rounded.Close, size = 22.dp) }
         }
-        // On the bottom screen (about 468 dp wide) the full rail would leave the pages too narrow: icons only there.
-        val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp < CompactWidth
         Row(Modifier.fillMaxSize()) {
             // Category rail: entering the group focuses the selected item.
             Column(
@@ -206,7 +235,7 @@ fun AppShell(
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 44.dp)
                             .focusRequester(railFocus.getValue(d))
-                            .focusClick { dest = d }
+                            .focusClick { nav.select(d) }
                             .background(if (selected) Voima.Raised else androidx.compose.ui.graphics.Color.Transparent, fi.voima.thor.ui.components.RowShape)
                             .then(if (compact) Modifier.semantics { contentDescription = d.label } else Modifier)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -221,19 +250,27 @@ fun AppShell(
                     }
                 }
             }
-            Box(Modifier.weight(1f).fillMaxHeight().focusGroup()) {
+            Column(Modifier.weight(1f).fillMaxHeight().focusGroup()) {
+                // A child page's title row stays put above its scrolling content.
+                nav.header?.let { h ->
+                    Box(Modifier.padding(start = 12.dp, end = 16.dp, bottom = 4.dp)) { SubPageTitle(h.parent, h.title, h.onBack) }
+                }
+                // One scroll position per route: a child opens at its top and its parent keeps its place.
+                val scroll = nav.scrolls.getOrPut(nav.route.scrollKey) { ScrollState(0) }
                 Column(
-                    Modifier.fillMaxSize().verticalScroll(androidx.compose.runtime.key(dest) { rememberScrollState() }).padding(start = 12.dp, end = 16.dp, bottom = 16.dp)
+                    Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 12.dp, end = 16.dp, bottom = 16.dp)
                         .widthIn(max = 900.dp),
                 ) {
-                    when (dest) {
-                        Dest.HOME -> HomeScreen(core) { dest = it }
-                        Dest.POWER -> PowerScreen(core)
-                        Dest.SLEEP -> SleepPage(core)
-                        Dest.LIGHTS -> LightsPage()
-                        Dest.BOTTOM_SCREEN -> BottomScreenPage(editToggles) { editToggles = false }
-                        Dest.SETUP -> SetupScreen(rerunSetup)
-                        Dest.ABOUT -> AboutScreen()
+                    CompositionLocalProvider(LocalNav provides nav) {
+                        when (dest) {
+                            Dest.HOME -> HomeScreen(core) { nav.go(it) }
+                            Dest.BOTTOM_SCREEN -> BottomScreenPage()
+                            Dest.POWER -> PowerScreen(core)
+                            Dest.CAPTURE -> CaptureScreen()
+                            Dest.SLEEP -> SleepPage(core)
+                            Dest.LIGHTS -> LightsPage()
+                            Dest.SYSTEM -> SystemScreen(rerunSetup, onResetAll = onResetAll)
+                        }
                     }
                     Spacer(Modifier.height(24.dp))
                 }
@@ -242,5 +279,5 @@ fun AppShell(
     }
 }
 
-/** Below this width (the bottom screen) the rail shows icons only. */
-private val CompactWidth = 600.dp
+/** What Close does, said where a screen reader and a hint can tell it apart from Back. */
+const val CloseLabel = "Close window, services keep running"

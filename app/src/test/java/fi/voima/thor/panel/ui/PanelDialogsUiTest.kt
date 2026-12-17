@@ -1,7 +1,9 @@
 package fi.voima.thor.panel.ui
 
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -13,6 +15,7 @@ import fi.voima.thor.panel.host.LightDot
 import fi.voima.thor.panel.host.LightsPanelState
 import fi.voima.thor.panel.host.PerformanceOption
 import fi.voima.thor.panel.host.ReplaySaveOption
+import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
 import org.junit.Assert.assertEquals
@@ -38,7 +41,7 @@ class PanelDialogsUiTest {
         var dismissed = false
 
         val lights = LightsPanelState(
-            title = "Valhalla Glow",
+            title = "Aurora Glow",
             sticksOn = true,
             brightness = 80,
             preview = LightDot(0xFF8800, 0x00CCFF),
@@ -66,8 +69,8 @@ class PanelDialogsUiTest {
         }
 
         rule.onNodeWithText("Lights").assertIsDisplayed()
-        rule.onNodeWithText("Valhalla Glow").assertIsDisplayed()
-        rule.onNodeWithText("80 %").assertIsDisplayed()
+        rule.onNodeWithText("Aurora Glow").assertIsDisplayed()
+        rule.onNodeWithText("80%").assertIsDisplayed()
 
         // Toggle Sticks switch
         rule.onNodeWithText("Sticks").assertIsDisplayed().performClick()
@@ -194,14 +197,14 @@ class PanelDialogsUiTest {
     }
 
     @Test
-    fun fanDialogHidesTurnedOffInHighPerformanceAndRevealsCustomSlider() {
+    fun fanDialogHidesOffInHighPerformanceAndRevealsCustomSlider() {
         var selectedFan = -1
         var dismissed = false
 
         rule.setContent {
             ThorPanelScreen(
                 state = ThorPanelUiState(
-                    performanceMode = 2, // High Performance hides Turned Off
+                    performanceMode = 2, // High Performance hides Off
                     fanMode = 4,
                     customFanSpeed = 75,
                     activeDialog = PanelDialog.FanControl,
@@ -214,11 +217,31 @@ class PanelDialogsUiTest {
         }
 
         rule.onNodeWithText("Fan Control").assertIsDisplayed()
-        rule.onAllNodesWithText("Turned Off").assertCountEquals(0)
+        rule.onAllNodesWithText("Off").assertCountEquals(0)
+        rule.onAllNodesWithText("Thor's own modes").assertCountEquals(1)
         rule.onNodeWithText("Custom").assertIsDisplayed().performClick()
         assertEquals(6, selectedFan)
         assertFalse(dismissed)
         rule.onNodeWithText("75%").assertIsDisplayed()
+        // The handle's position matches the label: 75 on a 0..100 track.
+        rule.onAllNodes(hasProgressBarRangeInfo(ProgressBarRangeInfo(75f, 0f..100f))).assertCountEquals(1)
+    }
+
+    @Test
+    fun fanDialogOmitsThorsOwnCaptionForVoimathorModes() {
+        rule.setContent {
+            ThorPanelScreen(
+                state = ThorPanelUiState(
+                    fanMode = 1,
+                    fanOptions = listOf(PerformanceOption(1, "Auto"), PerformanceOption(0, "Off")),
+                    activeDialog = PanelDialog.FanControl,
+                ),
+                callbacks = ThorPanelCallbacks(),
+            )
+        }
+
+        assertTrue(rule.onAllNodesWithText("Auto", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        rule.onAllNodesWithText("Thor's own modes").assertCountEquals(0)
     }
 
     @Test
@@ -242,8 +265,11 @@ class PanelDialogsUiTest {
         }
 
         rule.onNodeWithText("Theme Mode").assertIsDisplayed()
-        rule.onNodeWithText("Dark (Stock)").assertIsDisplayed()
+        rule.onNodeWithText("Voimathor").assertIsDisplayed()
         rule.onNodeWithText("Dark OLED").assertIsDisplayed()
+        // Every theme is offered, the same list in both styles; the stock ones come last.
+        rule.onNodeWithText("Stock Dark").assertExists()
+        rule.onNodeWithText("Sakura").assertExists()
 
         // There is no OS theme toggle
         rule.onAllNodesWithText("Inject Theme Colors into OS").assertCountEquals(0)
@@ -253,8 +279,8 @@ class PanelDialogsUiTest {
         rule.onNodeWithContentDescription("Amber").assertIsDisplayed().performClick()
         assertEquals(amber.argb, selectedAccent)
 
-        rule.onNodeWithText("Dark (Stock)").performClick()
-        assertEquals(PanelThemeId.STOCK_DARK, selectedTheme)
+        rule.onNodeWithText("Voimathor").performClick()
+        assertEquals(PanelThemeId.VOIMATHOR, selectedTheme)
     }
 
     @Test
@@ -276,9 +302,45 @@ class PanelDialogsUiTest {
 
         rule.onNodeWithText("Tip").assertIsDisplayed()
         rule.onNodeWithText("Do not show again").assertIsDisplayed().performClick()
-        rule.onNodeWithText("Confirm").assertIsDisplayed().performClick()
+        rule.onNodeWithText("Turn Off Screen").assertIsDisplayed().performClick()
 
         assertEquals(true, confirmedFlag)
         assertTrue(dismissed)
+    }
+
+    @Test
+    fun screenshotChoicesCaptureAtOnceWithNoDefaultToggle() {
+        var captured: Pair<Int, Boolean>? = null
+        var dismissed = false
+        rule.setContent {
+            ThorPanelScreen(
+                state = ThorPanelUiState(activeDialog = PanelDialog.Screenshot, screenshotCombineBoth = true),
+                callbacks = ThorPanelCallbacks(
+                    onCaptureScreenshot = { target, join -> captured = target to join },
+                    onDismissDialog = { dismissed = true },
+                ),
+            )
+        }
+        rule.onNodeWithText("Capture Screenshot").assertIsDisplayed()
+        rule.onAllNodesWithText("Set as default").assertCountEquals(0)
+        rule.onNodeWithText("Join Both Screens").assertIsDisplayed()
+        rule.onNodeWithText("Capture Bottom Screen").performClick()
+        rule.mainClock.advanceTimeBy(500)
+        assertEquals(1 to true, captured)
+        assertTrue(dismissed)
+    }
+
+    @Test
+    fun voimaStyleWritesTheSameDialogInSentenceCase() {
+        rule.setContent {
+            ThorPanelScreen(
+                state = ThorPanelUiState(activeDialog = PanelDialog.Screenshot, style = PanelStyle.VOIMA),
+                callbacks = ThorPanelCallbacks(),
+            )
+        }
+        rule.onNodeWithText("Screenshot").assertIsDisplayed()
+        rule.onNodeWithText("Capture bottom screen").assertIsDisplayed()
+        rule.onNodeWithText("Join both screens").assertIsDisplayed()
+        rule.onAllNodesWithText("Capture Bottom Screen").assertCountEquals(0)
     }
 }

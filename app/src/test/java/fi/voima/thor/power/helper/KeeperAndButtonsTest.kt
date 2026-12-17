@@ -14,12 +14,20 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 
 class FanKeeperTest {
-    private class Node(var duty: Int?) : DutyNode {
+    private class Node(var duty: Int?, var state: String? = "1") : DutyNode {
         val writes = mutableListOf<Int>()
+        val log = mutableListOf<String>()
         override fun read() = duty
         override fun write(duty: Int): Boolean {
             writes += duty
+            log += "duty=$duty"
             this.duty = duty
+            return true
+        }
+        override fun readState(): String? = state
+        override fun writeState(state: String): Boolean {
+            log += "state=$state"
+            this.state = state
             return true
         }
     }
@@ -35,14 +43,14 @@ class FanKeeperTest {
         }
     }
 
-    @Test fun rampsAtTenPercentOfPeriodPerSecond() {
+    @Test fun rampsUpFasterThanItRampsDown() {
         keeper.target(25_000)
-        assertEquals(listOf(11_500), node.writes)
+        // 15 %/s of 50000 = 7500/s -> 2250 per 300 ms step
+        assertEquals(listOf(12_250), node.writes)
         runFor(1_200)
-        // 10 % of 50000 is 5000 a second; steps come at most every 300 ms.
-        assertTrue("about 5000 a second: ${node.duty}", node.duty!! in 16_000..17_500)
-        assertTrue(node.writes.zipWithNext().all { (a, b) -> b - a in 1..2_000 })
-        runFor(3_000)
+        assertTrue("about 7500/s ramp up: ${node.duty}", node.duty!! in 18_500..22_000)
+        assertTrue(node.writes.zipWithNext().all { (a, b) -> b - a in 1..2_500 })
+        runFor(2_000)
         assertEquals(25_000, node.duty)
         val settled = node.writes.size
         runFor(1_200)
@@ -55,13 +63,17 @@ class FanKeeperTest {
         assertEquals(25_000, node.duty)
         node.writes.clear()
         keeper.target(45_000)
-        assertTrue("first step is at most 300 ms of ramp: ${node.writes}", node.writes.single() <= 26_500)
+        assertTrue("first step is at most 300 ms of ramp-up: ${node.writes}", node.writes.single() <= 27_250)
     }
 
-    @Test fun rampsDownToo() {
+    @Test fun rampsDownGentlyAtFivePercentPerSecond() {
         node.duty = 40_000
         keeper.target(30_000)
-        runFor(3_000)
+        // 5 %/s of 50000 = 2500/s -> 750 per 300 ms step (3x gentler than ramp-up)
+        assertEquals(listOf(39_250), node.writes)
+        runFor(1_200)
+        assertTrue("about 2500/s ramp down: ${node.duty}", node.duty!! in 35_500..37_500)
+        runFor(4_000)
         assertEquals(30_000, node.duty)
         assertTrue(node.writes.zipWithNext().all { (a, b) -> b < a })
     }
@@ -87,7 +99,7 @@ class FanKeeperTest {
         node.duty = 25_000
         clock.ms += FanKeeper.TICK_MS
         keeper.tick()
-        assertTrue(node.writes.last() <= mine + 2_000)
+        assertTrue(node.writes.last() <= mine + 2_500)
         assertTrue(node.writes.last() >= mine)
     }
 
@@ -107,9 +119,104 @@ class FanKeeperTest {
         keeper.target(30_000)
         runFor(5_000)
         keeper.target(null)
+        node.duty = 25_000
+        keeper.target(30_000)
+        assertEquals(27_250, node.writes.last())
+        keeper.target(null)
+        // From a stopped fan the first step is the 20 % stall floor, not a duty too small to turn it.
         node.duty = 0
         keeper.target(30_000)
-        assertEquals(1_500, node.writes.last())
+        assertEquals(10_000, node.writes.last())
+    }
+
+    @Test fun recoversStateAndDutyWithinOneTickWhenVendorCutsPower() {
+        node.duty = 50_000
+        node.state = "1"
+        keeper.target(50_000)
+        node.log.clear()
+
+        // Vendor fan service cuts state=0, duty=0 ~625ms after Power before ACTION_SCREEN_OFF arrives.
+        node.state = "0"
+        node.duty = 0
+        clock.ms += FanKeeper.TICK_MS
+        keeper.tick()
+
+        assertEquals("1", node.state)
+        assertEquals(50_000, node.duty)
+        // state=1 must be restored BEFORE duty so the PWM driver latches the duty cleanly.
+        assertEquals(listOf("state=1", "duty=50000"), node.log)
+        assertEquals(1, keeper.rewrites)
+
+        // Next tick sees state=1 and duty=50000 intact -> no redundant writes.
+        node.log.clear()
+        clock.ms += FanKeeper.TICK_MS
+        keeper.tick()
+        assertTrue(node.log.isEmpty())
+        assertEquals(1, keeper.rewrites)
+    }
+
+    @Test fun recoversStateDuringActiveRampStep() {
+        node.duty = 20_000
+        node.state = "1"
+        keeper.target(40_000)
+        node.log.clear()
+
+        // Advance to next ramp step while vendor drops state=0.
+        clock.ms += FanKeeper.STEP_MS
+        node.state = "0"
+        keeper.tick()
+
+        assertEquals("1", node.state)
+        assertEquals(24_500, node.duty)
+        assertEquals(listOf("state=1", "duty=24500"), node.log)
+        assertEquals(1, keeper.rewrites)
+    }
+
+    @Test fun zeroTargetRampsToTheStallFloorThenWritesDutyZeroThenStateZero() {
+        node.duty = 12_000
+        keeper.target(0)
+        runFor(3_000)
+        assertEquals(0, node.duty)
+        assertEquals("0", node.state)
+        // Duty steps down gently, then under the 20 % floor it drops straight to off: duty 0 before state 0.
+        assertEquals(listOf("duty=11250", "duty=10500", "duty=0", "state=0"), node.log)
+        assertTrue(node.log.none { it == "state=1" })
+    }
+
+    @Test fun zeroRpmHoldsStateOffInsteadOfForcingItOn() {
+        node.duty = 0
+        node.state = "0"
+        keeper.target(0)
+        runFor(400)
+        assertTrue("no writes while already off: ${node.log}", node.log.isEmpty())
+        // Something switches the fan on: the guard switches it back off rather than holding state 1.
+        node.state = "1"
+        node.duty = 15_000
+        runFor(FanKeeper.TICK_MS)
+        assertEquals(0, node.duty)
+        assertEquals("0", node.state)
+        assertEquals(listOf("duty=0", "state=0"), node.log)
+    }
+
+    @Test fun spinUpFromZeroWritesStateOneThenStartsAtTheStallFloor() {
+        node.duty = 0
+        node.state = "0"
+        keeper.target(25_000)
+        assertEquals(listOf("state=1", "duty=10000"), node.log)
+        runFor(3_000)
+        assertEquals(25_000, node.duty)
+        assertEquals("1", node.state)
+        // Once spinning, the 40 ms guard holds state 1 again.
+        node.state = "0"
+        runFor(FanKeeper.TICK_MS)
+        assertEquals("1", node.state)
+    }
+
+    @Test fun aSmallTargetFromZeroIsNotRaisedPastIt() {
+        node.duty = 0
+        node.state = "0"
+        keeper.target(5_000)
+        assertEquals(5_000, node.duty)
     }
 }
 

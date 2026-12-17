@@ -84,6 +84,13 @@ enum class Speed(val label: String) { SLOW("Slow"), MEDIUM("Medium"), FAST("Fast
 
 enum class ChargingRule(val label: String) { KEEP("Keep the look"), BEAT("Show the battery colour") }
 
+enum class InGameLights(val label: String) {
+    KEEP("Keep as is"),
+    PAUSE("Pause animation"),
+    DIM("Dim"),
+    OFF("Turn off"),
+}
+
 /** Section 4: what the sticks show. With [same], the left colour goes on both sticks and [right] is only kept. */
 data class Look(
     val effect: Effect = Effect.STATIC,

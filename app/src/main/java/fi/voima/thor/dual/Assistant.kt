@@ -2,6 +2,7 @@ package fi.voima.thor.dual
 
 import android.content.Context
 import android.content.Intent
+import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
@@ -13,6 +14,7 @@ import fi.voima.thor.panel.service.ThorPanelService
 object Assistant {
     /** Starts the panel privileged bridge, host delegates, foreground service, and Instant Replay. */
     fun start(context: Context) {
+        if (!Thor.supported()) return
         val app = context.applicationContext
         val runtime = PanelRuntime.get(app)
         runtime.prefs.writeAsync {
@@ -56,12 +58,21 @@ object Assistant {
     }
 
     private const val REPLAY_PLACED = "replayTilePlaced"
+    internal const val PREFS_NAME = "voima_assistant"
+
+    fun clearMigrationFlags(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+    }
 
     fun toggle(context: Context) = startPanelService(context, ThorPanelService.ACTION_TOGGLE_OVERLAY)
 
     fun show(context: Context) = startPanelService(context, ThorPanelService.ACTION_SHOW_OVERLAY)
 
+    fun showSettings(context: Context) = startPanelService(context, ThorPanelService.ACTION_SHOW_SETTINGS)
+
+    /** Off a Thor the panel service never starts. */
     private fun startPanelService(context: Context, action: String) {
+        if (!Thor.supported()) return
         val intent = Intent(context, ThorPanelService::class.java).setAction(action)
         context.startForegroundService(intent)
     }

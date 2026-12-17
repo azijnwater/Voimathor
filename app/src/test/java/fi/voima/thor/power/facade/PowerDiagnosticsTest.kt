@@ -61,7 +61,7 @@ class PowerDiagnosticsTest {
         for (expected in listOf(
             "App version: 1.2.3 (45)", "Android: Android 13 (API 33)", "Model: AYN AYN Thor", "SoC: QCS8550, kalama",
             "== Status ==", "Helper: up (connection 2)", "PServer: up",
-            "== Settings ==", "Manage power: on", "Mode: AUTO", "Fan curve: 30 °C 40 %",
+            "== Settings ==", "Manage power: on", "Mode: AUTO", "Fan curve: 52°C 20%",
             "== Saved setups ==", "Quiet: policy7 2419200 kHz, GPU 492000 kHz",
             "== Tables ==", "policy0: cpus 0,1,2; 307200", "GPU: /sys/class/kgsl/kgsl-3d0; 0 719 MHz",
             "== Read now ==", "policy7: max 2419200 kHz, governor walt", "policy0: max unreadable kHz",

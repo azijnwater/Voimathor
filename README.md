@@ -1,185 +1,171 @@
 <div align="center">
 
-<img src="docs/images/icon.png" width="128" height="128" alt="Voimathor icon: a white seal balancing a power symbol on its nose">
+<img src="docs/images/voima.svg" width="112" height="112" alt="Voima, the white seal on Voimathor's icon">
 
 # Voimathor
 
-**Power, sleep, lights and the bottom screen of your AYN Thor, kept in balance by one small seal.**
+**Your AYN Thor, kept in balance by one small seal.**
 
-[![Latest release](https://img.shields.io/github/v/release/azijnwater/Voimathor?label=nightly&color=4A8FF0)](https://github.com/azijnwater/Voimathor/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/azijnwater/Voimathor?label=release&color=4A8FF0)](https://github.com/azijnwater/Voimathor/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-4A8FF0)](LICENSE)
-[![Platform: AYN Thor](https://img.shields.io/badge/platform-AYN%20Thor-4A8FF0)](#before-you-install)
+[![Platform: AYN Thor](https://img.shields.io/badge/platform-AYN%20Thor-4A8FF0)](#questions)
 
-### [⬇ Download the nightly](https://github.com/azijnwater/Voimathor/releases/latest)
+### [Download Voimathor](https://github.com/azijnwater/Voimathor/releases/latest)
+
+<img src="docs/images/hero.png" width="760" alt="A white AYN Thor playing Silksong at 60 FPS with Voimathor's panel on the bottom screen, and Voima the seal beside it">
 
 </div>
 
-"Voima" is Finnish for power, and the seal on the icon is balancing exactly that. Voimathor does the jobs of several
-apps on the Thor in one place: it sets how hard the console works, what it does while the screen is off, how the stick
-lights glow and what the bottom screen shows. It is one package with one settings store, one background service and
-one setup flow.
+Voimathor replaces the Thor's stock bottom panel and takes care of everything around it: how hard the Thor works, how
+loud the fan gets, what happens while the screen is off, and how the stick lights glow. One app, one setup, and a seal
+called Voima ("power" in Finnish) to walk you through it.
 
-It looks and moves like Cocoon, the Thor's own launcher. Every control works with the D-pad. L1 and R1 switch
-categories, and B goes back.
+## Why bother
 
-<p align="center">
-  <img src="docs/images/home.png" width="720" alt="Voimathor's home page: CPU, temperatures, fan, battery and power draw, with the power mode picker">
-</p>
+- **More frames, same battery.** Auto aims for your frame target instead of guessing, and in our tests it held
+  60 FPS more steadily than AYN's High mode at the same power.
+- **A quieter fan.** Fan curves made for handheld play, with safety guards that step in whenever the Thor gets hot.
+- **An FPS counter you can trust.** AYN's counter is known for showing 60 when the game isn't there. Voimathor counts
+  the game's own frames.
+- **A bottom panel that's yours.** Two styles, lots of themes, your own tiles, and instant replay.
+- **A Thor that sleeps properly.** Radios off, lid and dock handled, battery saved overnight.
 
-## What it does
-
-### ⚡ Power
-
-<img src="docs/images/power.png" width="480" align="right" alt="The Power page with Manage power on and live readings">
-
-- Performance modes: Auto, Max, Balanced, Battery saver and Custom.
-- Auto aims for a frame target. Custom sets your own CPU and GPU limits, and you can save setups.
-- Fan modes and a fan curve.
-- Settings per game, an in-game overlay and quick menu, and a Quick Settings tile.
-
-<br clear="right">
-
-### 🌙 Sleep
-
-<img src="docs/images/sleep.png" width="480" align="right" alt="The Sleep page: Manage sleep, lower clocks while asleep, and radios to turn off">
-
-- After a delay with the screen off, it turns Wi-Fi and Bluetooth off and Battery Saver on. Battery, charging and time
-  conditions decide when.
-- It pauses Syncthing-Fork and BasicSync while the Thor sleeps.
-- A closed Thor stays asleep, and it charges with the lid closed.
-- Battery statistics and an activity log show what happened overnight.
-
-<br clear="right">
-
-### 💡 Lights
-
-<img src="docs/images/lights.png" width="480" align="right" alt="The Lights page: stick lights, brightness and presets">
-
-- The stick lights, with Static, Breathe, Cycle, Battery and Temperature effects.
-- Presets, and your own saved looks.
-- A battery colour while the Thor charges.
-
-<br clear="right">
-
-### 🖥 Bottom screen
-
-<img src="docs/images/panel.png" width="320" align="right" alt="The bottom-screen panel: display modes, brightness and volume per screen">
-
-- A panel on the bottom screen that the AYN button opens in place of the stock one.
-- Display modes, swap screens, brightness and volume.
-- A quick-toggle grid, temperature and fan, and a task list.
-- **Instant replay** keeps the last moments of the top screen and saves them as a clip from a panel tile.
-
-<br clear="right">
+## Stock Thor vs. Voimathor
 
 <p align="center">
-  <img src="docs/images/bottom.png" width="480" alt="The Bottom screen page: panel, toggles, layout, instant replay, behaviour and look">
+  <img src="docs/images/panel-compare.png" width="760" alt="The stock AYN bottom panel on the left, Voimathor's panel on the right">
+  <br><sub>The stock panel (left) and Voimathor's panel in AYN Style (right), in the same game at the same battery level.</sub>
 </p>
 
-### 🦭 Setup
+| | Stock Thor | With Voimathor |
+|---|---|---|
+| **Performance** | You pick Standard, Medium or High | Auto adjusts itself to hit your frame target, or pick Max, Balanced, Battery saver or Custom, per game if you like |
+| **Fan** | AYN's fan presets | Quiet to Performance, plus Custom and Off, all with safety guards |
+| **FPS counter** | Can show 60 while the game runs slower | Shows the game's real frame rate |
+| **Bottom panel** | One fixed look | Two styles, 16 themes and your own tile layout |
+| **Instant replay** | Not available | Save the last 30 seconds, with sound |
+| **Screen off** | Wi-Fi and Bluetooth keep running | Radios off and Battery Saver on until you wake it |
+| **Stick lights** | One colour and a brightness slider | Effects, presets, and colours that follow the battery or temperature |
 
-A full-screen wizard grants access in one step and walks you through each part. Nothing touches the device until setup
-is finished. When another power, sleep or bottom-screen app is installed, Voimathor leaves that part off and tells you
-why.
+## What's inside
 
-## Before you install
+### Power and fan
 
-> [!IMPORTANT]
-> **Voimathor is for a rooted AYN Thor on stock firmware only.**
->
-> - It needs the Thor's stock Android 13 firmware (`kalama`, QCS8550). There are no code paths for other devices.
-> - It needs root through the firmware's `PServerBinder` service. Without it, setup stops at the access step.
-> - It runs as root and changes system settings: CPU and GPU limits, CPU governors, the fan, refresh rates, Wi-Fi,
->   Bluetooth, Battery Saver, the stick lights and the AYN button.
+- **Auto** watches the game and gives it what it needs to hit your frame target, and no more.
+- Fan modes from Quiet to Performance. Auto picks a calm curve in your hands and a strong one on the dock.
+- **Safety first:** if the board, battery or chip gets hot, Voimathor runs the fan until it cools, in every mode,
+  Off included.
+- Settings per game, an in-game overlay and a quick menu.
 
-When a part stops, Voimathor puts back what it changed:
+<p align="center"><img src="docs/images/power.png" width="640" alt="The Fan page with live temperatures and the fan curve Auto is running"></p>
 
-- Turn off **Manage power** or **Manage lights**, and that part hands the Thor back to its own settings. If the app
-  stops, its root helper does the same when the connection closes.
-- Sleep gives back what it changed when the Thor wakes, when sleep stops, and after a restart.
-- Turn off "Use this panel for the AYN button" and the stock panel comes back. It also comes back when Voimathor is
-  uninstalled or disabled, or when the panel crashes repeatedly.
+### The bottom screen
 
-## Install and updates
+The AYN button opens Voimathor's panel instead of the stock one. **AYN Style** is the one to try first: it keeps the
+Thor's own look, so the panel feels built in. **Voima Style** is softer and rounder, to match the app. Live CPU, GPU,
+power and RAM gauges, a temperature that only warms up in colour from 75 °C, tiles you arrange yourself, plus mic
+mute, Turn off displays and OLED care.
+
+<p align="center"><img src="docs/images/panel-styles.png" width="760" alt="The bottom panel in AYN Style and in Voima Style"></p>
+
+### Themes
+
+Sixteen of them, from Voimathor's own light blue to Dark OLED, Sunset, Sakura, Arcade, Phosphor and Paper. Every
+theme works in both styles.
+
+<p align="center"><img src="docs/images/panel-themes.png" width="760" alt="The bottom panel in six different themes"></p>
+
+### Instant replay
+
+Did something amazing? Tap **Save 30 s** and the last moments of the top screen become a clip, sound included. The
+buffer lives in memory, so it doesn't wear your storage while it waits.
+
+<p align="center"><img src="docs/images/replay.png" width="480" alt="The instant replay dialog on the bottom panel"></p>
+
+### Sleep
+
+Close the lid or let the screen go dark, and Voimathor turns off Wi-Fi and Bluetooth, switches Battery Saver on and
+pauses sync apps. It all comes back when you wake the Thor. A closed Thor stays asleep and charges with the lid shut,
+and it stays awake on the dock. A log shows what happened overnight.
+
+<p align="center"><img src="docs/images/sleep.png" width="640" alt="The Sleep page"></p>
+
+### Stick lights
+
+Static, Breathe, Cycle, Battery and Temperature effects, presets and your own colours. The lights can pause, dim or
+turn off while you play, and flash when a replay is saved.
+
+<p align="center"><img src="docs/images/lights.png" width="560" alt="Voima framed by two glowing stick-light rings"></p>
+
+### Setup with Voima
+
+Voima walks you through setup on the bottom screen while the top screen shows each step. Nothing on the Thor changes
+until you finish. Backup, restore and a fresh start are in System.
+
+<p align="center"><img src="docs/images/setup.png" width="420" alt="Voima guiding the setup on the bottom screen"></p>
+
+## How hot is too hot?
+
+The stock Thor makes normal temperatures look scary. AYN's bottom panel already paints its thermometer red at 72 °C,
+the stock fan spins up hard long before anything gets hot, and a lot of owners try to stay under 85 °C because of it.
+Our tests found the Thor can take a lot more:
+
+| | Where the Thor itself starts slowing down |
+|---|---|
+| CPU | 108 °C |
+| GPU | 95 °C |
+| Board | 78 °C |
+
+Under heavy load the chip settles at about 94 °C by itself, in every fan mode. So the 80s and low 90s are normal
+gaming temperatures, not a warning. Voimathor uses that headroom for a quieter fan, and its panel only turns warmer
+from 75 °C. What it watches closely is the board and the battery, because heat is what wears a battery out: from
+70 °C on the board or 40 °C on the battery, the fan steps up until they cool down.
+
+## Brag list
+
+The things we're proud of, all measured on a real Thor:
+
+- 59.3 FPS on average in Silksong at a 60 FPS cap, never below 58, at 6.0 W. AYN's High mode: 59.1, dipping to 56.7,
+  at 6.1 W.
+- In The Witcher 3 the GPU held its full clock and stayed under the 95 °C where it starts slowing itself down.
+- In Ratchet & Clank, Auto ran the fan around 60 %, where AYN's own curve sat at 66-67 %.
+- Found that the Thor's own limits sit far above the 85 °C most owners aim for, and used that headroom for a quieter
+  fan, with the board and battery guarded.
+- A whole night of heavy-load tests in every fan mode, and the board never reached the Thor's 78 °C throttle point.
+- AYN's FPS counter showed 60 while the game ran at 56-58. Voimathor's followed our measurements closely.
+- Instant replay keeps its buffer in memory, so it doesn't write to storage while it waits.
+- Animated stick lights cost under 1 % of one CPU core.
+- One app instead of three, written from scratch. No rooting needed.
+- Turn any part off, or uninstall, and the Thor goes back to its own settings.
+- Over 1,200 automated tests.
+
+The full reports, with every reading and the scripts that took them, are in [docs/thermal](docs/thermal) and
+[docs/battery](docs/battery).
+
+## Install
 
 1. Download the APK from the [latest release](https://github.com/azijnwater/Voimathor/releases/latest).
-2. Install it on the Thor.
-3. Open Voimathor and run setup.
+2. Install it on your Thor.
+3. Open Voimathor and let Voima show you around.
 
-That's it. A release build checks this repository's releases when it starts and once a day after that. With "Install
-updates automatically" on, it downloads a new version in the background and checks its SHA-256, package name, version
-and signing key. It installs only while the screen is on and nothing but the launcher is open on the top screen. You
-can also install updates by hand from About > Updates.
+Updates come by themselves: Voimathor checks this page once a day and, if you let it, installs new versions while
+you're not playing. You can also update by hand from About.
 
-## For developers
+## Questions
 
-<details>
-<summary><b>Building</b></summary>
+**Does it work on the Thor Lite?** No. The Lite has a different chip, and Voimathor won't start on it.
 
-```sh
-export JAVA_HOME=/path/to/jdk-21 ANDROID_HOME=/path/to/android-sdk
-./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest      # JUnit + Robolectric
-./gradlew --stop                 # do not leave daemons running on a shared machine
-```
+**Do I need to root my Thor?** No. The Thor already comes with the access Voimathor needs.
 
-The build needs NDK 28.2.13676358 and CMake 3.22.1 for the panel's native helper. `gradle.properties` caps Gradle at
-3 GB and runs Kotlin in-process. `scripts/check-public.sh` checks the tree for names that must not be in it.
+**Why does the CPU sometimes drop to about 2500 MHz in heavy games?** That's the chip protecting itself when it gets
+hot. Every Thor does it, and no app or fan setting can stop it. Voimathor's panel just shows it honestly.
 
-Nightlies: `scripts/publish-public.sh` publishes a source snapshot to this repository and a GitHub release with the
-signed APK built from it. The flow, the release key and the version rules are in [docs/RELEASING.md](docs/RELEASING.md).
+**How do I go back to stock?** Turn off the part you don't want, or uninstall Voimathor. The Thor goes back to its own
+settings and its own panel.
 
-</details>
-
-<details>
-<summary><b>Architecture</b></summary>
-
-```
-app/src/main/java/fi/voima/thor/
-  core/                 runtime hub, settings, root client, onboarding grants, conflict list
-    root/RootClient.kt  the PServerBinder client: one lock, 8 s bounded calls, packing
-    helper/             the app's root helper process and its wire protocol
-  power/                modes, Auto, fan, games, overlay and quick menu; VoimaPower is the facade
-  sleep/                radios, Battery Saver, apps and sync, lid, battery statistics and log; VoimaSleep is the facade
-  lights/               stick-light effects, presets and the player; VoimaLights is the facade
-  panel/                the bottom-screen panel: overlay, controls, root daemon client, foreground service
-  replay/               instant replay: capture, segment ring, clip writer
-  dual/                 starts the panel and adds Voimathor's own tiles to it
-  service/              VoimaService: starts sleep, power and the updater under the panel's foreground service
-  update/               the self-updater
-  ui/                   theme, components, MainActivity and one package per page
-app/src/main/cpp/       the panel's privileged native helper
-app/src/debug/          DebugReceiver: drive the app over ADB (debug builds only)
-docs/UI_SPEC.md         UI spec
-```
-
-Power and sleep meet at "Lower clocks while asleep": `VoimaApp` registers power's `onSleepStarted` and `onRealWake`
-hooks on sleep, so power applies Battery saver's limits once a sleep cycle passes its conditions and the current mode
-again at a real wake.
-
-The look follows Cocoon, the launcher on both Thor screens: a category list with icons on the left, cards of rows on
-the right, light surfaces, a blue accent, pill switches and segmented pills, and a corner-bracket focus mark. Every
-control is reachable by D-pad. L1/R1 switch categories, sub-pages open from chevron rows and B goes back. See
-[docs/UI_SPEC.md](docs/UI_SPEC.md). `ScreenshotTest` renders each page at the Thor's size to PNGs on the build host
-(`VOIMA_SHOTS=/tmp/voima-shots ./gradlew :app:testDebugUnitTest --tests fi.voima.thor.ScreenshotTest`).
-
-</details>
-
-<details>
-<summary><b>Debugging on the device</b></summary>
-
-Debug builds include `DebugReceiver`:
-
-```sh
-adb shell am broadcast -n fi.voima.thor/.DebugReceiver -a fi.voima.thor.DEBUG --es op state
-#   ops: exec <cmd> | state | profile <AUTO|MAX|BALANCED|SAVER|CUSTOM> | power | onboard true|false | panel
-#        sleep | tile [<key>] | lights ... | replay ...
-```
-
-`panel` toggles the bottom-screen panel; `profile <MODE>` sets power's global mode and `power` prints its state line.
-Only inject input on display 4 after a screenshot shows the panel is up.
-
-</details>
+**Something's wrong, or I have an idea.** Open an [issue](https://github.com/azijnwater/Voimathor/issues/new/choose).
+In Voimathor, System > Diagnostics > Copy report for a bug gives you everything to paste in. See [CONTRIBUTING.md](CONTRIBUTING.md)
+if you'd like to help with code.
 
 ## Inspiration
 
@@ -196,4 +182,4 @@ Voimathor contains none of their code. It was written from scratch, and it is no
 Voimathor is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). Fonts and AYN's
 icons keep their own terms; see [NOTICE.md](NOTICE.md).
 
-<p align="center"><sub>Made for the Thor, balanced by a seal. 🦭</sub></p>
+<p align="center"><img src="docs/images/voima.svg" width="40" alt=""><br><sub>Made for the Thor, balanced by a seal.</sub></p>

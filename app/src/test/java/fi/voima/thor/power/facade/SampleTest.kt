@@ -1,7 +1,12 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.power.device.CoreTimes
 import fi.voima.thor.power.device.FakeFs
 import fi.voima.thor.power.device.FakeThor
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -35,6 +40,16 @@ class SampleTest {
         assertEquals(50, s.fanPercent)
     }
 
+    @Test fun cpuClockIsCappedByTheLmhLimitAndFallsBackWithoutIt() {
+        fs.files["/sys/devices/system/cpu/cpu3/dcvsh_freq_limit"] = "1497600"
+        fs.files["/sys/devices/system/cpu/cpu0/dcvsh_freq_limit"] = "2265600"
+        val s = paths.parse(paths.paths.map { fs.read(it).orEmpty() })
+        // policy3 asks for 2016 MHz but LMh holds it at 1497; policy0 runs under its cap.
+        assertEquals(mapOf(0 to 1804, 3 to 1497), s.cpuMhz)
+        val ui = paths.parse(paths.uiPathsNoRpm.map { fs.read(it).orEmpty() }, hasRpm = false)
+        assertEquals(mapOf(0 to 1804, 3 to 1497), ui.cpuMhz)
+    }
+
     @Test fun unreadableFilesLeaveTheirValuesOut() {
         val s = paths.parse(paths.paths.map { "" })
         assertTrue(s.cpuMhz.isEmpty())
@@ -51,6 +66,33 @@ class SampleTest {
         assertEquals(8.4, w!!, 1e-9)
         assertTrue(charging)
         assertNull(BatteryNow(80, null, 4_000, false).power().first)
+    }
+
+    @Test fun onDirectPowerTheDrawIsTheUsbInput() {
+        fs.files[UsbInput.CURRENT] = "1800000"
+        fs.files[UsbInput.VOLTAGE] = "5000000"
+        var battery = BatteryNow(100, 0, 4_400, plugged = true)
+        val sampler = Sampler(
+            paths = { paths },
+            helper = { p -> p.map { fs.read(it).orEmpty() } },
+            direct = { p -> p.map { "" } },
+            battery = { battery },
+            thermal = { 0 },
+            fps = { null },
+            now = { 0L },
+            freshMs = 0,
+        )
+        assertEquals(9.0, sampler.read().drawW!!, 1e-9)
+        // Charging the battery: the USB input includes the charge power, so the draw stays unknown.
+        battery = BatteryNow(80, 1_500_000, 4_200, plugged = true)
+        assertNull(sampler.read().drawW)
+        // On battery the draw is the battery's.
+        battery = BatteryNow(80, -2_000_000, 4_000, plugged = false)
+        assertEquals(8.0, sampler.read().drawW!!, 1e-9)
+        // Bypass with an unreadable USB node keeps the battery's reading.
+        fs.files.remove(UsbInput.CURRENT)
+        battery = BatteryNow(100, 0, 4_400, plugged = true)
+        assertEquals(0.0, sampler.read().drawW!!, 1e-9)
     }
 
     @Test fun samplerReadsThroughTheHelperOncePerSecondAndFallsBack() {
@@ -80,5 +122,83 @@ class SampleTest {
         sampler.take()
         assertEquals(listOf("helper", "direct"), requests)
         assertNull(sampler.live.value.cpuC)
+    }
+
+    @Test fun samplerUsesNativeCoreInBackgroundAndSkipsHelper() {
+        var now = 0L
+        var nativeCalls = 0
+        var helperCalls = 0
+        var nativeAvailable = true
+        val sampler = Sampler(
+            paths = { paths },
+            helper = { p -> helperCalls++; p.map { fs.read(it).orEmpty() } },
+            direct = { p -> p.map { "" } },
+            battery = { BatteryNow(77, -1_000_000, 4_000, false) },
+            thermal = { 1 },
+            fps = { null },
+            now = { now },
+            nativeCore = {
+                nativeCalls++
+                if (!nativeAvailable) {
+                    null
+                } else {
+                    val tick = nativeCalls.toLong()
+                    NativeCoreReading(
+                        sample = PowerSample(gpuBusy = 42, cpuC = 58, gpuC = 47, fanPercent = 50, skinC = 36.5),
+                        stat = mapOf(0 to CoreTimes(busy = tick * 50, total = tick * 100)),
+                    )
+                }
+            },
+        )
+
+        val s1 = sampler.take()
+        assertEquals(1, nativeCalls)
+        assertEquals(0, helperCalls)
+        assertEquals(58, s1.cpuC)
+        assertEquals(42, s1.gpuBusy)
+        assertEquals(36.5, s1.skinC!!, 1e-6)
+        assertTrue(s1.coreBusy.isEmpty())
+
+        now += 1_000
+        val s2 = sampler.take()
+        assertEquals(2, nativeCalls)
+        assertEquals(0, helperCalls)
+        assertEquals(mapOf(0 to 50), s2.coreBusy)
+
+        // When nativeCore returns null, Sampler falls back to helper seamlessly.
+        now += 1_000
+        nativeAvailable = false
+        val s3 = sampler.take()
+        assertEquals(3, nativeCalls)
+        assertEquals(1, helperCalls)
+        assertEquals(55, s3.cpuC)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun samplerSkipsNativeCoreWhenUiIsCollecting() = runTest {
+        var now = 0L
+        var nativeCalls = 0
+        var helperCalls = 0
+        val sampler = Sampler(
+            paths = { paths },
+            helper = { p -> helperCalls++; p.map { fs.read(it).orEmpty() } },
+            direct = { p -> p.map { "" } },
+            battery = { BatteryNow(80, -1_000_000, 4_000, false) },
+            thermal = { 0 },
+            fps = { null },
+            now = { now },
+            nativeCore = { nativeCalls++; NativeCoreReading(PowerSample(cpuC = 99), null) },
+        )
+
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) { sampler.sample.collect {} }
+        try {
+            val s = sampler.take()
+            assertEquals(0, nativeCalls)
+            assertEquals(1, helperCalls)
+            assertEquals(mapOf(0 to 1804, 3 to 2016), s.cpuMhz)
+            assertEquals(492, s.gpuMhz)
+        } finally {
+            job.cancel()
+        }
     }
 }

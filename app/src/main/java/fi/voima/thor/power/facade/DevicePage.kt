@@ -1,6 +1,11 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.ui.mhz
+import fi.voima.thor.ui.percent
+import fi.voima.thor.ui.celsius
+import fi.voima.thor.ui.watts
 import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.games.Banner
 import fi.voima.thor.power.device.SysFs
 import fi.voima.thor.power.device.ThorLayout
 import fi.voima.thor.power.engine.Tables
@@ -27,7 +32,7 @@ data class BatteryReport(
     val healthText: String get() = health?.text ?: "Health not reported"
     val designText: String get() = designMah?.let { "$it mAh" } ?: NOT_REPORTED
     val cyclesText: String get() = cycles?.toString() ?: NOT_REPORTED
-    val tempText: String get() = tempC?.let { "%.1f °C".format(Locale.US, it) } ?: NOT_REPORTED
+    val tempText: String get() = tempC?.let { celsius(it, 1) } ?: NOT_REPORTED
 }
 
 data class StorageReport(
@@ -42,7 +47,7 @@ data class StorageReport(
     val wearText: String get() = when (val w = wear) {
         null -> "Wear not reported"
         11 -> "Past its rated life"
-        else -> "${(w - 1) * 10} to ${w * 10} % used"
+        else -> "${(w - 1) * 10} to ${percent(w * 10)} used"
     }
     val writtenText: String get() = writtenKb?.let { bytes(it * 1024) } ?: NOT_REPORTED
 }
@@ -54,7 +59,7 @@ data class ChargingReport(val state: ChargeState, val wattsIn: Double?, val usbS
         ChargeState.UNPLUGGED -> "Not plugged in"
         ChargeState.ON_CHARGER -> "On the charger"
         ChargeState.FULL -> "Full"
-        ChargeState.CHARGING -> wattsIn?.let { "Charging, %.1f W".format(Locale.US, it) } ?: "Charging"
+        ChargeState.CHARGING -> wattsIn?.let { "Charging ${watts(it)}" } ?: "Charging"
     }
     val portText: String get() = usbSpeed?.let { "USB-C, $it" } ?: NOT_REPORTED
 }
@@ -71,18 +76,14 @@ data class CoolingReport(
     val fanPercent: Int? = null,
     val cpuC: Int? = null,
     val gpuC: Int? = null,
+    /** Board/skin thermistor (`xo-therm`). */
+    val boardC: Double? = null,
 ) {
-    val fanModeText: String get() = when (fanMode) {
-        null -> NOT_REPORTED
-        FanMode.OFF -> "Off"
-        FanMode.SILENT -> "Silent"
-        FanMode.SMART -> "Smart"
-        FanMode.SPORT -> "Sport"
-        FanMode.CUSTOM -> "Custom"
-    }
-    val fanSpeedText: String get() = fanPercent?.let { "$it %" } ?: NOT_REPORTED
-    val cpuText: String get() = cpuC?.let { "$it °C" } ?: NOT_REPORTED
-    val gpuText: String get() = gpuC?.let { "$it °C" } ?: NOT_REPORTED
+    val fanModeText: String get() = fanMode?.let(Banner::fanName) ?: NOT_REPORTED
+    val fanSpeedText: String get() = fanPercent?.let { percent(it) } ?: NOT_REPORTED
+    val cpuText: String get() = cpuC?.let { celsius(it) } ?: NOT_REPORTED
+    val gpuText: String get() = gpuC?.let { celsius(it) } ?: NOT_REPORTED
+    val boardText: String get() = boardC?.let { celsius(it, 1) } ?: NOT_REPORTED
 }
 
 data class ClusterSpec(val policy: Int, val cores: Int, val topMhz: Int)
@@ -100,8 +101,8 @@ data class SpecSheet(
     val android: String,
 ) {
     val socText: String get() = listOfNotNull(socModel, socName).distinct().joinToString(", ").ifEmpty { NOT_REPORTED }
-    val clustersText: List<String> get() = clusters.map { "${it.cores} × ${it.topMhz} MHz" }
-    val gpuText: String get() = listOfNotNull(gpuModel, gpuMaxMhz?.let { "$it MHz" }).joinToString(", ").ifEmpty { NOT_REPORTED }
+    val clustersText: List<String> get() = clusters.map { "${it.cores} × ${mhz(it.topMhz)}" }
+    val gpuText: String get() = listOfNotNull(gpuModel, gpuMaxMhz?.let { mhz(it) }).joinToString(", ").ifEmpty { NOT_REPORTED }
     val ramText: String get() = ramBytes?.let { "${(it / GIB).roundToInt()} GB" } ?: NOT_REPORTED
     val storageText: String get() = listOfNotNull(
         listOfNotNull(storageVendor, storageModel).joinToString(" ").ifEmpty { null },
@@ -119,7 +120,7 @@ data class DeviceReport(
     val spec: SpecSheet,
 ) {
     fun withSample(s: PowerSample): DeviceReport =
-        copy(cooling = cooling.copy(fanPercent = s.fanPercent, cpuC = s.cpuC, gpuC = s.gpuC))
+        copy(cooling = cooling.copy(fanPercent = s.fanPercent, cpuC = s.cpuC, gpuC = s.gpuC, boardC = s.skinC))
 }
 
 const val NOT_REPORTED = "Not reported"

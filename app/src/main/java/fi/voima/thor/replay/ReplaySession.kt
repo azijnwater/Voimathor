@@ -9,29 +9,32 @@ import android.util.Log
 import fi.voima.thor.core.root.RootClient
 import java.io.BufferedInputStream
 import java.io.DataInputStream
-import java.io.File
 import java.security.SecureRandom
 
 /**
- * One run of the capture process feeding one [SegmentRing]. [start] launches the root process and connects; a reader
- * thread then moves every sample into the ring until [stop], or until the stream ends, which reports [onEnd] with the
- * reason. Each session gets a fresh buffer: a new run never splices onto old footage.
+ * One run of the capture process feeding a [SegmentRing] owned by [Replay]. [start] launches the root process and
+ * connects; a reader thread then moves every sample into the ring until [stop], or until the stream ends, which
+ * reports [onEnd] with the reason. Stopping a session leaves [ring] intact so setting changes preserve buffered footage.
  */
 class ReplaySession(
     private val app: Context,
     private val prefs: ReplayPrefs,
+    val ring: SegmentRing,
     private val onEnd: (ReplayProblem) -> Unit,
 ) {
-    private val dir = File(app.cacheDir, "replay")
-    val ring = SegmentRing(dir, prefs.length.us)
     private var socket: LocalSocket? = null
     private var reader: Thread? = null
     @Volatile private var stopping = false
 
     /** Blocks for up to a few seconds. Null once samples can flow, or why the session could not start. */
     fun start(): ReplayProblem? {
-        val need = SegmentRing.diskBudgetBytes(prefs.length.us, prefs.bitsPerSecond) + SPARE_BYTES
-        if (StatFs(app.cacheDir.path).availableBytes < need) return ReplayProblem.NoSpace(need)
+        val budget = if (ring.inMemory) {
+            SegmentRing.clipBytes(prefs.length.us, prefs.savedBitsPerSecond) + SPARE_BYTES
+        } else {
+            SegmentRing.diskBudgetBytes(prefs.length.us, prefs.bitsPerSecond) + SPARE_BYTES
+        }
+        val need = (budget - ring.bytesOnDisk).coerceAtLeast(SPARE_BYTES)
+        if (StatFs(app.cacheDir.path).availableBytes < need) return ReplayProblem.NoSpace(budget)
         if (!RootClient.shared.available()) return ReplayProblem.NoRoot
 
         val name = "voima_replay_" + ByteArray(6).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
@@ -51,7 +54,6 @@ class ReplaySession(
         stopping = true
         runCatching { socket?.close() }
         runCatching { reader?.join(1_000) }
-        ring.close()
     }
 
     /** The capture process needs about a second to start its VM; keep trying for a few. */
@@ -75,21 +77,40 @@ class ReplaySession(
         var problem: ReplayProblem = ReplayProblem.Stopped
         var recording = false
         var lastSpaceCheck = System.currentTimeMillis()
+        var samplesSinceCheck = 0
+        val cachePath = app.cacheDir.path
+        // In-memory rings do not write to disk while recording, so skip periodic StatFs polling.
+        val statFs = if (ring.inMemory) null else StatFs(cachePath)
         try {
             val input = DataInputStream(BufferedInputStream(s.inputStream, 1 shl 16))
-            while (true) {
-                when (val r = RecordCodec.read(input) ?: break) {
-                    is Record.Format -> ring.setFormat(r.track, r.format)
-                    is Record.Sample -> { ring.append(r); recording = true }
-                    // A failure after footage arrived is a stop mid-session, not a recorder that never started.
-                    is Record.Failed -> { problem = if (recording) ReplayProblem.Stopped else ReplayProblem.Capture; break }
-                }
-                val now = System.currentTimeMillis()
-                if (now - lastSpaceCheck > SPACE_CHECK_MS) {
-                    lastSpaceCheck = now
-                    if (StatFs(app.cacheDir.path).availableBytes < MIN_FREE_BYTES) {
-                        problem = ReplayProblem.NoSpace(SegmentRing.diskBudgetBytes(prefs.length.us, prefs.bitsPerSecond) + SPARE_BYTES)
-                        break
+            val scratch = RecordCodec.SampleScratch()
+            var failed = false
+            while (!failed) {
+                val more = RecordCodec.readInto(
+                    input = input,
+                    scratch = scratch,
+                    onFormat = { track, format -> ring.setFormat(track, format) },
+                    onSample = { track, ptsUs, key, data, size ->
+                        ring.appendRaw(track, ptsUs, key, data, size)
+                        recording = true
+                    },
+                    onFailed = {
+                        // A failure after footage arrived is a stop mid-session, not a recorder that never started.
+                        problem = if (recording) ReplayProblem.Stopped else ReplayProblem.Capture
+                        failed = true
+                    },
+                )
+                if (!more) break
+                if (statFs != null && ++samplesSinceCheck >= SPACE_CHECK_SAMPLES) {
+                    samplesSinceCheck = 0
+                    val now = System.currentTimeMillis()
+                    if (now - lastSpaceCheck > SPACE_CHECK_MS) {
+                        lastSpaceCheck = now
+                        statFs.restat(cachePath)
+                        if (statFs.availableBytes < MIN_FREE_BYTES) {
+                            problem = ReplayProblem.NoSpace(SegmentRing.diskBudgetBytes(prefs.length.us, prefs.bitsPerSecond) + SPARE_BYTES)
+                            break
+                        }
                     }
                 }
             }
@@ -104,6 +125,7 @@ class ReplaySession(
         const val TAG = "VoimaReplay"
         const val CONNECT_WAIT_MS = 6_000L
         const val SPACE_CHECK_MS = 10_000L
+        const val SPACE_CHECK_SAMPLES = 256
         /** Free space left over after the buffer and a saved clip, so replay never fills the device. */
         const val SPARE_BYTES = 500L shl 20
         const val MIN_FREE_BYTES = 200L shl 20
@@ -115,7 +137,7 @@ sealed interface ReplayProblem {
     val message: String
 
     data object NoRoot : ReplayProblem {
-        override val message = "Replay needs root access. Open Voimathor, go to Setup and allow Root access."
+        override val message = "Replay needs the Thor's built-in root, which isn't answering. Open Voimathor, go to System > Access & setup and check again."
     }
 
     data class NoSpace(val needBytes: Long) : ReplayProblem {

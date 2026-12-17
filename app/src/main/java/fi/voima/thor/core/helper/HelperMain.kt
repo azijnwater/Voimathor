@@ -79,16 +79,36 @@ object HelperMain {
             ),
         )
         val ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "helper-tick").apply { isDaemon = true } }
+        val tickLock = Any()
         var ticking: ScheduledFuture<*>? = null
-        helper.onPowerHeld = { on ->
-            ticking?.cancel(false)
-            ticking = if (on) {
-                ticker.scheduleWithFixedDelay({ runCatching { helper.tick() } }, FanKeeper.TICK_MS, FanKeeper.TICK_MS, TimeUnit.MILLISECONDS)
-            } else null
+        var scheduleNext: (() -> Unit)? = null
+        scheduleNext = {
+            synchronized(tickLock) {
+                ticking?.cancel(false)
+                ticking = null
+                val delayMs = helper.tickIntervalMs
+                if (delayMs > 0L) {
+                    ticking = ticker.schedule({
+                        runCatching { helper.tick() }
+                        scheduleNext?.invoke()
+                    }, delayMs, TimeUnit.MILLISECONDS)
+                }
+            }
+        }
+        helper.onTickNeeded = { on ->
+            synchronized(tickLock) {
+                if (on) {
+                    scheduleNext()
+                } else if (ticking != null) {
+                    ticking?.cancel(false)
+                    ticking = null
+                }
+            }
         }
 
         val outcomes = helper.serve(socket.inputStream, socket.outputStream)
         ticker.shutdownNow()
+        io.close()
         runCatching { socket.close() }
         settings.close()
         Log.i(TAG, "handed back: ${outcomes.count { !it.ok }} of ${outcomes.size} steps failed; fan rewrites ${helper.fanRewrites}; dump timeouts ${helper.dumpTimeouts}")
@@ -110,6 +130,15 @@ object BinderDump : SurfaceDump {
     private const val SERVICE = "SurfaceFlinger"
     private const val READ_TIMEOUT_MS = 3_000L
 
+    private val readerPool = Executors.newSingleThreadExecutor { r -> Thread(r, "helper-sf-reader").apply { isDaemon = true } }
+
+    /** Reused exclusively on [readerPool]'s single thread to avoid allocating ByteArrayOutputStream + buffers per dump. */
+    private var readBuf = ByteArray(16 * 1024)
+
+    private val devNull: ParcelFileDescriptor? by lazy {
+        runCatching { ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_WRITE_ONLY) }.getOrNull()
+    }
+
     private val binder: IBinder? by lazy {
         runCatching {
             Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java).invoke(null, SERVICE) as IBinder?
@@ -118,18 +147,39 @@ object BinderDump : SurfaceDump {
 
     override fun dump(args: List<String>): String? = runCatching {
         val b = binder ?: return null
+        // Control commands (-clear, -enable, -disable) produce no needed output; skip pipe + reader thread overhead.
+        if (args.isNotEmpty() && args[0] == "--timestats" && "-dump" !in args) {
+            val sink = devNull
+            if (sink != null) {
+                b.dump(sink.fileDescriptor, args.toTypedArray())
+            } else {
+                ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_WRITE_ONLY).use { dn ->
+                    b.dump(dn.fileDescriptor, args.toTypedArray())
+                }
+            }
+            return ""
+        }
         val (readEnd, writeEnd) = ParcelFileDescriptor.createPipe()
-        var text: String? = null
         // The service writes while the call is in flight; read at the same time so a full pipe can't stall it.
-        val reader = Thread({
-            text = runCatching { ParcelFileDescriptor.AutoCloseInputStream(readEnd).use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
-        }, "helper-sf-dump").apply { isDaemon = true; start() }
+        val future = readerPool.submit<String?> {
+            runCatching {
+                ParcelFileDescriptor.AutoCloseInputStream(readEnd).use { input ->
+                    var n = 0
+                    while (true) {
+                        if (n == readBuf.size) readBuf = readBuf.copyOf(readBuf.size * 2)
+                        val got = input.read(readBuf, n, readBuf.size - n)
+                        if (got < 0) break
+                        n += got
+                    }
+                    String(readBuf, 0, n, Charsets.UTF_8)
+                }
+            }.getOrNull()
+        }
         try {
             b.dump(writeEnd.fileDescriptor, args.toTypedArray())
         } finally {
             writeEnd.close()
         }
-        reader.join(READ_TIMEOUT_MS)
-        text
+        future.get(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
     }.getOrNull()
 }

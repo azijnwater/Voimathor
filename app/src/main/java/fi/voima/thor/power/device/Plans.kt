@@ -18,7 +18,7 @@ object ModeCaps {
 
     fun of(mode: PowerMode, policies: List<CpuPolicy>, gpu: GpuTable?, custom: Limits = Limits()): Caps = when (mode) {
         PowerMode.MAX, PowerMode.AUTO -> Caps(policies.associate { it.id to it.top }, gpu?.let { 0 })
-        PowerMode.BALANCED -> Caps(policies.associate { it.id to it.nearest(it.top * BALANCED_CPU) }, gpu?.let { 0 })
+        PowerMode.BALANCED -> Caps(policies.associate { it.id to it.nearest(it.nominalTop * BALANCED_CPU) }, gpu?.let { 0 })
         PowerMode.BATTERY_SAVER -> Caps(
             policies.associate { it.id to saverCap(it) },
             gpu?.let { it.level(it.khz(0) * SAVER_GPU) },
@@ -29,9 +29,9 @@ object ModeCaps {
         )
     }
 
-    /** 55 % of top; on the big core, one step lower again when that lands on its top two steps. */
+    /** 55 % of the nominal top; on the big core, one step lower again when that lands on its top two steps. */
     private fun saverCap(p: CpuPolicy): Int {
-        val cap = p.nearest(p.top * SAVER_CPU)
+        val cap = p.nearest(p.nominalTop * SAVER_CPU)
         if (ThorLayout.BIG_CPU !in p.cpus) return cap
         val i = p.freqsKhz.indexOf(cap)
         return if (i >= p.freqsKhz.size - 2) p.freqsKhz[(i - 1).coerceAtLeast(0)] else cap
@@ -54,6 +54,8 @@ data class HandBackState(
     val governors: Map<Int, String> = emptyMap(),
     val framePackages: Set<String> = emptySet(),
     val fanDriven: Boolean = false,
+    /** AYN's `performance_mode` before power set it to Standard; null when power hasn't touched it. */
+    val perfModeBefore: Int? = null,
 )
 
 /** `Settings.System` `peak_refresh_rate` and `min_refresh_rate` as read; null means the key was absent. */
@@ -68,11 +70,12 @@ object PowerPlans {
     fun governor(policy: CpuPolicy, governor: String) = Step.Write("${policy.dir}/scaling_governor", governor)
 
     /**
-     * Caps [policy] at [khz]. When the cluster's min is above the new cap, the min goes to the bottom first,
-     * since the kernel won't take a max below the min.
+     * Caps [policy] at [khz]. A min above the bottom goes to the bottom first: the kernel won't take a max below the
+     * min, and AYN's High Performance pins the min to the top, which would hold the cluster at full clock under any
+     * cap.
      */
     fun cpuCap(policy: CpuPolicy, khz: Int, currentMinKhz: Int?): List<Step> = buildList {
-        if (currentMinKhz != null && currentMinKhz > khz) {
+        if (currentMinKhz != null && currentMinKhz > policy.bottom) {
             add(Step.Write("${policy.dir}/scaling_min_freq", policy.bottom.toString(), WRITABLE, CAP_LOCKED))
         }
         add(Step.Write("${policy.dir}/scaling_max_freq", khz.toString(), WRITABLE, CAP_LOCKED))
@@ -133,19 +136,31 @@ object PowerPlans {
         }
         possibleCpus.filter { it != 0 }.forEach { add(coreOnline(it, true)) }
         state.framePackages.sorted().forEach { addAll(FrameCap.clear(it)) }
-        if (state.fanDriven) addAll(FanPlans.vendorMode(FanMode.SMART))
+        if (state.fanDriven) addAll(FanPlans.vendorRaw(FanPlans.VENDOR_SMART))
+        state.perfModeBefore?.let { add(perfMode(it)) }
     }
 
     /**
+     * AYN's own `performance_mode`. Anything above Standard makes the vendor service pin every cluster's min at its
+     * top again within seconds, so power holds Standard while it manages the clocks and puts the old value back.
+     */
+    const val PERF_MODE = "performance_mode"
+    const val PERF_STANDARD = 0
+
+    fun perfMode(value: Int): Step = settingsPut(PERF_MODE, value.toString())
+
+    /**
      * The part of [state] that running [plan] (its [handBack]) put back, from each step's [ok]: a governor when its
-     * write worked, a package when every clear step worked, the fan when the whole mode change did.
+     * write worked, a package when every clear step worked, the fan when the whole mode change did, AYN's performance
+     * mode when its write did.
      */
     fun restored(state: HandBackState, policies: List<CpuPolicy>, plan: List<Step>, ok: List<Boolean>): HandBackState {
         fun worked(steps: List<Step>) = steps.all { s -> plan.indexOf(s).let { i -> i >= 0 && ok.getOrElse(i) { false } } }
         return HandBackState(
             governors = state.governors.filter { (id, g) -> policies.firstOrNull { it.id == id }?.let { worked(listOf(governor(it, g))) } == true },
             framePackages = state.framePackages.filter { worked(FrameCap.clear(it)) }.toSet(),
-            fanDriven = state.fanDriven && worked(FanPlans.vendorMode(FanMode.SMART)),
+            fanDriven = state.fanDriven && worked(FanPlans.vendorRaw(FanPlans.VENDOR_SMART)),
+            perfModeBefore = state.perfModeBefore?.takeIf { worked(listOf(perfMode(it))) },
         )
     }
 

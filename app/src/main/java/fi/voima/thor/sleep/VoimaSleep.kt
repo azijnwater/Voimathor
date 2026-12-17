@@ -1,6 +1,7 @@
 package fi.voima.thor.sleep
 
 import fi.voima.thor.core.Conflict
+import fi.voima.thor.core.Thor
 import android.content.Context
 import fi.voima.thor.core.settings.VoimaSettings
 import kotlinx.coroutines.flow.StateFlow
@@ -43,8 +44,13 @@ object VoimaSleep {
 
     // ---- Start ----------------------------------------------------------------------------------------------------
 
-    /** Safe to call repeatedly. Does nothing until setup is finished, no other sleep app is installed and Manage sleep is on. */
-    fun start(context: Context) = host(context).start()
+    /**
+     * Safe to call repeatedly. Does nothing off a Thor, and until setup is finished, no other sleep app is installed
+     * and Manage sleep is on.
+     */
+    fun start(context: Context) {
+        if (Thor.supported()) host(context).start()
+    }
 
     /** Another sleep app is installed and enabled. */
     fun standaloneInstalled(context: Context): Boolean = Conflict.SLEEP.installed(context)
@@ -108,4 +114,20 @@ object VoimaSleep {
 
     /** From [SleepAlarmReceiver]; returns before the delay step runs. */
     internal fun alarmFired(context: Context) = host(context).alarmFired()
+
+    /** Replaces all sleep settings at once (e.g. config import). */
+    fun replaceSettings(context: Context, next: SleepSettings) = host(context).replaceSettings(next)
+
+    /** Resets live sleep state if initialized, or clears all `voima_sleep*` preference files directly. */
+    fun reset(context: Context) {
+        val app = context.applicationContext
+        val live = instance?.takeIf { instanceApp === app }
+        if (live != null) {
+            live.reset()
+            return
+        }
+        for (file in SleepHost.SLEEP_PREFS_FILES) {
+            app.getSharedPreferences(file, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
 }

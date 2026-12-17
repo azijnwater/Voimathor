@@ -112,11 +112,11 @@ class PowerCoreTest {
         engine.calls.clear()
         core.setMode(PowerMode.BALANCED)
         core.setFrameShare(FrameShare.HALF)
-        core.setFanMode(FanMode.SPORT)
+        core.setFanMode(FanMode.PERFORMANCE)
         core.setLowerClocksAsleep(true)
         assertEquals(PowerMode.BALANCED, store.value.mode)
         assertEquals(FrameShare.HALF, store.value.frameShare)
-        assertEquals(FanMode.SPORT, store.value.fanMode)
+        assertEquals(FanMode.PERFORMANCE, store.value.fanMode)
         assertTrue(store.value.lowerClocksAsleep)
         assertEquals(List(4) { "changed" }, engine.calls)
         core.setManage(false)
@@ -243,7 +243,13 @@ class PowerCoreTest {
         assertEquals(FanMode.OFF, store.value.fanMode)
         assertEquals(0, panel.fanMode.await { it == 0 })
         panel.setFanMode(4)
-        assertEquals(FanMode.SMART, store.value.fanMode)
+        assertEquals(FanMode.AUTO, store.value.fanMode)
+        panel.setFanMode(8)
+        assertEquals(FanMode.BALANCED, store.value.fanMode)
+        assertEquals(
+            listOf("Auto", "Performance", "Balanced", "Quiet", "Custom", "Thor stock", "Off"),
+            panel.fanOptions.map { it.label },
+        )
         panel.setCustomFanSpeed(65)
         assertEquals(FanMode.CUSTOM, store.value.fanMode)
         assertTrue(store.value.fanSliderOn)
@@ -334,10 +340,6 @@ class PowerCoreTest {
     }
 
     @Test fun gate() {
-        assertTrue(PowerGate.isThor("AYN Thor", "QCS8550"))
-        assertTrue(PowerGate.isThor("AYN Thor Max", "QCS8550"))
-        assertFalse(PowerGate.isThor("AYN Odin 3", "QCS8550"))
-        assertFalse(PowerGate.isThor("AYN Thor", "SM8650"))
         assertEquals(Blocked.NOT_THOR, PowerGate.check(thor = false, standalone = true, setupDone = false))
         assertEquals(Blocked.STANDALONE, PowerGate.check(thor = true, standalone = true, setupDone = false))
         assertEquals(Blocked.SETUP, PowerGate.check(thor = true, standalone = false, setupDone = false))

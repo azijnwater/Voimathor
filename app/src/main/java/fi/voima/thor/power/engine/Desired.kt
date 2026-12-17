@@ -43,11 +43,30 @@ sealed interface FanWant {
     /** Power never writes `fan_mode`. */
     data object Unmanaged : FanWant
 
-    /** A vendor-driven mode, Off included. */
-    data class Vendor(val mode: FanMode) : FanWant
+    /** Thor stock: the vendor's own Smart mode ([FanMode.STOCK]). */
+    data object Stock : FanWant
 
-    /** Power drives the duty: by the curve plus [shift], or holding [holdC] when set. */
-    data class Custom(val curve: List<FanPoint>, val shift: Int, val holdC: Int?) : FanWant
+    /** Voima drives the PWM duty directly through FanDriver + FanKeeper, fused with [batteryGuard] and [skinGuard]. */
+    sealed interface Driven : FanWant {
+        val batteryGuard: List<FanPoint>
+        val skinGuard: List<FanPoint>
+    }
+
+    /** A fixed curve: by [curve] + [shift], or holding [holdC] when set. */
+    data class Custom(
+        val curve: List<FanPoint>,
+        val shift: Int,
+        val holdC: Int?,
+        override val batteryGuard: List<FanPoint> = emptyList(),
+        override val skinGuard: List<FanPoint> = emptyList(),
+    ) : Driven
+
+    /** Auto: the driver picks Quiet, Balanced or Performance from the workload ([AutoTierPicker]). */
+    data class Auto(
+        val gaming: Boolean,
+        override val batteryGuard: List<FanPoint> = FanProfiles.BATTERY_GUARD,
+        override val skinGuard: List<FanPoint> = FanProfiles.SKIN_GUARD,
+    ) : Driven
 }
 
 /** Why the tuning in effect is what it is. */
@@ -80,7 +99,7 @@ fun desire(inputs: PowerInputs, tables: Tables): Desired? {
         else -> tuned(tables, (mode as GameMode.Of).mode, s, globalLimits(s)) to own
     }
     val frameCaps = if (auto?.frameFps != null && !inputs.asleep) mapOf(auto.pkg to auto.frameFps) else emptyMap()
-    return Desired(tuning, frameCaps, fan(game?.fan ?: s.fanMode, s), source)
+    return Desired(tuning, frameCaps, fan(game?.fan ?: s.fanMode, s, gaming = inputs.game != null), source)
 }
 
 private fun setupLimits(s: PowerSettings, id: String): Limits = s.setups.firstOrNull { it.id == id }?.limits ?: s.customLimits
@@ -92,12 +111,24 @@ private fun tuned(tables: Tables, mode: PowerMode, s: PowerSettings, limits: Lim
     return Tuning.Tuned(caps.cpuKhz, PowerPlans.governors(mode, tables.policies, s.customGovernor), caps.gpuLevel)
 }
 
-private fun fan(mode: FanMode?, s: PowerSettings): FanWant = when (mode) {
+private fun fan(mode: FanMode?, s: PowerSettings, gaming: Boolean): FanWant = when (mode) {
     null -> FanWant.Unmanaged
-    FanMode.CUSTOM -> when {
-        s.fanSliderOn -> FanWant.Custom(listOf(FanPoint(30, s.fanSlider), FanPoint(95, s.fanSlider)), 0, null)
-        s.fanStyle == FanStyle.HOLD -> FanWant.Custom(s.fanCurve, 0, s.holdTempC)
-        else -> FanWant.Custom(s.fanCurve, s.fanShift, null)
+    FanMode.STOCK -> FanWant.Stock
+    FanMode.OFF -> preset(FanProfiles.OFF_CURVE)
+    FanMode.AUTO -> FanWant.Auto(gaming)
+    FanMode.PERFORMANCE -> preset(FanProfiles.PERFORMANCE_CURVE)
+    FanMode.BALANCED -> preset(FanProfiles.BALANCED_CURVE)
+    FanMode.QUIET -> preset(FanProfiles.QUIET_CURVE)
+    FanMode.CUSTOM -> {
+        val guard = FanProfiles.batteryGuardFor(FanMode.CUSTOM, s.fanBatteryGuard)
+        val skin = FanProfiles.skinGuardFor(FanMode.CUSTOM)
+        when {
+            s.fanSliderOn -> FanWant.Custom(listOf(FanPoint(30, s.fanSlider), FanPoint(95, s.fanSlider)), 0, null, guard, skin)
+            s.fanStyle == FanStyle.HOLD -> FanWant.Custom(s.fanCurve, 0, s.holdTempC, guard, skin)
+            else -> FanWant.Custom(s.fanCurve, s.fanShift, null, guard, skin)
+        }
     }
-    else -> FanWant.Vendor(mode)
 }
+
+private fun preset(curve: List<FanPoint>) =
+    FanWant.Custom(curve, shift = 0, holdC = null, batteryGuard = FanProfiles.BATTERY_GUARD, skinGuard = FanProfiles.SKIN_GUARD)

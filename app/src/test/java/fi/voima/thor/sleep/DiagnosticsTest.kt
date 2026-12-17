@@ -37,7 +37,7 @@ class DiagnosticsTest {
             "== Apps ==", "Syncthing-Fork: 3.19, Auto, running, usable", "BasicSync: not installed",
             "== Cycle record ==", "Wi-Fi: on -> off", "Pending restore: Wi-Fi",
             "== Battery ==", "Design as read (uAh): 520000", "Design used (uAh): 5200000", "Design taken as 10x: yes",
-            "Capacity (uAh): 5000000 from learned full", "Health: 96.2 %",
+            "Capacity (uAh): 5000000 from learned full", "Health: 96.2%",
             "== Last 5 sessions ==",
             "== Activity log ==", "  Wi-Fi turned off", "  Bluetooth already off",
         )

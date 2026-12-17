@@ -65,17 +65,29 @@ class ForegroundDetector(
     private var candidate: String? = null
     private var neutralSince: Long? = null
     private var readTop = true
+    private var lastQueryAt: Long? = null
 
     /** Returns the game in front after this tick. */
     fun tick(): String? {
         val t = now()
-        val list = events.resumed(t - WINDOW_MS, t)
+        val prev = lastQueryAt
+        val from = if (prev == null || t < prev || t - prev >= WINDOW_MS) {
+            t - WINDOW_MS
+        } else {
+            maxOf(t - WINDOW_MS, prev - OVERLAP_MS)
+        }
+        val list = events.resumed(from, t)
         if (list == null) {
             forget()
             return null
         }
-        val secondary = facts.secondaryHomeClasses()
-        val newest = list.filterNot { Neutral.isSecondaryHome(it.cls, secondary) }.maxByOrNull { it.atMs }
+        lastQueryAt = t
+        val newest = if (list.isEmpty()) {
+            null
+        } else {
+            val secondary = facts.secondaryHomeClasses()
+            list.filterNot { Neutral.isSecondaryHome(it.cls, secondary) }.maxByOrNull { it.atMs }
+        }
         if (newest != null && newest.pkg != candidate) {
             candidate = newest.pkg
             readTop = false
@@ -105,6 +117,7 @@ class ForegroundDetector(
         candidate = null
         neutralSince = null
         readTop = true
+        lastQueryAt = null
     }
 
     private fun place(pkg: String, t: Long) {
@@ -118,6 +131,7 @@ class ForegroundDetector(
 
     companion object {
         const val WINDOW_MS = 10_000L
+        const val OVERLAP_MS = 500L
         const val GRACE_MS = 3_000L
     }
 }

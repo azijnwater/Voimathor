@@ -3,8 +3,10 @@ package fi.voima.thor.panel.ui
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import fi.voima.thor.panel.controls.TelemetrySnapshot
@@ -136,8 +138,8 @@ class ThorPanelScreenUiTest {
                         fps = 118,
                         cpuTempC = 64f,
                         fanPercent = 45,
-                        cpuCurFreqGhz = 2.45f,
-                        cpuMaxFreqGhz = 3.2f,
+                        cpuCurFreqMhz = 2450f,
+                        cpuMaxFreqMhz = 3200f,
                         gpuCurFreqMhz = 520f,
                         gpuMaxFreqMhz = 680f,
                         powerWatts = 11.4f,
@@ -160,7 +162,7 @@ class ThorPanelScreenUiTest {
 
         // Full readouts: TEMP, FAN, and 4 ring gauges
         rule.onNodeWithText("TEMP").assertIsDisplayed()
-        rule.onNodeWithText("64℃").assertIsDisplayed().performClick()
+        rule.onNodeWithText("64°C").assertIsDisplayed().performClick()
         assertTrue(tempToggled)
         rule.onNodeWithText("FAN").assertIsDisplayed()
         rule.onNodeWithText("45%").assertIsDisplayed()
@@ -184,7 +186,7 @@ class ThorPanelScreenUiTest {
                     telemetry = TelemetrySnapshot(
                         cpuTempC = 52f,
                         fanPercent = 30,
-                        cpuCurFreqGhz = 1.8f,
+                        cpuCurFreqMhz = 1800f,
                         gpuCurFreqMhz = 340f,
                         powerWatts = 8.5f,
                         ramUsedGb = 5.4f,
@@ -196,13 +198,41 @@ class ThorPanelScreenUiTest {
 
         rule.onAllNodesWithText("CURRENT FPS").assertCountEquals(0)
         rule.onNodeWithText("TEMP").assertIsDisplayed()
-        rule.onNodeWithText("52℃").assertIsDisplayed()
+        rule.onNodeWithText("52°C").assertIsDisplayed()
         rule.onNodeWithText("FAN").assertIsDisplayed()
         rule.onNodeWithText("30%").assertIsDisplayed()
         rule.onNodeWithText("CPU").assertIsDisplayed()
         rule.onNodeWithText("GPU").assertIsDisplayed()
         rule.onNodeWithText("PWR").assertIsDisplayed()
         rule.onNodeWithText("RAM").assertIsDisplayed()
+        rule.onNodeWithText("1800 MHz").assertIsDisplayed()
+        rule.onNodeWithText("340 MHz").assertIsDisplayed()
+        rule.onNodeWithText("8.5 W").assertIsDisplayed()
+        rule.onNodeWithText("5.4 GB").assertIsDisplayed()
+    }
+
+    @Test
+    fun chargingPowerReadsAsChargingAndTilesHaveNoSecondLine() {
+        rule.setContent {
+            ThorPanelScreen(
+                state = ThorPanelUiState(
+                    activeTab = 1,
+                    layout = PanelLayout.STANDARD,
+                    telemetry = TelemetrySnapshot(cpuCurFreqMhz = 2960f, gpuCurFreqMhz = 680f, powerWatts = -2.57f),
+                    quickTiles = listOf(
+                        QuickToggleTileUi(PanelTile.FAN_CONTROL, label = "Smart Mode", active = true),
+                        QuickToggleTileUi(PanelTile.CLEAR_MEMORY),
+                    ),
+                ),
+            )
+        }
+
+        assertTrue(rule.onAllNodesWithText("Charging", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(rule.onAllNodesWithText("2.57", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        rule.onAllNodesWithText("-2.57", useUnmergedTree = true).assertCountEquals(0)
+        assertTrue(rule.onAllNodesWithText("2960", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(rule.onAllNodesWithText("Smart Mode", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        rule.onAllNodesWithText("Thor's own", useUnmergedTree = true).assertCountEquals(0)
     }
 
     @Test
@@ -256,10 +286,6 @@ class ThorPanelScreenUiTest {
         var clockClicked = false
         var stopRecordingClicked = false
 
-        assertEquals("0.0KB/S", formatStatusNetworkSpeed(400.0))
-        assertEquals("12.5KB/S", formatStatusNetworkSpeed(12.5 * 1024.0))
-        assertEquals("2.0MB/S", formatStatusNetworkSpeed(2.0 * 1024.0 * 1024.0))
-
         rule.setContent {
             ThorPanelScreen(
                 state = ThorPanelUiState(
@@ -270,7 +296,7 @@ class ThorPanelScreenUiTest {
                         recordingElapsedText = "01:23",
                         bluetoothConnected = true,
                         networkConnected = true,
-                        networkRxBytesPerSec = 256.0, // suppressed to 0.0KB/S
+                        networkRxBytesPerSec = 256.0, // suppressed to 0 KB/s
                         wifiConnected = true,
                         wifiLevel = 3,
                         batteryPercent = 78,
@@ -290,9 +316,71 @@ class ThorPanelScreenUiTest {
         rule.onNodeWithText("01:23").assertIsDisplayed().performClick()
         assertTrue(stopRecordingClicked)
 
-        rule.onNodeWithText("0.0KB/S").assertIsDisplayed()
+        rule.onNodeWithText("0 KB/s").assertIsDisplayed()
         rule.onNodeWithText("78%").assertIsDisplayed()
         rule.onNodeWithContentDescription("Bluetooth connected").assertIsDisplayed()
         rule.onNodeWithContentDescription("Wi-Fi signal").assertIsDisplayed()
+    }
+
+    @Test
+    fun oledIdleAutoDimEngagesAfterSixtySecondsAndWakesWithoutConsumingTap() {
+        rule.mainClock.autoAdvance = false
+        var selectedMode = -1
+
+        rule.setContent {
+            ThorPanelScreen(
+                state = ThorPanelUiState(
+                    activeTab = 0,
+                    oledIdleAutoDim = true,
+                    displayMode = DisplayMode.DUAL,
+                ),
+                callbacks = ThorPanelCallbacks(
+                    onSelectDisplayMode = { selectedMode = it },
+                ),
+            )
+        }
+        rule.mainClock.advanceTimeBy(100)
+        rule.waitForIdle()
+
+        // Not dimmed before 60 s.
+        rule.mainClock.advanceTimeBy(59_000)
+        rule.waitForIdle()
+        rule.onAllNodesWithTag(OLED_DIM_SCRIM_TAG).assertCountEquals(0)
+
+        // Dim scrim engages after 60 s of inactivity.
+        rule.mainClock.advanceTimeBy(2_000)
+        rule.waitForIdle()
+        rule.onNodeWithTag(OLED_DIM_SCRIM_TAG).assertIsDisplayed()
+
+        // Tap wakes the panel and passes through without consuming the click.
+        rule.onNodeWithText("Top only").performClick()
+        rule.mainClock.advanceTimeBy(300)
+        rule.waitForIdle()
+        assertEquals(DisplayMode.TOP_ONLY, selectedMode)
+        rule.onAllNodesWithTag(OLED_DIM_SCRIM_TAG).assertCountEquals(0)
+
+        // Another 60 s of inactivity re-engages dim scrim.
+        rule.mainClock.advanceTimeBy(61_000)
+        rule.waitForIdle()
+        rule.onNodeWithTag(OLED_DIM_SCRIM_TAG).assertIsDisplayed()
+    }
+
+    @Test
+    fun oledIdleAutoDimSuppressedDuringTileEditAndSetupPreview() {
+        rule.mainClock.autoAdvance = false
+
+        rule.setContent {
+            ThorPanelScreen(
+                state = ThorPanelUiState(
+                    activeTab = 1,
+                    oledIdleAutoDim = true,
+                    setupPreviewActive = true,
+                    quickTiles = sampleTiles(4),
+                ),
+            )
+        }
+        rule.mainClock.advanceTimeBy(70_000)
+        rule.waitForIdle()
+        rule.onAllNodesWithTag(OLED_DIM_SCRIM_TAG).assertCountEquals(0)
     }
 }

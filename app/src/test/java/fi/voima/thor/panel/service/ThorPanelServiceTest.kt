@@ -56,6 +56,7 @@ class ThorPanelServiceTest {
         )
         assertNull(notification.extras.getCharSequence(Notification.EXTRA_TEXT))
         assertTrue((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+        assertNotNull(notification.contentIntent)
     }
 
     @Test

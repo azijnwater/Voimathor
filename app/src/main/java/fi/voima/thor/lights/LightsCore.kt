@@ -127,6 +127,11 @@ class LightsCore(
     private var holding = false
     private var helperStatus: HelperStatus = HelperStatus.Stopped
     private var screenOn = true
+    private var inGame = false
+    private var savedBrightnessBeforeDim: String? = null
+    private var savedSticksBeforeOff = false
+    private var flashing = false
+    private var cancelFlash: (() -> Unit)? = null
     private var battery = 100
     private var charging = false
     private var hardware = Hardware()
@@ -189,6 +194,8 @@ class LightsCore(
     fun setRight(rgb: Rgb) = stored { store.setRight(rgb) }
     fun setSpeed(speed: Speed) = stored { store.setSpeed(speed) }
     fun setWhileCharging(rule: ChargingRule) = stored { store.setWhileCharging(rule) }
+    fun setInGame(rule: InGameLights) = stored { store.setInGame(rule) }
+    fun setFlashOnReplaySave(on: Boolean) = stored { store.setFlashOnReplaySave(on) }
 
     /** Copies the preset's look and turns Manage lights on; false when [id] isn't a preset. */
     fun pick(id: String): Boolean = store.pick(id).also { if (it) loop.post(::apply) }
@@ -197,6 +204,31 @@ class LightsCore(
     fun saveAsPreset(): Preset? = store.saveAsPreset().also { loop.post(::apply) }
     fun rename(id: String, name: String) = stored { store.rename(id, name) }
     fun delete(id: String) = stored { store.delete(id) }
+
+    /** Replaces all lights settings at once (e.g. config import) and applies them on the loop. */
+    fun replaceSettings(next: LightsSettings) = stored { store.update { next } }
+
+    /** Resets lights settings to defaults, emits defaults immediately, and hands back active control on the loop. */
+    fun reset() {
+        store.reset(clearLedger = !(started && holding))
+        _state.value = _state.value.copy(
+            settings = LightsSettings(),
+            inEffect = InEffect.ThorsOwn,
+            problem = null,
+            lookStartMs = null,
+        )
+        loop.post {
+            forSetup = false
+            inGame = false
+            cancelFlash?.invoke()
+            cancelFlash = null
+            flashing = false
+            cancelBrightness?.invoke()
+            cancelBrightness = null
+            pendingBrightness = null
+            apply()
+        }
+    }
 
     /** Reads the hardware again and publishes; also how the state gets its first reading before [start]. */
     fun refresh() = loop.post(::apply)
@@ -219,12 +251,16 @@ class LightsCore(
 
     /** Shared hardware value; works in every state, Manage lights or not. */
     fun setSticks(on: Boolean) = loop.post {
+        savedSticksBeforeOff = false
         put(LightSettings.KEY_ENABLED, if (on) Hardware.STICKS_ON else Hardware.STICKS_OFF)
         apply()
     }
 
     /** Shared hardware value. Without a helper, at most [BRIGHTNESS_PER_S] writes a second, and the last value always lands. */
-    fun setBrightness(percent: Int) = loop.post { brightness(Hardware.brightnessValue(percent)) }
+    fun setBrightness(percent: Int) = loop.post {
+        savedBrightnessBeforeDim = null
+        brightness(Hardware.brightnessValue(percent))
+    }
 
     /**
      * The wizard's Skip (section 8): after every change posted before it, puts back [was]'s Manage lights, look, switch
@@ -234,7 +270,14 @@ class LightsCore(
         cancelBrightness?.invoke()
         cancelBrightness = null
         pendingBrightness = null
-        store.update { it.copy(manage = was.manage, look = was.look) }
+        store.update {
+            it.copy(
+                manage = was.manage,
+                look = was.look,
+                inGame = was.settings.inGame,
+                flashOnReplaySave = was.settings.flashOnReplaySave,
+            )
+        }
         hardware = device.read()
         if (hardware.sticks != was.hardware.sticks && was.hardware.sticks != null) put(LightSettings.KEY_ENABLED, was.hardware.sticks)
         val before = was.hardware.brightness
@@ -243,6 +286,34 @@ class LightsCore(
     }
 
     fun setScreen(on: Boolean) = loop.post { screen(on) }
+
+    /** Updates whether a game is currently in the foreground (from `VoimaPower`). */
+    fun setInGame(active: Boolean) = loop.post {
+        if (active == inGame) return@post
+        inGame = active
+        apply()
+    }
+
+    /** Triggers a brief green confirmation flash on both sticks when Instant Replay saves a clip. */
+    fun onReplaySaved() = loop.post {
+        if (!supported || !runnable) return@post
+        val s = store.value
+        if (!s.manage || !s.flashOnReplaySave) return@post
+        hardware = device.read()
+        if (!hardware.sticksOn) return@post
+        cancelFlash?.invoke()
+        flashing = true
+        if (helperStatus is HelperStatus.Up) {
+            play(force = true)
+        } else {
+            put(LightSettings.KEY_COLOR, REPLAY_FLASH_LOOK.colours.keyValue)
+        }
+        cancelFlash = loop.schedule(REPLAY_FLASH_MS) {
+            cancelFlash = null
+            flashing = false
+            apply()
+        }
+    }
 
     /** The sticky battery broadcast's level and plug state. */
     fun setBattery(percent: Int, plugged: Boolean) = loop.post {
@@ -282,6 +353,7 @@ class LightsCore(
         val s = store.value
         // Not started yet (or before setup): the Thor shows its own colours, unless the sticks are off.
         val want = runnable && s.manage
+        reconcileInGame(want, s)
         if (!want) {
             if (holding) handBack()
             inEffect = InEffect.of(hardware.sticksOn, manage = false, charging, s.look)
@@ -294,6 +366,36 @@ class LightsCore(
         inEffect = InEffect.of(hardware.sticksOn, manage = true, charging, s.look)
         if (helperStatus is HelperStatus.Up) play(force = false)
         publish()
+    }
+
+    private fun reconcileInGame(want: Boolean, s: LightsSettings) {
+        val activeRule = if (want && inGame) s.inGame else InGameLights.KEEP
+        if (activeRule == InGameLights.OFF) {
+            if (!savedSticksBeforeOff && hardware.sticksOn) {
+                savedSticksBeforeOff = true
+                put(LightSettings.KEY_ENABLED, Hardware.STICKS_OFF)
+                hardware = device.read()
+            }
+        } else if (savedSticksBeforeOff) {
+            savedSticksBeforeOff = false
+            put(LightSettings.KEY_ENABLED, Hardware.STICKS_ON)
+            hardware = device.read()
+        }
+
+        if (activeRule == InGameLights.DIM) {
+            if (savedBrightnessBeforeDim == null && hardware.brightnessPercent > IN_GAME_DIM_PERCENT) {
+                savedBrightnessBeforeDim = hardware.brightness ?: Hardware.brightnessValue(hardware.brightnessPercent)
+                put(LightSettings.KEY_BRIGHTNESS, Hardware.brightnessValue(IN_GAME_DIM_PERCENT))
+                hardware = device.read()
+            }
+        } else if (savedBrightnessBeforeDim != null) {
+            val restore = savedBrightnessBeforeDim
+            savedBrightnessBeforeDim = null
+            if (restore != null) {
+                put(LightSettings.KEY_BRIGHTNESS, restore)
+                hardware = device.read()
+            }
+        }
     }
 
     /** Sends the ledger, the inputs and the look in effect, each only when it changed unless [force]. */
@@ -318,15 +420,37 @@ class LightsCore(
             sendLedger()
         }
         val before = sent
+        val targetLook: Look
+        val targetBeat: Boolean
+        when {
+            flashing -> {
+                targetLook = REPLAY_FLASH_LOOK
+                targetBeat = false
+            }
+            inGame && store.value.inGame == InGameLights.PAUSE && fixedColour() == null -> {
+                // Freeze animated effects to a single static frame while gaming (0% system_server CPU, 0 flash writes).
+                val frozenPair = if (e.look.effect.usesColours) {
+                    e.look.colours
+                } else {
+                    Effects.frame(e.look, Inputs(battery, charging, Heat.steady(35.0)), 0L, beat = false)
+                }
+                targetLook = Look.staticOf(frozenPair)
+                targetBeat = false
+            }
+            else -> {
+                targetLook = e.look
+                targetBeat = e.beat
+            }
+        }
         // The phase carries over a colour or speed change; a new effect or the beat starts it again.
-        val startMs = if (before != null && before.look.effect == e.look.effect && before.beat == e.beat) before.startMs else now()
-        val next = Sent(e.look, e.beat, startMs)
+        val startMs = if (before != null && before.look.effect == targetLook.effect && before.beat == targetBeat) before.startMs else now()
+        val next = Sent(targetLook, targetBeat, startMs)
         if (force || next != before) {
             helper.look(next.look, next.startMs, next.beat)
                 .onSuccess { sent = next; problem = null }
                 .onFailure { problem("Could not send the look: ${it.message}") }
         }
-        watchColour(fixedColour() != null)
+        watchColour(!flashing && fixedColour() != null)
     }
 
     /** The colour key's value Lights keeps while [effect] holds still and the app knows it; null while it moves. */
@@ -412,6 +536,9 @@ class LightsCore(
      * ledger, so the helper's own hand-back or the next start tries again.
      */
     private fun handBack() {
+        cancelFlash?.invoke()
+        cancelFlash = null
+        flashing = false
         if (helper.connected()) helper.stopPlaying()
         sent = null
         watchColour(false)
@@ -484,5 +611,9 @@ class LightsCore(
         const val REWRITE_MS = 300L
         const val BRIGHTNESS_PER_S = 4
         const val BRIGHTNESS_GAP_MS = 1_000L / BRIGHTNESS_PER_S
+        const val IN_GAME_DIM_PERCENT = 20
+        const val REPLAY_FLASH_MS = 400L
+        val REPLAY_FLASH_GREEN = Rgb(0x2E, 0xCC, 0x71)
+        val REPLAY_FLASH_LOOK = Look(effect = Effect.STATIC, same = true, left = REPLAY_FLASH_GREEN, right = REPLAY_FLASH_GREEN)
     }
 }

@@ -1,15 +1,80 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- In-app mark (header pill, setup wizard): the launcher glyph in Cocoon blue. -->
+<!-- In-app brand mark (header pill, setup wizard): Voimathor's cute plump seal companion. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <group android:scaleX="0.174" android:scaleY="0.174" android:translateX="3.503" android:translateY="-0.099">
-        <!-- Seal, with its eye cut out. -->
-        <path android:fillColor="#FF4A8FF0" android:fillType="evenOdd"
-            android:pathData="M 71,40 C 76.5,40,80,43.5,79.5,48 C 79.2,51,80.2,54,82.2,57 C 84.5,60.5,85.2,65,84.2,70 C 83.2,75,84.5,82,87,90 C 90,100,90.5,111,85.5,119 C 89.5,123,95,128,96.5,132 C 97.5,135.5,93,136.5,88.5,135.5 C 82,134,76,130.5,70,128.5 C 54,132,34,132,20,126 C 14,130,6,135,2,133 C -1,129,5,122,12,118 C 6,116,0,108,3,104 C 8,101,16,109,22,114 C 38,108,48.5,98,51.5,85 C 53.5,76,53,65,53.5,57 C 54,48,61,40,71,40 Z M 66,47.9 L 66,47.9 C 67.99,47.9,69.6,49.51,69.6,51.5 L 69.6,51.5 C 69.6,53.49,67.99,55.1,66,55.1 L 66,55.1 C 64.01,55.1,62.4,53.49,62.4,51.5 L 62.4,51.5 C 62.4,49.51,64.01,47.9,66,47.9 Z" />
-        <!-- The power symbol it balances on its nose. -->
-        <path android:fillColor="#FF4A8FF0"
-            android:pathData="M82.774,8.21 A17.5,17.5 0 1,1 61.226,8.21 A3.5,3.5 0 0,1 65.536,13.726 A10.5,10.5 0 1,0 78.464,13.726 A3.5,3.5 0 0,1 82.774,8.21 Z" />
-        <path android:fillColor="#FF4A8FF0"
-            android:pathData="M68.5,6.95 A3.5,3.5 0 0,1 75.5,6.95 L75.5,21.3 A3.5,3.5 0 0,1 68.5,21.3 Z" />
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <group
+        android:scaleX="1.65"
+        android:scaleY="1.65"
+        android:translateX="-35.1"
+        android:translateY="-37.5">
+
+        <!-- Little tail fin -->
+        <path
+            android:fillColor="#FFC2DBF7"
+            android:strokeColor="#FF4A8FF0"
+            android:strokeWidth="2.4"
+            android:strokeLineJoin="round"
+            android:pathData="M37.5,69.8 C27.2,71.8 25.4,63.2 31.2,62.4 C29.8,66.2 34.8,66.4 39.0,67.0 Z" />
+
+        <!-- Left flipper -->
+        <path
+            android:fillColor="#FFC2DBF7"
+            android:strokeColor="#FF4A8FF0"
+            android:strokeWidth="2.4"
+            android:strokeLineJoin="round"
+            android:pathData="M39.5,59.8 C34.5,59.5 29.8,62.5 30.6,66.0 C31.4,69.0 36.2,68.8 40.4,66.2 Z" />
+
+        <!-- Right waving flipper -->
+        <path
+            android:fillColor="#FFC2DBF7"
+            android:strokeColor="#FF4A8FF0"
+            android:strokeWidth="2.4"
+            android:strokeLineJoin="round"
+            android:pathData="M68.5,60.2 C72.6,55.8 78.2,54.8 79.4,57.8 C80.5,60.6 76.2,64.8 70.2,65.2 Z" />
+
+        <!-- Plump body -->
+        <path
+            android:fillColor="#FFF6FAFF"
+            android:strokeColor="#FF4A8FF0"
+            android:strokeWidth="2.6"
+            android:strokeLineJoin="round"
+            android:pathData="M54,34.5 C68.2,34.5 72.3,46.8 73.0,60.4 C73.7,72.6 66.2,76.2 54,76.2 C41.8,76.2 34.3,72.6 35.0,60.4 C35.7,46.8 39.8,34.5 54,34.5 Z" />
+
+        <!-- Eyes -->
+        <path
+            android:fillColor="#FF1E2430"
+            android:pathData="M43.8,48.2 A3.0,3.0 0 1,0 49.8,48.2 A3.0,3.0 0 1,0 43.8,48.2 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M44.8,47.2 A1.1,1.1 0 1,0 47.0,47.2 A1.1,1.1 0 1,0 44.8,47.2 Z" />
+        <path
+            android:fillColor="#FF1E2430"
+            android:pathData="M58.2,48.2 A3.0,3.0 0 1,0 64.2,48.2 A3.0,3.0 0 1,0 58.2,48.2 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M59.2,47.2 A1.1,1.1 0 1,0 61.4,47.2 A1.1,1.1 0 1,0 59.2,47.2 Z" />
+
+        <!-- Rosy cheeks -->
+        <path
+            android:fillColor="#A6FF8CA8"
+            android:pathData="M40.0,52.6 A3.0,1.9 0 1,0 46.0,52.6 A3.0,1.9 0 1,0 40.0,52.6 Z" />
+        <path
+            android:fillColor="#A6FF8CA8"
+            android:pathData="M62.0,52.6 A3.0,1.9 0 1,0 68.0,52.6 A3.0,1.9 0 1,0 62.0,52.6 Z" />
+
+        <!-- Nose & smile -->
+        <path
+            android:fillColor="#FF2D3648"
+            android:pathData="M51.5,52.0 A2.5,1.7 0 1,0 56.5,52.0 A2.5,1.7 0 1,0 51.5,52.0 Z" />
+        <path
+            android:strokeColor="#FF2D3648"
+            android:strokeWidth="2.0"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M49.6,55.2 Q51.8,57.8 54.0,55.2 Q56.2,57.8 58.4,55.2" />
     </group>
 </vector>

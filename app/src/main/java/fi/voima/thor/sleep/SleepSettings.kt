@@ -55,6 +55,12 @@ class SleepSettingsStore(private val prefs: SharedPreferences) {
         _state.value = next
     }
 
+    /** Clears persisted sleep settings and emits defaults immediately. */
+    @Synchronized fun reset() {
+        prefs.edit().clear().commit()
+        _state.value = SleepSettings()
+    }
+
     private fun write(s: SleepSettings) {
         prefs.edit()
             .putInt(K_SCHEMA, 1)

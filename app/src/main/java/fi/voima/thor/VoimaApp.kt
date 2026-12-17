@@ -2,19 +2,22 @@ package fi.voima.thor
 
 import android.app.Application
 import android.os.UserManager
+import fi.voima.thor.core.Thor
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.dual.Assistant
 import fi.voima.thor.dual.ReplayPanel
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.service.DirectBootOnboarding
+import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.service.ThorPanelService
 import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.replay.Replay
 import fi.voima.thor.service.VoimaService
 import fi.voima.thor.sleep.VoimaSleep
 
 /**
  * One application: Voimathor's bottom-screen panel service, core, sleep, power and lights. Nothing
- * touches the device until setup is finished.
+ * touches the device until setup is finished, and nothing at all off a Thor.
  */
 class VoimaApp : Application() {
     override fun onCreate() {
@@ -23,8 +26,13 @@ class VoimaApp : Application() {
         // "Lower clocks while asleep": power's sleep caps follow sleep's sleep and wake points.
         VoimaSleep.onSleepStarted = { VoimaPower.onSleepStarted(it) }
         VoimaSleep.onRealWake = { VoimaPower.onRealWake(it) }
+        // Smart stick lights: follow foreground game state and Instant Replay clip saves.
+        VoimaPower.onForegroundGameChanged = { ctx, inGame -> VoimaLights.setInGame(ctx, inGame) }
+        Replay.onClipSaved = { ctx -> VoimaLights.onReplaySaved(ctx) }
         // One foreground service for the whole app: once ThorPanelService is up, sleep and power run under it.
         ThorPanelService.onForegroundStarted = { ctx -> VoimaService.start(ctx) }
+        // Off a Thor nothing starts; setup says so and stops there.
+        if (!Thor.supported()) return
 
         val unlocked = runCatching {
             getSystemService(UserManager::class.java)?.isUserUnlocked != false
@@ -42,6 +50,8 @@ class VoimaApp : Application() {
         val core = VoimaCore.get(this)
         val onboardingDone = core.settings.value.onboardingDone
         DirectBootOnboarding.setDone(this, onboardingDone)
+        // Its own PanelPrefs: the panel runtime must not start before setup. SharedPreferences are shared per process.
+        PanelPrefs(this).seedPanelStyle(onboardingDone)
         // First, so section 11's move-over reads power's old light keys and ledger before power rewrites its ledger.
         // Before setup is finished it runs only a pending hand-back.
         VoimaLights.start(this)

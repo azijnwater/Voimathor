@@ -152,7 +152,7 @@ class AutoRunner(
         if (s == null) {
             s = begin(pkg, plan, key(pkg), t)
         } else {
-            if (t - s.identityAt >= IDENTITY_MS) {
+            if ('#' in s.key && t - s.identityAt >= IDENTITY_MS) {
                 s.identityAt = t
                 val k = key(pkg)
                 if (k != s.key) {
@@ -197,7 +197,11 @@ class AutoRunner(
     private fun step(s: Session, r: Readings) {
         val window = io.frames(s.pkg, s.target.fps, s.target.screenHz)
         val gpu = host.gpu()
-        val (busy, core) = load(gpu)
+        val (busy, core) = if (r.gpuBusy != null || r.busiestCore != null) {
+            r.gpuBusy to r.busiestCore
+        } else {
+            load(gpu)
+        }
         val out = s.controller.step(
             AutoSample(
                 fps = window?.fps ?: 0.0,
@@ -228,7 +232,7 @@ class AutoRunner(
         val stat = texts.getOrNull(0)?.let { ProcStat.parse(it) }?.takeIf { it.isNotEmpty() }
         val core = lastStat?.let { prev -> stat?.let { ProcStat.busyPercent(prev, it).values.maxOrNull() } }
         lastStat = stat
-        val busy = texts.getOrNull(1)?.let { LEADING_INT.find(it)?.value?.toIntOrNull() }
+        val busy = texts.getOrNull(1)?.let(fi.voima.thor.power.facade.SamplePaths::parseLeadingInt)
         return busy to core
     }
 
@@ -252,7 +256,6 @@ class AutoRunner(
         const val REFRESH_MS = 3_000L
         const val IDENTITY_MS = 30_000L
         private const val UNKNOWN_BUSY = 100
-        private val LEADING_INT = Regex("\\d+")
 
         /**
          * `ps -A -o ARGS`, cut to the lines that can name a game and joined with tabs: the helper's shell replies

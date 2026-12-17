@@ -14,6 +14,8 @@ data class Ledger(
     val fanDriven: Boolean = false,
     val fanBefore: Int? = null,
     val offlineCores: Set<Int> = emptySet(),
+    /** AYN's `performance_mode` before power set it to Standard; null when power hasn't touched it. */
+    val perfModeBefore: Int? = null,
 ) {
     val isEmpty: Boolean get() = this == Ledger()
 
@@ -21,6 +23,7 @@ data class Ledger(
     fun frameCap(pkg: String) = copy(framePackages = framePackages + pkg)
     fun fan(before: Int?) = if (fanDriven) this else copy(fanDriven = true, fanBefore = before)
     fun offline(cpu: Int) = copy(offlineCores = offlineCores + cpu)
+    fun perfMode(before: Int) = if (perfModeBefore != null) this else copy(perfModeBefore = before)
 
     fun frameCapCleared(pkg: String) = copy(framePackages = framePackages - pkg)
     fun fanRestored() = copy(fanDriven = false, fanBefore = null)
@@ -35,8 +38,9 @@ data class Ledger(
         framePackages = framePackages - restored.framePackages,
         fanDriven = fanDriven && !restored.fanDriven,
         fanBefore = fanBefore.takeUnless { restored.fanDriven },
+        perfModeBefore = perfModeBefore.takeUnless { restored.perfModeBefore != null },
     )
 
     /** What the hand-back plan and the helper's own hand-back need. */
-    fun handBackState() = HandBackState(governors, framePackages, fanDriven)
+    fun handBackState() = HandBackState(governors, framePackages, fanDriven, perfModeBefore)
 }
