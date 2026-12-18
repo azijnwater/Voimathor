@@ -36,7 +36,7 @@ object Banner {
         is GameMode.Of ->
             if (mode.mode == PowerMode.AUTO) {
                 val t = FrameTarget.resolve(share, screenHz)
-                "Auto ${shareName(t.running)} (${t.fps})"
+                "Auto ${t.label}"
             } else {
                 modeName(mode.mode)
             }
@@ -50,12 +50,7 @@ object Banner {
         PowerMode.CUSTOM -> "Custom"
     }
 
-    fun shareName(share: FrameShare): String = when (share) {
-        FrameShare.MATCH -> "Match"
-        FrameShare.HALF -> "Half"
-        FrameShare.THIRD -> "Third"
-        FrameShare.QUARTER -> "Quarter"
-    }
+    fun shareName(share: FrameShare): String = FrameTarget.name(share)
 
     fun fanName(mode: FanMode): String = when (mode) {
         FanMode.OFF -> "Off"
@@ -64,6 +59,6 @@ object Banner {
         FanMode.BALANCED -> "Balanced"
         FanMode.QUIET -> "Quiet"
         FanMode.CUSTOM -> "Custom"
-        FanMode.STOCK -> "Thor stock"
+        FanMode.STOCK -> "Thor's own"
     }
 }

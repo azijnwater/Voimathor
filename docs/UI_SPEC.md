@@ -16,7 +16,7 @@ Every surface uses these words, in this order.
 | Thing | Words |
 |---|---|
 | Power modes | Auto, Max, Balanced, Battery saver, Custom |
-| Fan modes | Auto, Performance, Balanced, Quiet, Custom; "Thor's own" when Voimathor does not manage the fan |
+| Fan modes | Auto, Performance, Balanced, Quiet, Custom, Thor's own |
 | Vendor modes on the panel | Shown under the subtitle "Thor's own" while Voimathor does not manage power or fan |
 | Off | "Off", never "Turned off" |
 | AYN button | "Tap" opens or closes the panel; "Hold" turns the bottom screen off. Always "AYN button", never "AYN key" |
@@ -144,12 +144,22 @@ Below 600 dp of screen width (`compactWidth()` in `Components.kt`; the app on th
 | Screen | Contents |
 |---|---|
 | Home | **Live stats:** four tiles, CPU temp, Power draw (or Charging), Fan and Battery, one row of four (two by two when compact), then a "Device health" NavRow. **Power mode** chips sit directly under them, above the fold, with one line saying why the mode in effect differs from the pick. **Fan and sleep:** a Fan NavRow ("Auto, 38%") and a Sleep NavRow with its summary, both with icons. The full readings live in Device health. |
-| Bottom screen | The panel card: a live preview, "Panel tiles" with "8 tiles on 2 pages", and Edit tiles, Grid & labels, Show panel (Reconnect when the panel is not connected, with the state as a line under the title). Then a "Panel" menu card: AYN button & opening, Mode controls, Appearance, Readouts, Panel connection. **Appearance:** the preview with its style and theme name, a Style card (the two panel styles as picker cards), a Theme card (every theme as a swatch, grouped Voimathor / Palettes / Stock), Accent colour (Dark and Dark OLED only), Transparency and blur, OLED protection (Pixel shift, Dim when idle). **Grid & labels:** Columns, Rows, Tile names (only from 5 columns, see the panel), FPS and refresh rate, Temperature and load; each limit says what to turn off for more room. **Edit tiles** is the full-screen dual-screen editor. |
-| Power | Tabs: **Performance** (Manage power, the modes, Auto's frame target; Custom: power target, CPU response, clock limits with an explicit "Apply limits" button, refresh rate, render scale, saved setups; then Quick Settings tile shortcuts), **Fan** (profile chips including "Thor's own", so one chip is always selected; temperature and fan tiles; Custom: hold a temperature or edit a curve), **Games** (per-game settings), **Overlay** (in-game overlay, its elements and look; Quick Access). |
-| Capture | **Instant replay:** the switch, Length, Quality, Audio. **Screenshots:** "Screenshot captures" (Top screen, Bottom screen, Both screens, Ask every time), the default the panel's Screenshot tile uses, and joining both screens into one image. |
-| Sleep | Manage sleep, what to turn off, conditions, the lid, apps and sync, "Save power while asleep", statistics and the log, each detail behind a NavRow. |
+| Bottom screen | The panel card: a live preview, "Panel tiles" with "8 tiles on 2 pages", and Edit tiles, Grid & labels, Show panel (Reconnect when the panel is not connected, with the state as a line under the title). Then, on the same page: an Appearance NavRow (style and theme as its value), **Media island**, **Show on the panel** (Network speed, Battery time left, Frame time graph; Bluetooth and Wi-Fi icons with Advanced settings), **AYN button**, **Opening**, **Readouts** (temperature unit). Advanced settings adds Panel buttons, the fps and CPU speed readouts, and the **Mode page** card. **Appearance:** the preview with its style and theme name, a Style card (the two panel styles as picker cards), a Theme card (every theme as a swatch, grouped Voimathor / Palettes / Stock), Accent colour (Dark and Dark OLED only), Wallpaper, Transparency and blur, OLED protection (Pixel shift, Dim when idle). **Grid & labels:** Columns, Rows, Tile names (only from 5 columns, see the panel), FPS and refresh rate, Temperature and load; each limit says what to turn off for more room. **Edit tiles** is the full-screen dual-screen editor. |
+| Power | Tabs: **Performance** (Manage power, the modes, Auto's frame target and refresh rate; the Custom chip and its clock limits, Priority, Park big cores, Saved profiles, the clock list and the Quick Settings tile need Advanced settings; Charging), **Fan** (profile chips ending in "Thor's own", so one chip is always selected; the live readings; Custom with its curve, and the preset curves, need Advanced settings), **Games** (per-game settings), **Overlay** (in-game overlay, its elements and look; Quick Access). |
+| Capture | **Instant replay:** the switch, Length, Quality, Audio. **Screenshots:** "Screenshot captures" (Top screen, Bottom screen, Both screens, Ask every time), the default the panel's Screenshot tile uses, and joining both screens into one image. **Controller shortcuts:** the list with Add; each opens the editor dialog. **Save folders.** |
+| Sleep | Manage sleep; When to sleep (Sleep after and the conditions); During sleep; Lid; Apps and sync (only once a supported sync app is installed); Sleep history (Battery drain and Activity open as pages). |
 | Lights | The live stick preview with Manage lights, Same for both / Each stick, Brightness; presets; the look (effect, colours with the swatch picker, speed, while charging). |
-| System | Access & setup (permissions, "Run setup again"), Device health (battery, storage, charging, displays, cooling, clocks), Diagnostics, About (updates, backup and reset, credits). |
+| System | Advanced settings; Updates; This Thor (Permissions and setup, Device health, and Diagnostics with Advanced settings); Backup & reset; About (Changelog, Copy report for a bug, Credits; the version heads Updates). |
+
+### Depth and Advanced settings
+
+Every setting sits on a section's first screen or one page below it; an editor for one item of a list (a game, a saved
+profile, a shortcut) may open from that page. Power's tabs switch in place and count as the first screen.
+
+System > Advanced settings (off by default, `advancedSettings` in `voima` prefs and backups) shows the tuning and
+diagnostic rows. Off only hides rows: hidden settings keep their values and keep working, and a hidden choice that is
+in effect stays visible (the Custom power or fan mode while it runs, a game's own Priority). Pages read it through
+`advanced()` in `ui/components`. See `docs/UX_SIMPLIFY.md` for the full list.
 
 ## Setup wizard
 
@@ -157,11 +167,16 @@ Full screen and mandatory on first run. One linear walk with one subject per ste
 
 1. Welcome
 2. Access (permissions)
-3. Your bottom panel (use Voimathor for the AYN button)
-4. Pick a look (panel style, five themes that clearly differ in one row: Voimathor, Stock dark, Dark OLED, Aurora, Sunset, Dim when idle)
-5. A few quick tricks
+3. Your bottom panel (use Voimathor for the AYN button; music controls on the panel, which asks for notification
+   access, beside a picture of the panel's top with the island open on a sample track, "Do It" by underscores, whose
+   cover is used with permission; no audio exists)
+4. Pick a look (the two styles stacked on the left; every theme in one row that scrolls sideways and keeps the pick in
+   view; Panel photo with the system photo picker, Dim and blur and Remove once there is one; Dim when idle. Without
+   Display 4 live, the real panel shows on the left)
+5. A few quick tricks (tap the FPS card for 60 / 120 Hz, hold a tile for its settings, Turn off displays)
 6. Your panel tiles (the live tile editor)
-7. Fan & cooling (Auto with a Recommended badge, Balanced, Quiet, Performance)
+7. Fan & cooling (Auto with a Recommended badge, Balanced, Quiet, Performance, as picker cards of even height like
+   Pick a look's, and a line pointing to Power > Fan)
 8. Stick lights (Thor only)
 9. Replay & screenshots (Instant replay, and what the Screenshot tile captures)
 10. Sleep & lid
@@ -174,12 +189,16 @@ Steps that do not apply are left out (Cooling while another power app is install
 - Changes apply as they are made, so the effect shows at once (the bottom panel restyles as a style or theme is
   picked). Skip (Y) puts back everything the step changed.
 - Top-screen step text is calm and neutral. Voima speaks in the speech bubbles and on Display 4, warmly.
-- "Pick a look" says where the full list is: "More themes later in Bottom screen > Appearance."
+- "Pick a look" says where it all lives afterwards: "All of it is in Bottom screen > Appearance later."
+- Every picture of the panel in setup is the panel itself (`ThorPanelScreen` on the live state, on Display 4 or through
+  `PanelPreview`), never a drawing of it. Its Performance and Fan tiles show Voimathor's modes while setup runs, as
+  they will once setup starts power (`PowerHost.setupPreview`); with Manage power off they show the Thor's own. A
+  media island that is switched on shows the sample track.
 
 ### Display 4 companion
 
-While setup runs with both screens live, Display 4 shows Voima: waving on Welcome, the real panel on the panel steps,
-glowing in the stick colours on Lights, a recording dot on Replay, asleep on Sleep, cheering on Finish. The welcome
+While setup runs with both screens live, Display 4 shows Voima: waving on Welcome, the real panel on the panel steps
+and on Fan & cooling (its Fan tile and card follow the pick), glowing in the stick colours on Lights, a recording dot on Replay, asleep on Sleep, cheering on Finish. The welcome
 says "Hi, I'm Voima!" and the "Both screens active" badge; the top screen has no matching pill.
 
 ### Voima
@@ -250,6 +269,20 @@ Stored as `app_theme_mode`; ids never change meaning. Retired ids are migrated (
 written and when a backup is imported: `2` (legacy dark) becomes Stock dark, `110` (Pure Black OLED) becomes Dark
 OLED with its custom accent kept. Unknown ids fall back to Stock dark.
 
+### Readings and buttons
+
+- Cards that show numbers are readings, not buttons: the Fan card and the CPU / GPU / PWR / RAM gauges take no tap,
+  show no press feedback and are no D-pad stop. Two stock taps stay: the Temp card switches °C / °F and the FPS card
+  switches 60 / 120 Hz. Everything else that acts is a tile, a bottom-bar button or the media island, and each shows
+  its press.
+- Switching the refresh rate never changes the frame target. The target is a fixed rate (120, 60, 40 or 30 fps); a
+  target the screen can't hold runs at the nearest faster one it can and comes back when the rate does.
+- A tile press leaves the panel open and confirms in place (the tile's state or a toast). The panel closes only for
+  what needs the screen: a page or app that opens on the bottom screen, Touch lock, Turn off displays, Sleep, and a
+  recording of the bottom screen. A screenshot of the bottom screen hides the panel for the capture only.
+- The status bar's extras (network speed, battery time left, Bluetooth and Wi-Fi icons) and the FPS card's frame-time
+  graph can be turned off in Bottom screen > Show on the panel; off stops their reads too.
+
 ### Tiles
 
 - Icons-only tiles are hard to tell apart, so they are drawn only from 5 columns (`PanelLayout.namesShown`). Below
@@ -259,6 +292,9 @@ OLED with its custom accent kept. Unknown ids fall back to Stock dark.
 ### Dialogs
 
 - Titles are short ("Performance", "Fan", "Triggers", "Screenshot", "Theme" in Voima Style; AYN's titles in AYN Style).
+- **FPS target:** the tile's tap opens this menu: the targets the screen holds (120, 60, 40, 30 FPS at 120 Hz) with
+  the one in effect checked, and a line when the target only applies in Auto mode or when a game starts. Holding the
+  tile opens Power.
 - **Screenshot:** each choice ("Capture top screen", "Capture bottom screen", "Capture both screens") takes the
   screenshot at once; there are no radios and no "Set as default". "Join both screens" stays as a switch. The default
   target the Screenshot tile uses is set in Capture and asked in setup.

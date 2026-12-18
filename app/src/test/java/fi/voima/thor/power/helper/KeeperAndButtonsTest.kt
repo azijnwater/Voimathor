@@ -289,3 +289,101 @@ class ChordTrackerTest {
         assertEquals(listOf(HelperPush.Combo), feed(key(314, 1), key(315, 1)))
     }
 }
+
+class ComboHoldsTest {
+    private val clock = FakeClock()
+    private val holds = ComboHolds(clock.now)
+
+    private fun feed(vararg parts: ByteArray): List<HelperPush> {
+        val out = mutableListOf<HelperPush>()
+        InputRecord.readAll(ByteArrayInputStream(records(*parts))) { r -> holds.onRecord(r)?.let { out += it } }
+        return out
+    }
+
+    @Test fun firesOnceAfterTheHoldTimeWhileStillHeld() {
+        holds.watch(listOf(HoldCombo(1, setOf(314), 800)))
+        assertTrue(holds.active)
+        feed(key(314, 1), syn())
+        assertTrue(holds.pending)
+        assertEquals(800L, holds.dueInMs())
+        clock.ms += 700
+        assertNull(holds.tick())
+        clock.ms += 100
+        assertEquals(HelperPush.Held(1), holds.tick())
+        assertFalse(holds.pending)
+        clock.ms += 5_000
+        assertNull(holds.tick())
+        feed(key(314, 0), key(314, 1))
+        clock.ms += 800
+        assertEquals(HelperPush.Held(1), holds.tick())
+    }
+
+    @Test fun aShortPressNeverFiresAndReleaseNeverFires() {
+        holds.watch(listOf(HoldCombo(1, setOf(314), 800)))
+        feed(key(314, 1))
+        clock.ms += 500
+        feed(key(314, 0))
+        assertFalse(holds.pending)
+        clock.ms += 1_000
+        assertNull(holds.tick())
+    }
+
+    @Test fun aChordMatchesInEitherPressOrder() {
+        holds.watch(listOf(HoldCombo(2, setOf(314, 315), 600)))
+        feed(key(315, 1), key(314, 1))
+        clock.ms += 600
+        assertEquals(HelperPush.Held(2), holds.tick())
+    }
+
+    @Test fun aSingleButtonComboWaitsOutTheChordThatStartsWithIt() {
+        holds.watch(listOf(HoldCombo(1, setOf(314), 600), HoldCombo(2, setOf(314, 315), 600)))
+        feed(key(314, 1))
+        clock.ms += 300
+        feed(key(315, 1))
+        clock.ms += 300
+        // Select alone stopped timing when Start went down; the chord times from there.
+        assertNull(holds.tick())
+        clock.ms += 300
+        assertEquals(HelperPush.Held(2), holds.tick())
+    }
+
+    @Test fun anExtraKeyStopsTheComboAndLettingGoOfItDoesNotRestart() {
+        holds.watch(listOf(HoldCombo(1, setOf(314), 600)))
+        feed(key(314, 1), key(304, 1))
+        assertFalse(holds.pending)
+        feed(key(304, 0))
+        assertFalse(holds.pending)
+        clock.ms += 2_000
+        assertNull(holds.tick())
+    }
+
+    @Test fun nothingWatchedNeverFires() {
+        assertFalse(holds.active)
+        feed(key(314, 1))
+        clock.ms += 2_000
+        assertNull(holds.tick())
+    }
+
+    @Test fun repeatsDoNotRestartTheTimer() {
+        holds.watch(listOf(HoldCombo(1, setOf(314), 800)))
+        feed(key(314, 1))
+        clock.ms += 500
+        feed(key(314, 2))
+        clock.ms += 300
+        assertEquals(HelperPush.Held(1), holds.tick())
+    }
+
+    @Test fun liveReportsOnlyKeysPressedAfterItStarts() {
+        feed(key(304, 1))
+        holds.live(true)
+        assertTrue(holds.active)
+        // A's release was pressed before: ignored.
+        assertEquals(emptyList<HelperPush>(), feed(key(304, 0)))
+        assertEquals(
+            listOf(HelperPush.Pressed(listOf(314)), HelperPush.Pressed(listOf(314, 315)), HelperPush.Pressed(listOf(315)), HelperPush.Pressed(emptyList())),
+            feed(key(314, 1), key(315, 1), key(314, 0), key(315, 0)),
+        )
+        holds.live(false)
+        assertFalse(holds.active)
+    }
+}

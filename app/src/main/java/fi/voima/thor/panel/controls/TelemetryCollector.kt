@@ -26,6 +26,8 @@ import kotlin.math.roundToInt
  */
 data class TelemetrySnapshot(
     val fps: Int = 0,
+    /** Mean frame interval for each FPS sample, oldest first. */
+    val frameTimesMs: List<Float> = emptyList(),
     val cpuTempC: Float = 0f,
     val fanPercent: Int = 0,
     val cpuCurFreqMhz: Float = 0f,
@@ -295,6 +297,7 @@ class TelemetryCollector(
         accurateGameFps: () -> Boolean,
         cpuFreqScalingMode: () -> Boolean,
         peakRefreshRate: () -> Int,
+        showFrameTimes: () -> Boolean = { true },
     ) {
         stopInternal(resetValues = false)
 
@@ -324,7 +327,7 @@ class TelemetryCollector(
                         fps
                     }
                     if (computedFps != null) {
-                        _snapshot.update { it.copy(fps = computedFps) }
+                        recordFps(computedFps, showFrameTimes())
                     }
                     delay(ACCURATE_FPS_POLL_MS)
                 } else {
@@ -341,7 +344,7 @@ class TelemetryCollector(
                         lastFlipTimeMs = nowMs
                     }
                     if (fps != null) {
-                        _snapshot.update { it.copy(fps = fps) }
+                        recordFps(fps, showFrameTimes())
                     }
                     delay(LEGACY_FPS_POLL_MS)
                 }
@@ -459,6 +462,13 @@ class TelemetryCollector(
         }
     }
 
+    private fun recordFps(fps: Int, showFrameTimes: Boolean) {
+        _snapshot.update {
+            val history = if (showFrameTimes && fps > 0) it.frameTimesMs.takeLast(29) + 1000f / fps else emptyList()
+            it.copy(fps = fps, frameTimesMs = history)
+        }
+    }
+
     private fun computeFlipFallback(
         curFlips: Long?,
         nowMs: Long,
@@ -482,6 +492,7 @@ class TelemetryCollector(
             _snapshot.update {
                 it.copy(
                     fps = 0,
+                    frameTimesMs = emptyList(),
                     cpuCurFreqMhz = 0f,
                     gpuCurFreqMhz = 0f,
                     powerWatts = 0f,

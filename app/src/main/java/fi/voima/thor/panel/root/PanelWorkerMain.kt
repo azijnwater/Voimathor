@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.AttributionSource
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -14,6 +15,8 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.hardware.display.DisplayManager
+import android.media.MediaRoute2Info
+import android.media.session.MediaSession
 import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
@@ -21,8 +24,11 @@ import android.os.IBinder
 import android.os.IInterface
 import android.os.Looper
 import android.os.Parcel
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
+import android.service.notification.StatusBarNotification
+import android.system.Os
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
@@ -30,6 +36,13 @@ import android.view.SurfaceControl
 import android.view.View
 import android.view.WindowManager
 import fi.voima.thor.core.Thor
+import fi.voima.thor.panel.media.RemoteRoutes
+import fi.voima.thor.panel.media.SPOTIFY
+import fi.voima.thor.panel.media.mediaOutputs
+import fi.voima.thor.panel.media.spotifyDevice
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.lang.reflect.Constructor
@@ -314,6 +327,17 @@ object PanelWorkerMain {
         exemptHiddenApis()
         Looper.prepareMainLooper()
         mainHandler = Handler(Looper.getMainLooper())
+        if (args.firstOrNull() == "--media-routes") {
+            Os.setgid(2000)
+            Os.setuid(2000)
+            val routes = remoteRoutes(args[1], args.getOrNull(2)) ?: exitProcess(1)
+            DataOutputStream(System.out).use { out ->
+                out.writeUTF(routes.name.orEmpty())
+                out.writeInt(routes.targets.size)
+                routes.targets.forEach { (id, name) -> out.writeUTF(id); out.writeUTF(name) }
+            }
+            exitProcess(0)
+        }
         startedElapsedMs = SystemClock.elapsedRealtime()
         lastActivityElapsedMs = startedElapsedMs
         allowedAppUid = resolveAppUid()
@@ -607,11 +631,7 @@ object PanelWorkerMain {
                     val sessionBinder = data.readStrongBinder()
                     val txCode = data.readInt()
                     val txFlags = data.readInt()
-                    val payloadBytes = data.createByteArray() ?: ByteArray(0)
-                    val (ok, replyBytes) = relayWindowSessionTransact(sessionBinder, txCode, txFlags, payloadBytes)
-                    reply?.writeNoException()
-                    reply?.writeInt(if (ok) 1 else 0)
-                    reply?.writeByteArray(replyBytes)
+                    WindowSessionRelay.forward(sessionBinder, txCode, txFlags, data, reply, allowedWindowSessionCodes)
                     return true
                 }
                 WorkerProtocol.TX_SWAP_DISPLAY_TASKS -> {
@@ -641,10 +661,12 @@ object PanelWorkerMain {
                 }
                 WorkerProtocol.TX_CAPTURE_SCREENSHOT -> {
                     val targetMode = data.readInt()
-                    val topPath = data.readString()
-                    val bottomPath = data.readString()
-                    val combinedPath = data.readString()
-                    val ok = captureScreenshot(targetMode, topPath, bottomPath, combinedPath)
+                    val files = List(3) { if (data.readInt() != 0) data.readFileDescriptor() else null }
+                    val ok = try {
+                        captureScreenshot(targetMode, files[0], files[1], files[2])
+                    } finally {
+                        files.forEach { runCatching { it?.close() } }
+                    }
                     reply?.writeNoException()
                     reply?.writeInt(if (ok) 1 else 0)
                     return true
@@ -692,6 +714,49 @@ object PanelWorkerMain {
                     val state = recorder.getState()
                     reply?.writeNoException()
                     writeRecordState(reply, state)
+                    return true
+                }
+                WorkerProtocol.TX_REMOTE_ROUTES -> {
+                    val player = data.readString() ?: return false
+                    val session = data.readTypedObject(MediaSession.Token.CREATOR)
+                    val target = data.readString()
+                    val token = Binder.clearCallingIdentity()
+                    val routes = try {
+                        val name = if (player == SPOTIFY && session != null) spotifyDevice(session) else null
+                        val routes = queryRoutes(player, target)
+                        if (name != null && routes?.name == null) RemoteRoutes(name, routes?.targets.orEmpty()) else routes
+                    } finally {
+                        Binder.restoreCallingIdentity(token)
+                    } ?: return false
+                    reply?.apply {
+                        writeNoException()
+                        writeString(routes.name)
+                        writeInt(routes.targets.size)
+                        routes.targets.forEach { (id, name) -> writeString(id); writeString(name) }
+                    }
+                    return true
+                }
+                WorkerProtocol.TX_MEDIA_OUTPUTS -> {
+                    val select = data.readInt().takeUnless { it == 0 }
+                    val token = Binder.clearCallingIdentity()
+                    val outputs = try {
+                        getOrCreateSystemContext()?.mediaOutputs(select, privileged = true)
+                    } finally {
+                        Binder.restoreCallingIdentity(token)
+                    } ?: return false
+                    reply?.apply {
+                        writeNoException()
+                        writeBoolean(outputs.available)
+                        writeBoolean(outputs.manual)
+                        writeInt(outputs.devices.size)
+                        outputs.devices.forEach {
+                            writeInt(it.id)
+                            writeString(it.name)
+                            writeInt(it.kind.ordinal)
+                            writeBoolean(it.active)
+                            writeInt(it.battery ?: -1)
+                        }
+                    }
                     return true
                 }
                 WorkerProtocol.TX_GET_MIC_MUTED -> {
@@ -1025,41 +1090,6 @@ object PanelWorkerMain {
         }
     }
 
-    private fun relayWindowSessionTransact(
-        sessionBinder: IBinder?,
-        txCode: Int,
-        txFlags: Int,
-        payloadBytes: ByteArray,
-    ): Pair<Boolean, ByteArray> {
-        if (sessionBinder == null) return false to ByteArray(0)
-        val descriptor = runCatching { sessionBinder.interfaceDescriptor }.getOrNull()
-        if (descriptor != "android.view.IWindowSession") {
-            return false to ByteArray(0)
-        }
-        if (txCode !in allowedWindowSessionCodes) {
-            return false to ByteArray(0)
-        }
-        val fwdData = Parcel.obtain()
-        val fwdReply = Parcel.obtain()
-        val token = Binder.clearCallingIdentity()
-        return try {
-            fwdData.unmarshall(payloadBytes, 0, payloadBytes.size)
-            fwdData.setDataPosition(0)
-            // Verify the forwarded parcel carries the IWindowSession interface token.
-            fwdData.enforceInterface("android.view.IWindowSession")
-            fwdData.setDataPosition(0)
-            val ok = sessionBinder.transact(txCode, fwdData, fwdReply, txFlags)
-            ok to fwdReply.marshall()
-        } catch (t: Throwable) {
-            Log.w(TAG, "window_session_transact failed", t)
-            false to ByteArray(0)
-        } finally {
-            Binder.restoreCallingIdentity(token)
-            fwdData.recycle()
-            fwdReply.recycle()
-        }
-    }
-
     // ---- Display task swap & recent task clear ----
 
     private fun swapDisplayTasks(): Boolean = runCatching {
@@ -1296,46 +1326,53 @@ object PanelWorkerMain {
 
     // ---- Screenshot capture ----
 
+    /**
+     * Writes PNGs into the files the app opened (its default folder or one the user picked): [top] and/or [bottom]
+     * for each screen, or both screens stitched into [both]. The worker never picks a path itself.
+     */
     private fun captureScreenshot(
         targetMode: Int,
-        topPath: String?,
-        bottomPath: String?,
-        combinedPath: String?,
+        top: ParcelFileDescriptor?,
+        bottom: ParcelFileDescriptor?,
+        both: ParcelFileDescriptor?,
     ): Boolean {
+        if (targetMode == 2 && both != null) {
+            val topBmp = displayBitmap(Thor.TOP_DISPLAY) ?: return false
+            val botBmp = displayBitmap(Thor.BOTTOM_DISPLAY) ?: run { topBmp.recycle(); return false }
+            return stitchInto(topBmp, botBmp, both)
+        }
         val needTop = targetMode == 0 || targetMode == 2
         val needBottom = targetMode == 1 || targetMode == 2
-
-        if (needTop && (topPath == null || !WatchdogPolicy.isCanonicalScreenshotPath(topPath))) return false
-        if (needBottom && (bottomPath == null || !WatchdogPolicy.isCanonicalScreenshotPath(bottomPath))) return false
-        if (combinedPath != null && !WatchdogPolicy.isCanonicalScreenshotPath(combinedPath)) return false
-
-        File(WatchdogPolicy.SCREENSHOT_DIR_PREFIX).mkdirs()
-
-        val topOk = if (needTop) captureSingleDisplay(Thor.TOP_DISPLAY, topPath!!) else true
-        val botOk = if (needBottom) captureSingleDisplay(Thor.BOTTOM_DISPLAY, bottomPath!!) else true
-        if (!topOk || !botOk) return false
-
-        if (targetMode == 2 && combinedPath != null && topPath != null && bottomPath != null) {
-            return stitchCombinedPng(topPath, bottomPath, combinedPath)
-        }
+        if (needTop && top == null || needBottom && bottom == null) return false
+        if (needTop && !writePng(Thor.TOP_DISPLAY, top!!)) return false
+        if (needBottom && !writePng(Thor.BOTTOM_DISPLAY, bottom!!)) return false
         return true
     }
 
-    private fun captureSingleDisplay(displayId: Int, destPath: String): Boolean {
-        val physId = resolvePhysicalDisplayId(displayId)
-        if (physId != null) {
-            val ok = runCatching {
-                val proc = ProcessBuilder("/system/bin/screencap", "-p", "-d", physId.toString()).start()
-                val outFile = File(destPath)
-                proc.inputStream.use { inp -> FileOutputStream(outFile).use { out -> inp.copyTo(out) } }
-                val exited = proc.waitFor(5, TimeUnit.SECONDS)
-                if (!exited) proc.destroyForcibly()
-                exited && proc.exitValue() == 0 && outFile.length() > 0
-            }.getOrDefault(false)
-            if (ok) return true
-        }
-        // Fallback: SurfaceControl.captureDisplay(DisplayCaptureArgs)
-        return captureViaSurfaceControl(displayId, physId, destPath)
+    private fun writePng(displayId: Int, out: ParcelFileDescriptor): Boolean {
+        val png = screencapPng(displayId) ?: surfaceControlBitmap(displayId)?.let { bmp ->
+            try {
+                ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            } finally {
+                bmp.recycle()
+            }
+        } ?: return false
+        return runCatching { FileOutputStream(out.fileDescriptor).use { it.write(png) } }.isSuccess
+    }
+
+    private fun displayBitmap(displayId: Int): Bitmap? =
+        screencapPng(displayId)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } ?: surfaceControlBitmap(displayId)
+
+    /** `screencap -p` of one display, read whole, so a failed run never leaves half a file. */
+    private fun screencapPng(displayId: Int): ByteArray? {
+        val physId = resolvePhysicalDisplayId(displayId) ?: return null
+        return runCatching {
+            val proc = ProcessBuilder("/system/bin/screencap", "-p", "-d", physId.toString()).start()
+            val bytes = proc.inputStream.use { it.readBytes() }
+            val exited = proc.waitFor(5, TimeUnit.SECONDS)
+            if (!exited) proc.destroyForcibly()
+            bytes.takeIf { exited && proc.exitValue() == 0 && it.isNotEmpty() }
+        }.getOrNull()
     }
 
     private fun resolvePhysicalDisplayId(displayId: Int): Long? {
@@ -1357,30 +1394,28 @@ object PanelWorkerMain {
         }.getOrNull()
     }
 
-    private fun captureViaSurfaceControl(displayId: Int, physId: Long?, destPath: String): Boolean = runCatching {
+    /** Fallback: SurfaceControl.captureDisplay(DisplayCaptureArgs), as a software bitmap. */
+    private fun surfaceControlBitmap(displayId: Int): Bitmap? = runCatching {
+        val physId = resolvePhysicalDisplayId(displayId)
         val sc = SurfaceControl::class.java
         val token = if (physId != null) {
             scGetPhysicalDisplayToken.require(sc).invoke(null, physId) as? IBinder
         } else {
             scGetInternalDisplayToken.require(sc).invoke(null) as? IBinder
-        } ?: return false
-        val builderCtor = displayCaptureArgsBuilderCtor ?: return false
+        } ?: return null
+        val builderCtor = displayCaptureArgsBuilderCtor ?: return null
         val builder = builderCtor.newInstance(token)
         val args = displayCaptureArgsBuilderBuild.require(builder.javaClass).invoke(builder)
-        val buffer = scCaptureDisplay?.require(sc)?.invoke(null, args) ?: return false
-        val bmp = screenshotBufferAsBitmap.require(buffer.javaClass).invoke(buffer) as? Bitmap ?: return false
-        val sw = bmp.copy(Bitmap.Config.ARGB_8888, false)
+        val buffer = scCaptureDisplay?.require(sc)?.invoke(null, args) ?: return null
+        val bmp = screenshotBufferAsBitmap.require(buffer.javaClass).invoke(buffer) as? Bitmap ?: return null
         try {
-            FileOutputStream(destPath).use { sw.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.copy(Bitmap.Config.ARGB_8888, false)
         } finally {
-            sw.recycle()
             bmp.recycle()
         }
-    }.getOrDefault(false)
+    }.getOrNull()
 
-    private fun stitchCombinedPng(topPath: String, bottomPath: String, combinedPath: String): Boolean {
-        val topBmp = BitmapFactory.decodeFile(topPath) ?: return false
-        val botBmp = BitmapFactory.decodeFile(bottomPath) ?: run { topBmp.recycle(); return false }
+    private fun stitchInto(topBmp: Bitmap, botBmp: Bitmap, out: ParcelFileDescriptor): Boolean {
         val width = maxOf(topBmp.width, botBmp.width)
         val height = topBmp.height + botBmp.height
         val combined = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -1389,7 +1424,7 @@ object PanelWorkerMain {
             canvas.drawColor(Color.BLACK)
             canvas.drawBitmap(topBmp, ((width - topBmp.width) / 2f), 0f, null)
             canvas.drawBitmap(botBmp, ((width - botBmp.width) / 2f), topBmp.height.toFloat(), null)
-            FileOutputStream(combinedPath).use { combined.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            FileOutputStream(out.fileDescriptor).use { combined.compress(Bitmap.CompressFormat.PNG, 100, it) }
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to stitch combined screenshot", t)
             false
@@ -1444,6 +1479,66 @@ object PanelWorkerMain {
         }
         return Triple(false, false, null)
     }
+
+    private fun spotifyDevice(token: MediaSession.Token): String? = runCatching {
+        val service = getServiceInterface("notification", "android.app.INotificationManager") ?: return null
+        val slice = service.javaClass.getMethod("getAppActiveNotifications", String::class.java, Int::class.javaPrimitiveType)
+            .invoke(service, SPOTIFY, 0)
+        val notices = slice.javaClass.getMethod("getList").invoke(slice) as List<*>
+        notices.filterIsInstance<StatusBarNotification>().firstNotNullOfOrNull {
+            if (it.packageName == SPOTIFY) it.notification.spotifyDevice(token) else null
+        }
+    }.onFailure { Log.w(TAG, "Spotify destination unavailable", it) }.getOrNull()
+
+    // MediaRouter validates the calling package against its UID. Drop to shell in a short-lived process,
+    // leaving the panel worker and its other Binder clients alone.
+    private fun queryRoutes(player: String, target: String?): RemoteRoutes? = runCatching {
+        val args = listOfNotNull("/system/bin/app_process", "-Xms2m", "-Xmx48m", "/system/bin",
+            PanelWorkerMain::class.java.name, "--media-routes", player, target)
+        val child = ProcessBuilder(args).start()
+        try {
+            if (!child.waitFor(3, TimeUnit.SECONDS) || child.exitValue() != 0) return null
+            DataInputStream(child.inputStream).use { input ->
+                RemoteRoutes(input.readUTF().ifEmpty { null }, buildMap {
+                    repeat(input.readInt()) { put(input.readUTF(), input.readUTF()) }
+                })
+            }
+        } finally {
+            child.destroy()
+        }
+    }.getOrNull()
+
+    private fun remoteRoutes(player: String, target: String?): RemoteRoutes? = runCatching {
+        val context = getOrCreateSystemContext() ?: return null
+        val type = mediaRouter2ManagerClass ?: return null
+        val sessionType = routingSessionInfoClass ?: return null
+        // app_process lacks the media services normally initialized by Zygote.
+        val init = Class.forName("android.media.MediaFrameworkPlatformInitializer")
+        if (init.getMethod("getMediaServiceManager").invoke(null) == null) {
+            val service = Class.forName("android.media.MediaServiceManager")
+            init.getMethod("setMediaServiceManager", service).invoke(null, service.getConstructor().newInstance())
+        }
+        val shell = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getPackageName() = "com.android.shell"
+        }
+        val manager = mrmGetInstance.require(type).invoke(null, shell)
+        // Every player has a local system session, even while Connect is playing elsewhere.
+        val sessions = mrmGetRemoteSessions.require(type).invoke(manager) as List<*>
+        val client = sessionType.getMethod("getClientPackageName")
+        val session = sessions.singleOrNull { client.invoke(it) == player } ?: return RemoteRoutes()
+        fun routes(method: String) = (type.getMethod(method, sessionType).invoke(manager, session) as List<*>)
+            .filterIsInstance<MediaRoute2Info>()
+        val name = routes("getSelectedRoutes").singleOrNull()?.name ?: routingSessionGetName.require(sessionType).invoke(session)
+        val local = routes("getTransferableRoutes").filter { it.isSystemRoute }
+        if (target != null) {
+            val route = local.singleOrNull { it.id == target } ?: return null
+            type.getMethod("transfer", sessionType, MediaRoute2Info::class.java).invoke(manager, session, route)
+        }
+        RemoteRoutes(name?.toString()?.takeIf { it.isNotBlank() }, local.associate {
+            it.id to if (it.type == MediaRoute2Info.TYPE_BUILTIN_SPEAKER) "Thor speakers" else it.name.toString()
+        })
+    }.onFailure { Log.w(TAG, "Remote routes unavailable", it) }.getOrNull()
 
     private fun disconnectScreenCast(): Boolean {
         var didAny = false

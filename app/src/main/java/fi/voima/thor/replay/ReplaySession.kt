@@ -137,7 +137,7 @@ sealed interface ReplayProblem {
     val message: String
 
     data object NoRoot : ReplayProblem {
-        override val message = "Replay needs the Thor's built-in root, which isn't answering. Open Voimathor, go to System > Access & setup and check again."
+        override val message = "Replay needs the Thor's built-in root, which isn't answering. Open Voimathor, go to System > Permissions and setup and check again."
     }
 
     data class NoSpace(val needBytes: Long) : ReplayProblem {

@@ -73,19 +73,19 @@ class QuickMenuTest {
 
     @Test fun targetFps() {
         val r = row(thisGame, QuickRowId.TARGET)
-        assertEquals(listOf("Match (120)", "Half (60)", "Third (40)", "Quarter (30)"), r.choices.map { it.label })
+        assertEquals(listOf("120 fps", "60 fps", "40 fps", "30 fps"), r.choices.map { it.label })
         assertEquals(
             listOf(PowerWrite.Game(GameSettings(GAME, share = FrameShare.HALF)), PowerWrite.PerGameOn),
-            writes(thisGame, QuickRowId.TARGET, "Half (60)"),
+            writes(thisGame, QuickRowId.TARGET, "60 fps"),
         )
-        assertEquals(listOf(PowerWrite.Share(FrameShare.THIRD)), writes(allGames, QuickRowId.TARGET, "Third (40)"))
-        assertEquals("Half (60)", row(allGames.copy(frameShare = FrameShare.HALF), QuickRowId.TARGET).value)
+        assertEquals(listOf(PowerWrite.Share(FrameShare.THIRD)), writes(allGames, QuickRowId.TARGET, "40 fps"))
+        assertEquals("60 fps", row(allGames.copy(frameShare = FrameShare.HALF), QuickRowId.TARGET).value)
     }
 
     @Test fun targetShowsTheRunningShareAtSixtyHertz() {
         val r = QuickMenu.rows(allGames.copy(frameShare = FrameShare.QUARTER), GAME, 60).single { it.id == QuickRowId.TARGET }
-        assertEquals(listOf("Match (60)", "Half (30)"), r.choices.map { it.label })
-        assertEquals("Half (30)", r.value)
+        assertEquals(listOf("60 fps", "30 fps"), r.choices.map { it.label })
+        assertEquals("30 fps", r.value)
     }
 
     @Test fun priority() {

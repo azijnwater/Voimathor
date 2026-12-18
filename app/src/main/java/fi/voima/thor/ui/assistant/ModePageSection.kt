@@ -8,15 +8,15 @@ import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.ToggleRow
 
-/** The hub row's summary: how many of the Mode page's three controls show. */
+/** How many of the Mode page's three controls show. */
 internal fun modeSummary(l: PanelLayout): String {
     val shown = listOf(l.displayModes, l.brightness, l.volume).count { it }
     return if (shown == 0) "Hidden" else if (shown == 1) "1 control" else "$shown controls"
 }
 
-/** Bottom screen > Mode controls: what the panel's Mode page holds. The panel redraws as each row changes. */
+/** On Bottom screen with Advanced settings: what the panel's Mode page holds. The panel redraws as each row changes. */
 @Composable
-internal fun ModeControlsPage(panel: PanelSettings, s: PanelSettingsSnapshot) {
+internal fun ModePageSection(panel: PanelSettings, s: PanelSettingsSnapshot) {
     val layout by panel.runtime.layout.collectAsState()
     fun edit(change: (PanelLayout) -> PanelLayout) = panel.runtime.updateLayout(change)
 

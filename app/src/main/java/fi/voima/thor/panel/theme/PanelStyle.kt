@@ -8,10 +8,10 @@ package fi.voima.thor.panel.theme
  */
 enum class PanelStyle(val id: Int, val title: String, val description: String) {
     /** AYN's stock panel: Roboto, Title Case, ALL CAPS captions. */
-    AYN(0, "AYN Style", "The Thor's own look: Roboto and Title Case"),
+    AYN(0, "AYN Style", "The Thor’s original lettering"),
 
     /** Voimathor's panel: Nunito, sentence case, the app's look. */
-    VOIMA(1, "Voima Style", "Matches this app: rounder type, sentence case"),
+    VOIMA(1, "Voima Style", "Rounded lettering like this app"),
     ;
 
     /** [ayn] as written (Title Case) in AYN Style, sentence case in Voima Style. */

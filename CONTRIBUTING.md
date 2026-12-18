@@ -5,10 +5,15 @@ code for either.
 
 ## Reporting a bug
 
-Open an issue with the **Bug report** form. The most helpful thing to include is the report from the app:
+First try the latest [Nightly](https://github.com/azijnwater/Voimathor/releases): it often already has the fix.
+You can switch to it in **System > Updates** and back to Stable later; your settings are kept.
 
-1. Open Voimathor and go to **System > Diagnostics**.
-2. Choose **Copy report for a bug**. It copies your Voimathor version, the device and the diagnostics of each part.
+If it still happens, open an issue with the **Bug report** form. The most helpful thing to include is the report from
+the app:
+
+1. Open Voimathor and go to **System**.
+2. Under About, choose **Copy report for a bug**. It copies your Voimathor version, the device and the diagnostics of
+   each part.
 3. Paste it into the form.
 
 The report contains no account names, network names or serial numbers. Read it before you post it all the same.

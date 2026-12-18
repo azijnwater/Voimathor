@@ -102,7 +102,6 @@ private fun TopLevel(lights: LightsCore, s: LightsState, openPresets: () -> Unit
         PreviewCard(lights, s, manage)
         LookSection(lights, s)
         PresetsSection(lights, s, openPresets)
-        Section("More") { LightsDiagnosticsRow() }
     }
 }
 
@@ -248,7 +247,7 @@ private fun ColourRow(
 
 private fun colourName(c: Rgb): String = BasicColours.firstOrNull { it.second == c }?.first ?: c.hex
 
-/** Copies the lights report; on Lights and under System > Diagnostics. */
+/** Copies the lights report, under System > Diagnostics. */
 @Composable
 internal fun LightsDiagnosticsRow() {
     val ctx = LocalContext.current

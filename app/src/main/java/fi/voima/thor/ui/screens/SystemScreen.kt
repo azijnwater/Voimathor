@@ -34,12 +34,13 @@ import fi.voima.thor.core.priv.Privileges
 import fi.voima.thor.core.settings.AppConfigBackup
 import fi.voima.thor.core.settings.AppConfigResetter
 import fi.voima.thor.core.settings.ConfigImportResult
+import fi.voima.thor.core.settings.VoimaSettings
+import fi.voima.thor.ui.assistant.PanelConnection
+import fi.voima.thor.ui.assistant.PanelSettings
+import fi.voima.thor.ui.components.ToggleRow
+import fi.voima.thor.ui.components.advanced
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.power.facade.VoimaPower
-import fi.voima.thor.ui.AppRoute
-import fi.voima.thor.ui.Dest
-import fi.voima.thor.ui.LocalNav
-import fi.voima.thor.ui.assistant.AssistantTab
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.DangerButton
 import fi.voima.thor.ui.components.NavRow
@@ -67,15 +68,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** System's pages, opened from its hub. */
+/** System's pages, each one step from its first screen. */
 enum class SystemPage(val label: String) {
-    ACCESS("Access & setup"),
+    ACCESS("Permissions and setup"),
     HEALTH("Device health"),
+    CHANGELOG("Changelog"),
+    CREDITS("Credits"),
     DIAGNOSTICS("Diagnostics"),
-    ABOUT("About"),
 }
 
-/** "System": access and setup, device health, updates, backup & reset, diagnostics and about. */
+/**
+ * "System": the Advanced settings switch, updates, this Thor's permissions and health, backup & reset, and about.
+ * Diagnostics shows only with Advanced settings on.
+ */
 @Composable
 fun SystemScreen(
     rerunSetup: () -> Unit,
@@ -89,26 +94,45 @@ fun SystemScreen(
         when (page) {
             SystemPage.ACCESS -> AccessPage(rerunSetup)
             SystemPage.HEALTH -> DevicePage(remember { VoimaPower.of(ctx) })
+            SystemPage.CHANGELOG -> ChangelogScreen()
+            SystemPage.CREDITS -> CreditsPage()
             SystemPage.DIAGNOSTICS -> DiagnosticsPage()
-            SystemPage.ABOUT -> AboutScreen()
         }
         return
     }
+    val settings = remember { VoimaSettings.get(ctx) }
+    val advanced = advanced()
     val status = rememberAccess()
+    @Composable
+    fun Open(p: SystemPage, detail: String? = null, value: String? = null) =
+        NavRow(p.label, detail, value = value, modifier = Modifier.focusOnReturn(p.name)) { child = p.name }
+
     Section("") {
-        listOf(
-            Triple(SystemPage.ACCESS, "Permissions, and Run setup again", accessSummary(status)),
-            Triple(SystemPage.HEALTH, "Battery, storage, charging, displays and cooling", null),
-            Triple(SystemPage.DIAGNOSTICS, "Copy reports and check the panel connection", null),
-            Triple(SystemPage.ABOUT, "Version, credits and debug tools", null),
-        ).forEach { (p, detail, value) ->
-            NavRow(p.label, detail, value = value, modifier = Modifier.focusOnReturn(p.name)) { child = p.name }
+        ToggleRow("Advanced settings", advanced, "Show tuning and diagnostic options") { on ->
+            settings.update { it.copy(advancedSettings = on) }
         }
     }
     UpdatesSection()
+    Section("This Thor") {
+        Open(SystemPage.ACCESS, value = accessSummary(status))
+        Open(SystemPage.HEALTH, "Battery, storage, charging, displays and cooling")
+        if (advanced) Open(SystemPage.DIAGNOSTICS, "Reports and the bottom screen panel's connection")
+    }
     BackupAndResetSection(
         onResetAll = onResetAll ?: { AppConfigResetter.resetAll(ctx) },
     )
+    Section("About") {
+        // The version sits at the top of Updates.
+        Open(SystemPage.CHANGELOG)
+        BugReportRow()
+        Open(SystemPage.CREDITS)
+        if (advanced) {
+            SettingRow(
+                "Debug tools",
+                if (BuildConfig.DEBUG) "This is a debug build: the debug receiver answers adb broadcasts" else "Off in release builds",
+            ) { StatusDot(if (BuildConfig.DEBUG) Status.WARN else Status.OK) }
+        }
+    }
 }
 
 /** Backup & reset card on the System hub: Save config, Load config, and Reset & start fresh. */
@@ -222,7 +246,7 @@ internal fun BackupAndResetSection(
             ) {
                 Txt("Replace your current settings with this backup?", style = VoimaType.Heading)
                 Txt(
-                    "Your panel layout & look, power and fan profiles, sleep, lights, and replay settings will be replaced. Android permissions and saved screenshots or replays stay untouched.",
+                    "Your panel layout and look, power and fan profiles, sleep, lights, and capture settings will be replaced. Android permissions, saved screenshots and clips stay untouched.",
                     style = VoimaType.Muted,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -232,7 +256,7 @@ internal fun BackupAndResetSection(
                     PrimaryButton("Load config") {
                         pendingImportJson = null
                         when (val r = AppConfigBackup.importJson(ctx, json)) {
-                            is ConfigImportResult.Success -> notify("Settings restored from backup.")
+                            is ConfigImportResult.Success -> notify(AppConfigBackup.RESTORED)
                             is ConfigImportResult.Error -> notify(r.message, isError = true)
                         }
                     }
@@ -292,7 +316,7 @@ private fun rememberAccess(): Map<Grant, Boolean> {
     return status
 }
 
-/** The Access & setup row's value: what is still missing, required before optional. */
+/** The Permissions and setup row's value: what is still missing, required before optional. */
 internal fun accessSummary(status: Map<Grant, Boolean>): String {
     val missing = Grant.entries.filter { status[it] != true }
     val required = missing.count { it in REQUIRED }
@@ -310,7 +334,7 @@ internal fun accessOrder(status: Map<Grant, Boolean>): Pair<List<Grant>, List<Gr
 }
 
 /**
- * Access & setup: what is missing comes first; what is allowed sits in a list that opens on request. Below, what Run
+ * Permissions and setup: what is missing comes first; what is allowed sits in a list that opens on request. Below, what Run
  * setup again does, then the button.
  */
 @Composable
@@ -324,7 +348,7 @@ private fun AccessPage(rerunSetup: () -> Unit) {
     AccessContent(status, { status = it }, rerunSetup)
 }
 
-/** The Access & setup page for a given [status]; the order is fixed when it opens. */
+/** The Permissions and setup page for a given [status]; the order is fixed when it opens. */
 @Composable
 internal fun AccessContent(status: Map<Grant, Boolean>, onStatus: (Map<Grant, Boolean>) -> Unit, rerunSetup: () -> Unit) {
     val (missing, allowed) = remember { accessOrder(status) }
@@ -353,22 +377,16 @@ internal const val SETUP_AGAIN =
         "updates; steps that do not apply here are left out. Each change applies as you make it, Skip puts back what " +
         "a step changed, and Exit setup returns here."
 
+/** System > Diagnostics (Advanced settings): the reports to copy, then the bottom screen panel's connection. */
 @Composable
 private fun DiagnosticsPage() {
     val ctx = LocalContext.current
-    val nav = LocalNav.current
     Section("Reports") {
         BugReportRow()
         PowerDiagnosticsRow()
         if (remember { VoimaLights.of(ctx).state.value.supported }) LightsDiagnosticsRow()
     }
-    if (nav != null) {
-        Section("Bottom screen") {
-            NavRow("Panel connection", "Whether the panel answers, and Reconnect") {
-                nav.go(AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.DIAGNOSTICS.name))
-            }
-        }
-    }
+    PanelConnection(remember { PanelSettings(ctx) })
 }
 
 /** One text with everything a bug report needs; its note says it holds no personal data. */
@@ -393,19 +411,11 @@ private fun BugReportRow() {
 internal const val BUG_REPORT_NOTE = "Settings, this Thor's state and recent events. No personal data"
 
 @Composable
-fun AboutScreen() {
-    Section("This build") {
-        SettingRow("Version") { Txt(BuildConfig.VERSION_NAME, style = VoimaType.BodyStrong) }
-        SettingRow(
-            "Debug tools",
-            if (BuildConfig.DEBUG) "This is a debug build: the debug receiver answers adb broadcasts" else "Off in release builds",
-        ) { StatusDot(if (BuildConfig.DEBUG) Status.WARN else Status.OK) }
-    }
-    Section("Credits") {
+private fun CreditsPage() {
+    Section("") {
         listOf(
             "Voimathor" to "Free software under the GNU GPL, version 3",
             "Nunito and JetBrains Mono" to "via Nori-Oppi/brand · SIL OFL 1.1",
-            "AYN Thor icons" to "The panel's system icons are AYN's, kept for a native look",
         ).forEach { (n, d) -> SettingRow(n, d) }
         Txt(
             "Inspired by earlier apps for the bottom screen, power and sleep; it contains none of their code. " +

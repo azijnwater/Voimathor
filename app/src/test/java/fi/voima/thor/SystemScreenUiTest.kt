@@ -67,9 +67,15 @@ class SystemScreenUiTest {
         assertEquals(listOf(Grant.NOTIFICATIONS), allowed)
     }
 
-    @Test fun hubShowsItsPagesAndUpdates() {
+    @Test fun firstScreenHoldsEverydayRowsAndAdvancedShowsDiagnostics() {
         show()
-        listOf("Access & setup", "Device health", "Diagnostics", "About", "Updates").forEach { assertTrue("$it is missing", shows(it)) }
+        listOf("Advanced settings", "Updates", "Permissions and setup", "Device health", "Version", "Changelog", "Copy report for a bug", "Credits")
+            .forEach { assertTrue("$it is missing", shows(it)) }
+        listOf("Diagnostics", "Debug tools").forEach { assertTrue("$it shows without Advanced settings", !shows(it)) }
+        click("Advanced settings")
+        settle()
+        assertTrue(fi.voima.thor.core.settings.VoimaSettings.get(ctx).value.advancedSettings)
+        listOf("Diagnostics", "Debug tools").forEach { assertTrue("$it is missing", shows(it)) }
     }
 
     /** Notifications and battery allowed; root, overlay and the optional grants missing. */
@@ -112,22 +118,21 @@ class SystemScreenUiTest {
         assertTrue(!shows("Still to allow"))
     }
 
-    @Test fun diagnosticsAndAboutKeepTheirRows() {
+    @Test fun diagnosticsHoldTheReportsAndThePanelConnection() {
+        fi.voima.thor.core.settings.VoimaSettings.get(ctx).update { it.copy(advancedSettings = true) }
         show()
         click("Diagnostics")
         settle()
-        assertTrue(shows("Copy power diagnostics"))
+        listOf("Copy power diagnostics", "Bottom screen panel", "Panel helper").forEach { assertTrue("$it is missing", shows(it)) }
         click("System")
         settle()
-        click("About")
+        click("Credits")
         settle()
-        listOf("Version", "Debug tools", "Credits").forEach { assertTrue("$it is missing", shows(it)) }
+        assertTrue(shows("Nunito and JetBrains Mono"))
     }
 
     @Test fun copyReportPutsOneTextWithEverySectionOnTheClipboard() {
         show()
-        click("Diagnostics")
-        settle()
         click("Copy report for a bug")
         val clipboard = ctx.getSystemService(ClipboardManager::class.java)
         rule.waitUntil(20_000) { clipboard.primaryClip?.description?.label == "Voimathor bug report" }

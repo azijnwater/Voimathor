@@ -8,7 +8,7 @@ import android.os.IBinder
  */
 object WorkerProtocol {
     const val DESCRIPTOR: String = "fi.voima.thor.panel.root.IPanelWorker"
-    const val PROTOCOL_VERSION: Int = 1
+    const val PROTOCOL_VERSION: Int = 3
 
     const val TX_PING: Int = IBinder.FIRST_CALL_TRANSACTION + 0
     const val TX_REGISTER_CLIENT: Int = IBinder.FIRST_CALL_TRANSACTION + 1
@@ -30,6 +30,7 @@ object WorkerProtocol {
     const val TX_SET_FPS_TRACKING_ACTIVE: Int = IBinder.FIRST_CALL_TRANSACTION + 19
     const val TX_GET_GAME_FPS: Int = IBinder.FIRST_CALL_TRANSACTION + 20
 
+    /** Target mode, then three optional file descriptors (top, bottom, both stitched) to write PNGs into. */
     const val TX_CAPTURE_SCREENSHOT: Int = IBinder.FIRST_CALL_TRANSACTION + 21
 
     const val TX_GET_SCREEN_CAST_STATE: Int = IBinder.FIRST_CALL_TRANSACTION + 22
@@ -44,6 +45,9 @@ object WorkerProtocol {
     const val TX_SET_DISPLAY_WAKE_ON_KEY: Int = IBinder.FIRST_CALL_TRANSACTION + 30
     const val TX_GET_SF_FLIPS: Int = IBinder.FIRST_CALL_TRANSACTION + 31
     const val TX_PUT_SETTING: Int = IBinder.FIRST_CALL_TRANSACTION + 32
+    const val TX_MEDIA_OUTPUTS: Int = IBinder.FIRST_CALL_TRANSACTION + 33
+
+    const val TX_REMOTE_ROUTES: Int = IBinder.FIRST_CALL_TRANSACTION + 34
 
     const val DISPLAY_WAKE_CALLBACK_DESCRIPTOR: String = "fi.voima.thor.panel.root.IDisplayWakeCallback"
     const val TX_ON_DISPLAY_WAKE_KEY: Int = IBinder.FIRST_CALL_TRANSACTION + 1

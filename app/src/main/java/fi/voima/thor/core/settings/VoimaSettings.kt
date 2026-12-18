@@ -12,6 +12,8 @@ data class Settings(
     val onboardingDone: Boolean = false,
     // Firmware storage wear mitigation (opt-in)
     val stopWifiDebugLog: Boolean = false,
+    // Shows tuning and diagnostic rows; off hides them without changing any setting.
+    val advancedSettings: Boolean = false,
     // Performance: owned by power (its own store, voima_power), see power/facade/VoimaPower.kt.
     // Sleep: owned by sleep (its own store, voima_sleep), see sleep/VoimaSleep.kt.
     // Bottom screen: owned by the panel (its own store, voima_panel_prefs), see panel/controls/PanelPrefs.kt.
@@ -46,6 +48,7 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
         return Settings(
             onboardingDone = prefs.getBoolean("onboardingDone", d.onboardingDone),
             stopWifiDebugLog = prefs.getBoolean("stopWifiDebugLog", d.stopWifiDebugLog),
+            advancedSettings = prefs.getBoolean("advancedSettings", d.advancedSettings),
         )
     }
 
@@ -53,6 +56,7 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
         prefs.edit()
             .putBoolean("onboardingDone", s.onboardingDone)
             .putBoolean("stopWifiDebugLog", s.stopWifiDebugLog)
+            .putBoolean("advancedSettings", s.advancedSettings)
             .apply()
     }
 

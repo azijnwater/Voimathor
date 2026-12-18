@@ -32,7 +32,6 @@ import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.power.facade.VoimaPower
-import fi.voima.thor.replay.ClipWriter
 import fi.voima.thor.replay.Replay
 import fi.voima.thor.replay.ReplayPrefs
 import fi.voima.thor.replay.ReplayState
@@ -47,7 +46,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * System > Diagnostics > "Copy report for a bug": the app and device, recent panel events and crashes, setup and
+ * System > About > "Copy report for a bug" (also on System > Diagnostics): the app and device, recent panel events and crashes, setup and
  * health, the panel connection and settings, the display, sound and replay state, power's, sleep's and lights' own
  * copied diagnostics, then Voimathor's own recent log lines, in one text. People paste it into public issues, so it
  * names no person, network, address, file or app beyond the fixed few in [PRIVACY].
@@ -157,7 +156,7 @@ internal object BugReport {
         val keyboard: String?,
         /** [ReportedApps.installed]. */
         val reportedApps: List<String>,
-        /** Each access the app asks for, by the name Access & setup shows, and whether it is allowed. */
+        /** Each access the app asks for, by the name Permissions and setup shows, and whether it is allowed. */
         val access: List<Pair<String, Boolean>>,
     )
 
@@ -349,6 +348,9 @@ internal object BugReport {
         "Quality" to r.prefs.quality.label,
         "Audio" to r.prefs.audio.label,
         "Save folder" to r.folder,
+        "Controller shortcuts" to r.prefs.shortcuts.joinToString("; ") {
+            "${it.action.name} ${fi.voima.thor.replay.CaptureShortcuts.label(it.buttons)} ${it.holdMs} ms"
+        }.ifEmpty { "none" },
     )
 
     private fun readPanelSettings(runtime: PanelRuntime) = PanelSettingsReport(
@@ -466,7 +468,9 @@ internal object BugReport {
 
     private fun readReplay(context: Context): ReplayReport {
         val replay = Replay.get(context)
-        return ReplayReport(replay.settings.value, replay.status.value.state, ClipWriter.FOLDER)
+        val p = replay.settings.value
+        val folder = fi.voima.thor.replay.CaptureFolders.label(context, fi.voima.thor.replay.CaptureKind.CLIP, p.clipTree)
+        return ReplayReport(p, replay.status.value.state, folder)
     }
 
     private fun AndroidThorPlatformGateway.intSettingOrNull(namespace: SettingsNamespace, key: String): Int? =

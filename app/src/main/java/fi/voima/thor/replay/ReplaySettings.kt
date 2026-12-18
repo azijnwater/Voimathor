@@ -34,6 +34,11 @@ data class ReplayPrefs(
     val length: ClipLength = ClipLength.M1,
     val quality: ReplayQuality = ReplayQuality.P720_60,
     val audio: ReplayAudio = ReplayAudio.GAME,
+    /** The folder picked for clips (a document tree URI), or null for [CaptureKind.CLIP]'s default. */
+    val clipTree: String? = null,
+    /** The folder picked for screenshots (a document tree URI), or null for [CaptureKind.SHOT]'s default. */
+    val shotTree: String? = null,
+    val shortcuts: List<ControllerShortcut> = emptyList(),
 ) {
     /** Stream bits per second the live ring buffer holds: video plus uncompressed 48 kHz 16-bit stereo PCM audio. */
     val bitsPerSecond: Long get() = quality.bitRate + if (audio == ReplayAudio.OFF) 0L else RAW_AUDIO_BIT_RATE.toLong()
@@ -60,12 +65,17 @@ class ReplaySettings private constructor(private val prefs: SharedPreferences) {
     @Synchronized fun update(transform: (ReplayPrefs) -> ReplayPrefs) {
         val next = transform(_state.value)
         if (next == _state.value) return
-        prefs.edit()
+        val edit = prefs.edit()
             .putBoolean("enabled", next.enabled)
             .putString("length", next.length.name)
             .putString("quality", next.quality.name)
             .putString("audio", next.audio.name)
-            .apply()
+            .putString("clipTree", next.clipTree)
+            .putString("shotTree", next.shotTree)
+            .putString(KEY_SHORTCUTS, CaptureShortcuts.encode(next.shortcuts))
+        // The first version's keys: read into the list until the first write.
+        OLD_KEYS.forEach(edit::remove)
+        edit.apply()
         _state.value = next
     }
 
@@ -82,6 +92,13 @@ class ReplaySettings private constructor(private val prefs: SharedPreferences) {
             length = enumOr(prefs.getString("length", null), d.length),
             quality = enumOr(prefs.getString("quality", null), d.quality),
             audio = enumOr(prefs.getString("audio", null), d.audio),
+            clipTree = prefs.getString("clipTree", null),
+            shotTree = prefs.getString("shotTree", null),
+            shortcuts = if (prefs.contains(KEY_SHORTCUTS)) {
+                CaptureShortcuts.decode(prefs.getString(KEY_SHORTCUTS, null))
+            } else {
+                CaptureShortcuts.fromOldHolds(prefs.getInt("replayHold", 0), prefs.getInt("shotHold", 0))
+            },
         )
     }
 
@@ -89,6 +106,9 @@ class ReplaySettings private constructor(private val prefs: SharedPreferences) {
         enumValues<E>().firstOrNull { it.name == name } ?: fallback
 
     companion object {
+        private const val KEY_SHORTCUTS = "shortcuts"
+        private val OLD_KEYS = listOf("replayHold", "shotHold", "clipFolder", "shotFolder")
+
         @Volatile private var instance: ReplaySettings? = null
         @Volatile private var instanceApp: Context? = null
 

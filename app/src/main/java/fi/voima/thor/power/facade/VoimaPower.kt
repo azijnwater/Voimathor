@@ -94,6 +94,9 @@ object VoimaPower {
     /** A new panel delegate; [PanelDelegate.install] makes the bottom-screen panel use it. */
     fun panelDelegate(context: Context): PanelDelegate = host(context).panelDelegate()
 
+    /** Setup shows the bottom panel with Voimathor's modes while [on] (PowerHost.setupPreview). */
+    fun setupPreview(context: Context, on: Boolean) = host(context).setupPreview(on)
+
     fun debug(context: Context, op: String, arg: String?): String? = when (op) {
         "profile" -> PowerDebug.profile(of(context), arg)
         "power" -> PowerDebug.power(of(context))

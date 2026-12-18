@@ -240,13 +240,23 @@ class PowerHost(context: Context) {
 
     private val main = Handler(Looper.getMainLooper())
     private var delegate: PanelDelegate? = null
+    /** Whether power may run here; the panel delegate also waits for Manage power. Main thread only. */
+    private var surfacesOn = false
+    /** Setup is showing the panel: it shows Voimathor's modes as they will run once setup is done. Main thread only. */
+    private var setupPreview = false
     private var overlaysStarted = false
     /** The overlays' main-thread scope, one for the process; [PowerOverlays.stop] cancels its jobs. */
     private val overlayScope = MainScope()
 
+    init {
+        scope.launch {
+            core.state.map { it.managing to it.settings.manage }.distinctUntilChanged().collect { main.post(::syncDelegate) }
+        }
+    }
+
     /**
-     * Starts power, then (on the main thread) the surfaces that follow it: the bottom-screen panel's delegate and the
-     * overlay windows while power may run, removed again when it can't. Enables the Quick Settings tile once setup is
+     * Starts power, then (on the main thread) the surfaces that follow it: the overlay windows while power may run, and
+     * the bottom-screen panel's delegate while it also manages, removed again when it can't or doesn't. Enables the Quick Settings tile once setup is
      * finished.
      */
     fun start(): Boolean {
@@ -264,15 +274,39 @@ class PowerHost(context: Context) {
     }
 
     private fun surfaces(on: Boolean) {
+        surfacesOn = on
+        syncDelegate()
         if (on) {
-            if (delegate == null) delegate = panelDelegate().also { it.install() }
             if (!overlaysStarted) overlays.start(overlayScope)
             overlaysStarted = true
         } else {
-            delegate?.uninstall()
-            delegate = null
             if (overlaysStarted) overlays.stop()
             overlaysStarted = false
+        }
+    }
+
+    /**
+     * While setup shows the panel ([on]), its Performance and Fan tiles show and set Voimathor's modes, as they will
+     * once setup starts power; with Manage power off they stay the Thor's own, as they will be then too.
+     */
+    fun setupPreview(on: Boolean) {
+        main.post {
+            setupPreview = on
+            syncDelegate()
+        }
+    }
+
+    /**
+     * The panel's Performance and Fan tiles use Voimathor's modes only while power manages. Otherwise the Thor's own
+     * modes apply, so the panel goes back to showing and setting those.
+     */
+    private fun syncDelegate() {
+        val st = core.state.value
+        val want = (surfacesOn && st.managing) || (setupPreview && st.settings.manage)
+        if (want && delegate == null) delegate = panelDelegate().also { it.install() }
+        if (!want) {
+            delegate?.uninstall()
+            delegate = null
         }
     }
 

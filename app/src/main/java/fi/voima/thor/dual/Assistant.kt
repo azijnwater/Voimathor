@@ -26,6 +26,8 @@ object Assistant {
         fi.voima.thor.lights.LightsPanel.install(app)
         startPanelService(app, ThorPanelService.ACTION_START)
         fi.voima.thor.replay.Replay.get(app).start()
+        ControllerShortcuts.get(app)
+        fi.voima.thor.power.charge.ChargeLimiter.get(app).start()
         Thread({
             placeReplayTile(app)
         }, "voima-tiles").start()

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -739,4 +740,16 @@ fun DraftPrompt(gate: fi.voima.thor.ui.DraftGate) {
         }
         LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     }
+}
+
+/**
+ * Whether System > Advanced settings is on. Pages show their tuning and diagnostic rows only then; hiding a row never
+ * changes its setting.
+ */
+@Composable
+fun advanced(): Boolean {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val settings = remember(ctx) { fi.voima.thor.core.settings.VoimaSettings.get(ctx) }
+    val s by settings.state.collectAsState()
+    return s.advancedSettings
 }

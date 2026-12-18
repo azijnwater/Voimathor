@@ -272,8 +272,8 @@ internal fun SetupWizard(
     fun companionKindFor(s: Step): SetupCompanionKind? = when (s) {
         Step.WELCOME -> SetupCompanionKind.WELCOME
         Step.ACCESS -> null // Keep Display 4 completely unobstructed for system permission prompts!
-        Step.MEET_PANEL, Step.PICK_LOOK, Step.PANEL_TRICKS, Step.CUSTOMIZE_TILES -> SetupCompanionKind.LIVE_PANEL
-        Step.COOLING -> SetupCompanionKind.COOLING
+        // Fan & cooling shows the real panel too: its Fan tile and card follow the pick.
+        Step.MEET_PANEL, Step.PICK_LOOK, Step.PANEL_TRICKS, Step.CUSTOMIZE_TILES, Step.COOLING -> SetupCompanionKind.LIVE_PANEL
         Step.LIGHTS -> SetupCompanionKind.LIGHTS
         Step.REPLAY -> SetupCompanionKind.REPLAY
         Step.SLEEP -> SetupCompanionKind.SLEEP
@@ -304,6 +304,13 @@ internal fun SetupWizard(
             runtime.setSetupCompanion(nextState)
             ensurePanelServiceStarted()
         }
+    }
+
+    // The panel setup shows is the one setup leads to: Voimathor's power and fan modes, unless another power app runs.
+    DisposableEffect(ctx) {
+        val power = !fi.voima.thor.power.facade.VoimaPower.standaloneInstalled(ctx)
+        if (power) fi.voima.thor.power.facade.VoimaPower.setupPreview(ctx, true)
+        onDispose { if (power) fi.voima.thor.power.facade.VoimaPower.setupPreview(ctx, false) }
     }
 
     // Always tear down Display 4 companion / live preview when wizard is disposed or backgrounded.
@@ -494,7 +501,7 @@ internal fun SetupWizard(
                         StepActions("Got it", enabled = true, skippable = false)
                     }
                     Step.CUSTOMIZE_TILES -> CustomizeTilesStep(undo, dualScreenLive) { editingTiles = true }
-                    Step.COOLING -> if (power) CoolingStep(undo, dualScreenLive && isCurrent, index, steps.size) else StepActions()
+                    Step.COOLING -> if (power) CoolingStep(undo, dualScreenLive) else StepActions()
                     Step.LIGHTS -> LightsStep(undo, dualScreenLive && isCurrent, index, steps.size)
                     Step.REPLAY -> ReplayStep(undo, dualScreenLive && isCurrent, index, steps.size)
                     Step.SLEEP -> SleepStep(undo, dualScreenLive && isCurrent, index, steps.size)

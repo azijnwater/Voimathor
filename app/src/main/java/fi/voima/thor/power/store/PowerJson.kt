@@ -2,6 +2,7 @@ package fi.voima.thor.power.store
 
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.device.PowerPlans
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -65,7 +66,10 @@ internal object PowerJson {
         if (l.fanDriven) put("fanDriven", true)
         l.fanBefore?.let { put("fanBefore", it) }
         put("offline", JSONArray(l.offlineCores.sorted()))
-        l.perfModeBefore?.let { put("perfModeBefore", it) }
+        l.perfModeBefore?.let {
+            put("perfModeBefore", it)
+            put(PERF_AT_START, true)
+        }
     }.toString()
 
     fun ledger(text: String?): Ledger {
@@ -79,9 +83,19 @@ internal object PowerJson {
             fanDriven = o.optBoolean("fanDriven"),
             fanBefore = if (o.has("fanBefore")) o.optInt("fanBefore") else null,
             offlineCores = offline?.let { a -> (0 until a.length()).map { a.optInt(it, -1) }.filter { it >= 0 }.toSet() }.orEmpty(),
-            perfModeBefore = if (o.has("perfModeBefore")) o.optInt("perfModeBefore") else null,
+            perfModeBefore = when {
+                !o.has("perfModeBefore") -> null
+                o.optBoolean(PERF_AT_START) -> o.optInt("perfModeBefore")
+                // Builds before PERF_AT_START recorded the first mode above Standard seen while managing, which may be
+                // one the vendor set meanwhile. Standard takes its place: kept as the first record, it also outlasts the
+                // old value the root helper still puts back once while the app is replaced.
+                else -> PowerPlans.PERF_STANDARD
+            },
         )
     }
+
+    /** Marks a ledger's performance mode as the one found when power first tuned. */
+    private const val PERF_AT_START = "perfModeAtStart"
 
     fun curve(points: List<FanPoint>): String = points.joinToString(",") { "${it.tempC}:${it.percent}" }
 

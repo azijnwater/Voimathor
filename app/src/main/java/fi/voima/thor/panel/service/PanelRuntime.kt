@@ -13,6 +13,10 @@ import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.SystemClock
+import android.os.Looper
 import android.provider.Settings
 import android.text.format.DateFormat
 import androidx.compose.ui.graphics.toArgb
@@ -42,6 +46,8 @@ import fi.voima.thor.panel.host.PowerPanelContract
 import fi.voima.thor.panel.host.ReplayPanelContract
 import fi.voima.thor.panel.host.ReplaySaveOption
 import fi.voima.thor.panel.host.ReplayTileState
+import fi.voima.thor.panel.media.MediaAccess
+import fi.voima.thor.panel.media.mediaOutputs
 import fi.voima.thor.panel.model.DisplayMode
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.PanelLayoutStore
@@ -59,6 +65,7 @@ import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.ui.PanelDialog
 import fi.voima.thor.panel.ui.PanelIcons
+import fi.voima.thor.panel.ui.PanelWallpaper
 import fi.voima.thor.panel.ui.PanelStatusBarState
 import fi.voima.thor.panel.ui.QuickTogglePageRequest
 import fi.voima.thor.panel.ui.QuickToggleTileUi
@@ -68,10 +75,14 @@ import fi.voima.thor.panel.ui.ThorPanelUiState
 import fi.voima.thor.panel.ui.TileEditUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -163,6 +174,9 @@ class PanelRuntime private constructor(
     val activeEditPage: StateFlow<Int> = _activeEditPage.asStateFlow()
     private val _editSlotEvents = MutableSharedFlow<TileEditSlotTap>(extraBufferCapacity = 16)
     val editSlotEvents: SharedFlow<TileEditSlotTap> = _editSlotEvents.asSharedFlow()
+    private val _editEmptyPageEvents = MutableSharedFlow<Boolean>(extraBufferCapacity = 4)
+    /** The panel's "+" (true) and "−" (false) page buttons while editing; the top-screen editor owns the page. */
+    val editEmptyPageEvents: SharedFlow<Boolean> = _editEmptyPageEvents.asSharedFlow()
     @Volatile private var openedPanelForTileEdit: Boolean = false
     @Volatile private var openedPanelForSetupPreview: Boolean = false
 
@@ -181,6 +195,8 @@ class PanelRuntime private constructor(
 
     // Hooks wired by ThorPanelService while running.
     @Volatile var onRequestDismissOverlay: ((immediate: Boolean) -> Unit)? = null
+    /** Shows the panel again at once on [tab] after it was hidden only for a capture of the bottom screen. */
+    @Volatile var onRequestReshowOverlay: ((tab: Int) -> Unit)? = null
     @Volatile var onRequestStartScreenRecord: ((targetMode: Int) -> Unit)? = null
     @Volatile var onRequestStopScreenRecord: (() -> Unit)? = null
     @Volatile var onRequestDisplaysOff: ((off: Boolean) -> Unit)? = null
@@ -228,6 +244,26 @@ class PanelRuntime private constructor(
                     bridge = bridge,
                     booleanExtraKey = PanelOverlayHost.EXTRA_OPEN_ASSISTANT_SETTINGS,
                 )
+            }
+        },
+        mediaOutputs = { select ->
+            withContext(Dispatchers.IO) {
+                bridge.worker.mediaOutputs(select) ?: appContext.mediaOutputs()
+            }
+        },
+        remoteRoutes = { player, session, target ->
+            withContext(Dispatchers.IO) {
+                if (MediaAccess.granted(appContext)) bridge.worker.remoteRoutes(player, session, target) else null
+            }
+        },
+        onOpenPlayer = { player ->
+            // The panel's own screen, where the island was tapped; the game on top keeps running.
+            val intent = appContext.packageManager.getLaunchIntentForPackage(player)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (intent != null) {
+                onRequestDismissOverlay?.invoke(false)
+                val bottom = runCatching { ActivityOptions.makeBasic().setLaunchDisplayId(Thor.BOTTOM_DISPLAY).toBundle() }.getOrNull()
+                runCatching { appContext.startActivity(intent, bottom) }
+                    .recoverCatching { appContext.startActivity(intent) }
             }
         },
         onClockClick = {
@@ -290,12 +326,6 @@ class PanelRuntime private constructor(
         onToggleTempUnit = {
             tempFahrenheit = !tempFahrenheit
         },
-        onFanCardClick = {
-            _activeDialog.value = PanelDialog.FanControl
-        },
-        onTelemetryCardClick = {
-            _activeDialog.value = PanelDialog.PerformanceMode
-        },
         onQuickTileClick = { tile ->
             if (!_tileEditState.value.active) {
                 handleQuickTileClick(tile)
@@ -310,6 +340,9 @@ class PanelRuntime private constructor(
             if (_tileEditState.value.active) {
                 _editSlotEvents.tryEmit(TileEditSlotTap(globalIndex, tileKey))
             }
+        },
+        onEditEmptyPage = { add ->
+            if (_tileEditState.value.active) _editEmptyPageEvents.tryEmit(add)
         },
         onQuickTogglePageChanged = { page ->
             shownQuickTogglePage = page
@@ -377,6 +410,9 @@ class PanelRuntime private constructor(
         onSelectTriggerMode = { mode ->
             prefs.writeAsync { controls.setTriggerMode(mode) }
         },
+        onSelectFpsTarget = { option ->
+            HostTilesContract.delegate?.choose(HostTileId.FPS_TARGET, option)
+        },
         onCaptureScreenshot = { target, combineBoth ->
             screenshotCombineBoth = combineBoth
             _activeDialog.value = null
@@ -387,9 +423,14 @@ class PanelRuntime private constructor(
         },
         onStartScreenRecord = { target ->
             _activeDialog.value = null
-            onRequestDismissOverlay?.invoke(false)
-            scope.launch {
-                delay(CAPTURE_HIDE_DELAY_MS)
+            // A recording of the bottom screen would film the panel for its whole length, so only that closes it.
+            if (ScreenshotTarget.fromValue(target).capturesBottom) {
+                onRequestDismissOverlay?.invoke(false)
+                scope.launch {
+                    delay(CAPTURE_HIDE_DELAY_MS)
+                    onRequestStartScreenRecord?.invoke(target)
+                }
+            } else {
                 onRequestStartScreenRecord?.invoke(target)
             }
         },
@@ -584,6 +625,26 @@ class PanelRuntime private constructor(
     var showTasksButton: Boolean
         get() = prefs.getBoolean(PanelPrefs.KEY_SHOW_TASKS_BUTTON, true)
         set(value) = prefs.putBoolean(PanelPrefs.KEY_SHOW_TASKS_BUTTON, value)
+
+    /** Status bar download speed; off skips the traffic counters. */
+    var showNetworkSpeed: Boolean
+        get() = prefs.getBoolean(PanelPrefs.KEY_SHOW_NETWORK_SPEED, true)
+        set(value) = prefs.putBoolean(PanelPrefs.KEY_SHOW_NETWORK_SPEED, value)
+
+    /** The "2 h 10 min left" line under the battery; off skips the battery current reads. */
+    var showBatteryTimeLeft: Boolean
+        get() = prefs.getBoolean(PanelPrefs.KEY_SHOW_BATTERY_TIME_LEFT, true)
+        set(value) = prefs.putBoolean(PanelPrefs.KEY_SHOW_BATTERY_TIME_LEFT, value)
+
+    /** The FPS card's frame-time graph; off keeps no frame history. */
+    var showFrameTimeGraph: Boolean
+        get() = prefs.getBoolean(PanelPrefs.KEY_SHOW_FRAME_TIME_GRAPH, true)
+        set(value) = prefs.putBoolean(PanelPrefs.KEY_SHOW_FRAME_TIME_GRAPH, value)
+
+    /** The status bar's Bluetooth and Wi-Fi icons; off skips the Bluetooth, Wi-Fi and network queries. */
+    var showConnectionIcons: Boolean
+        get() = prefs.getBoolean(PanelPrefs.KEY_SHOW_CONNECTION_ICONS, true)
+        set(value) = prefs.putBoolean(PanelPrefs.KEY_SHOW_CONNECTION_ICONS, value)
 
     var accurateGameFps: Boolean
         get() = prefs.accurateGameFps
@@ -788,6 +849,7 @@ class PanelRuntime private constructor(
         if (visible) {
             startStatusBarPolling()
         } else {
+            if (!rememberLastQuickTogglePage) _rememberedQuickTogglePage.value = 0
             _pageRequest.value = null
             _activeDialog.value = null
             if (_tileEditState.value.active) {
@@ -843,6 +905,7 @@ class PanelRuntime private constructor(
                     accurateGameFps = { accurateGameFps },
                     cpuFreqScalingMode = { cpuFreqScalingMode },
                     peakRefreshRate = { refreshRate.currentRefreshRateHz.value },
+                    showFrameTimes = { layoutStore.layout.value.fpsCard && showFrameTimeGraph },
                 )
             }
         } else {
@@ -860,7 +923,13 @@ class PanelRuntime private constructor(
     private fun startUiStateAggregation() {
         val powerStateFlow = PowerPanelContract.delegateFlow.flatMapLatest { delegate ->
             if (delegate == null) {
-                combine(_stockPerformanceMode, _stockFanMode, _stockFanSpeed) { p, f, s ->
+                // The Thor's own modes: they change behind the panel too (power handing back, AYN's settings), so
+                // they are watched while no host owns them. An observer costs nothing until a value changes.
+                combine(
+                    watchSystemInt(KEY_PERFORMANCE_MODE, _stockPerformanceMode),
+                    watchSystemInt(KEY_FAN_MODE, _stockFanMode),
+                    _stockFanSpeed,
+                ) { p, f, s ->
                     PowerSnapshot(
                         options = PowerPanelContract.STOCK_PERFORMANCE_OPTIONS,
                         fanOptions = PowerPanelContract.STOCK_FAN_OPTIONS,
@@ -998,6 +1067,11 @@ class PanelRuntime private constructor(
             themeId = currentThemeId,
             style = panelStyle,
             customAccentArgb = accentArgb,
+            mediaEnabled = prefs.getBoolean(MediaAccess.ENABLED, false),
+            mediaDpad = prefs.getBoolean(MediaAccess.DPAD, false),
+            wallpaperVersion = prefs.getLong(PanelWallpaper.VERSION, 0),
+            backgroundBlurPercent = overlayBlurPercent,
+            softenWallpaper = prefs.getBoolean(PanelWallpaper.SOFTEN, true),
             backgroundTransparencyPercent = overlayTransparencyPercent,
             cardTransparencyPercent = overlayCardTransparencyPercent,
             oledPixelShift = oledPixelShift,
@@ -1029,6 +1103,7 @@ class PanelRuntime private constructor(
             fanMode = delegates.power.fanMode,
             fanOptions = delegates.power.fanOptions,
             customFanSpeed = delegates.power.fanSpeed,
+            fpsTarget = delegates.hostTiles[HostTileId.FPS_TARGET]?.takeIf { it.options.isNotEmpty() },
             controllerStyle = core.controls.controllerStyle,
             triggerMode = core.controls.triggerMode,
             screenshotDefaultTarget = screenshotTargetMode,
@@ -1158,7 +1233,11 @@ class PanelRuntime private constructor(
                 }
                 QuickToggleTileUi(tile, label = label, active = ctrl.triggerMode != TriggerMode.BOTH)
             }
-            PanelTile.CHARGE_LIMIT_80 -> QuickToggleTileUi(tile, label = "80% Charge Limit", active = ctrl.chargeLimit80)
+            PanelTile.CHARGE_LIMIT_80 -> QuickToggleTileUi(
+                tile,
+                label = ctrl.chargeCap?.let { "Charge Limit $it%" } ?: "80% Charge Limit",
+                active = ctrl.chargeCap != null || ctrl.chargeLimit80,
+            )
             PanelTile.GAMEPAD_MOUSE_MODE -> QuickToggleTileUi(tile, label = "Mouse Mode", active = ctrl.gamepadMouseMode)
             PanelTile.KEY_MAPPER -> QuickToggleTileUi(tile, label = "Key Mapper", active = ctrl.keyMapperEnabled)
             PanelTile.KEEP_SCREEN_ON -> QuickToggleTileUi(tile, label = "Keep Screen On", active = ctrl.keepScreenOn)
@@ -1197,6 +1276,11 @@ class PanelRuntime private constructor(
             PanelTile.FOCUS_LOCK -> _activeDialog.value = PanelDialog.FocusMode
             PanelTile.PERFORMANCE_MODE -> _activeDialog.value = PanelDialog.PerformanceMode
             PanelTile.FAN_CONTROL -> _activeDialog.value = PanelDialog.FanControl
+            PanelTile.FPS_TARGET -> {
+                // A menu of the targets the screen holds; without a readable rate the press says why there is none.
+                if (_uiState.value.fpsTarget != null) _activeDialog.value = PanelDialog.FpsTarget
+                else HostTilesContract.delegate?.press(HostTileId.FPS_TARGET)
+            }
             PanelTile.CLEAR_MEMORY -> runCleanMemory()
             PanelTile.CONTROLLER_STYLE -> _activeDialog.value = PanelDialog.ControllerStyle
             PanelTile.CHARGING_SEPARATION -> prefs.writeAsync { controls.setChargingSeparation(!ctrl.chargingSeparation) }
@@ -1259,7 +1343,7 @@ class PanelRuntime private constructor(
             PanelTile.INSTANT_REPLAY -> ReplayPanelContract.delegate?.press()
             PanelTile.SWAP_SCREENS -> runSwapScreens()
             PanelTile.TRIGGER_MODE -> _activeDialog.value = PanelDialog.TriggerMode
-            PanelTile.CHARGE_LIMIT_80 -> prefs.writeAsync { controls.setChargeLimit80(!ctrl.chargeLimit80) }
+            PanelTile.CHARGE_LIMIT_80 -> fi.voima.thor.power.charge.ChargeLimiter.get(appContext).toggleFromTile()
             PanelTile.GAMEPAD_MOUSE_MODE -> prefs.writeAsync { controls.setGamepadMouseMode(!ctrl.gamepadMouseMode) }
             PanelTile.KEY_MAPPER -> prefs.writeAsync { controls.setKeyMapperEnabled(!ctrl.keyMapperEnabled) }
             PanelTile.KEEP_SCREEN_ON -> prefs.writeAsync { controls.setKeepScreenOn(!ctrl.keepScreenOn) }
@@ -1280,7 +1364,6 @@ class PanelRuntime private constructor(
             PanelTile.NIGHT_LIGHT,
             PanelTile.PERF_OVERLAY,
             PanelTile.CLOSE_GAME,
-            PanelTile.FPS_TARGET,
             PanelTile.WIRELESS_DEBUGGING,
             PanelTile.SLEEP,
             -> {
@@ -1335,40 +1418,53 @@ class PanelRuntime private constructor(
         }
     }
 
+    // Swap and Clear all leave the panel open: the panel is an overlay above both apps' tasks, and the toast confirms.
     private fun runSwapScreens() {
         _activeDialog.value = null
-        onRequestDismissOverlay?.invoke(false)
-        scope.launch {
-            delay(TASK_ACTION_HIDE_DELAY_MS)
-            prefs.writeAsync {
-                val ok = controls.swapScreens()
-                emitToast(if (ok) "Swapped screens" else "Nothing to swap")
-            }
+        prefs.writeAsync {
+            val ok = controls.swapScreens()
+            emitToast(if (ok) "Swapped screens" else "Nothing to swap")
         }
     }
 
     private fun runClearAllTasks() {
         _activeDialog.value = null
-        onRequestDismissOverlay?.invoke(false)
+        prefs.writeAsync {
+            val ok = controls.clearAllTasks()
+            emitToast(if (ok) "Cleared recent tasks" else "Could not clear tasks")
+        }
+    }
+
+    /** A controller hold: the Screenshot tile's capture without its dialog; "Ask every time" takes the top screen. */
+    fun takeScreenshot() {
+        val target = screenshotTargetMode.takeIf { it in 0..2 } ?: ScreenshotTarget.TOP.value
+        triggerScreenshotCapture(target, screenshotCombineBoth)
+    }
+
+    /**
+     * Takes the screenshot with the panel left open. Only a capture of the bottom screen would show the panel, so for
+     * that one the panel steps aside just for the capture and comes straight back on the same tab and tile page.
+     */
+    private fun triggerScreenshotCapture(target: Int, combineBoth: Boolean) {
+        val targetEnum = ScreenshotTarget.fromValue(target)
+        val hideForCapture = overlayVisible && targetEnum.capturesBottom
+        val tab = _activeTab.value
+        val page = shownQuickTogglePage
+        if (hideForCapture) onRequestDismissOverlay?.invoke(true)
         scope.launch {
-            delay(TASK_ACTION_HIDE_DELAY_MS)
+            if (hideForCapture) delay(CAPTURE_HIDE_DELAY_MS)
             prefs.writeAsync {
-                val ok = controls.clearAllTasks()
-                emitToast(if (ok) "Cleared recent tasks" else "Could not clear tasks")
+                val res = bridge.captureScreenshot(targetEnum, combineBoth)
+                if (hideForCapture) scope.launch { reshowAfterCapture(tab, page) }
+                emitToast(res.getOrNull() ?: "Screenshot failed")
             }
         }
     }
 
-    private fun triggerScreenshotCapture(target: Int, combineBoth: Boolean) {
-        onRequestDismissOverlay?.invoke(false)
-        scope.launch {
-            delay(CAPTURE_HIDE_DELAY_MS)
-            prefs.writeAsync {
-                val targetEnum = ScreenshotTarget.fromValue(target)
-                val res = bridge.captureScreenshot(targetEnum, combineBoth)
-                emitToast(if (res.isSuccess) "Screenshot saved" else "Screenshot failed")
-            }
-        }
+    private fun reshowAfterCapture(tab: Int, page: Int) {
+        // The next ordinary hide puts the remembered page back to the first when "Reopen on the last tile page" is off.
+        _rememberedQuickTogglePage.value = page
+        onRequestReshowOverlay?.invoke(tab)
     }
 
     private fun openCastSettings() {
@@ -1425,7 +1521,7 @@ class PanelRuntime private constructor(
     private fun startStatusBarPolling() {
         stopStatusBarPolling()
         statusPollJob = scope.launch(Dispatchers.IO) {
-            lastRxBytes = TrafficStats.getTotalRxBytes()
+            lastRxBytes = if (showNetworkSpeed) TrafficStats.getTotalRxBytes() else -1L
             lastRxSampleMs = System.currentTimeMillis()
             while (isActive) {
                 val snapshot = sampleStatusBar()
@@ -1434,6 +1530,9 @@ class PanelRuntime private constructor(
             }
         }
     }
+
+    /** Lives with the runtime, so the estimate survives the panel closing and the switch going off and on. */
+    private val discharge = DischargeHistory(SystemClock::elapsedRealtime)
 
     private fun stopStatusBarPolling() {
         statusPollJob?.cancel()
@@ -1456,10 +1555,15 @@ class PanelRuntime private constructor(
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
 
-        val cm = appContext.getSystemService(ConnectivityManager::class.java)
-        val caps = runCatching { cm?.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
-        val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-        val wifiConnected = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        // What is switched off is not read at all (Bottom screen > Show on the panel).
+        val speedShown = showNetworkSpeed
+        val iconsShown = showConnectionIcons
+        val caps = if (speedShown || iconsShown) {
+            val cm = appContext.getSystemService(ConnectivityManager::class.java)
+            runCatching { cm?.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
+        } else null
+        val hasInternet = speedShown && caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val wifiConnected = iconsShown && caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
 
         val wifiLevel = if (wifiConnected) {
             val wm = appContext.getSystemService(WifiManager::class.java)
@@ -1470,7 +1574,7 @@ class PanelRuntime private constructor(
             0
         }
 
-        val btConnected = runCatching {
+        val btConnected = iconsShown && runCatching {
             val bm = appContext.getSystemService(BluetoothManager::class.java)
             val adapter = bm?.adapter
             if (adapter != null && adapter.isEnabled) {
@@ -1482,15 +1586,21 @@ class PanelRuntime private constructor(
             }
         }.getOrDefault(false)
 
-        val nowMs = System.currentTimeMillis()
-        val curRx = TrafficStats.getTotalRxBytes()
-        val rxPerSec = if (lastRxBytes >= 0L && curRx >= lastRxBytes && nowMs > lastRxSampleMs) {
-            ((curRx - lastRxBytes).toDouble() * 1000.0) / (nowMs - lastRxSampleMs).toDouble()
+        val rxPerSec = if (speedShown) {
+            val nowMs = System.currentTimeMillis()
+            val curRx = TrafficStats.getTotalRxBytes()
+            val rate = if (lastRxBytes >= 0L && curRx >= lastRxBytes && nowMs > lastRxSampleMs) {
+                ((curRx - lastRxBytes).toDouble() * 1000.0) / (nowMs - lastRxSampleMs).toDouble()
+            } else {
+                0.0
+            }
+            lastRxBytes = curRx
+            lastRxSampleMs = nowMs
+            rate
         } else {
+            lastRxBytes = -1L
             0.0
         }
-        lastRxBytes = curRx
-        lastRxSampleMs = nowMs
 
         val rec = _recordingState.value
         return PanelStatusBarState(
@@ -1504,7 +1614,38 @@ class PanelRuntime private constructor(
             wifiLevel = wifiLevel,
             batteryPercent = batteryPct,
             batteryCharging = charging,
+            batteryMinutes = when {
+                status != BatteryManager.BATTERY_STATUS_DISCHARGING -> {
+                    discharge.clear()
+                    null
+                }
+                // Off reads nothing and keeps the last estimate for when it comes back on.
+                !showBatteryTimeLeft -> null
+                else -> appContext.getSystemService(BatteryManager::class.java)?.let {
+                    discharge.sample(
+                        it.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER),
+                        it.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW),
+                    )
+                }
+            },
         )
+    }
+
+    /** [state], kept equal to the `Settings.System` [key] while collected; a missing or unreadable key keeps it. */
+    private fun watchSystemInt(key: String, state: MutableStateFlow<Int>): Flow<Int> = channelFlow {
+        val resolver = appContext.contentResolver
+        fun read() {
+            runCatching { Settings.System.getInt(resolver, key) }.getOrNull()?.let { state.value = it }
+        }
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                read()
+            }
+        }
+        resolver.registerContentObserver(Settings.System.getUriFor(key), false, observer)
+        read()
+        launch { state.collect { send(it) } }
+        awaitClose { resolver.unregisterContentObserver(observer) }
     }
 
     private fun refreshStockPowerAndFan() {
@@ -1624,7 +1765,6 @@ class PanelRuntime private constructor(
 
         const val DEFAULT_BLUR_PERCENT = 30
         const val STATUS_POLL_INTERVAL_MS = 2_000L
-        const val TASK_ACTION_HIDE_DELAY_MS = 220L
         const val CAPTURE_HIDE_DELAY_MS = 280L
         const val CLOSE_TIP_CONFIRM_DELAY_MS = 100L
 

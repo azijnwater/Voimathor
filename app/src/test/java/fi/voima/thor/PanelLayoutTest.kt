@@ -133,21 +133,16 @@ class PanelLayoutTest {
         assertTrue(EditorGrid(4, 4).tileHeight < EditorGrid(4, 2).tileHeight)
     }
 
-    @Test fun fpsTargetStepsDownAndWraps() {
-        val at120 = fi.voima.thor.power.auto.FrameTarget.offered(120)
-        val order = generateSequence(at120.first()) { HostPanelTiles.nextOffer(at120, it.share) }.take(5).map { it.fps }.toList()
-        assertEquals(listOf(120, 60, 40, 30, 120), order)
-        val at60 = fi.voima.thor.power.auto.FrameTarget.offered(60)
-        // Third saved at 120 Hz runs as Half (30) at 60 Hz; the next press wraps to Match (60).
-        assertEquals(60, HostPanelTiles.nextOffer(at60, fi.voima.thor.power.store.FrameShare.THIRD)!!.fps)
-        assertEquals(null, HostPanelTiles.nextOffer(emptyList(), fi.voima.thor.power.store.FrameShare.MATCH))
+    @Test fun fpsTargetMenuOffersWhatTheScreenHolds() {
+        assertEquals(listOf(120, 60, 40, 30), fi.voima.thor.power.auto.FrameTarget.offered(120).map { it.fps })
+        assertEquals(listOf(60, 30), fi.voima.thor.power.auto.FrameTarget.offered(60).map { it.fps })
         assertEquals("60 FPS", HostPanelTiles.fpsLabel(60))
     }
 
-    @Test fun fpsToastSaysWhenTheTargetApplies() {
-        assertEquals("Target 40 fps", HostPanelTiles.fpsToast(40, auto = true, gameInFront = true))
-        assertEquals("Target 40 fps, applies when a game starts", HostPanelTiles.fpsToast(40, auto = true, gameInFront = false))
-        assertEquals("Target 40 fps, applies in Auto mode", HostPanelTiles.fpsToast(40, auto = false, gameInFront = true))
+    @Test fun fpsMenuSaysWhenTheTargetApplies() {
+        assertEquals(null, HostPanelTiles.fpsNote(auto = true, gameInFront = true))
+        assertEquals("Applies when a game starts", HostPanelTiles.fpsNote(auto = true, gameInFront = false))
+        assertEquals("Applies in Auto mode", HostPanelTiles.fpsNote(auto = false, gameInFront = true))
     }
 
     @Test fun closeGameLabelAsksWhileArmed() {

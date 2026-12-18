@@ -17,7 +17,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -29,6 +35,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
@@ -39,10 +46,10 @@ import fi.voima.thor.ui.theme.Nunito
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 
-private val PickShape = RoundedCornerShape(16.dp)
+internal val PickShape = RoundedCornerShape(16.dp)
 
 /** A picked card: a 2 dp accent border marks the choice; the focus mark stays the only tint. */
-private fun Modifier.pickBorder(picked: Boolean) =
+internal fun Modifier.pickBorder(picked: Boolean) =
     border(if (picked) 2.dp else 1.dp, if (picked) Voima.Accent else Voima.Border.copy(alpha = 0.6f), PickShape)
 
 /** The two panel styles as side-by-side cards, each lettered in its own font; stacked when narrow. */
@@ -103,23 +110,59 @@ internal fun ThemeSwatchGrid(
     groups: List<PanelThemes.ThemeGroup> = PanelThemes.THEME_GROUPS,
     showGroupTitles: Boolean = true,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        groups.forEach { group ->
-            if (showGroupTitles) BasicText(group.title, Modifier.padding(start = 4.dp, top = 4.dp), style = VoimaType.Caption)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                group.ids.forEach { id -> ThemeSwatch(id, id == selected, customAccentArgb) { onSelect(id) } }
+    // As many swatches of at least 112 dp as fit, widened so every row spans the card.
+    BoxWithConstraints {
+        val perRow = ((maxWidth + 10.dp) / 122.dp).toInt().coerceAtLeast(1)
+        val width = (maxWidth - 10.dp * (perRow - 1)) / perRow
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            groups.forEach { group ->
+                if (showGroupTitles) BasicText(group.title, Modifier.padding(start = 4.dp, top = 4.dp), style = VoimaType.Caption)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                    maxItemsInEachRow = perRow) {
+                    group.ids.forEach { id -> ThemeSwatch(id, id == selected, customAccentArgb, width) { onSelect(id) } }
+                }
             }
         }
     }
 }
 
+/**
+ * Every panel theme in one row that scrolls sideways, for setup: Left and Right on the D-pad walk through them all,
+ * and the row starts at the picked one.
+ */
 @Composable
-private fun ThemeSwatch(themeId: Int, picked: Boolean, customAccentArgb: Int, onClick: () -> Unit) {
+internal fun ThemeStrip(selected: Int, customAccentArgb: Int, onSelect: (Int) -> Unit) {
+    val scroll = rememberScrollState()
+    val density = LocalDensity.current
+    // The picked theme stays in view, one swatch in from the edge, whoever picks it (a tap here or the panel).
+    LaunchedEffect(selected) {
+        val index = PanelThemes.ALL_THEME_IDS.indexOf(selected).coerceAtLeast(0)
+        val step = with(density) { (STRIP_SWATCH + 10.dp).roundToPx() }
+        val view = snapshotFlow { scroll.viewportSize }.first { it > 0 }
+        val left = step * index
+        val target = when {
+            left - step < scroll.value -> left - step
+            left + 2 * step > scroll.value + view -> left + 2 * step - view
+            else -> return@LaunchedEffect
+        }
+        scroll.scrollTo(target.coerceIn(0, scroll.maxValue))
+    }
+    Row(Modifier.fillMaxWidth().horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        PanelThemes.ALL_THEME_IDS.forEach { id ->
+            ThemeSwatch(id, id == selected, customAccentArgb, STRIP_SWATCH) { onSelect(id) }
+        }
+    }
+}
+
+private val STRIP_SWATCH = 116.dp
+
+@Composable
+private fun ThemeSwatch(themeId: Int, picked: Boolean, customAccentArgb: Int, width: Dp, onClick: () -> Unit) {
     val dark = PanelThemes.resolve(themeId, systemDark = true, customAccentArgb = customAccentArgb)
     // Follow system shows its light half on the left, its dark half on the right.
     val light = if (themeId == PanelThemeId.FOLLOW_SYSTEM) PanelThemes.resolve(themeId, systemDark = false) else dark
     Column(
-        Modifier.width(112.dp)
+        Modifier.width(width)
             .semantics { this.selected = picked }
             .focusClick(PickShape, role = Role.RadioButton, onClick = onClick)
             .background(Voima.Raised, PickShape)

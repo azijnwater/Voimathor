@@ -231,6 +231,9 @@ class ThorPanelService : Service() {
         runtime.onRequestDismissOverlay = { immediate ->
             hideOverlay(immediate = immediate)
         }
+        runtime.onRequestReshowOverlay = { tab ->
+            showOverlay(forcedTab = tab, immediate = true)
+        }
         runtime.onRequestStartScreenRecord = { targetMode ->
             startScreenRecord(targetMode)
         }
@@ -331,6 +334,7 @@ class ThorPanelService : Service() {
 
         if (::runtime.isInitialized) {
             runtime.onRequestDismissOverlay = null
+            runtime.onRequestReshowOverlay = null
             runtime.onRequestStartScreenRecord = null
             runtime.onRequestStopScreenRecord = null
             runtime.onRequestDisplaysOff = null
@@ -374,7 +378,7 @@ class ThorPanelService : Service() {
         }
     }
 
-    private fun showOverlay(forcedTab: Int?) {
+    private fun showOverlay(forcedTab: Int?, immediate: Boolean = false) {
         // Explicit show wakes displays out of OLED-off mode first if active.
         if (blankingHost.isDisplaysOff) {
             blankingHost.setDisplaysOff(false)
@@ -390,7 +394,7 @@ class ThorPanelService : Service() {
             blurPercent = runtime.overlayBlurPercent,
             backgroundTransparencyPercent = runtime.overlayTransparencyPercent,
             dualModeTouchLocked = isDualModeTouchLocked(),
-            immediate = false,
+            immediate = immediate,
         )
     }
 

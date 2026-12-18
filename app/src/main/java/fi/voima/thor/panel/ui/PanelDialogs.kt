@@ -1,15 +1,11 @@
 package fi.voima.thor.panel.ui
 
-import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,7 +52,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
@@ -90,6 +85,7 @@ import kotlin.math.roundToInt
 sealed interface PanelDialog {
     data object PerformanceMode : PanelDialog
     data object FanControl : PanelDialog
+    data object FpsTarget : PanelDialog
     data object FocusMode : PanelDialog
     data object ControllerStyle : PanelDialog
     data object ThemeMode : PanelDialog
@@ -291,7 +287,6 @@ private fun PanelOptionRow(
     val palette = LocalPanelPalette.current
     val style = LocalPanelStyle.current
     var focused by remember { mutableStateOf(false) }
-    val interactionSource = remember { MutableInteractionSource() }
     val verticalPad = if (option.subtitle != null) 6.dp else 0.dp
 
     Row(
@@ -300,23 +295,8 @@ private fun PanelOptionRow(
             .heightIn(min = 46.tdp)
             .background(if (focused) palette.panelBackgroundSelected else Color.Transparent)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
-            .onKeyEvent { event ->
-                val native = event.nativeKeyEvent
-                if (native.action == AndroidKeyEvent.ACTION_UP && isConfirmKey(native.keyCode)) {
-                    onClick()
-                    true
-                } else {
-                    false
-                }
-            }
             .semantics { this.selected = selected }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = if (showRadio) Role.RadioButton else Role.Button,
-                onClick = onClick,
-            )
+            .panelClick(role = if (showRadio) Role.RadioButton else Role.Button, onClick = onClick)
             .padding(horizontal = 20.tdp, vertical = verticalPad),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -528,6 +508,27 @@ fun PanelDialogHost(
                     null
                 },
             )
+        }
+
+        PanelDialog.FpsTarget -> {
+            val target = state.fpsTarget
+            if (target == null) {
+                LaunchedEffect(Unit) { callbacks.onDismissDialog() }
+            } else {
+                val options = remember(target.options) { target.options.map { PanelDialogOption(it.id, it.label) } }
+                PanelOptionDialogFrame(
+                    title = LocalPanelStyle.current.pick("FPS Target", "Frame target"),
+                    subtitle = target.note,
+                    options = options,
+                    selectedId = target.selected ?: -1,
+                    onSelect = { id ->
+                        callbacks.onSelectFpsTarget(id)
+                        scheduleDismiss(300L)
+                    },
+                    onDismiss = callbacks.onDismissDialog,
+                    modifier = modifier,
+                )
+            }
         }
 
         PanelDialog.FocusMode -> {
@@ -789,7 +790,6 @@ private fun AccentSwatchRow(
         PanelThemes.ACCENT_PRESETS.forEach { preset ->
             val isSelected = (preset.argb and 0x00FFFFFF) == (selectedAccentArgb and 0x00FFFFFF)
             var focused by remember { mutableStateOf(false) }
-            val interactionSource = remember { MutableInteractionSource() }
             val borderColor = when {
                 isSelected -> palette.primary
                 focused -> palette.accent
@@ -808,22 +808,7 @@ private fun AccentSwatchRow(
                         },
                     )
                     .onFocusChanged { focused = it.isFocused }
-                    .focusable()
-                    .onKeyEvent { event ->
-                        val native = event.nativeKeyEvent
-                        if (native.action == AndroidKeyEvent.ACTION_UP && isConfirmKey(native.keyCode)) {
-                            onSelectAccent(preset.argb)
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        role = Role.RadioButton,
-                        onClick = { onSelectAccent(preset.argb) },
-                    )
+                    .panelClick(role = Role.RadioButton, onClick = { onSelectAccent(preset.argb) })
                     .semantics { contentDescription = preset.name; selected = isSelected },
             )
         }
@@ -847,7 +832,6 @@ private fun LightsPickerDialog(
     }
     val initialChipFocus = remember { FocusRequester() }
     var moreFocused by remember { mutableStateOf(false) }
-    val moreInteraction = remember { MutableInteractionSource() }
 
     LaunchedEffect(chips.size) {
         runCatching { initialChipFocus.requestFocus() }
@@ -997,22 +981,7 @@ private fun LightsPickerDialog(
                         .height(42.tdp)
                         .background(if (moreFocused) palette.panelBackgroundSelected else Color.Transparent)
                         .onFocusChanged { moreFocused = it.isFocused }
-                        .focusable()
-                        .onKeyEvent { event ->
-                            val native = event.nativeKeyEvent
-                            if (native.action == AndroidKeyEvent.ACTION_UP && isConfirmKey(native.keyCode)) {
-                                onOpenInApp()
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        .clickable(
-                            interactionSource = moreInteraction,
-                            indication = null,
-                            role = Role.Button,
-                            onClick = onOpenInApp,
-                        )
+                        .panelClick(onClick = onOpenInApp)
                         .padding(horizontal = 20.tdp),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
@@ -1140,7 +1109,6 @@ private fun LightsPresetChip(
 ) {
     val palette = LocalPanelPalette.current
     var focused by remember { mutableStateOf(false) }
-    val interactionSource = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(10.dp)
 
     Row(
@@ -1156,23 +1124,8 @@ private fun LightsPresetChip(
                 },
             )
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
-            .onKeyEvent { event ->
-                val native = event.nativeKeyEvent
-                if (native.action == AndroidKeyEvent.ACTION_UP && isConfirmKey(native.keyCode)) {
-                    onClick()
-                    true
-                } else {
-                    false
-                }
-            }
             .semantics { this.selected = selected }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.RadioButton,
-                onClick = onClick,
-            )
+            .panelClick(role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1212,9 +1165,6 @@ private fun CloseBottomScreenTipDialog(
     var checkboxFocused by remember { mutableStateOf(false) }
     val confirmFocusRequester = remember { FocusRequester() }
 
-    val checkInteraction = remember { MutableInteractionSource() }
-    val cancelInteraction = remember { MutableInteractionSource() }
-    val confirmInteraction = remember { MutableInteractionSource() }
 
     LaunchedEffect(Unit) {
         runCatching { confirmFocusRequester.requestFocus() }
@@ -1274,22 +1224,7 @@ private fun CloseBottomScreenTipDialog(
                     .clip(RoundedCornerShape(8.tdp))
                     .background(if (checkboxFocused) palette.panelBackgroundSelected else Color.Transparent)
                     .onFocusChanged { checkboxFocused = it.isFocused }
-                    .focusable()
-                    .onKeyEvent { event ->
-                        val native = event.nativeKeyEvent
-                        if (native.action == AndroidKeyEvent.ACTION_UP && isConfirmKey(native.keyCode)) {
-                            doNotShowAgain = !doNotShowAgain
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    .clickable(
-                        interactionSource = checkInteraction,
-                        indication = null,
-                        role = Role.Checkbox,
-                        onClick = { doNotShowAgain = !doNotShowAgain },
-                    )
+                    .panelClick(role = Role.Checkbox, onClick = { doNotShowAgain = !doNotShowAgain })
                     .padding(horizontal = 16.tdp, vertical = 6.tdp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1333,22 +1268,7 @@ private fun CloseBottomScreenTipDialog(
                         .fillMaxHeight()
                         .background(if (cancelFocused) palette.panelBackgroundSelected else Color.Transparent)
                         .onFocusChanged { cancelFocused = it.isFocused }
-                        .focusable()
-                        .onKeyEvent { event ->
-                            val native = event.nativeKeyEvent
-                            if (native.action == AndroidKeyEvent.ACTION_UP && isConfirmKey(native.keyCode)) {
-                                onCancel()
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        .clickable(
-                            interactionSource = cancelInteraction,
-                            indication = null,
-                            role = Role.Button,
-                            onClick = onCancel,
-                        ),
+                        .panelClick(onClick = onCancel),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -1382,22 +1302,7 @@ private fun CloseBottomScreenTipDialog(
                         .focusRequester(confirmFocusRequester)
                         .background(if (confirmFocused) palette.panelBackgroundSelected else Color.Transparent)
                         .onFocusChanged { confirmFocused = it.isFocused }
-                        .focusable()
-                        .onKeyEvent { event ->
-                            val native = event.nativeKeyEvent
-                            if (native.action == AndroidKeyEvent.ACTION_UP && isConfirmKey(native.keyCode)) {
-                                onConfirm(doNotShowAgain)
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        .clickable(
-                            interactionSource = confirmInteraction,
-                            indication = null,
-                            role = Role.Button,
-                            onClick = { onConfirm(doNotShowAgain) },
-                        ),
+                        .panelClick(onClick = { onConfirm(doNotShowAgain) }),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

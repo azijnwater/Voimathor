@@ -21,11 +21,11 @@ internal fun attachPreferringPrivilegedType(
         Log.i(tag, "$what attached as type ${lp.type}")
         return true
     }
+    val cause = privileged.exceptionOrNull()
     Log.w(
         tag,
-        "$what: type ${lp.type} refused; falling back to TYPE_APPLICATION_OVERLAY (2038), " +
-            "which apps that hide non-system overlays will hide",
-        privileged.exceptionOrNull(),
+        "$what: type ${lp.type} refused (${cause?.javaClass?.simpleName}: ${cause?.message}); falling back to " +
+            "TYPE_APPLICATION_OVERLAY (2038), which apps that hide non-system overlays will hide",
     )
     lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
     return runCatching { wm.addView(view, lp) }

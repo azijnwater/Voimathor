@@ -9,30 +9,42 @@ import org.junit.Test
 class FrameTargetTest {
     private val thorModes = listOf(60f, 120f)
 
-    @Test fun offersEveryShareAt120() {
-        assertEquals(
-            listOf("Match screen (120)", "Half (60)", "Third (40)", "Quarter (30)"),
-            FrameTarget.offered(120).map { it.label },
-        )
+    @Test fun offersEveryTargetAt120() {
+        assertEquals(listOf("120 fps", "60 fps", "40 fps", "30 fps"), FrameTarget.offered(120).map { it.label })
     }
 
-    @Test fun offersMatchAndHalfAt60() {
-        assertEquals(listOf("Match screen (60)", "Half (30)"), FrameTarget.offered(60).map { it.label })
+    @Test fun offers60And30At60() {
+        assertEquals(listOf("60 fps", "30 fps"), FrameTarget.offered(60).map { it.label })
     }
 
-    @Test fun offersOnlyAcceptedCapsAt90() {
-        assertEquals(listOf(90, 45, 30), FrameTarget.offered(90).map { it.fps })
+    @Test fun offersOnlyCapsThatDivideTheRate() {
+        assertEquals(listOf(30), FrameTarget.offered(90).map { it.fps })
     }
 
-    @Test fun savedShareRunsAsItselfWhenOffered() {
+    @Test fun savedTargetRunsAsItselfWhenOffered() {
         assertEquals(ResolvedTarget(FrameShare.THIRD, 40, 120), FrameTarget.resolve(FrameShare.THIRD, 120))
-        assertEquals(ResolvedTarget(FrameShare.HALF, 30, 60), FrameTarget.resolve(FrameShare.HALF, 60))
+        assertEquals(ResolvedTarget(FrameShare.HALF, 60, 60), FrameTarget.resolve(FrameShare.HALF, 60))
+        assertEquals(ResolvedTarget(FrameShare.QUARTER, 30, 60), FrameTarget.resolve(FrameShare.QUARTER, 60))
     }
 
-    @Test fun shareNotOfferedRunsAsNearestFaster() {
-        assertEquals(ResolvedTarget(FrameShare.HALF, 30, 60), FrameTarget.resolve(FrameShare.THIRD, 60))
-        assertEquals(ResolvedTarget(FrameShare.HALF, 30, 60), FrameTarget.resolve(FrameShare.QUARTER, 60))
-        assertEquals("Half (30)", FrameTarget.resolve(FrameShare.QUARTER, 60).label)
+    @Test fun switchingTheRefreshRateLeavesTheTargetAlone() {
+        for (share in listOf(FrameShare.HALF, FrameShare.QUARTER)) {
+            assertEquals(FrameTarget.resolve(share, 120).fps, FrameTarget.resolve(share, 60).fps)
+        }
+    }
+
+    @Test fun targetNotOfferedRunsAsNearestFaster() {
+        assertEquals(ResolvedTarget(FrameShare.HALF, 60, 60), FrameTarget.resolve(FrameShare.THIRD, 60))
+        assertEquals(ResolvedTarget(FrameShare.HALF, 60, 60), FrameTarget.resolve(FrameShare.MATCH, 60))
+        assertEquals("60 fps", FrameTarget.resolve(FrameShare.MATCH, 60).label)
+    }
+
+    @Test fun anOlderBuildsShareKeepsTheFpsItRanAt() {
+        for (share in FrameShare.entries) assertEquals(share, FrameTarget.fromScreenShare(share, 120))
+        assertEquals(FrameShare.HALF, FrameTarget.fromScreenShare(FrameShare.MATCH, 60))
+        assertEquals(FrameShare.QUARTER, FrameTarget.fromScreenShare(FrameShare.HALF, 60))
+        assertEquals(FrameShare.QUARTER, FrameTarget.fromScreenShare(FrameShare.THIRD, 60))
+        assertEquals(FrameShare.QUARTER, FrameTarget.fromScreenShare(FrameShare.QUARTER, 60))
     }
 
     @Test fun unreadableRateHolds60() {

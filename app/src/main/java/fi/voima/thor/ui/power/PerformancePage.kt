@@ -58,6 +58,7 @@ import fi.voima.thor.ui.components.Stepper
 import fi.voima.thor.ui.components.TextInputRow
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.advanced
 import fi.voima.thor.ui.focusOnReturn
 import fi.voima.thor.ui.khzAsMhz
 import fi.voima.thor.ui.mhz
@@ -74,26 +75,28 @@ import fi.voima.thor.ui.watts
 internal fun PerformancePage(core: PowerCore, st: PowerState, sample: PowerSample, openProfiles: () -> Unit) {
     val s = st.settings
     val tables = rememberTables(st)
+    val advanced = advanced()
     Section("") {
         ToggleRow("Manage power", s.manage, if (s.manage) null else "Off: the Thor's own settings apply") { core.setManage(it) }
     }
     Attention(st)
     Section("Mode") {
-        ChoiceChips(PowerMode.entries, s.mode, Banner::modeName) { core.setMode(it) }
+        ChoiceChips(fi.voima.thor.ui.screens.shownModes(s.mode, advanced), s.mode, Banner::modeName) { core.setMode(it) }
         val held = st.source == Source.GAME || st.source == Source.STOCK
         fi.voima.thor.ui.screens.powerReason(s.manage, held, if (s.perGame) s.games.size else 0)?.let {
             Txt(it, style = VoimaType.Muted)
         }
-        NavRow("Saved profiles", value = profilesSummary(s), modifier = Modifier.focusOnReturn(PROFILES)) { openProfiles() }
+        if (advanced) NavRow("Saved profiles", value = profilesSummary(s), modifier = Modifier.focusOnReturn(PROFILES)) { openProfiles() }
     }
     when (s.mode) {
-        PowerMode.AUTO -> AutoSection(core, st)
+        PowerMode.AUTO -> AutoSection(core, st, advanced)
         PowerMode.CUSTOM -> ClockLimitsSection(core, st, tables, sample)
         else -> Section("System") { ThorRefreshRow() }
     }
     LiveSection(st, sample)
-    CpuGpuSection(st, tables, sample)
-    ShortcutsSection()
+    if (advanced) CpuGpuSection(st, tables, sample)
+    ChargingSection()
+    if (advanced) ShortcutsSection()
 }
 
 /** The Saved profiles row: how many there are, and the one Custom runs. */
@@ -155,18 +158,20 @@ internal fun drawTile(sample: PowerSample): Pair<String, String> {
 // ---- Auto -----------------------------------------------------------------------------------------------------
 
 @Composable
-private fun AutoSection(core: PowerCore, st: PowerState) {
+private fun AutoSection(core: PowerCore, st: PowerState, advanced: Boolean) {
     val s = st.settings
     Section("Auto") {
-        // The frame target is a share of the refresh rate, so the Thor's rate sits right above it.
+        // The rate decides which targets the screen can hold, so it sits right above them; switching it keeps the target.
         ThorRefreshRow()
         FrameTargetRow(st.offers, FrameTarget.resolve(s.frameShare, st.screenHz).running) { core.setFrameShare(it) }
-        ChoiceRow("Priority", null, Priority.entries, s.priority, ::priorityName) { core.setPriority(it) }
-        ToggleRow("Park big cores", s.park, PARK_DETAIL) { core.setPark(it) }
+        if (advanced) {
+            ChoiceRow("Priority", null, Priority.entries, s.priority, ::priorityName) { core.setPriority(it) }
+            ToggleRow("Park big cores", s.park, PARK_DETAIL) { core.setPark(it) }
+        }
     }
 }
 
-/** "Target fps": the shares offered at the screen's rate now, each with its fps; the running one is selected. */
+/** "Target fps": the targets the screen can hold at its rate now; the running one is selected. */
 @Composable
 internal fun FrameTargetRow(
     offers: List<fi.voima.thor.power.auto.FrameOffer>,
@@ -293,6 +298,33 @@ private fun CpuGpuSection(st: PowerState, tables: Tables?, sample: PowerSample) 
     }
 }
 
+// ---- Charging -------------------------------------------------------------------------------------------------
+
+/** The charge limit, which also drives the panel's charge-limit tile. */
+@Composable
+private fun ChargingSection() {
+    val ctx = LocalContext.current
+    val limiter = remember { fi.voima.thor.power.charge.ChargeLimiter.get(ctx) }
+    val cap by limiter.cap.collectAsStateWithLifecycle()
+    val controls = remember { fi.voima.thor.panel.service.PanelRuntime.get(ctx).controls }
+    val ctrl by controls.state.collectAsStateWithLifecycle()
+    Section("Charging") {
+        ChoiceRow(
+            "Charge limit",
+            detail = when {
+                cap != fi.voima.thor.power.charge.ChargeCap.OFF ->
+                    "At ${cap.label} the Thor stops charging and runs from the charger. Charging starts again " +
+                        "below ${(cap.percent ?: 0) - fi.voima.thor.power.charge.ChargeCap.RESUME_BELOW}% or after you unplug."
+                ctrl.chargeLimit80 -> "The Thor's own 80% limit is on. Choosing a limit here replaces it."
+                else -> null
+            },
+            options = fi.voima.thor.power.charge.ChargeCap.entries,
+            selected = cap,
+            optionLabel = { it.label },
+        ) { limiter.setCap(it) }
+    }
+}
+
 // ---- Shortcuts ------------------------------------------------------------------------------------------------
 
 /** Android's Quick Settings tile (not a panel tile): Add asks System UI to place it; "Added" once it is there. */
@@ -302,7 +334,7 @@ private fun ShortcutsSection() {
     var added by remember { mutableStateOf(VoimaPower.tileAdded(ctx)) }
     Section("Shortcuts") {
         SettingRow(
-            "Android Quick Settings tile",
+            "Quick Settings tile",
             if (added) "Added" else "Tap cycles the mode, long press opens Power",
             onClick = {
                 if (!added) VoimaPower.requestTile(ctx) { ok ->

@@ -139,7 +139,7 @@ object QuickMenu {
         val target = QuickRow(
             QuickRowId.TARGET, "Target fps",
             offers.map { o ->
-                QuickChoice("${Banner.shareName(o.share)} (${o.fps})", shareWrites(s, game, o.share))
+                QuickChoice(o.label, shareWrites(s, game, o.share))
             },
             offers.indexOfFirst { it.share == running }.takeIf { it >= 0 },
         )

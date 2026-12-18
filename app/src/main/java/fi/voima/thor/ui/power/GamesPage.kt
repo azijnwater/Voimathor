@@ -36,6 +36,7 @@ import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.TextInputRow
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.advanced
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -102,7 +103,7 @@ internal fun GamesPage(core: PowerCore, st: PowerState) {
     }
 }
 
-/** What a game with its own settings uses: "Auto Half (60) · Fan Sport", "Max", "Stock". */
+/** What a game with its own settings uses: "Auto 60 fps · Fan Sport", "Max", "Stock". */
 internal fun gameSummary(g: GameSettings, s: PowerSettings, screenHz: Int?): String = buildList {
     g.mode?.let { add(Banner.modeText(it, g.share ?: s.frameShare, s, screenHz)) }
     g.fan?.let { add("Fan " + Banner.fanName(it)) }
@@ -154,6 +155,7 @@ internal fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, exis
     GuardDraft(gate, app.label, dirty) { core.saveGame(draft()); true }
     BackHandler { gate.leave(onDone) }
 
+    val advanced = advanced()
     Section(app.label) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton("Save") {
@@ -174,9 +176,14 @@ internal fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, exis
             val offers = st.screenHz?.let { FrameTarget.offered(it) }.orEmpty()
             FrameTargetRow(offers, FrameTarget.resolve(share, st.screenHz).running) { share = it }
             if (offers.isNotEmpty()) Txt("Auto keeps this game's own target, starting from the global one.", style = VoimaType.Muted)
-            ChoiceRow("Park big cores", PARK_DETAIL, listOf(null, true, false), park, { it?.let(::onOff) ?: inherited(onOff(s.park)) }) { park = it }
-            ChoiceRow("Priority", null, listOf<Priority?>(null) + Priority.entries, priority, { it?.let(::priorityName) ?: inherited(priorityName(s.priority)) }) {
-                priority = it
+            // Tuning rows show with Advanced settings, or while this game has its own value for them.
+            if (advanced || park != null) {
+                ChoiceRow("Park big cores", PARK_DETAIL, listOf(null, true, false), park, { it?.let(::onOff) ?: inherited(onOff(s.park)) }) { park = it }
+            }
+            if (advanced || priority != null) {
+                ChoiceRow("Priority", null, listOf<Priority?>(null) + Priority.entries, priority, { it?.let(::priorityName) ?: inherited(priorityName(s.priority)) }) {
+                    priority = it
+                }
             }
         }
         ChoiceRow(

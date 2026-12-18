@@ -1,14 +1,19 @@
 package fi.voima.thor.panel.root
 
 import android.content.Context
+import android.media.session.MediaSession
 import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.panel.controls.DisplayBrightnessInfo
 import fi.voima.thor.panel.controls.ScreenCastInfo
+import fi.voima.thor.panel.media.MediaOutput
+import fi.voima.thor.panel.media.MediaOutputs
+import fi.voima.thor.panel.media.RemoteRoutes
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -165,23 +170,21 @@ class PanelWorkerClient(
         }, { it.readInt() != 0 }) == true
     }
 
-    fun windowSessionTransact(
+    /**
+     * Sends the IWindowSession transaction [code] with [data] to [sessionBinder] from the UID 0 worker, copying
+     * the live parcels both ways (they hold Binders and fds). True when the worker delivered it and [reply]
+     * holds the session's reply, false when the worker refused it, null when no worker could be reached.
+     */
+    fun relayWindowSessionTransact(
         sessionBinder: IBinder,
-        txCode: Int,
-        txFlags: Int,
-        payloadBytes: ByteArray,
-    ): Pair<Boolean, ByteArray>? {
+        code: Int,
+        data: Parcel,
+        reply: Parcel?,
+        flags: Int,
+    ): Boolean? {
         val binder = ensureConnected() ?: return null
-        return transact(binder, WorkerProtocol.TX_WINDOW_SESSION_TRANSACT, { data ->
-            data.writeStrongBinder(sessionBinder)
-            data.writeInt(txCode)
-            data.writeInt(txFlags)
-            data.writeByteArray(payloadBytes)
-        }, { reply ->
-            val ok = reply.readInt() != 0
-            val bytes = reply.createByteArray() ?: ByteArray(0)
-            ok to bytes
-        })
+        return WindowSessionRelay.send(binder, sessionBinder, code, data, reply, flags)
+            .also { if (it == null && !binder.isBinderAlive) activeBinder.compareAndSet(binder, null) }
     }
 
     fun swapDisplayTasks(): Boolean {
@@ -228,18 +231,20 @@ class PanelWorkerClient(
         }) == true
     }
 
+    /** Has the worker write PNGs into files the app opened; see [WorkerProtocol.TX_CAPTURE_SCREENSHOT]. */
     fun captureScreenshot(
         targetMode: Int,
-        topPath: String?,
-        bottomPath: String?,
-        combinedPath: String?,
+        top: ParcelFileDescriptor?,
+        bottom: ParcelFileDescriptor?,
+        both: ParcelFileDescriptor?,
     ): Boolean {
         val binder = ensureConnected() ?: return false
         return transact(binder, WorkerProtocol.TX_CAPTURE_SCREENSHOT, { data ->
             data.writeInt(targetMode)
-            data.writeString(topPath)
-            data.writeString(bottomPath)
-            data.writeString(combinedPath)
+            for (f in listOf(top, bottom, both)) {
+                data.writeInt(if (f != null) 1 else 0)
+                if (f != null) data.writeFileDescriptor(f.fileDescriptor)
+            }
         }, { it.readInt() != 0 }) == true
     }
 
@@ -257,6 +262,33 @@ class PanelWorkerClient(
     fun disconnectScreenCast(): Boolean {
         val binder = ensureConnected() ?: return false
         return transact(binder, WorkerProtocol.TX_DISCONNECT_SCREEN_CAST, {}, { it.readInt() != 0 }) == true
+    }
+
+    fun remoteRoutes(player: String, session: MediaSession.Token?, target: String?): RemoteRoutes? {
+        val binder = ensureConnected() ?: return null
+        return transact(binder, WorkerProtocol.TX_REMOTE_ROUTES, {
+            it.writeString(player)
+            it.writeTypedObject(session, 0)
+            it.writeString(target)
+        }, { reply ->
+            val name = reply.readString()
+            RemoteRoutes(name, buildMap {
+                repeat(reply.readInt()) { put(reply.readString().orEmpty(), reply.readString().orEmpty()) }
+            })
+        })
+    }
+
+    fun mediaOutputs(select: Int?): MediaOutputs? {
+        val binder = ensureConnected() ?: return null
+        return transact(binder, WorkerProtocol.TX_MEDIA_OUTPUTS, { it.writeInt(select ?: 0) }, { reply ->
+            val available = reply.readBoolean()
+            val manual = reply.readBoolean()
+            val devices = List(reply.readInt()) {
+                MediaOutput(reply.readInt(), reply.readString().orEmpty(), MediaOutput.Kind.entries[reply.readInt()],
+                    reply.readBoolean(), reply.readInt().takeIf { it >= 0 })
+            }
+            MediaOutputs(devices, manual, available)
+        })
     }
 
     fun isMicrophoneMuted(): Boolean? {

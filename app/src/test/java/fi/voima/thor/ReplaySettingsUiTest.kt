@@ -92,7 +92,7 @@ class ReplaySettingsUiTest {
     @Test fun aFailureSaysHowToFixIt() {
         show(ReplayState.Failed(ReplayProblem.NoRoot))
         rule.onNodeWithText(ReplayProblem.NoRoot.message).assertExists()
-        assertTrue(ReplayProblem.NoRoot.message.contains("Access & setup"))
+        assertTrue(ReplayProblem.NoRoot.message.contains("Permissions and setup"))
         assertEquals(1, rule.onAllNodes(hasText("Instant replay")).fetchSemanticsNodes().size)
     }
 
@@ -102,14 +102,14 @@ class ReplaySettingsUiTest {
         rule.setContent {
             VoimaTheme { ReplaySettingsRows(prefs, ReplayState.Failed(ReplayProblem.NoRoot), openAccess = { opened++ }) { prefs = it(prefs) } }
         }
-        rule.onNodeWithText("Open Access & setup").performClick()
+        rule.onNodeWithText("Open Permissions").performClick()
         rule.runOnIdle { assertEquals(1, opened) }
     }
 
     @Test fun recordingSaysHowToSave() {
         show(ReplayState.Recording)
         rule.onNodeWithText("Tap the panel tile to save", substring = true).assertExists()
-        rule.onAllNodesWithText("Open Access & setup").assertCountEquals(0)
+        rule.onAllNodesWithText("Open Permissions").assertCountEquals(0)
     }
 
     /** Audio says in words whether the microphone is in the clip. */

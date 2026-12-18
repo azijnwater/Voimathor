@@ -19,12 +19,12 @@ class BannerTest {
         Banner.text(before, after, settings, hz) { names[it] ?: it }
 
     @Test fun aGameWithItsOwnSettingsNamesWhatApplies() {
-        assertEquals("Hades · Auto Half (60) · Fan Performance", text(null, "com.hades"))
+        assertEquals("Hades · Auto 60 fps · Fan Performance", text(null, "com.hades"))
     }
 
     @Test fun leavingItSaysWhatAppliesAgain() {
-        assertEquals("Back to Auto Match (120)", text("com.hades", null))
-        assertEquals("Back to Auto Match (120)", text("com.hades", "com.other"))
+        assertEquals("Back to Auto 120 fps", text("com.hades", null))
+        assertEquals("Back to Auto 120 fps", text("com.hades", "com.other"))
     }
 
     @Test fun gamesWithoutTheirOwnSettingsShowNothing() {
@@ -49,6 +49,6 @@ class BannerTest {
 
     @Test fun aShareNotOfferedRunsAsTheNearestFasterOne() {
         val g = hades.copy(share = FrameShare.QUARTER, fan = null)
-        assertEquals("Hades · Auto Half (30)", text(null, "com.hades", s.copy(games = mapOf(g.pkg to g)), hz = 60))
+        assertEquals("Hades · Auto 30 fps", text(null, "com.hades", s.copy(games = mapOf(g.pkg to g)), hz = 60))
     }
 }

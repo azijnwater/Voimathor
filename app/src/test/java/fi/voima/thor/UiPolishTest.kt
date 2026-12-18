@@ -66,21 +66,26 @@ class UiPolishTest {
         }
     }
 
-    @Test fun bottomScreenMenuStartsWithThePanelAndShowsValues() {
+    @Test fun bottomScreenStartsWithThePanelAndHoldsItsSettings() {
         val panel = PanelSettings(androidx.test.core.app.ApplicationProvider.getApplicationContext())
         panel.runtime.resetTileOrder()
         panel.runtime.setLayout(fi.voima.thor.panel.model.PanelLayout())
         rule.setContent { VoimaTheme { androidx.compose.foundation.layout.Column { BottomScreenPage() } } }
         // The panel card leads: its tile count, and the tile actions sit together.
         rule.onNodeWithText(" tiles on ", substring = true).assertExists()
-        rule.onNodeWithText("Mode controls").assertExists()
-        rule.onNode(androidx.compose.ui.test.hasText("Mode controls") and androidx.compose.ui.test.hasText("3 controls")).assertExists()
-        // Up from the first menu row reaches the panel card's actions.
-        rule.onNodeWithText("AYN button & opening").requestFocus()
-        rule.onNodeWithText("AYN button & opening").performKeyInput { pressKey(Key.DirectionUp) }
+        // The everyday settings are on the page itself; the Mode page's contents wait for Advanced settings.
+        listOf("Appearance", "Show playback controls", "Use this panel for the AYN button", "Temperature unit").forEach {
+            rule.onNodeWithText(it).assertExists()
+        }
+        rule.onNodeWithText("Display modes").assertDoesNotExist()
+        // Up from the first row under the card reaches the panel card's actions.
+        rule.onNodeWithText("Appearance").requestFocus()
+        rule.onNodeWithText("Appearance").performKeyInput { pressKey(Key.DirectionUp) }
         rule.waitForIdle()
-        rule.onNodeWithText("AYN button & opening").assertIsNotFocused()
-        val card = listOf("Edit tiles", "Grid & labels", "Show panel", "Reconnect")
+        rule.onNodeWithText("Appearance").assertIsNotFocused()
+        rule.onNodeWithText("Grid & labels").assertDoesNotExist()
+        rule.onNodeWithText("Show panel").assertDoesNotExist()
+        val card = listOf("Edit tiles", "Reconnect")
         assertTrue(card.any { rule.onAllNodes(androidx.compose.ui.test.hasText(it) and androidx.compose.ui.test.isFocused()).fetchSemanticsNodes().isNotEmpty() })
     }
 

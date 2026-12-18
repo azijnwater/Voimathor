@@ -100,12 +100,43 @@ class PowerStore(private val prefs: SharedPreferences) {
         _state.value = PowerSettings()
     }
 
+    /**
+     * Older builds saved the frame target as a share of the screen's rate now; it is a fixed rate now
+     * ([fi.voima.thor.power.auto.FrameTarget]). Once, with the rate at hand, each saved target becomes the one with the
+     * fps it ran at, so nothing changes. Waits for a readable rate; a store that never saved a target needs nothing.
+     */
+    @Synchronized fun migrateFrameTargets(screenHz: Int?) {
+        if (prefs.getBoolean(K_FIXED_TARGETS, false)) return
+        if (prefs.contains(K_FRAME_SHARE)) {
+            if (screenHz == null) return
+            fun move(share: FrameShare) = fi.voima.thor.power.auto.FrameTarget.fromScreenShare(share, screenHz)
+            val s = _state.value
+            val next = s.copy(
+                frameShare = move(s.frameShare),
+                games = s.games.mapValues { (_, g) -> g.share?.let { g.copy(share = move(it)) } ?: g },
+            ).normalized()
+            if (next != s) {
+                write(next)
+                _state.value = next
+            }
+        }
+        prefs.edit().putBoolean(K_FIXED_TARGETS, true).apply()
+    }
+
+    /** Settings restored from a backup are already fixed rates, so [migrateFrameTargets] must not move them again. */
+    @Synchronized fun markTargetsFixed() {
+        prefs.edit().putBoolean(K_FIXED_TARGETS, true).apply()
+    }
+
     private fun write(s: PowerSettings) {
+        // A store's first write is in the fixed-target format; only a store an older build wrote needs moving.
+        val fresh = !prefs.contains(K_FRAME_SHARE)
         prefs.edit()
+            .apply { if (fresh) putBoolean(K_FIXED_TARGETS, true) }
             .putInt(K_SCHEMA, 1)
             .putBoolean("manage", s.manage)
             .putString("mode", s.mode.name)
-            .putString("frame_share", s.frameShare.name)
+            .putString(K_FRAME_SHARE, s.frameShare.name)
             .putString("priority", s.priority.name)
             .putBoolean("park", s.park)
             .putString("custom_cpu", s.customLimits.cpuKhz.toSortedMap().entries.joinToString(",") { "${it.key}:${it.value}" })
@@ -145,7 +176,7 @@ class PowerStore(private val prefs: SharedPreferences) {
         return PowerSettings(
             manage = prefs.getBoolean("manage", d.manage),
             mode = str("mode")?.let { enumOrNull<PowerMode>(it) } ?: d.mode,
-            frameShare = str("frame_share")?.let { enumOrNull<FrameShare>(it) } ?: d.frameShare,
+            frameShare = str(K_FRAME_SHARE)?.let { enumOrNull<FrameShare>(it) } ?: d.frameShare,
             priority = str("priority")?.let { enumOrNull<Priority>(it) } ?: d.priority,
             park = prefs.getBoolean("park", d.park),
             customLimits = Limits(
@@ -203,6 +234,9 @@ class PowerStore(private val prefs: SharedPreferences) {
 
     companion object {
         const val FILE = "voima_power"
+        private const val K_FRAME_SHARE = "frame_share"
+        /** True once the saved frame targets are fixed rates, not shares of the screen's rate. */
+        private const val K_FIXED_TARGETS = "fixed_frame_targets"
         private const val K_SCHEMA = "schema"
         private const val K_LEDGER = "ledger"
         private const val K_TILE_ADDED = "tile_added"

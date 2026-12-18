@@ -1,0 +1,230 @@
+package fi.voima.thor.panel.media
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.VolumeProvider
+import android.media.session.MediaController
+import android.media.session.MediaSession
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.service.notification.NotificationListenerService
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
+import kotlinx.coroutines.MainScope
+
+internal const val SPOTIFY = "com.spotify.music"
+
+internal fun Notification.spotifyDevice(token: MediaSession.Token): String? {
+    if (extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java) != token) return null
+    val text = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString() ?: return null
+    val prefix = listOf("Listening on ", "Playing on ").firstOrNull { text.startsWith(it) } ?: return null
+    return text.removePrefix(prefix).trim().ifEmpty { null }
+}
+
+class MediaAccess : NotificationListenerService() {
+    companion object {
+        const val ENABLED = "media_island"
+        const val DPAD = "media_island_dpad"
+
+        fun granted(context: Context): Boolean =
+            context.getSystemService(NotificationManager::class.java)
+                .isNotificationListenerAccessGranted(ComponentName(context, MediaAccess::class.java))
+    }
+}
+
+data class MediaTrack(
+    val title: String,
+    val artist: String,
+    val art: Bitmap?,
+    val durationMs: Long,
+    val positionMs: Long,
+    val updatedAtMs: Long,
+    val speed: Float,
+    val playing: Boolean,
+    val loadingArt: Boolean = false,
+    val playerPackage: String = "",
+    val remote: RemotePlayback? = null,
+    val sessionToken: MediaSession.Token? = null,
+) {
+    fun positionAt(now: Long): Long {
+        val elapsed = if (playing && updatedAtMs > 0) (now - updatedAtMs).coerceAtLeast(0) else 0
+        val position = positionMs + (elapsed * speed).toLong()
+        return position.coerceIn(0, durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
+    }
+}
+
+data class RemotePlayback(val name: String?, val volumePercent: Int?) {
+    val label get() = name ?: "Other device"
+}
+
+enum class MediaCommand { PREVIOUS, PLAY_PAUSE, NEXT, VOLUME_DOWN, VOLUME_UP }
+
+private fun MediaController.remotePlayback(metadata: MediaMetadata?): RemotePlayback? {
+    val info = playbackInfo ?: return null
+    if (info.playbackType != MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE) return null
+    val sessionExtras = extras
+    val playbackExtras = playbackState?.extras
+    val name = listOf("android.mediaRemoteDevice", "com.spotify.music.extras.TARGET_DEVICE").firstNotNullOfOrNull { key ->
+        (metadata?.getText(key) ?: sessionExtras?.getCharSequence(key) ?: playbackExtras?.getCharSequence(key))?.toString()?.trim()?.ifEmpty { null }
+    }
+    val volume = if (info.volumeControl != VolumeProvider.VOLUME_CONTROL_FIXED && info.maxVolume > 0) {
+        (info.currentVolume * 100f / info.maxVolume).roundToInt().coerceIn(0, 100)
+    } else null
+    return RemotePlayback(name, volume)
+}
+
+/** Owned by one attached panel. Paused sessions can resume without changing the active-session list. */
+internal class PanelMedia(context: Context) : MediaSessionManager.OnActiveSessionsChangedListener {
+    private val manager = context.getSystemService(MediaSessionManager::class.java)
+    private val component = ComponentName(context, MediaAccess::class.java)
+    private var controllers = emptyList<MediaController>()
+    private var current: MediaController? = null
+    var track by mutableStateOf<MediaTrack?>(null)
+        private set
+    private val main = Handler(Looper.getMainLooper())
+    private val artwork = IslandArt<TrackKey>(
+        context.contentResolver, (72 * context.resources.displayMetrics.density).toInt(), MainScope(),
+    ) {
+        track = track?.copy(art = it, loadingArt = false)
+    }
+    private val hide = Runnable {
+        if (current == null) {
+            artwork.clear()
+            track = null
+        }
+    }
+
+    private data class TrackKey(val session: MediaSession.Token, val id: String?, val title: String, val artist: String)
+
+    private val callback = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) = refresh(metadataChanged = true)
+        override fun onPlaybackStateChanged(state: PlaybackState?) = refresh()
+        override fun onAudioInfoChanged(info: MediaController.PlaybackInfo) = refresh()
+        override fun onExtrasChanged(extras: Bundle?) = refresh()
+        override fun onSessionDestroyed() = reload()
+    }
+
+    fun start() {
+        try {
+            manager.addOnActiveSessionsChangedListener(this, component)
+            reload()
+        } catch (_: SecurityException) {
+            stop()
+        }
+    }
+
+    private fun reload() {
+        try {
+            onActiveSessionsChanged(manager.getActiveSessions(component))
+        } catch (_: SecurityException) {
+            stop()
+        }
+    }
+
+    override fun onActiveSessionsChanged(controllers: List<MediaController>?) {
+        this.controllers.forEach { it.unregisterCallback(callback) }
+        this.controllers = controllers.orEmpty()
+        this.controllers.forEach { it.registerCallback(callback) }
+        refresh()
+    }
+
+    private fun refresh(metadataChanged: Boolean = false) {
+        // A skip passes through skipping, connecting and buffering states; keep the island on the same session.
+        val active = controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+            ?: controllers.firstOrNull { it.sessionToken == current?.sessionToken && it.playbackState?.state in TRANSITIONS }
+        // A paused player stays, like Android's own media controls, so it can be resumed from the island.
+        val paused = controllers.filter { it.playbackState?.state == PlaybackState.STATE_PAUSED }
+        val controller = active ?: paused.firstOrNull { it.sessionToken == current?.sessionToken } ?: paused.firstOrNull()
+        current = controller
+        val playback = controller?.playbackState
+        if (controller == null || playback == null) {
+            // Some players pass through a stopped or paused state between tracks; hide only if it lasts.
+            if (track != null && !main.hasCallbacks(hide)) main.postDelayed(hide, HIDE_DELAY_MS)
+            return
+        }
+        main.removeCallbacks(hide)
+        val metadata = controller.metadata
+        val description = metadata?.description
+        val title = description?.title?.toString().orEmpty()
+        val artist = description?.subtitle?.toString().orEmpty()
+        val playerPackage = controller.packageName.orEmpty()
+        val previous = track?.takeIf { it.playerPackage == playerPackage }
+        track = MediaTrack(
+            title = title.ifBlank { previous?.title ?: "Media" },
+            artist = if (title.isBlank()) previous?.artist.orEmpty() else artist,
+            playerPackage = playerPackage,
+            remote = controller.remotePlayback(metadata),
+            sessionToken = controller.sessionToken,
+            art = previous?.art,
+            loadingArt = previous?.loadingArt ?: true,
+            durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0,
+            positionMs = playback.position.coerceAtLeast(0),
+            updatedAtMs = playback.lastPositionUpdateTime,
+            speed = playback.playbackSpeed,
+            playing = playback.state == PlaybackState.STATE_PLAYING || playback.state in TRANSITIONS,
+        )
+        // An empty callback during a skip does not identify a different track.
+        val last = artwork.key?.takeIf { it.session == controller.sessionToken }
+        val id = description?.mediaId?.takeIf { it.isNotBlank() }
+        val key = when {
+            last != null && id == null && title.isBlank() -> last
+            last != null && id != null && id == last.id -> last
+            last != null && id == null && title == last.title && artist.isBlank() -> last
+            else -> TrackKey(controller.sessionToken, id, title, artist)
+        }
+        if (metadata != null || last == null) {
+            artwork.update(key, metadata ?: MediaMetadata.Builder().build(), metadataChanged)
+        }
+    }
+
+    private companion object {
+        const val HIDE_DELAY_MS = 2_000L
+        val TRANSITIONS = setOf(
+            PlaybackState.STATE_BUFFERING,
+            PlaybackState.STATE_CONNECTING,
+            PlaybackState.STATE_SKIPPING_TO_NEXT,
+            PlaybackState.STATE_SKIPPING_TO_PREVIOUS,
+            PlaybackState.STATE_SKIPPING_TO_QUEUE_ITEM,
+            PlaybackState.STATE_FAST_FORWARDING,
+            PlaybackState.STATE_REWINDING,
+        )
+    }
+
+    fun command(command: MediaCommand) {
+        val controller = current ?: return
+        val controls = controller.transportControls
+        when (command) {
+            MediaCommand.VOLUME_DOWN, MediaCommand.VOLUME_UP -> {
+                val info = controller.playbackInfo ?: return
+                if (info.playbackType != MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE) return
+                val direction = if (command == MediaCommand.VOLUME_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                when (info.volumeControl) {
+                    VolumeProvider.VOLUME_CONTROL_ABSOLUTE ->
+                        controller.setVolumeTo((info.currentVolume + direction).coerceIn(0, info.maxVolume), 0)
+                    VolumeProvider.VOLUME_CONTROL_RELATIVE -> controller.adjustVolume(direction, 0)
+                }
+            }
+            MediaCommand.PREVIOUS -> controls.skipToPrevious()
+            MediaCommand.NEXT -> controls.skipToNext()
+            MediaCommand.PLAY_PAUSE -> if (track?.playing == true) controls.pause() else controls.play()
+        }
+    }
+
+    fun stop() {
+        manager.removeOnActiveSessionsChangedListener(this)
+        onActiveSessionsChanged(null)
+        main.removeCallbacks(hide)
+        artwork.clear()
+        track = null
+    }
+}

@@ -68,8 +68,8 @@ class PowerPagesLogicTest {
 
     @Test fun gamesWithTheirOwnSettingsSayWhatTheyUse() {
         val s = PowerSettings(frameShare = FrameShare.HALF)
-        assertEquals("Auto Half (60) · Fan Performance", gameSummary(GameSettings("p", mode = GameMode.Of(PowerMode.AUTO), fan = FanMode.PERFORMANCE), s, 120))
-        assertEquals("Auto Match (60)", gameSummary(GameSettings("p", mode = GameMode.Of(PowerMode.AUTO), share = FrameShare.MATCH), s, 60))
+        assertEquals("Auto 60 fps · Fan Performance", gameSummary(GameSettings("p", mode = GameMode.Of(PowerMode.AUTO), fan = FanMode.PERFORMANCE), s, 120))
+        assertEquals("Auto 60 fps", gameSummary(GameSettings("p", mode = GameMode.Of(PowerMode.AUTO), share = FrameShare.MATCH), s, 60))
         assertEquals("Max", gameSummary(GameSettings("p", mode = GameMode.Of(PowerMode.MAX)), s, 120))
         assertEquals("Stock", gameSummary(GameSettings("p", mode = GameMode.Stock), s, 120))
         assertEquals("Overlay hidden", gameSummary(GameSettings("p", overlay = false), s, 120))

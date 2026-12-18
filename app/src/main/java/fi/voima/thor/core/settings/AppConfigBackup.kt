@@ -12,6 +12,12 @@ import fi.voima.thor.lights.Rgb
 import fi.voima.thor.lights.Speed
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.controls.PanelPrefs
+import fi.voima.thor.panel.media.MediaAccess
+import fi.voima.thor.panel.ui.PanelWallpaper
+import fi.voima.thor.power.auto.FrameTarget
+import fi.voima.thor.power.charge.ChargeCap
+import fi.voima.thor.power.charge.ChargeLimiter
+import fi.voima.thor.update.Changelog
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.Readouts
 import fi.voima.thor.panel.model.StartPage
@@ -32,6 +38,7 @@ import fi.voima.thor.power.store.PowerJson
 import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.Priority
 import fi.voima.thor.power.store.QuickMenuScope
+import fi.voima.thor.replay.CaptureShortcuts
 import fi.voima.thor.replay.ClipLength
 import fi.voima.thor.replay.ReplayAudio
 import fi.voima.thor.replay.ReplayPrefs
@@ -56,13 +63,45 @@ sealed interface ConfigImportResult {
 
 /**
  * Versioned full-configuration export and import (`schemaVersion = 1`) covering every user-configurable
- * Voimathor store (panel CE+DE prefs & layout, power/fan/game profiles, sleep, lights, replay, core, updater).
+ * Voimathor store (panel CE+DE prefs & layout, power/fan/game profiles, charge limit, sleep, lights, replay, core,
+ * updater).
  *
- * Excludes transient runtime state/logs and never touches Android permissions or user media.
+ * Excludes transient runtime state/logs and never touches Android permissions or user media; [NOT_BACKED_UP] lists
+ * every stored value left out and why. A value missing from a backup (one written before it existed) stays as it is.
  */
 object AppConfigBackup {
     const val FORMAT = "voimathor-config"
     const val SCHEMA_VERSION = 1
+
+    /** Shown after a restore: what a backup leaves out that a player may want back. */
+    const val RESTORED = "Settings restored. Save folders and the panel wallpaper aren't in backups: pick them again in Capture and Bottom screen > Appearance."
+
+    /** Marks a backup whose frame targets are fixed rates; older backups saved shares of the screen's rate. */
+    private const val FIXED_TARGETS = "fixed"
+
+    /**
+     * Stored values a backup leaves out, by preference key or settings field, with the reason. `AppConfigBackupCoverageTest`
+     * fails when a new key or field is neither restored by a backup nor listed here.
+     */
+    internal val NOT_BACKED_UP: Map<String, String> = mapOf(
+        "onboardingDone" to "Setup state of this install; a restore never sends anyone back through setup",
+        "clipTree" to "Save folder: its access grant belongs to this install",
+        "shotTree" to "Save folder: its access grant belongs to this install",
+        PanelWallpaper.VERSION to "Panel wallpaper: the photo stays on this Thor and is not copied into backups",
+        Changelog.LAST_SEEN to "Which changelog this install showed last; restoring it would hide or repeat What's new",
+        PanelPrefs.KEY_DUAL_BRIGHTNESS_ACTIVE to "Follows the Thor's displays, not a choice",
+        PanelPrefs.KEY_DUAL_VOLUME_ACTIVE to "Follows the Thor's speakers, not a choice",
+        PanelPrefs.KEY_DUAL_VOLUME_PERCENT to "Follows the Thor's speakers, not a choice",
+        PanelPrefs.KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_SAVED_ENABLE_SYSTEM_KEY_FOCUS_LOCK to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_SAVED_CHARGING_POWER_LIMIT to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_KEYGUARD_SAVED_IME_PIN_MODE to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_LAST_UNLOCKED_IME_PIN_MODE to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_LAST_IME_PIN_BOOT_COUNT to "Saved to put the Thor back; belongs to this boot",
+    )
 
     fun suggestedFileName(date: LocalDate = LocalDate.now()): String =
         "voimathor-config-${date.format(DateTimeFormatter.ISO_LOCAL_DATE)}.json"
@@ -76,7 +115,7 @@ object AppConfigBackup {
             put("core", exportCore(VoimaSettings.get(app).value))
             put("updater", exportUpdater(Updater.get(app)))
             put("panel", exportPanel(PanelRuntime.get(app)))
-            put("power", exportPower(VoimaPower.of(app).store.value))
+            put("power", exportPower(VoimaPower.of(app).store.value, ChargeLimiter.get(app).cap.value))
             put("sleep", exportSleep(VoimaSleep.settings(app).value))
             put("lights", exportLights(VoimaLights.of(app).store.value))
             put("replay", exportReplay(ReplaySettings.get(app).value))
@@ -109,7 +148,9 @@ object AppConfigBackup {
         val app = context.applicationContext
 
         // 1. Core (keep onboardingDone as-is so importing never locks the user out)
-        VoimaSettings.get(app).update { it.copy(stopWifiDebugLog = parsed.stopWifiDebugLog) }
+        VoimaSettings.get(app).update {
+            it.copy(stopWifiDebugLog = parsed.stopWifiDebugLog, advancedSettings = parsed.advancedSettings ?: it.advancedSettings)
+        }
 
         // 2. Updater
         Updater.get(app).setAutoUpdate(parsed.autoUpdate)
@@ -118,8 +159,11 @@ object AppConfigBackup {
         // 3. Panel (PanelPrefs mirrors every write to both CE and DE; PanelLayoutStore writes DE)
         applyPanel(PanelRuntime.get(app), parsed.panel)
 
-        // 4. Power
-        VoimaPower.of(app).replaceSettings(parsed.power)
+        // 4. Power. Targets from a backup written before they were fixed rates keep the fps they ran at.
+        val power = if (parsed.fixedTargets) parsed.power else fixTargets(parsed.power, VoimaPower.of(app).state.value.screenHz)
+        VoimaPower.of(app).replaceSettings(power)
+        VoimaPower.of(app).store.markTargetsFixed()
+        parsed.chargeLimit?.let { ChargeLimiter.get(app).setCap(it) }
 
         // 5. Sleep
         VoimaSleep.replaceSettings(app, parsed.sleep)
@@ -144,6 +188,7 @@ object AppConfigBackup {
 
     private fun exportCore(s: Settings) = JSONObject().apply {
         put("stopWifiDebugLog", s.stopWifiDebugLog)
+        put("advancedSettings", s.advancedSettings)
     }
 
     private fun exportUpdater(updater: Updater) = JSONObject().apply {
@@ -189,6 +234,10 @@ object AppConfigBackup {
             put("showSwapScreensButton", runtime.showSwapScreensButton)
             put("showEditButton", runtime.showEditButton)
             put("showTasksButton", runtime.showTasksButton)
+            put("showNetworkSpeed", runtime.showNetworkSpeed)
+            put("showBatteryTimeLeft", runtime.showBatteryTimeLeft)
+            put("showFrameTimeGraph", runtime.showFrameTimeGraph)
+            put("showConnectionIcons", runtime.showConnectionIcons)
             put("accurateGameFps", runtime.accurateGameFps)
             put("cpuFreqScalingMode", runtime.cpuFreqScalingMode)
             put("tempFahrenheit", runtime.tempFahrenheit)
@@ -197,13 +246,18 @@ object AppConfigBackup {
             put("recordInternalAudio", runtime.recordInternalAudio)
             put("recordMicrophone", runtime.recordMicrophone)
             put("recordFps", runtime.recordFps)
+            put("mediaIsland", prefs.getBoolean(MediaAccess.ENABLED, false))
+            put("mediaIslandDpad", prefs.getBoolean(MediaAccess.DPAD, false))
+            put("wallpaperSoften", prefs.getBoolean(PanelWallpaper.SOFTEN, true))
         }
     }
 
-    private fun exportPower(s: PowerSettings) = JSONObject().apply {
+    private fun exportPower(s: PowerSettings, cap: ChargeCap) = JSONObject().apply {
         put("manage", s.manage)
         put("mode", s.mode.name)
+        put("frameTargets", FIXED_TARGETS)
         put("frameShare", s.frameShare.name)
+        put("chargeLimit", cap.percent ?: 0)
         put("priority", s.priority.name)
         put("park", s.park)
         put("customCpu", JSONObject().apply {
@@ -280,6 +334,8 @@ object AppConfigBackup {
         put("length", s.length.name)
         put("quality", s.quality.name)
         put("audio", s.audio.name)
+        // Picked folders stay out: their access grant belongs to this install, so a restore uses the defaults.
+        put("shortcuts", org.json.JSONArray(CaptureShortcuts.encode(s.shortcuts)))
     }
 
     // ---- Parse & validate ------------------------------------------------------------------------------------------
@@ -308,6 +364,10 @@ object AppConfigBackup {
         val showSwapScreensButton: Boolean,
         val showEditButton: Boolean,
         val showTasksButton: Boolean,
+        val showNetworkSpeed: Boolean,
+        val showBatteryTimeLeft: Boolean,
+        val showFrameTimeGraph: Boolean,
+        val showConnectionIcons: Boolean,
         val accurateGameFps: Boolean,
         val cpuFreqScalingMode: Boolean,
         val tempFahrenheit: Boolean,
@@ -316,14 +376,24 @@ object AppConfigBackup {
         val recordInternalAudio: Boolean,
         val recordMicrophone: Boolean,
         val recordFps: Int,
+        /** Null in backups written before the value was backed up: it stays as it is. */
+        val mediaIsland: Boolean?,
+        val mediaIslandDpad: Boolean?,
+        val wallpaperSoften: Boolean?,
     )
 
     private data class ParsedBackup(
         val stopWifiDebugLog: Boolean,
+        /** Null when the backup predates the switch: the switch stays as it is. */
+        val advancedSettings: Boolean?,
         val autoUpdate: Boolean,
         val updateChannel: UpdateChannel,
         val panel: PanelBackup,
         val power: PowerSettings,
+        /** False for backups whose frame targets are shares of the screen's rate. */
+        val fixedTargets: Boolean,
+        /** Null in backups written before the charge limit was backed up. */
+        val chargeLimit: ChargeCap?,
         val sleep: SleepSettings,
         val lights: LightsSettings,
         val replay: ReplayPrefs,
@@ -354,10 +424,13 @@ object AppConfigBackup {
 
         ParsedBackup(
             stopWifiDebugLog = coreObj.optBoolean("stopWifiDebugLog", false),
+            advancedSettings = if (coreObj.has("advancedSettings")) coreObj.optBoolean("advancedSettings") else null,
             autoUpdate = updaterObj?.optBoolean("autoUpdate", true) ?: true,
             updateChannel = UpdateChannel.of(updaterObj?.optString("channel")),
             panel = parsePanel(panelObj),
             power = parsePower(powerObj),
+            fixedTargets = powerObj.optString("frameTargets") == FIXED_TARGETS,
+            chargeLimit = if (powerObj.has("chargeLimit")) ChargeCap.of(powerObj.optInt("chargeLimit").takeIf { it > 0 }) else null,
             sleep = parseSleep(sleepObj),
             lights = parseLights(lightsObj),
             replay = parseReplay(replayObj),
@@ -402,6 +475,10 @@ object AppConfigBackup {
             showSwapScreensButton = o.optBoolean("showSwapScreensButton", true),
             showEditButton = o.optBoolean("showEditButton", true),
             showTasksButton = o.optBoolean("showTasksButton", true),
+            showNetworkSpeed = o.optBoolean("showNetworkSpeed", true),
+            showBatteryTimeLeft = o.optBoolean("showBatteryTimeLeft", true),
+            showFrameTimeGraph = o.optBoolean("showFrameTimeGraph", true),
+            showConnectionIcons = o.optBoolean("showConnectionIcons", true),
             accurateGameFps = o.optBoolean("accurateGameFps", true),
             cpuFreqScalingMode = o.optBoolean("cpuFreqScalingMode", false),
             tempFahrenheit = o.optBoolean("tempFahrenheit", false),
@@ -410,6 +487,9 @@ object AppConfigBackup {
             recordInternalAudio = o.optBoolean("recordInternalAudio", true),
             recordMicrophone = o.optBoolean("recordMicrophone", false),
             recordFps = if (o.optInt("recordFps", 60) == 30) 30 else 60,
+            mediaIsland = o.optBooleanOrNull("mediaIsland"),
+            mediaIslandDpad = o.optBooleanOrNull("mediaIslandDpad"),
+            wallpaperSoften = o.optBooleanOrNull("wallpaperSoften"),
         )
     }
 
@@ -538,6 +618,7 @@ object AppConfigBackup {
             length = o.optStringOrNull("length")?.let { enumOrNull<ClipLength>(it) } ?: d.length,
             quality = o.optStringOrNull("quality")?.let { enumOrNull<ReplayQuality>(it) } ?: d.quality,
             audio = o.optStringOrNull("audio")?.let { enumOrNull<ReplayAudio>(it) } ?: d.audio,
+            shortcuts = o.optJSONArray("shortcuts")?.let { CaptureShortcuts.decode(it.toString()) } ?: d.shortcuts,
         )
     }
 
@@ -565,6 +646,10 @@ object AppConfigBackup {
         runtime.showSwapScreensButton = p.showSwapScreensButton
         runtime.showEditButton = p.showEditButton
         runtime.showTasksButton = p.showTasksButton
+        runtime.showNetworkSpeed = p.showNetworkSpeed
+        runtime.showBatteryTimeLeft = p.showBatteryTimeLeft
+        runtime.showFrameTimeGraph = p.showFrameTimeGraph
+        runtime.showConnectionIcons = p.showConnectionIcons
         runtime.accurateGameFps = p.accurateGameFps
         runtime.cpuFreqScalingMode = p.cpuFreqScalingMode
         runtime.tempFahrenheit = p.tempFahrenheit
@@ -573,7 +658,22 @@ object AppConfigBackup {
         runtime.recordInternalAudio = p.recordInternalAudio
         runtime.recordMicrophone = p.recordMicrophone
         runtime.recordFps = p.recordFps
+        p.mediaIsland?.let { prefs.putBoolean(MediaAccess.ENABLED, it) }
+        p.mediaIslandDpad?.let { prefs.putBoolean(MediaAccess.DPAD, it) }
+        p.wallpaperSoften?.let { prefs.putBoolean(PanelWallpaper.SOFTEN, it) }
     }
+
+    /** [s] with every frame target read as a share of a [screenHz] screen moved to the fixed rate it ran at. */
+    private fun fixTargets(s: PowerSettings, screenHz: Int?): PowerSettings {
+        val hz = screenHz ?: return s
+        fun move(share: FrameShare) = FrameTarget.fromScreenShare(share, hz)
+        return s.copy(
+            frameShare = move(s.frameShare),
+            games = s.games.mapValues { (_, g) -> g.share?.let { g.copy(share = move(it)) } ?: g },
+        ).normalized()
+    }
+
+    private fun JSONObject.optBooleanOrNull(key: String): Boolean? = if (has(key) && !isNull(key)) optBoolean(key) else null
 
     private fun JSONObject.optStringOrNull(key: String): String? =
         if (has(key) && !isNull(key)) optString(key).takeIf { it.isNotEmpty() } else null

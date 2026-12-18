@@ -1,0 +1,153 @@
+package fi.voima.thor.power.charge
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.os.BatteryManager
+import android.provider.Settings
+import fi.voima.thor.panel.service.PanelRuntime
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** The charge limit: Off, or the battery level where the Thor switches to Direct Power Supply. */
+enum class ChargeCap(val percent: Int?) {
+    OFF(null), P70(70), P80(80), P85(85), P90(90);
+
+    val label: String get() = percent?.let { "$it%" } ?: "Off"
+
+    companion object {
+        /** Charging resumes this many points below the limit. */
+        const val RESUME_BELOW = 5
+        fun of(percent: Int?): ChargeCap = entries.firstOrNull { it.percent == percent } ?: OFF
+    }
+}
+
+/** What the limiter remembers: [engaged] means it turned Direct Power Supply on and owes the release. */
+data class LimitState(val engaged: Boolean = false, val armed: Boolean = true)
+
+data class BatteryNow(val plugged: Boolean, val level: Int, val directPower: Boolean)
+
+enum class LimitAction { NONE, ENGAGE, RELEASE }
+
+/**
+ * The limit as a pure step. Direct Power Supply goes on when a plugged-in battery reaches the limit, and off again
+ * 5 points below it, on unplug, or when the limit is turned off. The limiter only releases what it engaged; when
+ * something else turns it off meanwhile (the panel tile, Sleep's lid charging) it does not take it back until the
+ * level falls below the resume point or the charger is unplugged.
+ */
+object LimitRule {
+    fun step(limit: Int?, s: LimitState, b: BatteryNow): Pair<LimitState, LimitAction> {
+        val release = if (s.engaged && b.directPower) LimitAction.RELEASE else LimitAction.NONE
+        if (limit == null || !b.plugged) return LimitState() to release
+        return when {
+            b.level <= limit - ChargeCap.RESUME_BELOW -> LimitState() to release
+            s.armed && b.level >= limit && !b.directPower -> LimitState(engaged = true, armed = false) to LimitAction.ENGAGE
+            else -> s to LimitAction.NONE
+        }
+    }
+}
+
+/**
+ * Runs [LimitRule] on battery broadcasts while a limit is set; with the limit off it holds no receiver and does
+ * nothing. Writes go through the panel's controls, so the Direct Power Supply tile follows. The limit replaces
+ * the Thor's own 80% charge limit: setting one turns that off.
+ */
+class ChargeLimiter private constructor(private val app: Context) {
+    private val prefs: SharedPreferences = app.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    private val _cap = MutableStateFlow(ChargeCap.of(prefs.getInt(KEY_CAP, 0).takeIf { it > 0 }))
+    val cap: StateFlow<ChargeCap> = _cap.asStateFlow()
+
+    /** The limit the panel tile turns back on. */
+    val lastCap: ChargeCap get() = ChargeCap.of(prefs.getInt(KEY_LAST, 80)).takeIf { it != ChargeCap.OFF } ?: ChargeCap.P80
+
+    private var state = LimitState(prefs.getBoolean(KEY_ENGAGED, false), prefs.getBoolean(KEY_ARMED, true))
+    private var registered = false
+    private val runtime get() = PanelRuntime.get(app)
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = onBattery(intent)
+    }
+
+    @Synchronized fun start() {
+        showOnTile()
+        follow()
+    }
+
+    @Synchronized fun setCap(next: ChargeCap) {
+        if (next == _cap.value) return
+        _cap.value = next
+        prefs.edit().putInt(KEY_CAP, next.percent ?: 0).apply { if (next != ChargeCap.OFF) putInt(KEY_LAST, next.percent!!) }.apply()
+        val controls = runtime.controls
+        if (next != ChargeCap.OFF && controls.state.value.chargeLimit80) runtime.prefs.writeAsync { controls.setChargeLimit80(false) }
+        showOnTile()
+        follow()
+    }
+
+    /** The panel tile's tap: any limit on (this one or the Thor's own 80%) goes off, else the last limit comes back. */
+    fun toggleFromTile() {
+        val controls = runtime.controls
+        if (_cap.value != ChargeCap.OFF || controls.state.value.chargeLimit80) {
+            setCap(ChargeCap.OFF)
+            if (controls.state.value.chargeLimit80) runtime.prefs.writeAsync { controls.setChargeLimit80(false) }
+        } else {
+            setCap(lastCap)
+        }
+    }
+
+    private fun showOnTile() = runtime.controls.showChargeCap(_cap.value.percent)
+
+    private fun follow() {
+        val want = _cap.value != ChargeCap.OFF
+        if (want && !registered) {
+            registered = true
+            app.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::onBattery)
+        } else if (!want) {
+            if (registered) {
+                registered = false
+                runCatching { app.unregisterReceiver(receiver) }
+            }
+            // One last step with the limit off releases what was engaged.
+            if (state.engaged) app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::onBattery)
+        }
+    }
+
+    @Synchronized private fun onBattery(intent: Intent) {
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).takeIf { it > 0 } ?: 100
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        if (level < 0) return
+        val now = BatteryNow(
+            plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0,
+            level = level * 100 / scale,
+            directPower = runCatching { Settings.System.getInt(app.contentResolver, KEY_SEPARATION, 0) == 1 }.getOrDefault(false),
+        )
+        val (next, action) = LimitRule.step(_cap.value.percent, state, now)
+        if (next != state) {
+            state = next
+            prefs.edit().putBoolean(KEY_ENGAGED, next.engaged).putBoolean(KEY_ARMED, next.armed).apply()
+        }
+        val controls = runtime.controls
+        when (action) {
+            LimitAction.ENGAGE -> runtime.prefs.writeAsync { controls.setChargingSeparation(true) }
+            LimitAction.RELEASE -> runtime.prefs.writeAsync { controls.setChargingSeparation(false) }
+            LimitAction.NONE -> Unit
+        }
+    }
+
+    companion object {
+        const val FILE = "voima_charge"
+        private const val KEY_CAP = "cap"
+        private const val KEY_LAST = "last"
+        private const val KEY_ENGAGED = "engaged"
+        private const val KEY_ARMED = "armed"
+        private const val KEY_SEPARATION = "is_charging_separation"
+
+        @Volatile private var instance: ChargeLimiter? = null
+
+        fun get(context: Context): ChargeLimiter = instance ?: synchronized(this) {
+            instance ?: ChargeLimiter(context.applicationContext).also { instance = it }
+        }
+    }
+}

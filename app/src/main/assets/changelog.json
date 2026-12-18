@@ -1,0 +1,96 @@
+[
+  {
+    "version": "1.0.3",
+    "nightly": true,
+    "New": [
+      {"text": "A media island on the bottom screen: a small pill at the top of the panel shows what's playing. Tap it for play, pause, skip and the audio output. It stays while music is paused, dims with the panel, and names the device when Spotify plays somewhere else.", "open": "media"},
+      {"text": "The FPS card shows frame time with a small graph, and the battery time left appears under the percentage while unplugged."},
+      {"text": "After an update, a short What's new shows the new features. The full changelog is in System > Changelog, offline."},
+      {"text": "Advanced settings in System. It is off at first, so tuning and diagnostic options stay out of the way until you turn it on.", "open": "system"}
+    ],
+    "Settings": [
+      {"text": "Choose a wallpaper for the panel and adjust its tint and blur in Bottom screen > Appearance.", "open": "wallpaper"},
+      {"text": "Turn on the media island and grant notification access to control music on the bottom screen.", "open": "media"},
+      {"text": "Controller shortcuts in Capture: hold a button or a combination such as Select + Start to save a replay or take a screenshot. It fires while you are still holding.", "open": "capture"},
+      {"text": "Save clips and screenshots to any folder, on internal storage or an SD card.", "open": "capture"},
+      {"text": "Set a charge limit of 70%, 80%, 85% or 90%. At the limit the Thor stops charging and runs from the charger, and charging starts again 5% below it or when you unplug.", "open": "charging"},
+      {"text": "Turn off the network speed, the battery time left or the frame time graph in Bottom screen > Show on the panel. With Advanced settings you can also hide the Bluetooth and Wi-Fi icons.", "open": "panel-extras"}
+    ],
+    "Changes": [
+      {"text": "Fewer pages to dig through: most settings are on the first page of each section, in plainer words."},
+      {"text": "Edit tiles opens inside the Bottom screen page. While editing, + beside the page numbers adds a page."},
+      {"text": "Appearance is one tidy page: styles side by side, then themes, wallpaper, transparency and OLED protection."},
+      {"text": "Switching between 60 and 120 Hz no longer changes your frame target. Targets are now 120, 60, 40 or 30 fps; on a 60 Hz screen 120 and 40 run at 60 until you switch back."},
+      {"text": "Tap the FPS target tile to pick from a short list instead of stepping through the targets."},
+      {"text": "The panel stays open after Screenshot, Clear all tasks and Swap screens."},
+      {"text": "The fan card and the CPU, GPU, power and RAM gauges are readings only; use the Performance and Fan tiles to change modes."},
+      {"text": "Setup shows the real panel, offers every theme and a wallpaper, and previews the media island."},
+      {"text": "Save config now keeps every setting added in this version. Save folders and the wallpaper photo stay on the Thor, so pick them again after a restore."}
+    ],
+    "Fixes": [
+      {"text": "The bottom panel shows again while Android Settings or the Files app is open on the top screen."},
+      {"text": "With Manage power off, the panel's performance and fan tiles show and set the Thor's own modes, and turning Manage power off puts back the mode the Thor had before instead of High Performance."}
+    ]
+  },
+  {
+    "version": "1.0.2",
+    "nightly": true,
+    "Changes": [
+      {"text": "Bug reports now include recent panel events, crashes, warnings, device health and settings. The report explains what it contains."},
+      {"text": "Switch back to Stable in System > Updates and keep your settings."}
+    ],
+    "Fixes": [
+      {"text": "The Do Not Disturb tile keeps game audio on."},
+      {"text": "Brightness sliders follow your finger during a drag."},
+      {"text": "The Both volume slider stays active after you adjust it."},
+      {"text": "Turning the bottom screen off and back on leaves its brightness alone."}
+    ]
+  },
+  {
+    "version": "1.0.1",
+    "New": [
+      {"text": "Review the release notes and confirm installation in the app or a notification. Voimathor reopens after updating."}
+    ],
+    "Settings": [
+      {"text": "Choose Stable for full releases or Nightly for earlier builds in System > Updates.", "open": "updates"}
+    ],
+    "Changes": [
+      {"text": "Diagnostics show the requested and actual clock limits when a change fails."}
+    ],
+    "Fixes": [
+      {"text": "Fixed a false limit warning after restarting in AYN High Performance mode. Voimathor leaves the mode alone, retries failed limits and clears the warning after success."}
+    ]
+  },
+  {
+    "version": "1.0.0",
+    "New": [
+      {"text": "The first full release brings power, fan, sleep, lights and bottom-screen controls together in one setup for the AYN Thor."},
+      {"text": "Auto adjusts GPU speed to meet a frame target and lets the CPU boost. Check performance with the in-game overlay, quick menu or Quick Settings tile.", "open": "power"},
+      {"text": "The AYN button opens a panel with live CPU, GPU, power, memory and temperature readings. Edit tiles directly on the panel, mute the mic or turn off the displays."},
+      {"text": "Instant replay saves recent top-screen gameplay with game audio and an optional mic. The replay buffer stays in memory.", "open": "capture"},
+      {"text": "See overnight activity and battery use. A docked Thor can stay awake with the lid closed and sleep when the external display disconnects.", "open": "sleep"},
+      {"text": "Back up, restore or reset your settings. Voimathor checks for updates daily and warns about conflicting apps.", "open": "updates"}
+    ],
+    "Settings": [
+      {"text": "Choose Auto, Max, Balanced, Battery saver or Custom power. Save setups and give games their own settings.", "open": "power"},
+      {"text": "Choose from seven fan modes. Auto adapts to handheld or docked play. Heat protection stays active even in Off.", "open": "fan"},
+      {"text": "Choose Voima or AYN style, a theme, pixel shift and idle dimming.", "open": "appearance"},
+      {"text": "Set a screen-off delay for Wi-Fi, Bluetooth, Battery Saver and sync apps.", "open": "sleep"},
+      {"text": "Customize stick lights with presets, effects, game behavior and a flash when a replay saves.", "open": "lights"}
+    ]
+  },
+  {
+    "version": "0.1.2",
+    "nightly": true,
+    "Changes": [
+      {"text": "Added screenshots to the README. The app stayed the same."}
+    ]
+  },
+  {
+    "version": "0.1.1",
+    "nightly": true,
+    "Changes": [
+      {"text": "First published nightly build."}
+    ]
+  }
+]

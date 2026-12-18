@@ -200,7 +200,7 @@ class PowerCoreTest {
         env.blocked = null
         core.start()
         val st = core.state.await { it.blocked == null }
-        assertEquals("Auto Match", PowerTile.subtitle(st))
+        assertEquals("Auto 120 fps", PowerTile.subtitle(st))
         assertEquals(Tile.STATE_ACTIVE, PowerTile.tileState(st))
         assertEquals(
             "profile: expected AUTO, MAX, BALANCED, SAVER or CUSTOM, got FAST",
@@ -248,7 +248,7 @@ class PowerCoreTest {
         panel.setFanMode(8)
         assertEquals(FanMode.BALANCED, store.value.fanMode)
         assertEquals(
-            listOf("Auto", "Performance", "Balanced", "Quiet", "Custom", "Thor stock", "Off"),
+            listOf("Auto", "Performance", "Balanced", "Quiet", "Custom", "Thor's own", "Off"),
             panel.fanOptions.map { it.label },
         )
         panel.setCustomFanSpeed(65)
@@ -281,11 +281,13 @@ class PowerCoreTest {
         owner()
         val panel = PanelDelegate(core, MutableStateFlow(null), CoroutineScope(Dispatchers.Unconfined))
         assertEquals(PanelIds.BALANCED, panel.performanceMode.value)
-        assertEquals(HostPanelTiles.FpsTile(FrameShare.MATCH, 120, auto = false), HostPanelTiles.fpsTile(core.state.value))
+        HostPanelTiles.fpsTile(core.state.value).let { assertEquals(Triple(FrameShare.MATCH, 120, false), Triple(it.share, it.fps, it.auto)) }
 
         game.value = "com.g"
         assertEquals(PanelIds.AUTO, panel.performanceMode.await { it == PanelIds.AUTO })
-        assertEquals(HostPanelTiles.FpsTile(FrameShare.THIRD, 40, auto = true), HostPanelTiles.fpsTile(core.state.await { it.game == "com.g" }))
+        HostPanelTiles.fpsTile(core.state.await { it.game == "com.g" }).let {
+            assertEquals(Triple(FrameShare.THIRD, 40, true), Triple(it.share, it.fps, it.auto))
+        }
 
         store.saveGame(GameSettings("com.g", mode = GameMode.Stock))
         assertEquals(PanelIds.NONE, panel.performanceMode.await { it == PanelIds.NONE })
@@ -310,10 +312,11 @@ class PowerCoreTest {
         assertEquals(PanelIds.MAX, panel.performanceMode.await { it == PanelIds.MAX })
 
         panel.setPerformanceMode(PanelIds.AUTO)
-        // The FPS tile steps from the game's own target and writes it there too.
+        // A pick from the FPS tile's menu lands in the game's own entry too.
         val tile = HostPanelTiles.fpsTile(core.state.await { it.modeInEffect == GameMode.Of(PowerMode.AUTO) })
-        val next = HostPanelTiles.nextOffer(core.state.value.offers, tile.share)!!
-        fi.voima.thor.power.overlay.QuickMenu.shareWrites(store.value, "com.g", next.share)
+        assertEquals(FrameShare.THIRD, tile.running)
+        val pick = tile.offers.single { it.fps == 30 }
+        fi.voima.thor.power.overlay.QuickMenu.shareWrites(store.value, "com.g", pick.share)
             .forEach(fi.voima.thor.power.overlay.PowerOverlays.writesTo(core)::apply)
         assertEquals(FrameShare.QUARTER, store.value.games.getValue("com.g").share)
         assertEquals(FrameShare.MATCH, store.value.frameShare)

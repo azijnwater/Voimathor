@@ -40,6 +40,9 @@ object AppConfigResetter {
         // 3. Stop active power management / overlays and clear voima_power + voima_power_auto.
         VoimaPower.reset(app)
 
+        // 3b. Turn the charge limit off (releasing Direct Power Supply if it engaged it).
+        fi.voima.thor.power.charge.ChargeLimiter.get(app).setCap(fi.voima.thor.power.charge.ChargeCap.OFF)
+
         // 4. Hand back stick lights if managed and clear voima_lights.
         VoimaLights.reset(app)
 

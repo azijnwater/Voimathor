@@ -32,6 +32,9 @@ enum class ScreenshotTarget(val value: Int) {
     BOTH(2),
     ;
 
+    /** Whether the capture includes the bottom screen, where the panel sits. */
+    val capturesBottom: Boolean get() = this == BOTTOM || this == BOTH
+
     companion object {
         fun fromValue(value: Int): ScreenshotTarget = entries.firstOrNull { it.value == value } ?: ASK
     }
@@ -84,6 +87,7 @@ interface PrivilegedControlBackend {
     fun getScreenCastInfo(): ScreenCastInfo?
     fun disconnectScreenCast(): Boolean
 
+    /** Saves a screenshot; success carries the message to show (where it went, when not the picked folder). */
     fun captureScreenshot(target: ScreenshotTarget, combineBoth: Boolean): Result<String>
 
     fun sendInputKeyEvent(displayId: Int, keyCode: Int): Boolean

@@ -96,20 +96,81 @@ class ChordTracker(private val now: () -> Long) {
     }
 }
 
+/** A button combination the helper times: [codes] held together, and nothing else, for [holdMs] fires [id]. */
+data class HoldCombo(val id: Int, val codes: Set<Int>, val holdMs: Long)
+
 /**
- * Reads every gamepad's event node on its own daemon thread while [tracker] is active, and closes them when it
- * isn't. Call [update] after anything that changes whether the tracker is active.
+ * Times the controller shortcuts' button combinations, and reports the held buttons live while a binding is recorded.
+ *
+ * A combo starts timing when a key going down makes the held set exactly its codes, and fires once, as
+ * [HelperPush.Held], when that set has stayed held for its hold time: while the buttons are still down, never on
+ * release. Any change to the held set stops the timing; a release never starts one, so letting go of part of a larger
+ * chord fires nothing. Timing comes from [tick], which the helper runs only while [pending].
+ */
+class ComboHolds(private val now: () -> Long) {
+    private var combos: List<HoldCombo> = emptyList()
+    private var live = false
+    private val held = mutableSetOf<Int>()
+    private var timing: HoldCombo? = null
+    private var since = 0L
+
+    /** The button reader is needed: a combo is set, or a binding is being recorded. */
+    @get:Synchronized val active: Boolean get() = combos.isNotEmpty() || live
+
+    /** A combo is timing; [dueInMs] says when it fires. */
+    @get:Synchronized val pending: Boolean get() = timing != null
+
+    @Synchronized fun dueInMs(): Long = timing?.let { (since + it.holdMs - now()).coerceAtLeast(0) } ?: 0L
+
+    /** Replaces the combos. Keys already down are forgotten, so a stale one can't keep a combo from matching. */
+    @Synchronized fun watch(next: List<HoldCombo>) {
+        combos = next
+        held.clear()
+        timing = null
+    }
+
+    /** Starts or stops live reporting. Starting forgets keys already down, so a recording sees only new presses. */
+    @Synchronized fun live(on: Boolean) {
+        live = on
+        if (on) {
+            held.clear()
+            timing = null
+        }
+    }
+
+    /** The push this record causes: the held buttons while live, else nothing. */
+    @Synchronized fun onRecord(r: InputRecord): HelperPush? {
+        if (!r.isKey || r.value == 2) return null
+        val changed = if (r.held) held.add(r.code) else held.remove(r.code)
+        if (!changed) return null
+        timing = if (r.held) combos.firstOrNull { it.codes == held } else null
+        if (timing != null) since = now()
+        return if (live) HelperPush.Pressed(held.sorted()) else null
+    }
+
+    @Synchronized fun tick(): HelperPush? {
+        val t = timing ?: return null
+        if (now() - since < t.holdMs) return null
+        timing = null
+        return HelperPush.Held(t.id)
+    }
+}
+
+/**
+ * Reads every gamepad's event node on its own daemon thread while [active] says so, and closes them when it doesn't.
+ * Call [update] after anything that changes [active].
  */
 class ButtonWatcher(
     private val io: DeviceIo,
     private val open: (String) -> InputStream,
-    private val tracker: ChordTracker,
+    private val active: () -> Boolean,
+    private val onRecord: (InputRecord) -> HelperPush?,
     private val push: (HelperPush) -> Unit,
 ) {
     private val streams = mutableListOf<InputStream>()
 
     @Synchronized fun update() {
-        val want = tracker.active
+        val want = active()
         if (want && streams.isEmpty()) start() else if (!want && streams.isNotEmpty()) close()
     }
 
@@ -130,7 +191,7 @@ class ButtonWatcher(
     private fun read(stream: InputStream) {
         runCatching {
             InputRecord.readAll(BufferedInputStream(stream, InputRecord.SIZE * 64)) { r ->
-                tracker.onRecord(r)?.let { emit(it) }
+                onRecord(r)?.let { emit(it) }
             }
         }
         synchronized(this) { streams.remove(stream) }

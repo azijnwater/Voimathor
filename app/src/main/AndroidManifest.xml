@@ -78,6 +78,19 @@
             </intent-filter>
         </activity>
 
+        <service
+            android:name=".panel.media.MediaAccess"
+            android:exported="false"
+            android:label="Voimathor media controls"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+            <meta-data android:name="android.service.notification.default_autobind_listenerservice" android:value="false" />
+            <meta-data android:name="android.service.notification.default_filter_types" android:value="" />
+            <meta-data android:name="android.service.notification.disabled_filter_types" android:value="15" />
+        </service>
+
         <!-- Single persistent foreground service for Voimathor's bottom-screen panel, sleep, lights, and power. -->
         <service
             android:name=".panel.service.ThorPanelService"

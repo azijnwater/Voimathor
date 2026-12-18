@@ -1,5 +1,6 @@
 package fi.voima.thor.core.helper
 
+import fi.voima.thor.power.helper.HoldCombo
 import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.device.FrameWindow
 import fi.voima.thor.power.device.HandBackState
@@ -45,6 +46,10 @@ class WireTest {
             ),
             Request.Shortcut(setOf(314, 315)),
             Request.Shortcut(emptySet()),
+            Request.Holds(listOf(HoldCombo(1, setOf(314, 315), 600), HoldCombo(7, setOf(318), 2_000))),
+            Request.Holds(emptyList()),
+            Request.Live(true),
+            Request.Live(false),
             Request.Capture(true),
             Request.Capture(false),
             Request.Frames("com.example.game", 60, 120),
@@ -66,6 +71,9 @@ class WireTest {
         assertEquals(HelperPush.Combo, HelperPush.decode(HelperPush.Combo.encode()))
         assertEquals(HelperPush.Chord(listOf(315, 314)), HelperPush.decode(HelperPush.Chord(listOf(315, 314)).encode()))
         assertEquals(HelperPush.Chord(emptyList()), HelperPush.decode(HelperPush.Chord(emptyList()).encode()))
+        assertEquals(HelperPush.Held(3), HelperPush.decode(HelperPush.Held(3).encode()))
+        assertEquals(HelperPush.Pressed(listOf(314, 315)), HelperPush.decode(HelperPush.Pressed(listOf(314, 315)).encode()))
+        assertEquals(HelperPush.Pressed(emptyList()), HelperPush.decode(HelperPush.Pressed(emptyList()).encode()))
         assertNull(HelperPush.decode(Wire.ok("pong")))
         assertNull(HelperPush.decode(Wire.err("bad")))
     }
@@ -190,7 +198,8 @@ class ConnectionTest {
     }
     private val pad = PipedOutputStream()
     private val padIn = PipedInputStream(pad, 4096)
-    private val helper = Helper(device, { null }, FakeClock().now, quietLights()) { node ->
+    private val clock = FakeClock()
+    private val helper = Helper(device, { null }, clock.now, quietLights()) { node ->
         assertEquals("/dev/input/event5", node)
         padIn
     }
@@ -222,6 +231,57 @@ class ConnectionTest {
         send(Request.Read(listOf("/sys/devices/system/cpu/possible")))
         assertEquals(Wire.ok("0-7"), replies.readLine())
 
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        pad.close()
+    }
+
+    private fun waitFor(what: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!what() && System.currentTimeMillis() < deadline) Thread.sleep(5)
+    }
+
+    @Test fun aComboHeldForItsTimeFiresWhileStillHeld() {
+        val ticking = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
+        helper.onTickNeeded = { ticking += it }
+        val serving = startServing()
+        send(Request.Holds(listOf(HoldCombo(4, setOf(314, 315), 600))))
+        assertEquals(Wire.ok(), replies.readLine())
+        // Nothing held: no ticker.
+        assertEquals(emptyList<Boolean>(), ticking)
+
+        pad.write(records(key(314, 1), syn(), key(315, 1), syn()))
+        pad.flush()
+        waitFor { ticking.isNotEmpty() }
+        assertEquals(listOf(true), ticking)
+        // The ticker is due when the combo is, not every 100 ms.
+        assertEquals(600L, helper.tickIntervalMs)
+        clock.ms += 600
+        helper.tick()
+        assertEquals(HelperPush.Held(4).encode(), replies.readLine())
+        assertEquals(listOf(true, false), ticking)
+
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        pad.close()
+    }
+
+    @Test fun inputHoldsTheButtonReaderWithoutPowerAndReportsLive() {
+        var powerHeld = false
+        helper.onPowerHeld = { powerHeld = it }
+        val serving = startServing()
+        send(Request.Live(true))
+        assertEquals(Wire.ok(), replies.readLine())
+        assertEquals(false, powerHeld)
+        pad.write(records(key(315, 1), syn()))
+        pad.flush()
+        assertEquals(HelperPush.Pressed(listOf(315)).encode(), replies.readLine())
+        pad.write(records(key(315, 0), syn()))
+        pad.flush()
+        assertEquals(HelperPush.Pressed(emptyList()).encode(), replies.readLine())
+
+        send(Request.Release(HelperOwner.INPUT))
+        assertEquals(Wire.ok(), replies.readLine())
         toHelper.close()
         serving.get(5, TimeUnit.SECONDS)
         pad.close()

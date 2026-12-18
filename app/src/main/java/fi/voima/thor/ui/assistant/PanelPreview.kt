@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.panel.theme.ThorMetrics
 import fi.voima.thor.panel.ui.ThorPanelScreen
+import fi.voima.thor.panel.ui.rememberSetupSampleTrack
 import fi.voima.thor.ui.theme.Voima
 import kotlin.math.roundToInt
 
@@ -42,16 +43,24 @@ private val PANEL_H = 468.dp
  * The real panel ([ThorPanelScreen]) on its Settings page, drawn at the bottom screen's size and scaled to
  * [width]. It reads the same stores the panel does, so it changes as the step's controls do. Touch and focus stay
  * out: it is a picture. [page] picks the toggle page it shows (the panel's remembered page when null); the preview
- * never takes the live panel's page requests.
+ * never takes the live panel's page requests. [island] opens the media island on setup's sample track, and
+ * [height] shows only the panel's top part, in the panel's own dp.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-internal fun PanelPreview(width: Dp = 290.dp, blurPercent: Int = 0, page: Int? = null) {
+internal fun PanelPreview(
+    width: Dp = 290.dp,
+    blurPercent: Int = 0,
+    page: Int? = null,
+    island: Boolean = false,
+    height: Dp = PANEL_H,
+) {
     val ctx = LocalContext.current
     val runtime = remember(ctx) { PanelRuntime.get(ctx) }
     val uiState by runtime.uiState.collectAsState()
     val previewState = remember(uiState, page) {
         uiState.copy(
+            wallpaperVersion = 0,
             activeTab = 1,
             focusable = false,
             activeDialog = null,
@@ -76,7 +85,7 @@ internal fun PanelPreview(width: Dp = 290.dp, blurPercent: Int = 0, page: Int? =
             Modifier
                 .layout { m, _ ->
                     val p = m.measure(Constraints.fixed(PANEL_W.roundToPx(), PANEL_H.roundToPx()))
-                    layout((p.width * scale).roundToInt(), (p.height * scale).roundToInt()) {
+                    layout((p.width * scale).roundToInt(), (height.roundToPx() * scale).roundToInt()) {
                         p.placeWithLayer(0, 0) { scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0f, 0f) }
                     }
                 },
@@ -86,7 +95,13 @@ internal fun PanelPreview(width: Dp = 290.dp, blurPercent: Int = 0, page: Int? =
                 LocalInputModeManager provides TouchOnly,
             ) {
                 // The pager reads its first page only when created, so a new page makes a new pager.
-                key(previewState.initialQuickTogglePage) { ThorPanelScreen(state = previewState) }
+                key(previewState.initialQuickTogglePage) {
+                    ThorPanelScreen(
+                        state = previewState,
+                        media = if (island) rememberSetupSampleTrack() else null,
+                        islandOpen = island,
+                    )
+                }
             }
         }
         Box(

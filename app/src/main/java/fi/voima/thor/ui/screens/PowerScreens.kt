@@ -31,6 +31,7 @@ import fi.voima.thor.ui.components.Metric
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.advanced
 import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.percent
 import fi.voima.thor.ui.power.PowerTab
@@ -43,10 +44,14 @@ internal fun PowerModeChips() {
     val core = remember { VoimaPower.of(ctx) }
     val st by core.state.collectAsStateWithLifecycle()
     val s = st.settings
-    ChoiceChips(PowerMode.entries, s.mode, Banner::modeName) { core.setMode(it) }
+    ChoiceChips(shownModes(s.mode, advanced()), s.mode, Banner::modeName) { core.setMode(it) }
     val held = st.source == Source.GAME || st.source == Source.STOCK
     powerReason(s.manage, held, if (s.perGame) s.games.size else 0)?.let { Txt(it, style = VoimaType.Muted) }
 }
+
+/** The power modes offered: Custom (clock limits) only with Advanced settings on, or while it is the mode. */
+internal fun shownModes(current: PowerMode, advanced: Boolean): List<PowerMode> =
+    PowerMode.entries.filter { advanced || it != PowerMode.CUSTOM || it == current }
 
 /**
  * Why the mode in effect is not simply the one picked above it, or null when it is: Manage power is off, a game's

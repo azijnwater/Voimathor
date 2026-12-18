@@ -55,7 +55,10 @@ import fi.voima.thor.core.Thor
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.core.settings.AppConfigResetter
 import fi.voima.thor.service.VoimaService
+import fi.voima.thor.BuildConfig
+import fi.voima.thor.update.Changelog
 import fi.voima.thor.update.Updater
+import fi.voima.thor.ui.screens.WhatsNewDialog
 import fi.voima.thor.ui.assistant.BottomScreenPage
 import fi.voima.thor.ui.components.RowIcon
 import fi.voima.thor.ui.components.Txt
@@ -131,10 +134,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         handle(intent)
         val core = VoimaCore.get(this)
+        val previous = Changelog.recordOpen(this, core.settings.state.value.onboardingDone)
         VoimaService.start(this)
         setContent {
             VoimaTheme {
                 val settings by core.settings.state.collectAsState()
+                var since by rememberSaveable { mutableStateOf(previous) }
                 var rerun by rememberSaveable { mutableStateOf(false) }
                 // Leaving a rerun, either way, lands back on System where it was started.
                 var backToSystem by rememberSaveable { mutableStateOf(false) }
@@ -144,9 +149,10 @@ class MainActivity : ComponentActivity() {
                 if (!settings.onboardingDone || !Thor.supported()) SetupWizard(core) { rerun = false; backToSystem = false }
                 else if (rerun) SetupWizard(core, exit = leaveRerun, finished = leaveRerun)
                 else {
+                    val nav = rememberAppNav(if (backToSystem) Dest.SYSTEM else Dest.HOME)
                     AppShell(
                         core, openAssistantSettings.value,
-                        start = if (backToSystem) Dest.SYSTEM else Dest.HOME,
+                        nav = nav,
                         openPower = openPower.value,
                         openFan = openFan.value,
                         openLights = openLights.value,
@@ -158,8 +164,14 @@ class MainActivity : ComponentActivity() {
                             AppConfigResetter.resetAll(this@MainActivity)
                         },
                     )
-                    // Never over the setup wizard.
-                    UpdatePrompt(opens.value)
+                    val changes = remember(since) {
+                        since?.let { Changelog.highlights(Changelog.read(this@MainActivity), it, BuildConfig.VERSION_CODE) }.orEmpty()
+                    }
+                    if (changes.isEmpty()) UpdatePrompt(opens.value)
+                    else WhatsNewDialog(changes, dismiss = { since = null }) { route ->
+                        since = null
+                        nav.go(route)
+                    }
                 }
             }
         }
@@ -182,9 +194,9 @@ fun AppShell(
     openLights: Int = 0,
     openSleep: Int = 0,
     onResetAll: () -> Unit = {},
+    nav: AppNav = rememberAppNav(start),
     rerunSetup: () -> Unit,
 ) {
-    val nav = rememberAppNav(start)
     val dest = nav.route.dest
     // Each outside request routes once per press (a counter), including while the window is already open.
     androidx.compose.runtime.LaunchedEffect(openAssistantSettings) {
@@ -195,14 +207,15 @@ fun AppShell(
     androidx.compose.runtime.LaunchedEffect(openLights) { if (openLights > 0) nav.select(Dest.LIGHTS) }
     androidx.compose.runtime.LaunchedEffect(openSleep) { if (openSleep > 0) nav.select(Dest.SLEEP) }
     androidx.activity.compose.BackHandler(enabled = nav.canGoBack) { nav.back() }
+    val editingTiles = dest == Dest.BOTTOM_SCREEN && nav.route.child == AssistantTab.QUICK_TOGGLES.name
     val railFocus = remember { Dest.entries.associateWith { FocusRequester() } }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // Start with focus on the selected rail item so the first D-pad press is meaningful.
     androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { railFocus.getValue(dest).requestFocus() } }
     Column(
         Modifier.fillMaxSize().background(Voima.Surface).onPreviewKeyEvent { e ->
-            // L1 / R1 switch screens from anywhere.
-            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            // The tile editor uses the shoulders to turn pages.
+            if (editingTiles || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             val i = dest.ordinal
             when (e.key) {
                 Key.ButtonL1 -> { nav.select(Dest.entries[(i - 1).mod(Dest.entries.size)]); true }
@@ -267,7 +280,8 @@ fun AppShell(
                 // One scroll position per route: a child opens at its top and its parent keeps its place.
                 val scroll = nav.scrolls.getOrPut(nav.route.scrollKey) { ScrollState(0) }
                 Column(
-                    Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 12.dp, end = 16.dp, bottom = 16.dp)
+                    Modifier.fillMaxSize().then(if (editingTiles) Modifier else Modifier.verticalScroll(scroll))
+                        .padding(start = 12.dp, end = 16.dp, bottom = 16.dp)
                         .widthIn(max = 900.dp),
                 ) {
                     CompositionLocalProvider(LocalNav provides nav) {

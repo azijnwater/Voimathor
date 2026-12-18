@@ -80,6 +80,9 @@ class PowerNavigationUiTest {
     /** Opening a profile shows it and changes nothing; only Use applies it. Back returns to Performance. */
     @Test fun profilesAreBrowsedWithoutApplying() {
         val quiet = core.createSetup("Quiet", Limits())
+        // Saved profiles are a tuning tool, shown with Advanced settings on.
+        fi.voima.thor.core.settings.VoimaSettings.get(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+            .update { it.copy(advancedSettings = true) }
         rule.setContent { VoimaTheme { AppShell(VoimaCore.get(LocalContext.current), start = Dest.POWER) {} } }
         rule.waitForIdle()
         rule.onNodeWithText("1 saved").assertExists()

@@ -411,11 +411,12 @@ class SetupWizardUiTest {
         assertStep("Your panel tiles")
         assertEquals(SetupCompanionKind.LIVE_PANEL, runtime.setupCompanion.value.kind)
 
-        // Step 7 (Cooling & quiet): switches to COOLING companion with live curve points.
+        // Step 7 (Fan & cooling): the real panel, showing Voimathor's fan modes as it will once setup is done.
         key(Key.DirectionCenter)
         assertStep("Fan & cooling")
-        assertEquals(SetupCompanionKind.COOLING, runtime.setupCompanion.value.kind)
-        assertTrue(runtime.setupCompanion.value.fanCurvePoints.isNotEmpty())
+        assertEquals(SetupCompanionKind.LIVE_PANEL, runtime.setupCompanion.value.kind)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(fi.voima.thor.panel.host.PowerPanelContract.delegate != null)
 
         // Exit setup cleanly tears down Display 4 companion.
         rule.onAllNodesWithText("Exit setup").onFirst().performClick()
@@ -458,7 +459,7 @@ class SetupWizardUiTest {
         runtime.placeTile(first, 3)
         runtime.setLayout(runtime.layout.value.copy(columns = 5, toggleNames = true))
         settle()
-        rule.onAllNodesWithText("Back").onLast().performClick()
+        rule.onAllNodesWithText("Done").onLast().performClick()
         settle()
         assertFalse(shows("Undo"))
         assertTrue(tiles != runtime.getTileOrderState() || layout != runtime.layout.value)

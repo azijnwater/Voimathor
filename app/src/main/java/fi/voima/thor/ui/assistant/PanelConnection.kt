@@ -25,7 +25,7 @@ import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.launch
 
-/** A Reconnect action shared by the hub and Panel connection, so a second press waits for the first. */
+/** A Reconnect action shared by the Bottom screen card and the panel connection rows, so a second press waits for the first. */
 internal class Reconnector(private val panel: PanelSettings, private val launch: (suspend () -> Unit) -> Unit) {
     var busy by mutableStateOf(false)
         private set
@@ -46,11 +46,12 @@ internal fun rememberReconnector(panel: PanelSettings): Reconnector {
 }
 
 /**
- * Bottom screen > Panel connection: whether the helper that draws the panel is running, what it needs and what it
- * replaced. When the helper is down, Reconnect comes first; when it is up, it stays available beside the state.
+ * The bottom screen panel's connection, on System > Diagnostics: whether the helper that draws the panel is running,
+ * what it needs and what it replaced. When the helper is down, Reconnect comes first; when it is up, it stays available
+ * beside the state. The Bottom screen card offers Reconnect too, so nobody needs this page to fix the panel.
  */
 @Composable
-internal fun DiagnosticsPage(panel: PanelSettings) {
+internal fun PanelConnection(panel: PanelSettings) {
     val reconnect = rememberReconnector(panel)
     val label = if (reconnect.busy) "Reconnecting…" else "Reconnect"
 
@@ -62,7 +63,7 @@ internal fun DiagnosticsPage(panel: PanelSettings) {
         }
     }
 
-    Section("Status") {
+    Section("Bottom screen panel") {
         SettingRow("Panel helper", "Draws the panel on the bottom screen.") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusState(if (panel.helperConnected) "Connected" else "Disconnected", panel.helperConnected)

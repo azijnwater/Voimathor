@@ -68,7 +68,7 @@ class PowerDiagnosticsTest {
             "GPU max_pwrlevel: 4", "Online cores: 0-7", "fan_mode: 6", "Fan duty: 20000", "Fan state: unknown",
             "== Ledger ==", "Governors before: policy7 walt", "Fan driven: yes, fan_mode before 4", "Cores offline: 7",
             "== Game and Auto ==", "Game in front: com.game", "GPU level: 4, 492 MHz", "Big core parked: yes",
-            "== Frame target ==", "Running: Half (60) at 120 Hz", "Screen rate: 120 Hz",
+            "== Frame target ==", "Running: 60 fps at 120 Hz", "Screen rate: 120 Hz",
             "== Per-game settings ==", "com.game: target HALF",
             "== Last 20 problems ==", " Root helper is not running",
         )) {

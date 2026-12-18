@@ -13,6 +13,7 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import fi.voima.thor.panel.host.HostTileId
+import fi.voima.thor.panel.host.HostTileOption
 import fi.voima.thor.panel.host.HostTileState
 import fi.voima.thor.panel.host.HostTilesContract
 import fi.voima.thor.panel.host.HostTilesDelegate
@@ -116,7 +117,18 @@ object HostPanelTiles {
             put(HostTileId.NIGHT_LIGHT, HostTileState(active = b.night, label = PanelTile.NIGHT_LIGHT.defaultLabel))
             if (b.overlay != null) put(HostTileId.PERF_OVERLAY, HostTileState(active = b.overlay, label = PanelTile.PERF_OVERLAY.defaultLabel))
             put(HostTileId.CLOSE_GAME, HostTileState(active = b.armed != null, label = closeGameLabel(PanelTile.CLOSE_GAME.defaultLabel, b.armed?.label)))
-            if (f != null) put(HostTileId.FPS_TARGET, HostTileState(active = f.auto, label = fpsLabel(f.fps)))
+            if (f != null) {
+                put(
+                    HostTileId.FPS_TARGET,
+                    HostTileState(
+                        active = f.auto,
+                        label = fpsLabel(f.fps),
+                        options = f.offers.map { HostTileOption(it.share.divisor, fpsLabel(it.fps)) },
+                        selected = f.running.divisor,
+                        note = fpsNote(f.auto, f.gameInFront),
+                    ),
+                )
+            }
             put(HostTileId.WIRELESS_DEBUGGING, HostTileState(active = w, label = PanelTile.WIRELESS_DEBUGGING.defaultLabel))
             put(HostTileId.SLEEP, HostTileState(active = false, label = PanelTile.SLEEP.defaultLabel))
         }
@@ -137,7 +149,8 @@ object HostPanelTiles {
                 }
                 HostTileId.PERF_OVERLAY -> toggleOverlay()
                 HostTileId.CLOSE_GAME -> scope.launch { closeGame() }
-                HostTileId.FPS_TARGET -> stepFps()
+                // The panel opens the tile's menu; without a readable rate there is nothing to pick.
+                HostTileId.FPS_TARGET -> messages.tryEmit("Cannot read the screen's refresh rate")
                 HostTileId.WIRELESS_DEBUGGING -> scope.launch { toggleAdbWifi() }
                 HostTileId.SLEEP -> scope.launch {
                     val locked = runCatching { PanelRuntime.get(app).bridge.lockScreen() }.getOrDefault(false)
@@ -154,16 +167,11 @@ object HostPanelTiles {
             adbWifi.value = readAdbWifi()
         }
 
-        private fun stepFps() {
-            val now = fps.value ?: return
+        override fun choose(id: HostTileId, option: Int) {
+            if (id != HostTileId.FPS_TARGET) return
+            val share = FrameShare.entries.firstOrNull { it.divisor == option } ?: return
             val st = power.state.value
-            val next = nextOffer(st.screenHz?.let { FrameTarget.offered(it) }.orEmpty(), now.share)
-            if (next == null) {
-                messages.tryEmit("Cannot read the screen's refresh rate")
-                return
-            }
-            QuickMenu.shareWrites(st.settings, st.game, next.share).forEach(PowerOverlays.writesTo(power)::apply)
-            messages.tryEmit(fpsToast(next.fps, now.auto, st.game != null))
+            QuickMenu.shareWrites(st.settings, st.game, share).forEach(PowerOverlays.writesTo(power)::apply)
         }
 
         private suspend fun toggleAdbWifi() {
@@ -261,34 +269,33 @@ object HostPanelTiles {
     internal fun closeGameLabel(title: String, armedApp: String?): String = if (armedApp == null) title else "Close $armedApp?"
 
     /**
-     * The frame target the FPS tile shows and steps, the fps it runs at on the screen now, and whether Auto is the mode
-     * it belongs with: the quick menu's scope rule, so with a game in front in This game scope they are the game's own.
+     * The frame target the FPS tile shows, the one it runs as on the screen now with its fps, the targets the screen
+     * offers, and whether Auto is the mode it belongs with: the quick menu's scope rule, so with a game in front in
+     * This game scope they are the game's own.
      */
-    internal data class FpsTile(val share: FrameShare, val fps: Int, val auto: Boolean)
+    internal data class FpsTile(
+        val share: FrameShare,
+        val running: FrameShare,
+        val fps: Int,
+        val offers: List<FrameOffer>,
+        val auto: Boolean,
+        val gameInFront: Boolean,
+    )
 
     internal fun fpsTile(st: PowerState): FpsTile {
         val share = QuickMenu.scopedShare(st.settings, st.game)
         val auto = QuickMenu.scopedMode(st.settings, st.game) == GameMode.Of(PowerMode.AUTO)
-        return FpsTile(share, FrameTarget.resolve(share, st.screenHz).fps, auto)
+        val resolved = FrameTarget.resolve(share, st.screenHz)
+        return FpsTile(share, resolved.running, resolved.fps, st.offers, auto, st.game != null)
     }
 
-    /** What stepping the FPS tile says: the new target, and when it takes effect if not now. */
-    internal fun fpsToast(fps: Int, auto: Boolean, gameInFront: Boolean): String = when {
-        !auto -> "Target $fps fps, applies in Auto mode"
-        gameInFront -> "Target $fps fps"
-        else -> "Target $fps fps, applies when a game starts"
+    /** When the target takes effect, under the menu's title; null when it does now. */
+    internal fun fpsNote(auto: Boolean, gameInFront: Boolean): String? = when {
+        !auto -> "Applies in Auto mode"
+        gameInFront -> null
+        else -> "Applies when a game starts"
     }
 
     /** FPS target's label: the fps the target runs at now. */
     internal fun fpsLabel(fps: Int?): String = if (fps == null) "FPS" else "$fps FPS"
-
-    /**
-     * The next slower share the screen offers after the one [current] runs as, wrapping from the slowest back to the
-     * fastest. Null when nothing is offered.
-     */
-    internal fun nextOffer(offers: List<FrameOffer>, current: FrameShare): FrameOffer? {
-        if (offers.isEmpty()) return null
-        val now = offers.lastOrNull { it.share.divisor <= current.divisor } ?: offers.first()
-        return offers[(offers.indexOf(now) + 1) % offers.size]
-    }
 }

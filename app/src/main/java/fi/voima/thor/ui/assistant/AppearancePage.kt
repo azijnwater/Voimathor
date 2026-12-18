@@ -1,6 +1,11 @@
 package fi.voima.thor.ui.assistant
 
 import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -9,11 +14,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -22,22 +29,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import fi.voima.thor.dual.Assistant
+import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
+import fi.voima.thor.panel.ui.PanelWallpaper
+import fi.voima.thor.ui.screens.changeTarget
+import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.ColorSwatch
-import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.SecondaryButton
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
-import fi.voima.thor.ui.components.SmallButton
 import fi.voima.thor.ui.components.Stepper
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.percent
 import fi.voima.thor.ui.theme.VoimaType
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 internal fun themeLabel(themeId: Int): String = PanelThemes.name(themeId)
 
@@ -46,65 +56,95 @@ private fun hex(argb: Int) = String.format("#%06X", 0xFFFFFF and argb)
 /** Look & theme settings for the Thor bottom-screen panel. */
 @Composable
 internal fun AppearancePage(panel: PanelSettings, s: PanelSettingsSnapshot) {
-    val context = LocalContext.current
     val selected = PanelThemeId.migrate(s.themeId)
-    // The preview sits beside the controls, so it stays in view while a palette or accent opens below; on the narrow
-    // bottom screen it sits above them.
-    val preview: @Composable () -> Unit = {
-        Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            PanelPreview(width = 164.dp, blurPercent = s.overlayBlurPercent)
-            Txt("${s.panelStyle.title}, ${themeLabel(selected)}", style = VoimaType.BodyStrong)
-            SmallButton("Show on bottom screen") { Assistant.showSettings(context) }
+    Section("Style") {
+        Column(Modifier.padding(vertical = 10.dp)) {
+            PanelStylePicker(s.panelStyle) { style -> panel.write { panelStyle = style } }
         }
     }
-    val controls: @Composable () -> Unit = {
-        Section("Style") {
-            Column(Modifier.padding(vertical = 10.dp)) {
-                PanelStylePicker(s.panelStyle) { style -> panel.write { panelStyle = style } }
-            }
+    Section("Theme") {
+        Column(Modifier.padding(vertical = 10.dp)) {
+            ThemeSwatchGrid(selected, s.customAccentArgb, onSelect = { id -> panel.write { themeId = id } })
         }
-        Section("Theme") {
-            Column(Modifier.padding(vertical = 10.dp)) {
-                ThemeSwatchGrid(selected, s.customAccentArgb, onSelect = { id -> panel.write { themeId = id } })
-            }
+    }
+    if (PanelThemeId.supportsCustomAccent(selected)) {
+        Section("Accent colour") { AccentSettings(panel, s) }
+    }
+    val prefs = panel.runtime.prefs
+    val wallpaper = prefs.getLong(PanelWallpaper.VERSION, 0) != 0L
+    val soften = wallpaper && prefs.getBoolean(PanelWallpaper.SOFTEN, true)
+    WallpaperSettings(panel)
+    Section("Transparency and blur") {
+        PercentStepper("Background transparency", s.overlayTransparencyPercent) { v ->
+            panel.write { overlayTransparencyPercent = v }
         }
-        if (PanelThemeId.supportsCustomAccent(selected)) {
-            Section("Accent colour") { AccentSettings(panel, s) }
+        val blurEnabled = if (wallpaper) soften else s.overlayTransparencyPercent > 0
+        PercentStepper(
+            "Background blur",
+            s.overlayBlurPercent,
+            enabled = blurEnabled,
+            detail = when {
+                blurEnabled -> null
+                wallpaper -> "Turn on Dim and blur to soften the photo."
+                else -> "Raise background transparency to see blur."
+            },
+        ) { v -> panel.write { overlayBlurPercent = v } }
+        PercentStepper("Card transparency", s.overlayCardTransparencyPercent, detail = "Dialogs stay opaque.") { v ->
+            panel.write { overlayCardTransparencyPercent = v }
         }
-        Section("Transparency and blur") {
-            PercentStepper("Background transparency", s.overlayTransparencyPercent) { v ->
-                panel.write { overlayTransparencyPercent = v }
-            }
-            val transparent = s.overlayTransparencyPercent > 0
-            PercentStepper(
-                "Background blur",
-                s.overlayBlurPercent,
-                enabled = transparent,
-                detail = if (transparent) null else "Raise background transparency to see blur.",
-            ) { v -> panel.write { overlayBlurPercent = v } }
-            PercentStepper("Card transparency", s.overlayCardTransparencyPercent, detail = "Dialogs stay opaque.") { v ->
-                panel.write { overlayCardTransparencyPercent = v }
-            }
+    }
+    Section("OLED protection") {
+        ToggleRow("Pixel shift", s.oledPixelShift, "Moves the panel a few pixels while open") { v ->
+            panel.write { oledPixelShift = v }
         }
-        Section("OLED protection") {
-            ToggleRow("Pixel shift", s.oledPixelShift, "Moves the panel a few pixels while open") { v ->
-                panel.write { oledPixelShift = v }
-            }
-            ToggleRow("Dim when idle", s.oledIdleAutoDim, "After 60 s without a touch") { v ->
-                panel.write { oledIdleAutoDim = v }
+        ToggleRow("Dim when idle", s.oledIdleAutoDim, "After 60 s without a touch") { v ->
+            panel.write { oledIdleAutoDim = v }
+        }
+    }
+}
+
+@Composable
+private fun WallpaperSettings(panel: PanelSettings) {
+    Section("Wallpaper", Modifier.changeTarget("wallpaper")) { WallpaperRows(panel.runtime.prefs) }
+}
+
+/**
+ * The panel photo's rows, shared by Bottom screen > Appearance and setup: pick one with the system photo picker, and
+ * once there is one, Dim and blur and Remove. [beforeChange] runs before every change.
+ */
+@Composable
+internal fun WallpaperRows(prefs: PanelPrefs, beforeChange: () -> Unit = {}) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val rev by prefs.revision.collectAsState()
+    val selected = remember(rev) { prefs.getLong(PanelWallpaper.VERSION, 0) != 0L }
+    val soften = remember(rev) { prefs.getBoolean(PanelWallpaper.SOFTEN, true) }
+    var saving by remember { mutableStateOf(false) }
+    fun replace(uri: Uri?) {
+        beforeChange()
+        saving = true
+        scope.launch {
+            try {
+                PanelWallpaper.replace(context, prefs, uri)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Toast.makeText(context, "Couldn’t update wallpaper", Toast.LENGTH_SHORT).show()
+            } finally {
+                saving = false
             }
         }
     }
-    if (compactWidth()) {
-        Column {
-            preview()
-            controls()
+    val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri -> if (uri != null) replace(uri) }
+    SettingRow(
+        if (saving) "Saving wallpaper…" else "Panel photo",
+        onClick = if (saving) null else ({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }),
+    ) { ActionPill(if (selected) "Change" else "Choose") }
+    if (selected) {
+        ToggleRow("Dim and blur", soften, "Keep text clear over busy photos.") {
+            beforeChange()
+            prefs.putBoolean(PanelWallpaper.SOFTEN, it)
         }
-    } else {
-        Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.Top) {
-            preview()
-            Column(Modifier.weight(1f)) { controls() }
-        }
+        SettingRow("Remove wallpaper", onClick = if (saving) null else ({ replace(null) }))
     }
 }
 

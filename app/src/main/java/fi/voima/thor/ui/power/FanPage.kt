@@ -64,6 +64,7 @@ import fi.voima.thor.ui.components.SmallButton
 import fi.voima.thor.ui.components.Stepper
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.advanced
 import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.theme.Mono
 import fi.voima.thor.ui.theme.Voima
@@ -104,8 +105,10 @@ internal fun FanPage(core: PowerCore, st: PowerState, sample: PowerSample) {
     }
 
     val socC = hotter(sample.cpuC, sample.gpuC)
+    val advanced = advanced()
     Section("Profile") {
-        ChoiceChips(FanMode.PROFILES, s.fanMode, Banner::fanName) {
+        // Thor's own is a chip too, so one chip is always picked: with nothing stored the Thor runs the fan as well.
+        ChoiceChips(shownFanModes(s.fanMode, advanced), s.fanMode ?: FanMode.STOCK, Banner::fanName) {
             testPercent = null
             core.setFanMode(it)
         }
@@ -123,6 +126,7 @@ internal fun FanPage(core: PowerCore, st: PowerState, sample: PowerSample) {
             testSecondsLeft = testSecondsLeft,
             onToggleTest = { pct -> testPercent = if (testPercent != null) null else pct },
         )
+        !advanced -> Unit
         mode == FanMode.AUTO -> {
             val tier = st.autoFan
             val title = tier?.let { "Auto · running ${autoTierName(it)}" } ?: "Auto"
@@ -130,14 +134,12 @@ internal fun FanPage(core: PowerCore, st: PowerState, sample: PowerSample) {
         }
         mode != null && FanProfiles.curveFor(mode) != null ->
             PresetCurve(core, "${Banner.fanName(mode)} curve", FanProfiles.curveFor(mode), mode, sample, socC)
-        else -> Section("Profiles") {
-            Txt("Pick a profile above to drive the fan with smooth multi-sensor cooling, or keep the Thor's own.", style = VoimaType.Muted)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryButton("Use Auto") { core.setFanMode(FanMode.AUTO) }
-            }
-        }
     }
 }
+
+/** The fan profiles offered: Custom (curves) only with Advanced settings on or while it runs; Thor's own last. */
+internal fun shownFanModes(current: FanMode?, advanced: Boolean): List<FanMode> =
+    FanMode.PROFILES.filter { advanced || it != FanMode.CUSTOM || it == current } + FanMode.STOCK
 
 /** Four readings in one balanced row, as on the Performance tab. */
 @Composable
@@ -152,9 +154,9 @@ private fun FanNowSection(sample: PowerSample, socC: Int?) {
     Section("Now") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val w = Modifier.weight(1f)
-            Metric("SoC temp", socC?.let { celsius(it) } ?: "-", w)
+            Metric("Chip temp", socC?.let { celsius(it) } ?: "-", w)
             Metric("Battery", sample.batteryC?.let { celsius(it, 1) } ?: "-", w)
-            Metric("Board", sample.skinC?.let { celsius(it, 1) } ?: "-", w)
+            Metric("Inside", sample.skinC?.let { celsius(it, 1) } ?: "-", w)
             Metric("Fan", fanLabel, w)
         }
     }
@@ -214,7 +216,6 @@ private fun PresetCurve(
                     core.setFanMode(FanMode.CUSTOM)
                 }
             }
-            SecondaryButton(Banner.fanName(FanMode.STOCK)) { core.setFanMode(FanMode.STOCK) }
         }
     }
 }
@@ -232,9 +233,9 @@ internal fun fanModeLine(mode: FanMode?): String? = when (mode) {
     FanMode.BALANCED -> "Everyday steady curve that stays under the fan's whine in normal play."
     FanMode.QUIET -> "Fan off while cool, at most 36% up to 92°C; ramps higher only for safety."
     FanMode.CUSTOM -> "Your own curve or temperature hold. Battery guard and safety floors still apply."
-    FanMode.STOCK -> "The Thor's built-in fan controller."
+    FanMode.STOCK -> "The Thor runs the fan itself."
     FanMode.OFF -> "Fan stays off unless the Thor gets hot, then Voimathor runs it until it cools."
-    null -> "Thor's own: the fan runs on its built-in setting."
+    null -> "The Thor runs the fan itself."
 }
 
 @Composable
@@ -256,13 +257,13 @@ private fun CustomFan(
         if (hold) {
             val target = rememberDebounced(s.holdTempC) { core.setHoldTemp(it) }
             Stepper(
-                "Target SoC",
+                "Target temperature",
                 celsius(target.value),
                 "±1.5°C deadband keeps the fan calm around target",
                 onDec = { target.value = (target.value - 1).coerceIn(HOLD_TEMPS) },
                 onInc = { target.value = (target.value + 1).coerceIn(HOLD_TEMPS) },
             )
-            ToggleRow("Battery thermal guard", s.fanBatteryGuard, "Boosts fan if battery warms past 40°C") {
+            ToggleRow("Protect the battery", s.fanBatteryGuard, BATTERY_GUARD_DETAIL) {
                 core.setFanBatteryGuard(it)
             }
         }
@@ -283,6 +284,7 @@ private fun CustomFan(
     )
 }
 
+private const val BATTERY_GUARD_DETAIL = "Speeds up the fan when the battery passes 40°C"
 private val HOLD_TEMPS = 60..88
 private const val SPEED_STEP = 5
 private const val MAX_SHIFT = 30
@@ -441,7 +443,7 @@ private fun InteractiveCurveEditor(
 
     val shiftState = rememberDebounced(shift) { core.setFanShift(it) }
     Section("Curve options") {
-        ToggleRow("Battery thermal guard", batteryGuardOn, "Boosts fan if battery warms past 40°C") {
+        ToggleRow("Protect the battery", batteryGuardOn, BATTERY_GUARD_DETAIL) {
             core.setFanBatteryGuard(it)
         }
         Stepper(

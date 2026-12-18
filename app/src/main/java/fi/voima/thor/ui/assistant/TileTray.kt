@@ -117,7 +117,7 @@ internal fun tileDescription(tile: PanelTile): String = when (tile) {
     PanelTile.INSTANT_REPLAY -> "Save recent gameplay; hold for clip length"
     PanelTile.PERF_OVERLAY -> "Show or hide in-game performance overlay"
     PanelTile.CLOSE_GAME -> "Force-stop the top screen app (tap twice)"
-    PanelTile.FPS_TARGET -> "Step Auto mode's frame rate target"
+    PanelTile.FPS_TARGET -> "Pick Auto mode's frame rate target"
     PanelTile.WIRELESS_DEBUGGING -> "Toggle ADB over Wi-Fi"
     PanelTile.SWAP_SCREENS -> "Swap top and bottom screen apps"
     PanelTile.TRIGGER_MODE -> "Switch analogue, digital, or both triggers"

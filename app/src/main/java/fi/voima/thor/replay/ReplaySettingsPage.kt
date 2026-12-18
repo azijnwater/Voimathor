@@ -47,7 +47,7 @@ internal fun ReplaySettingsRows(
                 Column(Modifier.weight(1f)) { Txt(text, style = VoimaType.BodyStrong) }
                 if (openAccess != null && (state as? ReplayState.Failed)?.problem == ReplayProblem.NoRoot) {
                     Spacer(Modifier.width(12.dp))
-                    SmallButton("Open Access & setup") { openAccess() }
+                    SmallButton("Open Permissions") { openAccess() }
                 }
             }
         }

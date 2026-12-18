@@ -237,11 +237,11 @@ class PowerOverlaysTest {
 
     @Test fun bannerShowsForTwoAndAHalfSecondsAndANewOneReplacesIt() = runTest {
         val o = overlays()
-        banners.tryEmit("Hades · Auto Half (60)")
+        banners.tryEmit("Hades · Auto 60 fps")
         val w = bannerWindow()
         assertTrue(w.shown)
         assertFalse(w.spec!!.focusable || w.spec!!.touchable)
-        assertEquals("Hades · Auto Half (60)", o.banner.value)
+        assertEquals("Hades · Auto 60 fps", o.banner.value)
 
         advanceTimeBy(2_499); runCurrent()
         assertTrue(w.shown)
@@ -250,8 +250,8 @@ class PowerOverlaysTest {
 
         banners.tryEmit("Hades · Max")
         advanceTimeBy(2_000); runCurrent()
-        banners.tryEmit("Back to Auto Match (120)")
-        assertEquals("Back to Auto Match (120)", o.banner.value)
+        banners.tryEmit("Back to Auto 120 fps")
+        assertEquals("Back to Auto 120 fps", o.banner.value)
         advanceTimeBy(2_000); runCurrent()
         assertTrue("the new banner gets its own 2.5 s", w.shown)
         advanceTimeBy(500); runCurrent()

@@ -65,7 +65,7 @@ fun UpdatesSection(
 ) {
     // Update, Install and Switch ask first; the release is the one the row showed.
     var confirm by remember { mutableStateOf<Release?>(null) }
-    Section("Updates") {
+    Section("Updates", Modifier.changeTarget("updates")) {
         SettingRow("Version") { Txt(installed.toString(), style = VoimaType.BodyStrong) }
         if (state != UpdateState.Off) {
             ChoiceRow("Channel", channel.detail, UpdateChannel.entries, channel, { it.label }) { onChannel(it) }

@@ -90,6 +90,8 @@ data class ThorControlState(
     val forceLandscape: Boolean = true,
     val triggerMode: TriggerMode = TriggerMode.BOTH,
     val chargeLimit80: Boolean = false,
+    /** Voimathor's own charge limit in percent ([fi.voima.thor.power.charge.ChargeLimiter]), or null when off. */
+    val chargeCap: Int? = null,
     val gamepadMouseMode: Boolean = false,
     val keyMapperEnabled: Boolean = true,
     val keepScreenOn: Boolean = false,
@@ -500,6 +502,7 @@ class ThorSystemControls(
             forceLandscape = forceLandscape,
             triggerMode = triggerMode,
             chargeLimit80 = chargeLimit80,
+            chargeCap = _state.value.chargeCap,
             gamepadMouseMode = mouseMode,
             keyMapperEnabled = keyMapper,
             keepScreenOn = keepScreenOn,
@@ -1145,6 +1148,11 @@ class ThorSystemControls(
     fun setChargeLimit80(enabled: Boolean) {
         writeIntSetting(SettingsNamespace.SYSTEM, KEY_PERCENT_80_CHARGE_LIMIT, if (enabled) 1 else 0)
         _state.update { it.copy(chargeLimit80 = enabled) }
+    }
+
+    /** Shows Voimathor's charge limit on the charge-limit tile; the limiter owns the value. */
+    fun showChargeCap(percent: Int?) {
+        _state.update { it.copy(chargeCap = percent) }
     }
 
     fun setGamepadMouseMode(enabled: Boolean) {

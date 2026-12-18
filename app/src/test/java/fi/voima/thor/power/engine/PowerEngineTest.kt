@@ -246,11 +246,25 @@ class PowerEngineTest {
         assertEquals(2, store.ledger.perfModeBefore)
     }
 
-    @Test fun leavesStandardAlone() {
+    @Test fun leavesStandardAloneAndRecordsIt() {
         port.settings["performance_mode"] = "0"
         running()
         tick()
         assertTrue(port.commands().none { "performance_mode" in it })
+        assertEquals(0, store.ledger.perfModeBefore)
+    }
+
+    /** The owner's Thor: Standard when power took over, High Performance set by the vendor later. Off goes to Standard. */
+    @Test fun aModeTheVendorSetsWhileManagingIsNotPutBack() {
+        port.settings["performance_mode"] = "0"
+        running()
+        port.settings["performance_mode"] = "2"
+        tick()
+        assertEquals("0", port.settings["performance_mode"])
+        assertEquals(0, store.ledger.perfModeBefore)
+        engine.setRun(false)
+        loop.runReady()
+        assertEquals("0", port.settings["performance_mode"])
         assertNull(store.ledger.perfModeBefore)
     }
 

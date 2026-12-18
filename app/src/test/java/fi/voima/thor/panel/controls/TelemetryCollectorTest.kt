@@ -170,6 +170,7 @@ class TelemetryCollectorTest {
         advanceTimeBy(500L)
         runCurrent()
         val snap = collector.snapshot.value
+        assertEquals(listOf(1000f / 120, 1000f / 120), snap.frameTimesMs)
         assertEquals(61.2f, snap.cpuTempC, 0.01f)
         assertEquals(65, snap.fanPercent)
         assertEquals(2400f, snap.cpuCurFreqMhz, 0.5f)
@@ -183,6 +184,7 @@ class TelemetryCollectorTest {
         assertFalse(collector.isRunning)
         val stopped = collector.snapshot.value
         assertEquals(0, stopped.fps)
+        assertTrue(stopped.frameTimesMs.isEmpty())
         assertEquals(0f, stopped.cpuCurFreqMhz, 0.001f)
         assertEquals(0f, stopped.gpuCurFreqMhz, 0.001f)
         assertEquals(0f, stopped.powerWatts, 0.001f)

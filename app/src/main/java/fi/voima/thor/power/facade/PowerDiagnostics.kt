@@ -157,7 +157,7 @@ object PowerDiagnostics {
             line("Governors before", l.governors.entries.joinToString(", ") { "policy${it.key} ${it.value}" }.ifEmpty { "none" })
             line("Frame caps on", l.framePackages.sorted().joinToString(", ").ifEmpty { "none" })
             line("Fan driven", if (l.fanDriven) "yes, fan_mode before ${l.fanBefore ?: "unreadable"}" else "no")
-            line("AYN performance mode held", l.perfModeBefore?.let { "yes, performance_mode before $it" } ?: "no")
+            line("AYN performance mode to put back", l.perfModeBefore?.let { "performance_mode $it" } ?: "none")
             line("Cores offline", l.offlineCores.sorted().joinToString(",").ifEmpty { "none" })
         }
 
@@ -175,8 +175,8 @@ object PowerDiagnostics {
 
         section("Frame target")
         val own = st.game?.takeIf { s.perGame }?.let { s.games[it] }?.share
-        line("Saved", (own ?: s.frameShare).name + if (own != null) " (game's own)" else "")
-        line("Running", "${FrameTarget.name(st.frameTarget.running)} (${st.frameTarget.fps}) at ${st.frameTarget.screenHz} Hz")
+        line("Saved", FrameTarget.name(own ?: s.frameShare) + if (own != null) " (game's own)" else "")
+        line("Running", "${st.frameTarget.label} at ${st.frameTarget.screenHz} Hz")
         line("Screen rate", st.screenHz?.let { "$it Hz" })
         line("Offered", st.offers.joinToString(", ") { it.label }.ifEmpty { "none" })
 

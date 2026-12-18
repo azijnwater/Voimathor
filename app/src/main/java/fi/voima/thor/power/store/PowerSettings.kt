@@ -8,7 +8,7 @@ import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerMode
 import kotlin.math.roundToInt
 
-/** The frame target as a share of the screen's refresh rate (power-target-fps.md). */
+/** The frame target: a fixed rate, 120 / [divisor] fps, whatever the screen runs at (FrameTarget, power-target-fps.md). */
 enum class FrameShare(val divisor: Int) { MATCH(1), HALF(2), THIRD(3), QUARTER(4) }
 
 enum class Priority { EFFICIENT, BALANCED, SMOOTH }

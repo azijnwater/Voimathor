@@ -3,13 +3,15 @@ package fi.voima.thor.panel.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -29,12 +32,12 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import fi.voima.thor.ui.dataRate
+import fi.voima.thor.ui.duration
 import fi.voima.thor.ui.percent
 
 /** Immutable snapshot rendered by [PanelStatusBar]. */
@@ -49,6 +52,7 @@ data class PanelStatusBarState(
     val wifiLevel: Int = 3,
     val batteryPercent: Int = 100,
     val batteryCharging: Boolean = false,
+    val batteryMinutes: Int? = null,
 )
 
 /**
@@ -64,16 +68,17 @@ fun PanelStatusBar(
     onClockClick: () -> Unit,
     onRecordingBadgeClick: () -> Unit,
     isEditingLayout: Boolean = false,
+    islandVisible: Boolean = false,
+    islandExpanded: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
-    val clockInteraction = remember { MutableInteractionSource() }
-    val recInteraction = remember { MutableInteractionSource() }
 
+    val remaining = state.batteryMinutes?.takeUnless { state.batteryCharging || islandExpanded }
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 15.tdp, end = 15.tdp, top = 15.tdp, bottom = 0.tdp),
+            .height(60.dp).padding(start = 15.tdp, end = 15.tdp, bottom = 8.dp),
     ) {
         // Left cluster: clock + optional recording badge
         Row(
@@ -87,12 +92,7 @@ fun PanelStatusBar(
                 fontSize = 15.tsp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
-                    .clickable(
-                        interactionSource = clockInteraction,
-                        indication = null,
-                        role = Role.Button,
-                        onClick = onClockClick,
-                    )
+                    .panelClick(onClick = onClockClick)
                     .padding(horizontal = 6.tdp),
             )
 
@@ -100,13 +100,9 @@ fun PanelStatusBar(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.tdp))
+                        .alpha(if (islandExpanded) 0f else 1f)
                         .background(palette.recordingBadgeFill)
-                        .clickable(
-                            interactionSource = recInteraction,
-                            indication = null,
-                            role = Role.Button,
-                            onClick = onRecordingBadgeClick,
-                        )
+                        .panelClick(onClick = onRecordingBadgeClick)
                         .padding(horizontal = 8.tdp, vertical = 3.tdp)
                         .semantics { contentDescription = "Stop recording ${state.recordingElapsedText}" },
                     verticalAlignment = Alignment.CenterVertically,
@@ -156,13 +152,14 @@ fun PanelStatusBar(
             }
         }
 
-        // Right cluster: Bluetooth, network speed, Wi-Fi, battery
+        // Leave the middle of the bar free for the island or edit badge.
+        val compact = islandVisible || isEditingLayout
         Row(
             modifier = Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.tdp),
         ) {
-            if (state.bluetoothConnected) {
+            if (state.bluetoothConnected && !islandExpanded) {
                 PanelIconImage(
                     icon = PanelIcons.bluetoothStatus,
                     contentDescription = "Bluetooth connected",
@@ -171,7 +168,7 @@ fun PanelStatusBar(
                 )
             }
 
-            if (state.networkConnected) {
+            if (state.networkConnected && !islandExpanded && !(compact && remaining != null)) {
                 Text(
                     text = dataRate(state.networkRxBytesPerSec),
                     color = palette.primary,
@@ -190,20 +187,34 @@ fun PanelStatusBar(
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PanelBatteryCanvas(
-                    levelPercent = state.batteryPercent,
-                    charging = state.batteryCharging,
-                )
-                Spacer(modifier = Modifier.width(4.tdp))
-                Text(
-                    text = percent(state.batteryPercent.coerceIn(0, 100)),
-                    color = palette.primary,
-                    fontSize = 15.tsp,
-                    fontWeight = FontWeight.Bold,
-                )
+            // The estimate hangs below the battery without moving it off the status bar's line.
+            Box(contentAlignment = Alignment.Center) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PanelBatteryCanvas(
+                        levelPercent = state.batteryPercent,
+                        charging = state.batteryCharging,
+                    )
+                    Spacer(modifier = Modifier.width(4.tdp))
+                    Text(
+                        text = percent(state.batteryPercent.coerceIn(0, 100)),
+                        color = palette.primary,
+                        fontSize = 15.tsp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (remaining != null) {
+                    Text(
+                        text = "${duration(remaining * 60_000L)} left",
+                        color = if (palette.isDark) palette.tertiary else palette.secondary,
+                        fontSize = 10.tsp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.align(Alignment.BottomCenter).offset(y = 15.tdp).wrapContentWidth(unbounded = true),
+                    )
+                }
             }
         }
     }

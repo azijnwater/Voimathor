@@ -1,6 +1,10 @@
 package fi.voima.thor
 
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -10,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.panel.model.PanelLayout
+import fi.voima.thor.panel.model.TileOrder
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.ui.QuickToggleTileUi
 import fi.voima.thor.panel.ui.ThorPanelCallbacks
@@ -69,6 +74,29 @@ class DualScreenTileEditorUiTest {
 
         assertEquals(0, hardwareClicks)
         assertEquals(listOf(0 to PanelTile.WIFI.key, 3 to null), slotTaps)
+    }
+
+    @Test
+    fun panelPageNumbersOfferAnEmptyPageOnceAndTakeItBack() {
+        val asks = mutableListOf<Boolean>()
+        var extra by mutableStateOf(false)
+        val tiles = listOf(QuickToggleTileUi(tile = PanelTile.WIFI, label = "Wi-Fi"))
+        rule.setContent {
+            ThorPanelScreen(
+                state = ThorPanelUiState(
+                    layout = PanelLayout(columns = 4, rows = 2),
+                    quickTiles = tiles,
+                    tileEdit = TileEditUiState(active = true, extraEmptyPage = extra),
+                ),
+                callbacks = ThorPanelCallbacks(onEditEmptyPage = { asks += it; extra = it }),
+            )
+        }
+        rule.onNodeWithContentDescription("Add an empty page").performClick()
+        rule.onNodeWithText("2").assertExists()
+        rule.onNodeWithContentDescription("Add an empty page").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Remove the empty page").performClick()
+        rule.onNodeWithText("2").assertDoesNotExist()
+        assertEquals(listOf(true, false), asks)
     }
 
     @Test
@@ -192,6 +220,14 @@ class DualScreenTileEditorUiTest {
         // Undo restores the previous order
         rule.onNodeWithText("Undo").performClick()
         rule.waitUntil(2000) { saved().getOrNull(0) == before[0] }
+
+        // The panel's "+" beside the page numbers adds an empty page and turns to it; "−" drops it.
+        val pages = TileOrder.pageCount(saved().size, panel.runtime.layout.value.perPage)
+        rule.runOnIdle { panel.runtime.callbacks.onEditEmptyPage(true) }
+        rule.waitUntil(2000) { panel.runtime.tileEditState.value.extraEmptyPage }
+        assertEquals(pages, panel.runtime.activeEditPage.value)
+        rule.runOnIdle { panel.runtime.callbacks.onEditEmptyPage(false) }
+        rule.waitUntil(2000) { !panel.runtime.tileEditState.value.extraEmptyPage }
 
         // Done exits cleanly
         rule.onNodeWithText("Done").performClick()

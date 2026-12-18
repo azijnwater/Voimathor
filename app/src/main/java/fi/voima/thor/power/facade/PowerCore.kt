@@ -186,6 +186,7 @@ class PowerCore(
         }
         if (!started) {
             started = true
+            store.migrateFrameTargets(env.screenHz())
             engine.start(store.value.manage, env.screenOn())
             onFirstStart()
         } else {

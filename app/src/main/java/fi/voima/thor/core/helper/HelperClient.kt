@@ -11,6 +11,7 @@ import fi.voima.thor.lights.PlayerStats
 import fi.voima.thor.power.device.FrameWindow
 import fi.voima.thor.power.device.HandBackState
 import fi.voima.thor.power.device.Step
+import fi.voima.thor.power.helper.HoldCombo
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -142,6 +143,8 @@ class HelperClient(
     fun fan(duty: Int?): Result<Unit> = call(Request.Fan(duty)).map { }
     fun ledger(state: HandBackState): Result<Unit> = call(Request.Ledger(state)).map { }
     fun shortcut(codes: Set<Int>): Result<Unit> = call(Request.Shortcut(codes)).map { }
+    fun holds(combos: List<HoldCombo>): Result<Unit> = call(Request.Holds(combos)).map { }
+    fun live(on: Boolean): Result<Unit> = call(Request.Live(on)).map { }
     fun capture(on: Boolean): Result<Unit> = call(Request.Capture(on)).map { }
     fun frames(pkg: String, targetFps: Int, refreshHz: Int): Result<FrameWindow?> =
         call(Request.Frames(pkg, targetFps, refreshHz)).mapCatching(FrameCodec::parse)

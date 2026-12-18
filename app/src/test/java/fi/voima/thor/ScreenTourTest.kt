@@ -5,10 +5,19 @@ import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import fi.voima.thor.ui.screens.WhatsNewCard
+import fi.voima.thor.ui.theme.Voima
+import fi.voima.thor.update.Changelog
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import fi.voima.thor.core.VoimaCore
@@ -40,9 +49,29 @@ open class ScreenTourTest {
     // Lights on fakes, as on a Thor: off one, the page is a single "not supported" line.
     @org.junit.Before fun lightsOnFakes() {
         fi.voima.thor.lights.LightsUiFakes.install(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+        fi.voima.thor.dual.ControllerShortcuts.installForTest(androidx.test.core.app.ApplicationProvider.getApplicationContext())
     }
 
-    @org.junit.After fun lightsBack() = fi.voima.thor.lights.LightsUiFakes.uninstall()
+    /** Pages as they look with System > Advanced settings on. */
+    private fun advancedOn() =
+        fi.voima.thor.core.settings.VoimaSettings.get(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+            .update { it.copy(advancedSettings = true) }
+
+    @org.junit.After fun lightsBack() {
+        fi.voima.thor.lights.LightsUiFakes.uninstall()
+        fi.voima.thor.replay.ReplaySettings.get(androidx.test.core.app.ApplicationProvider.getApplicationContext()).reset()
+    }
+
+    private fun seedShortcuts() {
+        fi.voima.thor.replay.ReplaySettings.get(androidx.test.core.app.ApplicationProvider.getApplicationContext()).update {
+            it.copy(
+                shortcuts = listOf(
+                    fi.voima.thor.replay.ControllerShortcut(1, fi.voima.thor.replay.ShortcutAction.SAVE_CLIP, setOf(314, 315)),
+                    fi.voima.thor.replay.ControllerShortcut(2, fi.voima.thor.replay.ShortcutAction.SCREENSHOT, setOf(310, 318), 1_000),
+                ),
+            )
+        }
+    }
 
     private fun out(): File {
         val dir = System.getenv("VOIMA_SHOTS")
@@ -91,10 +120,17 @@ open class ScreenTourTest {
         "overlay" to listOf("Overlay"),
     )
 
+    @Test fun powerAdvanced() {
+        advancedOn()
+        val dir = out()
+        shell(Dest.POWER)
+        snap("power_advanced", dir)
+        tap("Fan")
+        snap("power_fan_advanced", dir)
+    }
+
     @Test fun sleep() = tour(Dest.SLEEP)
-    @Test fun sleepConditions() = tour(Dest.SLEEP, "conditions" to listOf("Conditions"))
     @Test fun sleepBattery() = tour(Dest.SLEEP, "battery" to listOf("Battery drain"))
-    @Test fun sleepApps() = tour(Dest.SLEEP, "apps" to listOf("Apps & sync"))
     @Test fun sleepActivity() = tour(Dest.SLEEP, "activity" to listOf("Activity"))
 
     @Test fun lights() = tour(Dest.LIGHTS)
@@ -102,20 +138,104 @@ open class ScreenTourTest {
     @Test fun lightsPicker() = tour(Dest.LIGHTS, "picker" to listOf("Left"))
 
     @Test fun bottom() = tour(Dest.BOTTOM_SCREEN)
-    @Test fun bottomGrid() = tour(Dest.BOTTOM_SCREEN, "grid" to listOf("Grid & labels"))
-    @Test fun bottomButton() = tour(Dest.BOTTOM_SCREEN, "button" to listOf("AYN button & opening"))
-    @Test fun bottomMode() = tour(Dest.BOTTOM_SCREEN, "mode" to listOf("Mode controls"))
+    @Test fun bottomGrid() = tour(Dest.BOTTOM_SCREEN, "grid" to listOf("Edit tiles", "Grid & labels"))
+    @Test fun bottomAdvanced() {
+        advancedOn()
+        val dir = out()
+        shell(Dest.BOTTOM_SCREEN)
+        snap("bottom_screen_advanced", dir)
+    }
     @Test fun bottomLook() = tour(Dest.BOTTOM_SCREEN, "look" to listOf("Appearance"))
-    @Test fun bottomReadouts() = tour(Dest.BOTTOM_SCREEN, "readouts" to listOf("Readouts"))
-    @Test fun bottomDiagnostics() = tour(Dest.BOTTOM_SCREEN, "diagnostics" to listOf("Panel connection"))
+    @Test fun wallpaper() {
+        val dir = out()
+        shell(Dest.BOTTOM_SCREEN)
+        tap("Appearance")
+        rule.mainClock.autoAdvance = true
+        rule.onAllNodesWithText("Transparency and blur").onFirst().performScrollTo()
+        settle()
+        snap("wallpaper", dir)
+    }
+    @Test fun mediaSettings() {
+        val dir = out()
+        shell(Dest.BOTTOM_SCREEN)
+        tap("Show playback controls")
+        val intent = org.robolectric.Shadows.shadowOf(rule.activity).nextStartedActivity
+        org.junit.Assert.assertTrue(intent.action in setOf(
+            android.provider.Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS,
+            android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
+        ))
+        rule.mainClock.autoAdvance = true
+        rule.onAllNodesWithText("D-pad control").onFirst().performScrollTo()
+        settle()
+        snap("media_settings", dir)
+    }
     @Test fun bottomToggles() = tour(Dest.BOTTOM_SCREEN, "toggles" to listOf("Edit tiles"))
 
     @Test fun capture() = tour(Dest.CAPTURE)
+
+    @Test fun captureShortcuts() {
+        seedShortcuts()
+        val dir = out()
+        shell(Dest.CAPTURE)
+        rule.mainClock.autoAdvance = true
+        rule.onAllNodesWithText("Add a shortcut").onFirst().performScrollTo()
+        settle()
+        snap("capture_shortcuts", dir)
+    }
+
+    /** The shortcut editor: editing (with a quick-menu warning), and recording with Select + Start held. */
+    @Test fun shortcutEditor() {
+        val dir = out()
+        val list = listOf(fi.voima.thor.replay.ControllerShortcut(1, fi.voima.thor.replay.ShortcutAction.SAVE_CLIP, setOf(314, 315)))
+        val editing = fi.voima.thor.replay.ShortcutDraft(list[0], recording = false)
+        val recording = fi.voima.thor.replay.ShortcutDraft(fi.voima.thor.replay.newShortcut(list), recording = false).apply { startRecording() }
+        val pressed = kotlinx.coroutines.flow.MutableStateFlow(listOf(310, 318))
+        var draft by androidx.compose.runtime.mutableStateOf(editing)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            VoimaTheme {
+                Box(Modifier.fillMaxSize().background(Voima.Muted), contentAlignment = Alignment.Center) {
+                    fi.voima.thor.replay.ShortcutEditorCard(
+                        draft, isNew = draft === recording, list = list, quickMenu = listOf(314, 315),
+                        status = fi.voima.thor.dual.ShortcutsStatus.Ready, pressed = pressed, onSave = {}, onDelete = {}, onDismiss = {},
+                    )
+                }
+            }
+        }
+        settle()
+        snap("shortcut_editor", dir)
+        draft = recording
+        settle()
+        snap("shortcut_recording", dir)
+    }
     @Test fun system() = tour(Dest.SYSTEM)
-    @Test fun systemAccess() = tour(Dest.SYSTEM, "access" to listOf("Access & setup"))
+    @Test fun systemAccess() = tour(Dest.SYSTEM, "access" to listOf("Permissions and setup"))
     @Test fun systemHealth() = tour(Dest.SYSTEM, "health" to listOf("Device health"))
-    @Test fun systemDiagnostics() = tour(Dest.SYSTEM, "diagnostics" to listOf("Diagnostics"))
-    @Test fun systemAbout() = tour(Dest.SYSTEM, "about" to listOf("About"))
+    @Test fun systemDiagnostics() {
+        advancedOn()
+        val dir = out()
+        shell(Dest.SYSTEM)
+        snap("system_advanced", dir)
+        tap("Diagnostics")
+        snap("system_diagnostics", dir)
+    }
+    @Test fun changelog() = tour(Dest.SYSTEM, "changelog" to listOf("Changelog"))
+
+    @Test fun whatsNew() {
+        val dir = out()
+        val entries = Changelog.highlights(Changelog.read(rule.activity), 1_000_000, 1_000_002)
+        rule.setContent {
+            VoimaTheme {
+                Box(Modifier.fillMaxSize().background(Voima.Muted), contentAlignment = Alignment.Center) {
+                    WhatsNewCard(entries, {}) {}
+                }
+            }
+        }
+        settle()
+        snap("whats_new", dir)
+    }
+
+    @Test fun systemCredits() = tour(Dest.SYSTEM, "credits" to listOf("Credits"))
 
     @Test fun wizard() {
         val dir = out()

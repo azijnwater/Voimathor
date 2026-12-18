@@ -5,15 +5,11 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,7 +49,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -113,9 +108,7 @@ fun Modifier.verticalFill(spec: VerticalFillSpec, shape: Shape): Modifier =
  * - Icon size: `26` raw dp (`51.5%` of circle)
  * - Top gap: `8` raw dp, gap between circle & label: `0`, label box height: `29` raw dp
  * - Typography: `11` / `12.5` raw sp (`× textScale`), 2 lines, centered, ellipsis
- * - No Material ripple (`indication = null`)
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PanelTileButton(
     icon: PanelIcon,
@@ -147,8 +140,6 @@ fun PanelTileButton(
     val resolvedLabelWidth = labelMaxWidth ?: defaultWidth
 
     var focused by remember { mutableStateOf(false) }
-    var longPressConsumed by remember { mutableStateOf(false) }
-    val interactionSource = remember { MutableInteractionSource() }
 
     val focusBg = if (focused && enabled) palette.panelBackgroundSelected else Color.Transparent
     val iconTint = if (selected) palette.activeTileIconTint else palette.inactiveTileIconTint
@@ -160,43 +151,7 @@ fun PanelTileButton(
             .clip(RoundedCornerShape(10.tdp))
             .background(focusBg)
             .onFocusChanged { focused = it.isFocused }
-            .focusable(enabled = canFocus && enabled)
-            .onKeyEvent { event: KeyEvent ->
-                if (!enabled) return@onKeyEvent false
-                val native = event.nativeKeyEvent
-                if (!isConfirmKey(native.keyCode)) return@onKeyEvent false
-                when (native.action) {
-                    AndroidKeyEvent.ACTION_DOWN -> {
-                        if (onLongClick != null && (native.isLongPress || native.repeatCount > 0)) {
-                            if (!longPressConsumed) {
-                                longPressConsumed = true
-                                onLongClick()
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    AndroidKeyEvent.ACTION_UP -> {
-                        if (longPressConsumed) {
-                            longPressConsumed = false
-                            true
-                        } else {
-                            onClick()
-                            true
-                        }
-                    }
-                    else -> false
-                }
-            }
-            .combinedClickable(
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
+            .panelClick(enabled = enabled, canFocus = canFocus, onClick = onClick, onLongClick = onLongClick)
             .semantics {
                 if (!showLabel) {
                     contentDescription = label
@@ -468,7 +423,8 @@ fun PanelRingGauge(
         }
     }
 
-    val arcColor = ringColor.copy(alpha = RingGaugeColors.RING_ARC_ALPHA)
+    val arcColor = if (LocalPanelCardColor.current.alpha < 1f) ringColor
+        else ringColor.copy(alpha = RingGaugeColors.RING_ARC_ALPHA)
     val trackColor = palette.fourth
     val topDotColor = palette.ringGaugeColors.topDot
     val formattedValue = remember(value) { RingGaugePolicy.formatValue(value) }
@@ -644,7 +600,6 @@ fun PanelToggleRow(
 ) {
     val palette = LocalPanelPalette.current
     var focused by remember { mutableStateOf(false) }
-    val interactionSource = remember { MutableInteractionSource() }
 
     Row(
         modifier = modifier
@@ -652,22 +607,7 @@ fun PanelToggleRow(
             .height(42.tdp)
             .background(if (focused) palette.panelBackgroundSelected else Color.Transparent)
             .onFocusChanged { focused = it.isFocused }
-            .focusable(enabled = canFocus)
-            .onKeyEvent { event ->
-                val native = event.nativeKeyEvent
-                if (native.action == AndroidKeyEvent.ACTION_UP && isConfirmKey(native.keyCode)) {
-                    onCheckedChange(!checked)
-                    true
-                } else {
-                    false
-                }
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Switch,
-                onClick = { onCheckedChange(!checked) },
-            )
+            .panelClick(canFocus = canFocus, role = Role.Switch, onClick = { onCheckedChange(!checked) })
             .padding(horizontal = 20.tdp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -753,7 +693,6 @@ fun <T> PanelSegmentedRow(
             options.forEach { (optionValue, optionLabel) ->
                 val isSelected = optionValue == selected
                 var pillFocused by remember { mutableStateOf(false) }
-                val interactionSource = remember { MutableInteractionSource() }
                 val pillShape = RoundedCornerShape(8.tdp)
 
                 val pillBg = when {
@@ -779,22 +718,7 @@ fun <T> PanelSegmentedRow(
                             },
                         )
                         .onFocusChanged { pillFocused = it.isFocused }
-                        .focusable(enabled = canFocus)
-                        .onKeyEvent { event ->
-                            val native = event.nativeKeyEvent
-                            if (native.action == AndroidKeyEvent.ACTION_UP && isConfirmKey(native.keyCode)) {
-                                onSelect(optionValue)
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                            role = Role.RadioButton,
-                            onClick = { onSelect(optionValue) },
-                        )
+                        .panelClick(canFocus = canFocus, role = Role.RadioButton, onClick = { onSelect(optionValue) })
                         .padding(horizontal = 9.tdp, vertical = 4.tdp),
                     contentAlignment = Alignment.Center,
                 ) {

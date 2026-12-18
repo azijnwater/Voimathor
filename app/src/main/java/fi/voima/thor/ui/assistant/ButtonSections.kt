@@ -13,6 +13,7 @@ import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.ToggleRow
+import fi.voima.thor.ui.components.advanced
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,16 +28,9 @@ internal fun opensOn(rememberLastTab: Boolean, layout: PanelLayout): OpensOn = w
     else -> OpensOn.MODE
 }
 
-/** The hub row's summary: who answers the AYN button, and where the panel opens. */
-internal fun buttonSummary(s: PanelSettingsSnapshot, layout: PanelLayout): String {
-    if (!s.replaceStock) return "Stock panel"
-    val start = opensOn(s.rememberLastTab, layout)
-    return if (start == OpensOn.LAST) "Reopens the last page" else "Opens on ${start.label}"
-}
-
-/** Bottom screen > AYN button & opening: what the button does, where the panel opens and its own buttons. */
+/** On Bottom screen: what the AYN button does and where the panel opens; with Advanced settings, the panel's buttons. */
 @Composable
-internal fun ButtonPage(panel: PanelSettings, s: PanelSettingsSnapshot) {
+internal fun ButtonSections(panel: PanelSettings, s: PanelSettingsSnapshot) {
     val layout by panel.runtime.layout.collectAsState()
     val scope = rememberCoroutineScope()
     var switching by remember { mutableStateOf(false) }
@@ -51,7 +45,7 @@ internal fun ButtonPage(panel: PanelSettings, s: PanelSettingsSnapshot) {
             detail = when {
                 switching -> "Switching panels…"
                 failed || (panel.helperConnected && s.replaceStock != panel.stockDisabled) ->
-                    "Switch not confirmed. Reconnect the helper in Panel connection."
+                    "The switch didn't go through. Try Reconnect above."
                 !s.replaceStock -> "The AYN button opens the stock panel."
                 else -> null
             },
@@ -90,14 +84,14 @@ internal fun ButtonPage(panel: PanelSettings, s: PanelSettingsSnapshot) {
                 panel.write { rememberLastTab = v == OpensOn.LAST }
             }
         } else {
-            SettingRow("Opens on Settings", "Every Mode control is off, so the panel has only its tiles. Turn one on in Mode controls to choose.")
+            SettingRow("Opens on Settings", "The Mode page is off, so the panel has only its tiles.")
         }
         ToggleRow("Reopen on the last tile page", s.rememberLastQuickTogglePage) { v ->
             panel.write { rememberLastQuickTogglePage = v }
         }
     }
 
-    Section("Panel buttons") {
+    if (advanced()) Section("Panel buttons") {
         ToggleRow("Recent apps button", s.showTasksButton) { v -> panel.write { showTasksButton = v } }
         ToggleRow("Edit button", s.showEditButton, detail = "Opens Edit tiles from the panel.") { v -> panel.write { showEditButton = v } }
     }

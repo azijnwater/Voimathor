@@ -148,27 +148,38 @@ class AutoRunnerTest {
         assertEquals(825, runner.status.value!!.gpuMhz)
     }
 
-    @Test fun aRefreshChangeReResolvesTheShareWithinThreeSeconds() {
+    @Test fun aRefreshChangeKeepsTheTargetAndReResolvesWithinThreeSeconds() {
         settings = settings.copy(frameShare = FrameShare.HALF)
         host.game = pkg
         tick()
         assertEquals(60, host.last!!.frameFps)
         rates = RefreshRates("60.0", "60.0")
-        tick(2)
-        assertEquals("read only every 3 s", 60, host.last!!.frameFps)
-        tick()
-        assertEquals(30, host.last!!.frameFps)
-        assertEquals(Triple(pkg, 30, 60), io.frameCalls.last())
-        assertEquals(30, runner.status.value!!.target.fps)
+        tick(3)
+        assertEquals("60 fps stays 60 at 60 Hz", 60, host.last!!.frameFps)
+        assertEquals(Triple(pkg, 60, 60), io.frameCalls.last())
     }
 
-    @Test fun aSavedShareNotOfferedRunsAsTheNearestFaster() {
+    @Test fun aTargetTheScreenCannotHoldRunsAsTheNearestFasterAndComesBack() {
+        settings = settings.copy(frameShare = FrameShare.MATCH)
+        host.game = pkg
+        tick()
+        assertEquals(120, host.last!!.frameFps)
+        rates = RefreshRates("60.0", "60.0")
+        tick(3)
+        assertEquals(60, host.last!!.frameFps)
+        assertEquals("60 fps", runner.status.value!!.target.label)
+        rates = RefreshRates("120.0", "120.0")
+        tick(3)
+        assertEquals(120, host.last!!.frameFps)
+    }
+
+    @Test fun aSavedTargetNotOfferedRunsAsTheNearestFaster() {
         settings = settings.copy(frameShare = FrameShare.THIRD)
         rates = RefreshRates("60.0", "60.0")
         host.game = pkg
         tick()
-        assertEquals(30, host.last!!.frameFps)
-        assertEquals("Half (30)", runner.status.value!!.target.label)
+        assertEquals(60, host.last!!.frameFps)
+        assertEquals("60 fps", runner.status.value!!.target.label)
     }
 
     @Test fun aShareChangeAppliesAtTheNextTick() {

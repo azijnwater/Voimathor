@@ -36,6 +36,10 @@ data class PanelSettingsSnapshot(
     val showSwapScreensButton: Boolean,
     val showEditButton: Boolean,
     val showTasksButton: Boolean,
+    val showNetworkSpeed: Boolean = true,
+    val showBatteryTimeLeft: Boolean = true,
+    val showFrameTimeGraph: Boolean = true,
+    val showConnectionIcons: Boolean = true,
     val accurateGameFps: Boolean,
     val cpuFreqScalingMode: Boolean,
     val tempFahrenheit: Boolean,
@@ -87,6 +91,10 @@ class PanelSettings(context: Context) {
         showSwapScreensButton = runtime.showSwapScreensButton,
         showEditButton = runtime.showEditButton,
         showTasksButton = runtime.showTasksButton,
+        showNetworkSpeed = runtime.showNetworkSpeed,
+        showBatteryTimeLeft = runtime.showBatteryTimeLeft,
+        showFrameTimeGraph = runtime.showFrameTimeGraph,
+        showConnectionIcons = runtime.showConnectionIcons,
         accurateGameFps = runtime.accurateGameFps,
         cpuFreqScalingMode = runtime.cpuFreqScalingMode,
         tempFahrenheit = runtime.tempFahrenheit,
@@ -133,7 +141,7 @@ class PanelSettings(context: Context) {
     }
 }
 
-/** What Bottom screen > Panel connection shows. */
+/** What the panel connection rows (System > Diagnostics) show. */
 data class PanelStatus(val helperConnected: Boolean, val rootAvailable: Boolean, val stockDisabled: Boolean) {
     companion object {
         /** Asks root and the helper; off the main thread. */

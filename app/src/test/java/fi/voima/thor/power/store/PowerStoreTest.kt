@@ -24,6 +24,28 @@ class PowerStoreTest {
         assertTrue(PowerStore(prefs()).ledger.isEmpty)
     }
 
+    @Test fun anOlderBuildsSharesMoveOnceToTheFpsTheyRanAt() {
+        // Written by an older build at 60 Hz: Match ran at 60, Half at 30.
+        prefs().edit().putString("frame_share", "MATCH")
+            .putString("games", PowerJson.games(listOf(GameSettings("com.g", share = FrameShare.HALF)))).commit()
+        val store = PowerStore(prefs())
+        store.migrateFrameTargets(null)
+        assertEquals("waits for a readable rate", FrameShare.MATCH, store.value.frameShare)
+        store.migrateFrameTargets(60)
+        assertEquals(FrameShare.HALF, store.value.frameShare)
+        assertEquals(FrameShare.QUARTER, store.value.games.getValue("com.g").share)
+        assertEquals(FrameShare.HALF, reopen().value.frameShare)
+        store.migrateFrameTargets(60)
+        assertEquals("only once", FrameShare.HALF, reopen().value.frameShare)
+    }
+
+    @Test fun aNewStoreNeedsNoMove() {
+        val store = PowerStore(prefs())
+        store.setFrameShare(FrameShare.MATCH)
+        store.migrateFrameTargets(60)
+        assertEquals(FrameShare.MATCH, reopen().value.frameShare)
+    }
+
     @Test fun everySetterPersists() {
         val store = PowerStore(prefs())
         store.setManage(false)
@@ -163,6 +185,13 @@ class PowerStoreTest {
             Ledger(fanDriven = true, fanBefore = 4),
             PowerJson.ledger("""{"fanDriven":true,"fanBefore":4,"refresh":{"peak":"120.0","min":"120.0"}}"""),
         )
+    }
+
+    /** A ledger from an older build may hold a mode the vendor set while power managed; Standard is put back instead. */
+    @Test fun aLegacyPerformanceModeBecomesStandard() {
+        assertEquals(Ledger(governors = mapOf(0 to "walt"), perfModeBefore = 0), PowerJson.ledger("""{"governors":{"0":"walt"},"perfModeBefore":2}"""))
+        assertEquals(Ledger(), PowerJson.ledger("""{"governors":{}}"""))
+        assertEquals(Ledger(perfModeBefore = 0), PowerJson.ledger(PowerJson.ledger(Ledger(perfModeBefore = 0))))
     }
 
     @Test fun ledgerPersists() {

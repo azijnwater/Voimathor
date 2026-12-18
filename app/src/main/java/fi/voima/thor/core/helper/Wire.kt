@@ -10,19 +10,22 @@ import fi.voima.thor.lights.Speed
 import fi.voima.thor.power.device.FrameWindow
 import fi.voima.thor.power.device.HandBackState
 import fi.voima.thor.power.device.Step
+import fi.voima.thor.power.helper.HoldCombo
 
 /**
  * The helper's line format. A line is tab-separated fields. Inside a field, `\` `tab` `newline` and `CR` are written
  * as `\\` `\t` `\n` `\r`; a field that is exactly `\N` is null.
  *
  * Requests (app to helper) are answered in order by one line starting `ok` or `err`. The helper also sends two
- * unsolicited lines at any time between replies: `combo` and `chord <code>...`.
+ * unsolicited lines at any time between replies: `combo`, `chord <code>...`, `held <id>` and `pressed <code>...`.
  */
 object Wire {
     const val OK = "ok"
     const val ERR = "err"
     const val COMBO = "combo"
     const val CHORD = "chord"
+    const val HELD = "held"
+    const val PRESSED = "pressed"
     private const val NULL = "\\N"
 
     fun line(fields: List<String?>): String {
@@ -132,7 +135,8 @@ object Wire {
 class ProtocolException(message: String) : Exception(message)
 
 /** Who holds the helper (section 16 of lights.md). The helper hands back each owner that has sent it a request. */
-enum class HelperOwner(val wire: String) { POWER("power"), LIGHTS("lights") }
+/** Input is the controller shortcuts: they hold the helper for its button reader alone, so they work without power. */
+enum class HelperOwner(val wire: String) { POWER("power"), LIGHTS("lights"), INPUT("input") }
 
 /** What the app asks the helper. Each has one reply line. */
 sealed interface Request {
@@ -141,6 +145,7 @@ sealed interface Request {
         get() = when (this) {
             Ping, is Read, is Shell, is Release, LightsStats -> null
             is LightsLook, is LightsInputs, LightsStop, is LightsPut, is LightsLedger -> HelperOwner.LIGHTS
+            is Holds, is Live -> HelperOwner.INPUT
             else -> HelperOwner.POWER
         }
 
@@ -184,6 +189,12 @@ sealed interface Request {
     /** The button shortcut to watch; empty for none. */
     data class Shortcut(val codes: Set<Int>) : Request
 
+    /** The controller shortcuts' combos to time; each one held long enough comes back as a [HelperPush.Held]. */
+    data class Holds(val combos: List<HoldCombo>) : Request
+
+    /** Report the held buttons as [HelperPush.Pressed] on every change, while a binding is recorded. */
+    data class Live(val on: Boolean) : Request
+
     /** Start or cancel capture of the next chord; the chord comes back as a push. */
     data class Capture(val on: Boolean) : Request
 
@@ -209,6 +220,8 @@ sealed interface Request {
             is Fan -> listOf("fan", duty?.toString() ?: VENDOR)
             is Ledger -> listOf("ledger") + LedgerCodec.fields(state)
             is Shortcut -> listOf("keys") + codes.sorted().map { it.toString() }
+            is Holds -> listOf("holds") + combos.map { c -> "${c.id}:${c.holdMs}:" + c.codes.sorted().joinToString(",") }
+            is Live -> listOf("live", flag(on))
             is Capture -> listOf("capture", if (on) "on" else "off")
             is Frames -> listOf("frames", pkg, "$targetFps", "$refreshHz")
             FramesStop -> listOf("frames-stop")
@@ -219,6 +232,16 @@ sealed interface Request {
         const val VENDOR = "vendor"
 
         internal fun flag(on: Boolean) = if (on) "1" else "0"
+
+        /** `id:holdMs:code,code`. */
+        private fun combo(field: String?): HoldCombo {
+            val parts = field?.split(':')?.takeIf { it.size == 3 } ?: throw ProtocolException("bad combo $field")
+            val codes = parts[2].split(',').map { it.toIntOrNull() ?: throw ProtocolException("bad combo $field") }.toSet()
+            val id = parts[0].toIntOrNull()
+            val ms = parts[1].toLongOrNull()
+            if (id == null || ms == null || codes.isEmpty()) throw ProtocolException("bad combo $field")
+            return HoldCombo(id, codes, ms)
+        }
 
         fun decode(line: String): Request {
             val f = Wire.fields(line)
@@ -246,6 +269,8 @@ sealed interface Request {
                 "fan" -> Fan(if (arg(0) == VENDOR) null else int(0))
                 "ledger" -> Ledger(LedgerCodec.parse(args))
                 "keys" -> Shortcut(args.indices.map { int(it) }.toSet())
+                "holds" -> Holds(args.map { combo(it) })
+                "live" -> Live(flag(0))
                 "capture" -> Capture(arg(0) == "on")
                 "frames" -> Frames(arg(0), int(1), int(2))
                 "frames-stop" -> FramesStop
@@ -262,9 +287,17 @@ sealed interface HelperPush {
     /** The captured chord, in press order; empty when nothing was pressed in time. */
     data class Chord(val codes: List<Int>) : HelperPush
 
+    /** The combo [id] of the last [Request.Holds] has been held for its time. */
+    data class Held(val id: Int) : HelperPush
+
+    /** The buttons held now, sorted; empty when all are up. Sent while [Request.Live] is on. */
+    data class Pressed(val codes: List<Int>) : HelperPush
+
     fun encode(): String = when (this) {
         Combo -> Wire.line(Wire.COMBO)
         is Chord -> Wire.line(listOf(Wire.CHORD) + codes.map { it.toString() })
+        is Held -> Wire.line(listOf(Wire.HELD, id.toString()))
+        is Pressed -> Wire.line(listOf(Wire.PRESSED) + codes.map { it.toString() })
     }
 
     companion object {
@@ -272,6 +305,13 @@ sealed interface HelperPush {
         fun decode(line: String): HelperPush? {
             if (line == Wire.COMBO) return Combo
             if (line.startsWith(Wire.COMBO) && line.length > Wire.COMBO.length && line[Wire.COMBO.length] == '\t') return Combo
+            if (line.startsWith(Wire.HELD) && line.length > Wire.HELD.length && line[Wire.HELD.length] == '\t') {
+                return Wire.fields(line).getOrNull(1)?.toIntOrNull()?.let { Held(it) }
+            }
+            if (line == Wire.PRESSED) return Pressed(emptyList())
+            if (line.startsWith(Wire.PRESSED) && line.length > Wire.PRESSED.length && line[Wire.PRESSED.length] == '\t') {
+                return Pressed(Wire.fields(line).drop(1).mapNotNull { it?.toIntOrNull() })
+            }
             if (!line.startsWith(Wire.CHORD)) return null
             if (line.length > Wire.CHORD.length && line[Wire.CHORD.length] != '\t') return null
             val f = Wire.fields(line)

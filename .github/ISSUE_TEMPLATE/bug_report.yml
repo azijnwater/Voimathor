@@ -5,8 +5,21 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. The report from the app helps most: in Voimathor, open **System > Diagnostics** and choose
+        Thanks for reporting. Before you open this, try the latest
+        [Nightly](https://github.com/azijnwater/Voimathor/releases) (System > Updates): it often already has the fix.
+
+        The report from the app helps most: in Voimathor, open **System** and, under About, choose
         **Copy report for a bug**, then paste it below.
+  - type: dropdown
+    id: nightly
+    attributes:
+      label: Does it still happen on the latest Nightly?
+      options:
+        - Yes, it still happens on the latest Nightly
+        - I'm on Stable and haven't tried the Nightly
+        - I can't update right now
+    validations:
+      required: true
   - type: textarea
     id: what
     attributes:
@@ -55,7 +68,7 @@ body:
     id: report
     attributes:
       label: Report from the app
-      description: System > Diagnostics > Copy report for a bug, pasted here.
+      description: System > Copy report for a bug (under About), pasted here.
       render: text
     validations:
       required: true

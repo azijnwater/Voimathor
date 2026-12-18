@@ -1,0 +1,297 @@
+package fi.voima.thor.replay
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import fi.voima.thor.dual.ControllerShortcuts
+import fi.voima.thor.dual.ShortcutsStatus
+import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.ui.components.ActionPill
+import fi.voima.thor.ui.components.CardShape
+import fi.voima.thor.ui.components.ChipShape
+import fi.voima.thor.ui.components.ChoiceChips
+import fi.voima.thor.ui.components.DangerButton
+import fi.voima.thor.ui.components.PrimaryButton
+import fi.voima.thor.ui.components.Section
+import fi.voima.thor.ui.components.SecondaryButton
+import fi.voima.thor.ui.components.SettingRow
+import fi.voima.thor.ui.components.Status
+import fi.voima.thor.ui.components.Stepper
+import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.power.Notice
+import fi.voima.thor.ui.theme.Voima
+import fi.voima.thor.ui.theme.VoimaType
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Capture's controller shortcuts: the list, with add, edit and delete in [ShortcutEditorDialog]. */
+@Composable
+internal fun ShortcutsSection(prefs: ReplayPrefs, update: ((ReplayPrefs) -> ReplayPrefs) -> Unit) {
+    val ctx = LocalContext.current
+    val host = remember { ControllerShortcuts.get(ctx) }
+    val status by host.status.collectAsStateWithLifecycle()
+    val power by remember { VoimaPower.of(ctx) }.state.collectAsStateWithLifecycle()
+    val quickMenu = power.settings.shortcut.takeIf { power.settings.quickMenu }.orEmpty()
+    var editing by remember { mutableStateOf<ControllerShortcut?>(null) }
+    val list = prefs.shortcuts
+
+    Section("Controller shortcuts") {
+        // Problems matter only once there is a shortcut to run.
+        if (list.isNotEmpty()) when (val s = status) {
+            is ShortcutsStatus.Unavailable -> Notice(s.message, Status.ERROR) { host.retry() }
+            ShortcutsStatus.Starting -> Notice("Starting the button reader…", Status.WARN)
+            else -> Unit
+        }
+        list.forEach { s ->
+            SettingRow(s.action.label, "${CaptureShortcuts.label(s.buttons)} · hold ${CaptureShortcuts.holdLabel(s.holdMs)}", onClick = { editing = s }) {
+                ActionPill("Edit")
+            }
+        }
+        SettingRow(
+            "Add a shortcut",
+            if (list.isEmpty()) "Hold buttons together in a game to save a clip or take a screenshot." else null,
+            onClick = { editing = newShortcut(list) },
+        ) { ActionPill("Add", accent = true) }
+    }
+
+    editing?.let { initial ->
+        ShortcutEditorDialog(
+            initial = initial,
+            isNew = list.none { it.id == initial.id },
+            list = list,
+            quickMenu = quickMenu,
+            status = status,
+            pressed = host.pressed,
+            record = host::record,
+            onSave = { saved ->
+                update { p -> p.copy(shortcuts = if (p.shortcuts.any { it.id == saved.id }) p.shortcuts.map { if (it.id == saved.id) saved else it } else p.shortcuts + saved) }
+                editing = null
+            },
+            onDelete = { id ->
+                update { p -> p.copy(shortcuts = p.shortcuts.filterNot { it.id == id }) }
+                editing = null
+            },
+            onDismiss = { editing = null },
+        )
+    }
+}
+
+/** A new shortcut takes the first action not used yet, so adding a second one is a screenshot after a clip. */
+internal fun newShortcut(list: List<ControllerShortcut>): ControllerShortcut {
+    val action = ShortcutAction.entries.firstOrNull { a -> list.none { it.action == a } } ?: ShortcutAction.entries.first()
+    return ControllerShortcut(CaptureShortcuts.nextId(list), action, emptySet())
+}
+
+/** What the editor holds while open. */
+@Stable
+internal class ShortcutDraft(initial: ControllerShortcut, recording: Boolean) {
+    val id = initial.id
+    var action by mutableStateOf(initial.action)
+    var buttons by mutableStateOf(initial.buttons)
+    var holdMs by mutableIntStateOf(initial.holdMs)
+    var recording by mutableStateOf(recording)
+        private set
+    var note by mutableStateOf<String?>(null)
+
+    /** The buttons before this recording, back when it ends with nothing usable. */
+    private var before: Set<Int> = emptySet()
+
+    fun value() = ControllerShortcut(id, action, buttons, holdMs)
+
+    fun startRecording() {
+        before = buttons
+        buttons = emptySet()
+        note = null
+        recording = true
+    }
+
+    /** Ends the recording; [taken] is the combination, or null to keep what was there before. */
+    fun stopRecording(taken: Set<Int>?, why: String? = null) {
+        buttons = taken ?: before
+        note = why
+        recording = false
+    }
+}
+
+@Composable
+private fun ShortcutEditorDialog(
+    initial: ControllerShortcut,
+    isNew: Boolean,
+    list: List<ControllerShortcut>,
+    quickMenu: List<Int>,
+    status: ShortcutsStatus,
+    pressed: StateFlow<List<Int>>,
+    record: (Boolean) -> Unit,
+    onSave: (ControllerShortcut) -> Unit,
+    onDelete: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // A new shortcut opens straight into recording: its buttons come first.
+    val draft = remember(initial.id) { ShortcutDraft(initial, recording = false).apply { if (initial.buttons.isEmpty()) startRecording() } }
+    // While recording every button belongs to the recording, so B can't close the dialog; touch Cancel works.
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = !draft.recording, dismissOnClickOutside = !draft.recording),
+    ) {
+        if (draft.recording) RecordingEffect(draft, pressed, record)
+        ShortcutEditorCard(draft, isNew, list, quickMenu, status, pressed, onSave, onDelete, onDismiss)
+    }
+}
+
+/**
+ * Follows the held buttons while [ShortcutDraft.recording]: the most held at once is the combination, taken when all
+ * are let go. Nothing pressed within [RECORD_WAIT_MS] ends the recording with a note.
+ */
+@Composable
+private fun RecordingEffect(draft: ShortcutDraft, pressed: StateFlow<List<Int>>, record: (Boolean) -> Unit) {
+    DisposableEffect(Unit) {
+        record(true)
+        onDispose { record(false) }
+    }
+    LaunchedEffect(Unit) {
+        var most = emptyList<Int>()
+        val started = withTimeoutOrNull(RECORD_WAIT_MS) { pressed.first { it.isNotEmpty() } }
+        if (started == null) return@LaunchedEffect draft.stopRecording(null, "Nothing was pressed. Try again when you're ready.")
+        pressed.first { codes ->
+            if (codes.size > most.size) most = codes
+            draft.buttons = most.toSet()
+            codes.isEmpty()
+        }
+        if (most.size > CaptureShortcuts.MAX_BUTTONS) {
+            draft.stopRecording(null, "Use up to ${CaptureShortcuts.MAX_BUTTONS} buttons.")
+        } else {
+            draft.stopRecording(most.toSet())
+        }
+    }
+}
+
+private const val RECORD_WAIT_MS = 10_000L
+
+/** The editor's card, on its own so the screen tour can draw it. */
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+internal fun ShortcutEditorCard(
+    draft: ShortcutDraft,
+    isNew: Boolean,
+    list: List<ControllerShortcut>,
+    quickMenu: List<Int>,
+    status: ShortcutsStatus,
+    pressed: StateFlow<List<Int>>,
+    onSave: (ControllerShortcut) -> Unit,
+    onDelete: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val first = remember { FocusRequester() }
+    val recordAgain = remember { FocusRequester() }
+    val recordBox = remember { FocusRequester() }
+    Column(
+        Modifier.padding(16.dp).widthIn(max = 520.dp).fillMaxWidth()
+            .background(Voima.Raised, CardShape)
+            // Recording takes every key, so a button held for the combination never moves focus or presses a button.
+            .onPreviewKeyEvent { draft.recording }
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Txt(if (isNew) "New shortcut" else "Edit shortcut", style = VoimaType.Heading)
+        if (draft.recording) {
+            val held by pressed.collectAsStateWithLifecycle()
+            Column(
+                Modifier.fillMaxWidth().heightIn(min = 150.dp).focusRequester(recordBox).focusable()
+                    .background(Voima.Sunken.copy(alpha = 0.5f), CardShape).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Txt("Hold the buttons you want", style = VoimaType.RowTitle)
+                val shown = draft.buttons.ifEmpty { held.toSet() }
+                if (shown.isEmpty()) {
+                    Txt(if (status == ShortcutsStatus.Ready) "Waiting for buttons…" else "Starting the button reader…", style = VoimaType.Muted)
+                } else {
+                    ButtonChips(shown)
+                }
+                Txt("Let go of all of them to finish. The Home button can't be used.", style = VoimaType.Muted)
+                if (status is ShortcutsStatus.Unavailable) Txt(status.message, style = VoimaType.Muted.copy(color = Voima.Error))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                // Touch only: every key goes to the recording.
+                SecondaryButton("Cancel") {
+                    draft.stopRecording(null)
+                    if (draft.buttons.isEmpty()) onDismiss()
+                }
+            }
+            LaunchedEffect(Unit) { runCatching { recordBox.requestFocus() } }
+            return@Column
+        }
+        SettingRow("Buttons", if (draft.buttons.isEmpty()) "None yet" else null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (draft.buttons.isNotEmpty()) ButtonChips(draft.buttons)
+                SecondaryButton(if (draft.buttons.isEmpty()) "Record" else "Record again", Modifier.focusRequester(recordAgain)) { draft.startRecording() }
+            }
+        }
+        SettingRow("Action") {
+            ChoiceChips(ShortcutAction.entries, draft.action, { it.label }) { draft.action = it }
+        }
+        Stepper(
+            "Hold for",
+            CaptureShortcuts.holdLabel(draft.holdMs),
+            detail = "It fires after this long, while you still hold the buttons.",
+            onDec = { draft.holdMs = CaptureShortcuts.clampHold(draft.holdMs - ControllerShortcut.HOLD_STEP_MS) },
+            onInc = { draft.holdMs = CaptureShortcuts.clampHold(draft.holdMs + ControllerShortcut.HOLD_STEP_MS) },
+        )
+        val problem = CaptureShortcuts.problem(list, draft.value()).takeIf { draft.buttons.isNotEmpty() }
+        val clash = CaptureShortcuts.quickMenuClash(draft.buttons, quickMenu)
+        (draft.note ?: problem)?.let { Txt(it, style = VoimaType.Muted.copy(color = Voima.Error)) }
+        clash?.let { Txt(it, style = VoimaType.Muted.copy(color = Voima.Warn)) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+            if (!isNew) DangerButton("Delete") { onDelete(draft.id) }
+            SecondaryButton("Cancel", onClick = onDismiss)
+            PrimaryButton("Save", Modifier.focusRequester(first), enabled = draft.buttons.isNotEmpty() && problem == null) { onSave(draft.value()) }
+        }
+        // Save once there is something to save; Record when there isn't.
+        LaunchedEffect(Unit) { runCatching { (if (draft.buttons.isEmpty() || CaptureShortcuts.problem(list, draft.value()) != null) recordAgain else first).requestFocus() } }
+    }
+}
+
+/** The combination as button chips, in a fixed order. */
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+internal fun ButtonChips(buttons: Set<Int>) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        CaptureShortcuts.sorted(buttons).forEach { code ->
+            Box(Modifier.background(Voima.AccentFill, ChipShape).padding(horizontal = 14.dp, vertical = 6.dp)) {
+                Txt(CaptureShortcuts.LABELS[code] ?: "$code", style = VoimaType.BodyStrong.copy(color = Voima.OnAccent), maxLines = 1)
+            }
+        }
+    }
+}

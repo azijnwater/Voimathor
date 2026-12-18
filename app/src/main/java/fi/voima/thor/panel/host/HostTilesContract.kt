@@ -30,7 +30,16 @@ data class HostTileState(
     val active: Boolean,
     val label: String,
     val supported: Boolean = true,
+    /** A tile with options opens a menu of them on tap instead of being pressed. */
+    val options: List<HostTileOption> = emptyList(),
+    /** The [HostTileOption.id] in effect, checked in the menu. */
+    val selected: Int? = null,
+    /** A muted line under the menu's title, such as when the choice takes effect. */
+    val note: String? = null,
 )
+
+/** One choice in a host tile's menu. */
+data class HostTileOption(val id: Int, val label: String)
 
 /**
  * In-process host delegate contract for Voimathor's built-in host tiles
@@ -41,6 +50,10 @@ interface HostTilesDelegate {
     val messages: Flow<String>
 
     fun press(id: HostTileId)
+
+    /** Picks [option] from the tile's [HostTileState.options]. */
+    fun choose(id: HostTileId, option: Int) {}
+
     fun refresh()
 }
 

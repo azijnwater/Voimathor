@@ -141,6 +141,6 @@ class SystemBackupResetUiTest {
 
         assertTrue(PanelRuntime.get(ctx).oledIdleAutoDim)
         assertEquals(ClipLength.M5, ReplaySettings.get(ctx).value.length)
-        rule.onNodeWithText("Settings restored from backup.").assertIsDisplayed()
+        rule.onNodeWithText(fi.voima.thor.core.settings.AppConfigBackup.RESTORED).assertIsDisplayed()
     }
 }

@@ -1,41 +1,50 @@
 package fi.voima.thor.replay
 
-import android.content.ContentValues
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import android.net.Uri
-import android.provider.MediaStore
+import android.system.Os
+import android.system.OsConstants
+import java.io.File
 import java.io.FileDescriptor
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Writes a [ClipPlan] as an MP4 into Movies/Voimathor through MediaStore, so it shows in the gallery at once. */
+/** Writes a [ClipPlan] as an MP4 into a [CaptureOutput]: the default Movies folder or one the user picked. */
 object ClipWriter {
-    const val FOLDER = "Movies/Voimathor"
+    fun fileName(now: Date = Date()): String = "Replay_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(now)}.mp4"
 
-    fun save(context: Context, plan: ClipPlan, now: Date = Date()): Uri {
-        val resolver = context.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "Replay_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(now)}.mp4")
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, FOLDER)
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
-            ?: error("MediaStore refused the clip")
+    /** Muxes [plan] into [output] and commits it; aborts it (deleting the file) on failure. Returns the folder's name. */
+    fun save(context: Context, plan: ClipPlan, output: CaptureOutput): String {
         try {
-            resolver.openFileDescriptor(uri, "rw")!!.use { mux(plan, it.fileDescriptor) }
-            resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
-            return uri
+            val fd = output.pfd.fileDescriptor
+            if (seekable(fd)) {
+                mux(plan, fd)
+            } else {
+                // MediaMuxer seeks back to write the index; a provider that hands out a pipe gets a finished copy.
+                val temp = File.createTempFile("clip", ".mp4", context.cacheDir)
+                try {
+                    RandomAccessFile(temp, "rw").use { mux(plan, it.fd) }
+                    temp.inputStream().use { input -> FileOutputStream(fd).use { input.copyTo(it, 1 shl 20) } }
+                } finally {
+                    temp.delete()
+                }
+            }
+            output.commit()
+            return output.folder
         } catch (t: Throwable) {
-            runCatching { resolver.delete(uri, null, null) }
+            output.abort()
             throw t
         }
     }
+
+    private fun seekable(fd: FileDescriptor): Boolean =
+        runCatching { Os.lseek(fd, 0, OsConstants.SEEK_CUR) }.isSuccess
 
     private fun mux(plan: ClipPlan, fd: FileDescriptor) {
         when {

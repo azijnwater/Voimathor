@@ -94,7 +94,16 @@ class Replay private constructor(private val app: Context) {
         }
     }
 
-    /** Writes the last [length] (or all of the buffer, if less) to Movies/Voimathor. */
+    /** A controller hold: saves while recording, and only explains otherwise (it never turns replay on). */
+    fun saveFromShortcut() {
+        when (_status.value.state) {
+            ReplayState.Recording -> save(settings.value.length)
+            ReplayState.Off -> say("Instant replay is off. Turn it on under Capture.")
+            else -> press()
+        }
+    }
+
+    /** Writes the last [length] (or all of the buffer, if less) to the clip folder. */
     fun save(length: ClipLength) {
         if (_status.value.saving) return say("Still saving the last clip.")
         val currentRing = ring ?: return say("Replay is off. Press it to turn it on.")
@@ -102,9 +111,13 @@ class Replay private constructor(private val app: Context) {
         _status.update { it.copy(saving = true) }
         saver.launch {
             try {
-                ClipWriter.save(app, plan)
+                val tree = settings.value.clipTree
+                val output = CaptureFolders.open(app, CaptureKind.CLIP, tree, ClipWriter.fileName())
+                // Access to the picked folder is gone for good: back to the default, as the page then shows.
+                if (output.lost) settings.update { if (it.clipTree == tree) it.copy(clipTree = null) else it }
+                ClipWriter.save(app, plan, output)
                 onClipSaved?.invoke(app)
-                say(savedMessage(plan.durationUs, length))
+                say(savedMessage(plan.durationUs, length) + if (output.missing) ". Your clip folder isn't available, so it went to ${output.folder}" else "")
             } catch (t: Throwable) {
                 Log.w(TAG, "save failed", t)
                 say("Couldn't save the clip. Free up some space and try again.")

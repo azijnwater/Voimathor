@@ -65,14 +65,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-private enum class SubPage(val title: String) { CONDITIONS("Conditions"), APPS("Apps & sync"), BATTERY("Battery drain"), ACTIVITY("Activity") }
+private enum class SubPage(val title: String) { BATTERY("Battery drain"), ACTIVITY("Activity") }
 
 /** What the page polls every 3 s, off the main thread. */
 private data class Polled(val status: SleepStatus?, val standalone: Boolean)
 
 /**
- * "Sleep": when to sleep, what happens during sleep, the lid, apps and sync, then the sleep history (battery drain
- * and activity). A short top level with summaries; detail opens as sub-pages (B goes back). Settings are [VoimaSleep]'s own store; each setter applies its own side effects.
+ * "Sleep": when to sleep and its conditions, what happens during sleep, the lid, apps and sync, then the sleep history.
+ * Every setting is on this page; only the history (battery drain and activity) opens as sub-pages (B goes back). Settings are [VoimaSleep]'s own store; each setter applies its own side effects.
  */
 @Composable
 fun SleepPage(@Suppress("UNUSED_PARAMETER") core: VoimaCore) {
@@ -103,8 +103,6 @@ fun SleepPage(@Suppress("UNUSED_PARAMETER") core: VoimaCore) {
 
     when (sub) {
         null -> TopLevel(s, status, polled.standalone, { polled = polled.copy(status = status?.copy(pendingRestore = null)) }) { child = it.name }
-        SubPage.CONDITIONS -> Conditions(s) { child = null }
-        SubPage.APPS -> AppsAndSync(s, status) { child = null }
         SubPage.BATTERY -> Battery(status) { child = null }
         SubPage.ACTIVITY -> Activity(status) { child = null }
     }
@@ -149,19 +147,19 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
                 openSettings(ctx, Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}")))
             }
         }
-        NavRow("Conditions", conditionSummary(s), modifier = Modifier.focusOnReturn(SubPage.CONDITIONS.name)) { open(SubPage.CONDITIONS) }
+        Conditions(s)
     }
 
     Section("During sleep") {
         val root = status?.capabilities?.root != false
-        val needsRoot = if (root) null else "The Thor's built-in root isn't answering, see System > Access & setup"
+        val needsRoot = if (root) null else "Needs system access, see System > Permissions and setup"
         ToggleRow("Turn off Wi-Fi", s.wifiOff, needsRoot, enabled = root) { v -> VoimaSleep.setWifiOff(ctx, v) }
         ToggleRow("Turn off Bluetooth", s.bluetoothOff, needsRoot, enabled = root) { v -> VoimaSleep.setBluetoothOff(ctx, v) }
         if (status?.capabilities?.batterySaverControl == true) {
             ToggleRow("Enable Battery Saver", s.batterySaverOn, null) { v -> VoimaSleep.setBatterySaverOn(ctx, v) }
         }
         ToggleRow(
-            "Lower clocks",
+            "Slow down the processor",
             saveOn,
             if (otherPowerApp) "Not available while another power app is installed" else null,
             enabled = !otherPowerApp,
@@ -170,10 +168,7 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
 
     LidSection(s, status)
 
-    Section("") {
-        val apps = listOf(s.syncthing, s.basicSync).count { it }
-        NavRow(SubPage.APPS.title, null, icon = Icons.Rounded.Apps, value = if (apps == 0) "None" else "$apps on", modifier = Modifier.focusOnReturn(SubPage.APPS.name)) { open(SubPage.APPS) }
-    }
+    AppsAndSync(s, status)
 
     Section("Sleep history") {
         NavRow(
@@ -192,13 +187,6 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
         ) { open(SubPage.ACTIVITY) }
     }
 }
-
-/** The Conditions row's line: every rule that is on, or "Any time". */
-internal fun conditionSummary(s: SleepSettings): String = listOfNotNull(
-    "battery below ${percent(s.batteryBelow)}".takeIf { s.batteryCondition },
-    "not charging".takeIf { s.notChargingOnly },
-    "${clock(s.fromMinute)} to ${clock(s.untilMinute)}".takeIf { s.timeCondition },
-).joinToString(", ").replaceFirstChar { it.uppercase() }.ifEmpty { "Any time" }
 
 /**
  * Shown only when the lid sensor is found (section 11). "Stay asleep with the lid closed" now covers the undocked and
@@ -228,38 +216,34 @@ private fun LidSection(s: SleepSettings, status: SleepStatus?) {
 
 // ---- Conditions ------------------------------------------------------------------------------------------------
 
+/** The rules that hold sleep back, as rows of the "When to sleep" card. */
 @Composable
-private fun Conditions(s: SleepSettings, back: () -> Unit) {
+private fun Conditions(s: SleepSettings) {
     val ctx = LocalContext.current
-    SubPageHeader("Sleep", SubPage.CONDITIONS.title, back)
-    Section("Battery") {
-        ToggleRow("Only below a battery level", s.batteryCondition) { v -> VoimaSleep.setBatteryCondition(ctx, v) }
-        if (s.batteryCondition) {
-            Stepper(
-                "Battery below",
-                percent(s.batteryBelow),
-                onDec = { VoimaSleep.setBatteryBelow(ctx, s.batteryBelow - 5) },
-                onInc = { VoimaSleep.setBatteryBelow(ctx, s.batteryBelow + 5) },
-            )
-        }
-        ToggleRow("Only when not charging", s.notChargingOnly) { v -> VoimaSleep.setNotChargingOnly(ctx, v) }
+    ToggleRow("Only below a battery level", s.batteryCondition) { v -> VoimaSleep.setBatteryCondition(ctx, v) }
+    if (s.batteryCondition) {
+        Stepper(
+            "Battery below",
+            percent(s.batteryBelow),
+            onDec = { VoimaSleep.setBatteryBelow(ctx, s.batteryBelow - 5) },
+            onInc = { VoimaSleep.setBatteryBelow(ctx, s.batteryBelow + 5) },
+        )
     }
-    Section("Time") {
-        ToggleRow("Only at certain times", s.timeCondition) { v -> VoimaSleep.setTimeCondition(ctx, v) }
-        if (s.timeCondition) {
-            Stepper(
-                "From",
-                clock(s.fromMinute),
-                onDec = { VoimaSleep.setFrom(ctx, stepMinutes(s.fromMinute, -1)) },
-                onInc = { VoimaSleep.setFrom(ctx, stepMinutes(s.fromMinute, +1)) },
-            )
-            Stepper(
-                "Until",
-                clock(s.untilMinute),
-                onDec = { VoimaSleep.setUntil(ctx, stepMinutes(s.untilMinute, -1)) },
-                onInc = { VoimaSleep.setUntil(ctx, stepMinutes(s.untilMinute, +1)) },
-            )
-        }
+    ToggleRow("Only when not charging", s.notChargingOnly) { v -> VoimaSleep.setNotChargingOnly(ctx, v) }
+    ToggleRow("Only at certain times", s.timeCondition) { v -> VoimaSleep.setTimeCondition(ctx, v) }
+    if (s.timeCondition) {
+        Stepper(
+            "From",
+            clock(s.fromMinute),
+            onDec = { VoimaSleep.setFrom(ctx, stepMinutes(s.fromMinute, -1)) },
+            onInc = { VoimaSleep.setFrom(ctx, stepMinutes(s.fromMinute, +1)) },
+        )
+        Stepper(
+            "Until",
+            clock(s.untilMinute),
+            onDec = { VoimaSleep.setUntil(ctx, stepMinutes(s.untilMinute, -1)) },
+            onInc = { VoimaSleep.setUntil(ctx, stepMinutes(s.untilMinute, +1)) },
+        )
     }
 }
 
@@ -267,19 +251,22 @@ private fun Conditions(s: SleepSettings, back: () -> Unit) {
 
 private enum class SleepAppRow(val title: String) { SYNCTHING("Syncthing-Fork"), BASICSYNC("BasicSync") }
 
+/**
+ * The sync apps Voimathor pauses and wakes around sleep. Shown only once one of them is installed (or sync around sleep
+ * is still on), since it offers nothing otherwise.
+ */
 @Composable
-private fun AppsAndSync(s: SleepSettings, status: SleepStatus?, back: () -> Unit) {
+private fun AppsAndSync(s: SleepSettings, status: SleepStatus?) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    SubPageHeader("Sleep", SubPage.APPS.title, back)
-    val apps = status?.apps
-    val rows = if (apps == null) emptyList() else listOf(
+    val apps = status?.apps ?: return
+    val rows = listOf(
         Triple(SleepAppRow.SYNCTHING, apps.syncthing, s.syncthing),
         Triple(SleepAppRow.BASICSYNC, apps.basicSync, s.basicSync),
     )
     val installed = rows.filter { it.second.installed }
-    Section("Apps") {
-        if (apps == null) Txt("Checking…", style = VoimaType.Muted)
+    if (installed.isEmpty() && !s.syncAroundSleep) return
+    Section("Apps and sync") {
         installed.forEach { (row, a, on) ->
             AppToggle(row.title, a, on) { v ->
                 scope.launch {
@@ -295,31 +282,25 @@ private fun AppsAndSync(s: SleepSettings, status: SleepStatus?, back: () -> Unit
                     }
                 }
             }
-            val choices = apps?.syncthingChoices.orEmpty()
+            val choices = apps.syncthingChoices
             if (row == SleepAppRow.SYNCTHING && choices.size > 1) {
                 ChoiceRow(
                     "Which Syncthing-Fork",
                     null,
                     choices,
-                    choices.firstOrNull { it.packageName == apps?.syncthingPick },
+                    choices.firstOrNull { it.packageName == apps.syncthingPick },
                     { it.label },
                 ) { c -> VoimaSleep.setSyncthingPackage(ctx, c.packageName) }
             }
         }
-        val missing = rows.filter { !it.second.installed }.map { it.first.title }
-        if (missing.isNotEmpty()) {
-            Txt((if (installed.isEmpty()) "Works with " else "Also works with ") + "${missing.joinToString()}.", style = VoimaType.Muted)
-        }
-    }
-    val syncReady = apps?.syncReady == true
-    Section("Sync") {
         // It can always be turned off; turning it on needs BasicSync 3.19 or newer, on.
+        val syncReady = apps.syncReady
         ToggleRow("Sync before sleep and after wake", s.syncAroundSleep, null, enabled = syncReady || s.syncAroundSleep) { v ->
             scope.launch {
                 withContext(Dispatchers.IO) { VoimaSleep.setSyncAroundSleep(ctx, v) }?.let { toast(ctx, it) }
             }
         }
-        if (!syncReady && apps != null) Txt(syncNeeds(apps.basicSync, s.basicSync), style = VoimaType.Muted)
+        if (!syncReady) Txt(syncNeeds(apps.basicSync, s.basicSync), style = VoimaType.Muted)
     }
 }
 
@@ -455,7 +436,7 @@ private fun Activity(status: SleepStatus?, back: () -> Unit) {
             if (open) Txt(g.steps.joinToString("\n"), Modifier.padding(bottom = 8.dp), style = VoimaType.Muted)
         }
     }
-    Section("Diagnostics") {
+    if (fi.voima.thor.ui.components.advanced()) Section("Diagnostics") {
         SettingRow("Copy diagnostics", onClick = {
             if (!copying) {
                 copying = true

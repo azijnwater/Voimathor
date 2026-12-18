@@ -4,10 +4,8 @@ package fi.voima.thor.panel.ui
 enum class SetupCompanionKind {
     /** Welcome: warm greeting with waving little seal & minimal clamshell silhouette. */
     WELCOME,
-    /** Panel / Pick a Look / Handy Panel Tricks: real 1:1 live bottom panel on Display 4. */
+    /** The panel steps and Fan & cooling: the real bottom panel on Display 4. */
     LIVE_PANEL,
-    /** Cooling & Quiet: happy breezy seal + spacious live fan curve graph. */
-    COOLING,
     /** Stick Lights: glowing dual-stick preview + seal bathed in live stick colors. */
     LIGHTS,
     /** Instant Replay: playful seal + replay save badge & green flash sparkle. */
@@ -29,11 +27,6 @@ data class SetupCompanionState(
     val kind: SetupCompanionKind = SetupCompanionKind.WELCOME,
     val stepIndex: Int = 0,
     val stepCount: Int = 10,
-    val fanProfileName: String = "Auto",
-    val fanProfileCaption: String = "Adapts to what you're playing so it stays cool without being loud.",
-    val fanCurvePoints: List<Pair<Int, Int>> = emptyList(),
-    val liveSocC: Int? = null,
-    val liveFanPercent: Int? = null,
     val stickLeftArgb: Int = 0xFF00E6FF.toInt(),
     val stickRightArgb: Int = 0xFF4A8FF0.toInt(),
     val stickBrightness: Float = 1f,

@@ -14,7 +14,7 @@ data class Ledger(
     val fanDriven: Boolean = false,
     val fanBefore: Int? = null,
     val offlineCores: Set<Int> = emptySet(),
-    /** AYN's `performance_mode` before power set it to Standard; null when power hasn't touched it. */
+    /** AYN's `performance_mode` when power first tuned (Standard included); null when power hasn't tuned yet. */
     val perfModeBefore: Int? = null,
 ) {
     val isEmpty: Boolean get() = this == Ledger()

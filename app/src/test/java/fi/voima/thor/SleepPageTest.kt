@@ -71,7 +71,7 @@ class SleepPageTest {
         press("Turn off Wi-Fi")
         rule.runOnIdle { assertTrue(settings.wifiOff) }
 
-        press("Conditions")
+        // The conditions sit on the page itself, under Sleep after.
         press("Only below a battery level")
         rule.onNodeWithText("Battery below").requestFocus()
         rule.onNodeWithText("Battery below").performKeyInput { pressKey(Key.DirectionRight) }
@@ -87,10 +87,12 @@ class SleepPageTest {
             assertEquals(23 * 60 + 15, settings.fromMinute)
         }
 
-        // The back pill names the page it returns to.
+        // The history pages open with a back pill naming the page it returns to; diagnostics need Advanced settings.
+        press("Activity")
+        absent("Copy diagnostics")
         press("Sleep")
         rule.onNodeWithText("Manage sleep").assertExists()
-        rule.onNodeWithText("Battery below 35%, 23:15 to ${String.format(java.util.Locale.US, "%02d:%02d", settings.untilMinute / 60, settings.untilMinute % 60)}").assertExists()
+        VoimaSettings.get(ctx).update { it.copy(advancedSettings = true) }
         press("Activity")
         rule.onNodeWithText("Copy diagnostics").assertExists()
     }
@@ -101,17 +103,12 @@ class SleepPageTest {
         frames()
         listOf("Sleep when a closed Thor is undocked", "Power button sleeps with the lid closed").forEach(::absent)
 
-        press("Conditions")
         rule.onNodeWithText("Only when not charging").assertExists()
         absent("Battery Saver")
-        press("Sleep")
 
-        press("Apps & sync")
-        // The apps line appears once the first status poll is back.
-        waitFor("Works with Syncthing-Fork, BasicSync.")
-        rule.onNodeWithText("Sync before sleep and after wake").assertExists()
+        // With no sync app installed, Apps and sync offers nothing and stays away.
+        absent("Apps and sync")
         listOf("Sync once a day while asleep", "Tailscale", "JamesDSP", "Key Mapper", "RAOfflineProxy").forEach(::absent)
-        press("Sleep")
 
         press("Activity")
         absent("Detailed diagnostics")
@@ -120,21 +117,10 @@ class SleepPageTest {
     @Test fun sectionsRunFromWhenToSleepToHistory() {
         show()
         frames()
-        val tops = listOf("Sleep after", "Turn off Wi-Fi", "Turn off Bluetooth", "Apps & sync", "Battery drain", "Activity").map {
+        val tops = listOf("Sleep after", "Only when not charging", "Turn off Wi-Fi", "Turn off Bluetooth", "Battery drain", "Activity").map {
             rule.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y
         }
         assertEquals(tops.sorted(), tops)
-    }
-
-    @Test fun conditionsSayWhichRulesAreOn() {
-        val none = fi.voima.thor.sleep.SleepSettings()
-        assertEquals("Any time", fi.voima.thor.ui.sleep.conditionSummary(none.copy(batteryCondition = false, notChargingOnly = false, timeCondition = false)))
-        assertEquals(
-            "Battery below 30%, not charging, 22:00 to 07:30",
-            fi.voima.thor.ui.sleep.conditionSummary(
-                none.copy(batteryCondition = true, batteryBelow = 30, notChargingOnly = true, timeCondition = true, fromMinute = 22 * 60, untilMinute = 7 * 60 + 30),
-            ),
-        )
     }
 
     @Test fun syncSaysWhatIsMissing() {

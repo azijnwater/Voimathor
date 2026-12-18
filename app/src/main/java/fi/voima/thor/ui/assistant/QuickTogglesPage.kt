@@ -33,13 +33,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import fi.voima.thor.core.Thor
-import fi.voima.thor.dual.Assistant
 import fi.voima.thor.panel.model.DisplayMode
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.PanelTile
@@ -67,31 +64,9 @@ internal fun canUseDualScreenTileEditor(context: Context, displayMode: Int): Boo
 }
 
 @Composable
-internal fun QuickTogglesEditor(
-    panel: PanelSettings,
-    s: PanelSettingsSnapshot,
-    gridFirst: Boolean = false,
-    tile: String? = null,
-    dualScreenOverride: Boolean? = null,
-    onClose: () -> Unit,
-) {
-    Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnClickOutside = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        QuickTogglesEditorContent(panel, s, gridFirst, tile, dualScreenOverride = dualScreenOverride, onClose = onClose)
-    }
-}
-
-@Composable
 internal fun QuickTogglesEditorContent(
     panel: PanelSettings,
     s: PanelSettingsSnapshot,
-    gridFirst: Boolean = false,
     tile: String? = null,
     dualScreenOverride: Boolean? = null,
     onClose: () -> Unit,
@@ -104,7 +79,7 @@ internal fun QuickTogglesEditorContent(
     if (dualScreenLive) {
         DualScreenTileEditorContent(panel, s, tile, onClose)
     } else {
-        SingleScreenTileEditorContent(panel, s, gridFirst, tile, onClose)
+        SingleScreenTileEditorContent(panel, s, tile, onClose)
     }
 }
 
@@ -162,6 +137,21 @@ private fun DualScreenTileEditorContent(
             board = board.aim((clamped * perPage).coerceAtMost(board.preview.lastIndex.coerceAtLeast(0)))
         }
         runtime.setActiveEditPage(clamped)
+    }
+
+    fun addEmptyPage() {
+        if (extraEmptyPage) return
+        extraEmptyPage = true
+        activePage = basePages
+        runtime.setActiveEditPage(basePages)
+    }
+
+    fun dropEmptyPage() {
+        if (!extraEmptyPage) return
+        extraEmptyPage = false
+        val last = (basePages - 1).coerceAtLeast(0)
+        if (activePage > last) activePage = last
+        runtime.setActiveEditPage(activePage)
     }
 
     fun clearSelection() {
@@ -275,6 +265,13 @@ private fun DualScreenTileEditorContent(
         }
     }
 
+    // The panel's "+" and "−" beside the page numbers.
+    LaunchedEffect(runtime) {
+        runtime.editEmptyPageEvents.collect { add ->
+            if (add) addEmptyPage() else dropEmptyPage()
+        }
+    }
+
     // Handle direct slot taps on Display 4.
     val currentBoard by rememberUpdatedState(board)
     val currentActivePage by rememberUpdatedState(activePage)
@@ -355,8 +352,6 @@ private fun DualScreenTileEditorContent(
     Column(
         Modifier.fillMaxSize()
             .background(Voima.Surface)
-            .displayCutoutPadding()
-            .navigationBarsPadding()
             .onPreviewKeyEvent { e ->
                 val down = e.type == KeyEventType.KeyDown
                 when (e.key) {
@@ -366,16 +361,14 @@ private fun DualScreenTileEditorContent(
                     else -> false
                 }
             }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(top = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 1. Single Clean Header Row: live dot · Tiles|Grid · Search… · Undo · Done
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            StatusDot(Status.OK)
             ChoiceChips(
                 options = DualEditorTab.entries,
                 selected = tab,
@@ -430,7 +423,6 @@ private fun DualScreenTileEditorContent(
             PrimaryButton("Done") { onClose() }
         }
 
-        // 2. Contextual Selection / Reset Bar (only visible when a tile or slot is active, or reset is confirming)
         val selectedKey = board.selected
         val selectedTile = selectedKey?.let(PanelTile::fromKey)
         if (resetConfirm) {
@@ -483,29 +475,32 @@ private fun DualScreenTileEditorContent(
                     }
                     SmallButton("Cancel") { clearSelection() }
                 } else {
-                    val curIdx = board.keys.indexOf(selectedKey)
-                    val curPage = if (curIdx >= 0) curIdx / perPage else activePage
-                    SmallButton("←", enabled = curIdx > 0) {
-                        if (curIdx > 0) placeTileAt(selectedKey, curIdx - 1)
-                    }
-                    SmallButton("→", enabled = curIdx in 0 until board.keys.lastIndex) {
-                        if (curIdx in 0 until board.keys.lastIndex) placeTileAt(selectedKey, curIdx + 1)
-                    }
-                    if (curPage > 0) {
-                        SmallButton("Prev page") {
-                            placeTileAt(selectedKey, (curPage - 1) * perPage)
+                    Row(Modifier.widthIn(max = 320.dp).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val curIdx = board.keys.indexOf(selectedKey)
+                        val curPage = if (curIdx >= 0) curIdx / perPage else activePage
+                        SmallButton("←", enabled = curIdx > 0) {
+                            if (curIdx > 0) placeTileAt(selectedKey, curIdx - 1)
                         }
-                    }
-                    if (curPage + 1 < totalPages) {
-                        SmallButton("Next page") {
-                            val dest = ((curPage + 1) * perPage).coerceAtMost((board.keys.size - 1).coerceAtLeast(0))
-                            placeTileAt(selectedKey, dest)
+                        SmallButton("→", enabled = curIdx in 0 until board.keys.lastIndex) {
+                            if (curIdx in 0 until board.keys.lastIndex) placeTileAt(selectedKey, curIdx + 1)
                         }
+                        if (curPage > 0) {
+                            SmallButton("Prev page") {
+                                placeTileAt(selectedKey, (curPage - 1) * perPage)
+                            }
+                        }
+                        if (curPage + 1 < totalPages) {
+                            SmallButton("Next page") {
+                                val dest = ((curPage + 1) * perPage).coerceAtMost((board.keys.size - 1).coerceAtLeast(0))
+                                placeTileAt(selectedKey, dest)
+                            }
+                        }
+                        if (board.keys.size > 1) {
+                            SmallButton("Remove") { removeTile(selectedKey) }
+                        }
+                        SmallButton("Cancel") { clearSelection() }
                     }
-                    if (board.keys.size > 1) {
-                        SmallButton("Remove") { removeTile(selectedKey) }
-                    }
-                    SmallButton("Cancel") { clearSelection() }
                 }
             }
         } else if (pendingSlotIndex != null) {
@@ -522,7 +517,6 @@ private fun DualScreenTileEditorContent(
             }
         }
 
-        // 3. Body: Spacious Categorized Tile Grid OR Grid & Pages Controls
         if (tab == DualEditorTab.GRID) {
             Column(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -568,21 +562,15 @@ private fun DualScreenTileEditorContent(
                                 )
                             }
                         }
-                        if (!extraEmptyPage) {
-                            Box(
-                                Modifier.defaultMinSize(minHeight = 36.dp)
-                                    .focusClick(ChipShape) {
-                                        extraEmptyPage = true
-                                        val newPage = basePages
-                                        activePage = newPage
-                                        runtime.setActiveEditPage(newPage)
-                                    }
-                                    .background(Voima.Sunken, ChipShape)
-                                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Txt("+ Page", style = VoimaType.BodyStrong.copy(color = Voima.Accent), maxLines = 1)
-                            }
+                        Box(
+                            Modifier.defaultMinSize(minHeight = 36.dp)
+                                .focusClick(ChipShape) { if (extraEmptyPage) dropEmptyPage() else addEmptyPage() }
+                                .background(Voima.Sunken, ChipShape)
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Txt(if (extraEmptyPage) "Remove empty page" else "+ Page",
+                                style = VoimaType.BodyStrong.copy(color = Voima.Accent), maxLines = 1)
                         }
                     }
                 }
@@ -738,7 +726,7 @@ private fun DualEditorTileCard(
 ) {
     Row(
         Modifier.fillMaxWidth()
-            .heightIn(min = 54.dp)
+            .heightIn(min = 70.dp)
             .focusClick(RowShape, onClick = onClick)
             .background(
                 if (isSelected) Voima.Accent.copy(alpha = 0.14f) else Voima.Raised,
@@ -769,7 +757,7 @@ private fun DualEditorTileCard(
         }
         Column(Modifier.weight(1f)) {
             Txt(tile.defaultLabel, style = VoimaType.BodyStrong, maxLines = 1)
-            Txt(subtitle, style = VoimaType.Muted, maxLines = 1)
+            Txt(subtitle, style = VoimaType.Muted, maxLines = 2)
         }
         Box(
             Modifier.background(
@@ -827,11 +815,9 @@ private fun CompactGridStepper(
 private fun SingleScreenTileEditorContent(
     panel: PanelSettings,
     s: PanelSettingsSnapshot,
-    gridFirst: Boolean = false,
     tile: String? = null,
     onClose: () -> Unit,
 ) {
-    val context = LocalContext.current
     val runtime = panel.runtime
     val live by runtime.uiState.collectAsState()
     val layout by runtime.layout.collectAsState()
@@ -853,8 +839,8 @@ private fun SingleScreenTileEditorContent(
     var flash by remember { mutableStateOf(tile) }
     var query by remember { mutableStateOf("") }
     var placed by remember { mutableStateOf(false) }
-    var tray by remember { mutableStateOf(gridFirst) }
-    var gridOpen by remember { mutableStateOf(gridFirst) }
+    var tray by remember { mutableStateOf(false) }
+    var gridOpen by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     var reset by remember { mutableStateOf(false) }
@@ -1033,8 +1019,7 @@ private fun SingleScreenTileEditorContent(
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()).heightIn(min = 52.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                SmallButton("Back", onClick = ::back)
-                Txt("Edit tiles", style = VoimaType.Heading)
+                SmallButton("Done", onClick = onClose)
                 if (gridOpen) SmallButton("Undo", enabled = layouts.isNotEmpty()) {
                     runtime.setLayout(layouts.last())
                     layouts = layouts.dropLast(1)
@@ -1045,13 +1030,10 @@ private fun SingleScreenTileEditorContent(
                 }
                 if (compact) SmallButton(if (tray) "Board" else "Available") { tray = !tray; gridOpen = false }
                 SmallButton(if (gridOpen) "Tiles" else "Grid & labels") { gridOpen = !gridOpen; tray = gridOpen; preview = false }
-                SmallButton("Show panel") {
-                    runCatching { Assistant.showSettings(context) }.onFailure { details = true }
-                }
                 SmallButton("More") { more = !more }
             }
             if (details) {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { DiagnosticsPage(panel) }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { PanelConnection(panel) }
             } else Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!compact || !tray) Column(Modifier.weight(0.58f).fillMaxHeight()) {
                     if (preview) PanelPreview(300.dp, page = board.page)

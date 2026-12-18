@@ -67,7 +67,8 @@ walk you through it.
 The AYN button opens Voimathor's panel instead of the stock one. **AYN Style** is the one to try first: it keeps the
 Thor's own look, so the panel feels built in. **Voima Style** is softer and rounder, to match the app. Live CPU, GPU,
 power and RAM gauges, a temperature that only warms up in colour from 75 °C, tiles you arrange yourself, plus mic
-mute, Turn off displays and OLED care.
+mute, Turn off displays and OLED care. Add a photo as wallpaper, put music controls at the top of the panel, and turn
+off the extras you don't need, like the network speed or the battery time left.
 
 <p align="center"><img src="docs/images/panel-styles.png" width="760" alt="The bottom panel in AYN Style and in Voima Style"></p>
 
@@ -102,8 +103,11 @@ turn off while you play, and flash when a replay is saved.
 
 ### Setup with Voima
 
-Voima walks you through setup on the bottom screen while the top screen shows each step. Nothing on the Thor changes
-until you finish. Backup, restore and a fresh start are in System.
+Voima walks you through setup on the bottom screen while the top screen shows each step: the AYN button, a look for
+the panel (any of its themes, and a wallpaper if you like), your tiles, the fan, the stick lights, replay and sleep.
+Music controls on the panel are offered along the way, with a preview of what they look like. The bottom screen shows
+the real panel as it will be once setup is done. Nothing on the Thor changes until you finish. Backup, restore and a
+fresh start are in System.
 
 <p align="center"><img src="docs/images/setup.png" width="420" alt="Voima guiding the setup on the bottom screen"></p>
 
@@ -153,11 +157,11 @@ The full reports, with every reading and the scripts that took them, are in [doc
 3. Open Voimathor and let Voima show you around.
 
 **Stable or Nightly?** Stable builds are tested on a Thor before they go out. Nightly builds get new features and
-fixes first, and may have rough edges. Pick either in About > Updates and switch whenever you like; your settings
+fixes first, and may have rough edges. Pick either in System > Updates and switch whenever you like; your settings
 come along.
 
 Updates come by themselves: Voimathor checks once a day and, if you let it, installs new versions while you're not
-playing. You can also update by hand from About.
+playing. You can also update by hand from System > Updates.
 
 ## Questions
 
@@ -171,9 +175,13 @@ hot. Every Thor does it, and no app or fan setting can stop it. Voimathor's pane
 **How do I go back to stock?** Turn off the part you don't want, or uninstall Voimathor. The Thor goes back to its own
 settings and its own panel.
 
-**Something's wrong, or I have an idea.** Open an [issue](https://github.com/azijnwater/Voimathor/issues/new/choose).
-In Voimathor, System > Diagnostics > Copy report for a bug gives you everything to paste in. See [CONTRIBUTING.md](CONTRIBUTING.md)
-if you'd like to help with code.
+**Something's wrong.** Try the latest [Nightly](https://github.com/azijnwater/Voimathor/releases) first: it often
+already has the fix. Switch to it in System > Updates, and back to Stable whenever you like; your settings come along.
+If it still happens, open an [issue](https://github.com/azijnwater/Voimathor/issues/new/choose). In Voimathor,
+System > Copy report for a bug (under About) gives you everything to paste in.
+
+**I have an idea.** Open an [issue](https://github.com/azijnwater/Voimathor/issues/new/choose) with the feature
+request form. See [CONTRIBUTING.md](CONTRIBUTING.md) if you'd like to help with code.
 
 ## Inspiration
 

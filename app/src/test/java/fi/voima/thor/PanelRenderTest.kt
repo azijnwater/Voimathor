@@ -6,6 +6,9 @@ import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.panel.controls.PanelPrefs
@@ -13,6 +16,10 @@ import fi.voima.thor.panel.host.HostTileId
 import fi.voima.thor.panel.host.HostTileState
 import fi.voima.thor.panel.host.HostTilesContract
 import fi.voima.thor.panel.host.HostTilesDelegate
+import fi.voima.thor.panel.media.MediaOutput
+import fi.voima.thor.panel.media.MediaOutputs
+import fi.voima.thor.panel.media.MediaTrack
+import fi.voima.thor.panel.media.RemotePlayback
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.model.Readouts
@@ -22,8 +29,10 @@ import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.ui.PanelDialog
+import fi.voima.thor.panel.ui.PanelWallpaper
 import fi.voima.thor.panel.ui.ThorPanelScreen
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
@@ -66,6 +75,12 @@ class PanelRenderTest {
         dialog: PanelDialog? = null,
         theme: Int = PanelThemeId.STOCK_DARK,
         style: PanelStyle = PanelStyle.AYN,
+        playing: Boolean = false,
+        steady: Boolean = false,
+        wallpaper: Boolean = false,
+        media: MediaTrack? = null,
+        expand: Boolean = false,
+        outputs: Boolean = false,
     ) {
         val dir = out()
         runtime.setLayout(layout)
@@ -73,23 +88,72 @@ class PanelRenderTest {
         rule.setContent {
             val state by runtime.uiState.collectAsState()
             ThorPanelScreen(
+                media = media,
                 state = state.copy(
                     activeTab = tab,
+                    telemetry = if (playing) state.telemetry.copy(
+                        cpuTempC = 43f, fanPercent = 20,
+                        cpuCurFreqMhz = 3187f, gpuCurFreqMhz = 615f, powerWatts = 2.55f,
+                        ramUsedGb = 3.98f, ramTotalGb = 16f,
+                        fps = if (steady) 20 else 60,
+                        frameTimesMs = if (steady) List(30) { 50f }
+                            else listOf(17f, 16f, 16f, 25f, 18f, 16f, 17f, 33f, 16f, 16f, 17f),
+                    ) else state.telemetry,
+                    statusBar = if (playing) state.statusBar.copy(
+                        networkConnected = true, networkRxBytesPerSec = 1_234_567.0,
+                        bluetoothConnected = true, wifiConnected = true, batteryMinutes = 425,
+                        batteryPercent = 75,
+                    ) else state.statusBar,
                     activeDialog = dialog,
                     themeId = theme,
                     palette = PanelThemes.resolve(theme),
                     style = style,
                     fanMode = if (dialog == PanelDialog.FanControl) 6 else state.fanMode,
+                    fpsTarget = if (dialog == PanelDialog.FpsTarget) fi.voima.thor.panel.host.HostTileState(
+                        active = true, label = "40 FPS",
+                        options = listOf(120, 60, 40, 30).map { fi.voima.thor.panel.host.HostTileOption(120 / it, "$it FPS") },
+                        selected = 3, note = "Applies when a game starts",
+                    ) else state.fpsTarget,
                     replaySaveOptions = listOf(30, 60, 120, 300).map { ReplaySaveOption(it, "Save last ${fi.voima.thor.ui.seconds(it.toLong())}") },
                     replayDefaultOption = 60,
                 ),
-                callbacks = runtime.callbacks,
+                callbacks = runtime.callbacks.copy(mediaOutputs = {
+                    MediaOutputs(listOf(
+                        MediaOutput(1, "Thor speakers", MediaOutput.Kind.SPEAKER, false),
+                        MediaOutput(2, "Alice’s AirPods Pro", MediaOutput.Kind.BLUETOOTH, true, 65),
+                        MediaOutput(3, "Wired headphones", MediaOutput.Kind.WIRED, false),
+                        MediaOutput(4, "USB audio", MediaOutput.Kind.USB, false),
+                    ), manual = true)
+                }),
             )
         }
         rule.mainClock.advanceTimeBy(1500); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500)
+        if (expand) {
+            rule.onNodeWithTag("media_island").performClick()
+            rule.mainClock.advanceTimeByFrame()
+            rule.waitForIdle()
+            rule.mainClock.advanceTimeBy(900)
+            rule.waitForIdle()
+        }
+        if (outputs) {
+            rule.onNodeWithContentDescription("Audio output").performClick()
+            rule.mainClock.advanceTimeByFrame()
+            rule.waitForIdle()
+            rule.mainClock.advanceTimeBy(900)
+            rule.waitForIdle()
+        }
         val root = rule.activity.window.decorView
         val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-        root.draw(Canvas(bmp))
+        val canvas = Canvas(bmp)
+        if (wallpaper) {
+            // The panel decodes on an IO thread. Wait for the red corner of the sample photo.
+            rule.waitUntil(timeoutMillis = 5_000) {
+                rule.mainClock.advanceTimeByFrame()
+                rule.runOnUiThread { root.draw(canvas) }
+                val pixel = bmp.getPixel(8, 8)
+                android.graphics.Color.red(pixel) > android.graphics.Color.blue(pixel) + 25
+            }
+        } else root.draw(canvas)
         File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
@@ -122,8 +186,105 @@ class PanelRenderTest {
         runtime.prefs.putString(PanelPrefs.KEY_QUICK_TILE_ORDER, reordered.joinToString(","))
     }
 
+    @Test fun compactDark() = island("dark", PanelThemeId.DARK, PanelStyle.VOIMA, false)
+    @Test fun expandedDark() = island("dark", PanelThemeId.DARK, PanelStyle.VOIMA, true)
+    @Test fun compactLight() = island("light", PanelThemeId.VOIMATHOR, PanelStyle.VOIMA, false)
+    @Test fun expandedLight() = island("light", PanelThemeId.VOIMATHOR, PanelStyle.VOIMA, true)
+    @Test fun compactAyn() = island("ayn", PanelThemeId.VOIMATHOR, PanelStyle.AYN, false)
+    @Test fun expandedAyn() = island("ayn", PanelThemeId.VOIMATHOR, PanelStyle.AYN, true)
+
+    @Test fun outputsDark() = island("dark", PanelThemeId.DARK, PanelStyle.VOIMA, true, true)
+    @Test fun outputsLight() = island("light", PanelThemeId.VOIMATHOR, PanelStyle.VOIMA, true, true)
+
+    @Test fun remoteSession() = island("remote", PanelThemeId.DARK, PanelStyle.VOIMA, true,
+        remote = RemotePlayback("Kitchen speaker", 45))
+    @Test fun remoteOutputs() = island("remote", PanelThemeId.VOIMATHOR, PanelStyle.AYN, true, true,
+        remote = RemotePlayback(null, 45))
+
+    private fun island(name: String, theme: Int, style: PanelStyle, expand: Boolean, outputs: Boolean = false,
+        remote: RemotePlayback? = null,
+    ) {
+        out()
+        val cover = android.graphics.BitmapFactory.decodeStream(javaClass.getResourceAsStream("/island-cover.png"))
+        val track = MediaTrack("Afterglow", "Mira Vale", cover, 216_000, 84_000, 0, 1f, true, remote = remote)
+        val stage = if (outputs) "outputs" else if (expand) "expanded" else "compact"
+        render("island_${stage}_$name", 1, theme = theme, style = style, playing = true, media = track, expand = expand, outputs = outputs)
+    }
+
+    @Test fun wallpaper_ayn_dark_busy_normal() =
+        wallpaper("ayn_dark_busy_normal", PanelStyle.AYN, PanelThemeId.DARK, bright = false, soften = false)
+    @Test fun wallpaper_ayn_dark_busy_soft() =
+        wallpaper("ayn_dark_busy_soft", PanelStyle.AYN, PanelThemeId.DARK, bright = false, soften = true)
+    @Test fun wallpaper_ayn_dark_bright_normal() =
+        wallpaper("ayn_dark_bright_normal", PanelStyle.AYN, PanelThemeId.DARK, bright = true, soften = false)
+    @Test fun wallpaper_ayn_dark_bright_soft() =
+        wallpaper("ayn_dark_bright_soft", PanelStyle.AYN, PanelThemeId.DARK, bright = true, soften = true)
+    @Test fun wallpaper_ayn_voimathor_busy_normal() =
+        wallpaper("ayn_voimathor_busy_normal", PanelStyle.AYN, PanelThemeId.VOIMATHOR, bright = false, soften = false)
+    @Test fun wallpaper_ayn_voimathor_busy_soft() =
+        wallpaper("ayn_voimathor_busy_soft", PanelStyle.AYN, PanelThemeId.VOIMATHOR, bright = false, soften = true)
+    @Test fun wallpaper_ayn_voimathor_bright_normal() =
+        wallpaper("ayn_voimathor_bright_normal", PanelStyle.AYN, PanelThemeId.VOIMATHOR, bright = true, soften = false)
+    @Test fun wallpaper_ayn_voimathor_bright_soft() =
+        wallpaper("ayn_voimathor_bright_soft", PanelStyle.AYN, PanelThemeId.VOIMATHOR, bright = true, soften = true)
+    @Test fun wallpaper_voima_dark_busy_normal() =
+        wallpaper("voima_dark_busy_normal", PanelStyle.VOIMA, PanelThemeId.DARK, bright = false, soften = false)
+    @Test fun wallpaper_voima_dark_busy_soft() =
+        wallpaper("voima_dark_busy_soft", PanelStyle.VOIMA, PanelThemeId.DARK, bright = false, soften = true)
+    @Test fun wallpaper_voima_dark_bright_normal() =
+        wallpaper("voima_dark_bright_normal", PanelStyle.VOIMA, PanelThemeId.DARK, bright = true, soften = false)
+    @Test fun wallpaper_voima_dark_bright_soft() =
+        wallpaper("voima_dark_bright_soft", PanelStyle.VOIMA, PanelThemeId.DARK, bright = true, soften = true)
+    @Test fun wallpaper_voima_voimathor_busy_normal() =
+        wallpaper("voima_voimathor_busy_normal", PanelStyle.VOIMA, PanelThemeId.VOIMATHOR, bright = false, soften = false)
+    @Test fun wallpaper_voima_voimathor_busy_soft() =
+        wallpaper("voima_voimathor_busy_soft", PanelStyle.VOIMA, PanelThemeId.VOIMATHOR, bright = false, soften = true)
+    @Test fun wallpaper_voima_voimathor_bright_normal() =
+        wallpaper("voima_voimathor_bright_normal", PanelStyle.VOIMA, PanelThemeId.VOIMATHOR, bright = true, soften = false)
+    @Test fun wallpaper_voima_voimathor_bright_soft() =
+        wallpaper("voima_voimathor_bright_soft", PanelStyle.VOIMA, PanelThemeId.VOIMATHOR, bright = true, soften = true)
+
+    private fun wallpaper(name: String, style: PanelStyle, theme: Int, bright: Boolean, soften: Boolean) {
+        out()
+        val source = File(ctx.cacheDir, "sample.png")
+        val photo = Bitmap.createBitmap(1240, 1080, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(photo)
+        canvas.drawColor(0xffe44441.toInt())
+        val paint = android.graphics.Paint().apply { color = 0xff2365e9.toInt() }
+        canvas.drawCircle(1170f, 880f, 890f, paint)
+        paint.color = android.graphics.Color.WHITE
+        canvas.drawCircle(1250f, 100f, 460f, paint)
+        if (bright) {
+            canvas.drawColor(android.graphics.Color.WHITE)
+            paint.color = 0xffffdb71.toInt()
+            canvas.drawCircle(520f, 530f, 450f, paint)
+        } else {
+            val random = kotlin.random.Random(42)
+            repeat(800) {
+                paint.color = random.nextInt() or 0xff000000.toInt()
+                canvas.drawCircle(random.nextFloat() * 1240, random.nextFloat() * 1080, random.nextFloat() * 38, paint)
+            }
+        }
+        paint.color = android.graphics.Color.RED
+        canvas.drawRect(0f, 0f, 48f, 48f, paint)
+        source.outputStream().use { photo.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        photo.recycle()
+        try {
+            runBlocking { PanelWallpaper.replace(ctx, runtime.prefs, android.net.Uri.fromFile(source)) }
+            runtime.prefs.putBoolean(PanelWallpaper.SOFTEN, soften)
+            render(name, 1, theme = theme, style = style, playing = true, steady = bright, wallpaper = true)
+        } finally {
+            source.delete()
+            runBlocking { PanelWallpaper.replace(ctx, runtime.prefs, null) }
+        }
+    }
+
+    @Test fun playing() = render("playing", 1, playing = true)
+    @Test fun playingLight() = render("playing_light", 1, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA, playing = true)
     @Test fun fan() = render("fan", 1, dialog = PanelDialog.FanControl, theme = PanelThemeId.STOCK_LIGHT)
     @Test fun replay() = render("replay", 1, dialog = PanelDialog.InstantReplay, theme = PanelThemeId.AURORA)
+    @Test fun fpsTarget() = render("fps_target", 1, dialog = PanelDialog.FpsTarget)
+    @Test fun voimaFpsTarget() = render("voima_fps_target", 1, dialog = PanelDialog.FpsTarget, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA)
     @Test fun themes() = render("themes", 1, dialog = PanelDialog.ThemeMode, theme = PanelThemeId.DARK)
     @Test fun record() = render("record", 1, dialog = PanelDialog.ScreenRecord)
     @Test fun screenshot() = render("screenshot", 1, dialog = PanelDialog.Screenshot)

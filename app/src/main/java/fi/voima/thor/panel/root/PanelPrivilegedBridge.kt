@@ -1,7 +1,6 @@
 package fi.voima.thor.panel.root
 
 import android.content.Context
-import android.media.MediaScannerConnection
 import android.os.IBinder
 import android.os.IInterface
 import android.os.Parcel
@@ -14,6 +13,10 @@ import fi.voima.thor.panel.controls.RootShellControlBackend
 import fi.voima.thor.panel.controls.ScreenCastInfo
 import fi.voima.thor.panel.controls.ScreenshotTarget
 import fi.voima.thor.panel.controls.SettingsNamespace
+import fi.voima.thor.replay.CaptureFolders
+import fi.voima.thor.replay.CaptureKind
+import fi.voima.thor.replay.CaptureOutput
+import fi.voima.thor.replay.ReplaySettings
 import java.io.File
 import java.lang.reflect.Proxy
 import java.text.SimpleDateFormat
@@ -202,53 +205,39 @@ class PanelPrivilegedBridge(
 
     override fun captureScreenshot(target: ScreenshotTarget, combineBoth: Boolean): Result<String> {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val baseDir = WatchdogPolicy.SCREENSHOT_DIR_PREFIX
-        val topPath = "${baseDir}Screenshot_${stamp}_top.png"
-        val bottomPath = "${baseDir}Screenshot_${stamp}_bottom.png"
-        val combinedPath = "${baseDir}Screenshot_${stamp}_both.png"
-
         val mode = when (target) {
-            ScreenshotTarget.TOP -> 0
+            ScreenshotTarget.TOP, ScreenshotTarget.ASK -> 0
             ScreenshotTarget.BOTTOM -> 1
             ScreenshotTarget.BOTH -> 2
-            ScreenshotTarget.ASK -> 0
         }
-        val ok = worker.captureScreenshot(
-            targetMode = mode,
-            topPath = if (mode == 0 || mode == 2) topPath else null,
-            bottomPath = if (mode == 1 || mode == 2) bottomPath else null,
-            combinedPath = if (mode == 2 && combineBoth) combinedPath else null,
-        )
+        // The files are opened here, in the default folder or the picked one, and the worker only writes into them.
+        val names = when {
+            mode == 2 && combineBoth -> listOf(null, null, "both")
+            mode == 2 -> listOf("top", "bottom", null)
+            mode == 1 -> listOf(null, "bottom", null)
+            else -> listOf("top", null, null)
+        }
+        val settings = ReplaySettings.get(context)
+        val tree = settings.value.shotTree
+        val outputs = mutableListOf<CaptureOutput?>()
+        try {
+            for (name in names) outputs += name?.let { CaptureFolders.open(context, CaptureKind.SHOT, tree, "Screenshot_${stamp}_$it.png") }
+        } catch (t: Throwable) {
+            outputs.forEach { it?.abort() }
+            return Result.failure(t)
+        }
+        val ok = worker.captureScreenshot(mode, outputs[0]?.pfd, outputs[1]?.pfd, outputs[2]?.pfd)
+        val opened = outputs.filterNotNull()
         if (!ok) {
+            opened.forEach { it.abort() }
             return Result.failure(IllegalStateException("Screenshot capture failed"))
         }
-
-        val scanPaths = mutableListOf<String>()
-        val resultPath = when {
-            mode == 2 && combineBoth -> {
-                File(topPath).delete()
-                File(bottomPath).delete()
-                scanPaths += combinedPath
-                combinedPath
-            }
-            mode == 2 -> {
-                scanPaths += topPath
-                scanPaths += bottomPath
-                topPath
-            }
-            mode == 1 -> {
-                scanPaths += bottomPath
-                bottomPath
-            }
-            else -> {
-                scanPaths += topPath
-                topPath
-            }
-        }
-        runCatching {
-            MediaScannerConnection.scanFile(context, scanPaths.toTypedArray(), arrayOf("image/png"), null)
-        }
-        return Result.success(resultPath)
+        opened.forEach { it.commit() }
+        val first = opened.first()
+        if (first.lost) settings.update { if (it.shotTree == tree) it.copy(shotTree = null) else it }
+        return Result.success(
+            if (first.missing) "Screenshot saved to ${first.folder}. Your screenshot folder isn't available." else "Screenshot saved",
+        )
     }
 
     override fun sendInputKeyEvent(displayId: Int, keyCode: Int): Boolean =
@@ -264,32 +253,32 @@ class PanelPrivilegedBridge(
  *
  * This allows Voimathor's bottom-screen panel overlay to remain visible above apps that set
  * `PRIVATE_FLAG_HIDE_NON_SYSTEM_OVERLAY_WINDOWS`.
+ *
+ * The relay forwards the live Binder parcel (it carries the IWindow Binder, and the reply an InputChannel
+ * fd), so it can't be marshalled to bytes. Which transaction is the add is not looked up by code: the app
+ * can't read the hidden `TRANSACTION_*` fields, so every transaction made while a type 2021 add is under
+ * way on this thread is relayed, and the worker checks the code against its own list.
  */
 object WindowSessionProxy {
     private const val TAG = "WindowSessionProxy"
     private const val TYPE_BOOT_PROGRESS = 2021
     @Volatile private var installed = false
 
+    @Synchronized
     fun install(worker: PanelWorkerClient): Boolean {
         if (installed) return true
         return runCatching {
             val wmgClass = Class.forName("android.view.WindowManagerGlobal")
             val getSession = wmgClass.getMethod("getWindowSession")
             val original = getSession.invoke(null) as? IInterface ?: return false
+            if (Proxy.isProxyClass(original.javaClass)) {
+                installed = true
+                return true
+            }
             val sessionInterface = Class.forName("android.view.IWindowSession")
+            val stubClass = Class.forName("android.view.IWindowSession\$Stub")
             val originalBinder = original.asBinder()
 
-            val stubClass = Class.forName("android.view.IWindowSession\$Stub")
-            val txCodeByName = mutableMapOf<String, Int>()
-            for (field in stubClass.declaredFields) {
-                if (field.name.startsWith("TRANSACTION_addToDisplay")) {
-                    field.isAccessible = true
-                    val methodName = field.name.removePrefix("TRANSACTION_")
-                    txCodeByName[methodName] = field.getInt(null)
-                }
-            }
-
-            // Wrap the underlying IBinder so calls for TYPE_BOOT_PROGRESS relay through the UID 0 worker.
             val relayActive = ThreadLocal<Boolean>()
             val proxiedBinder = Proxy.newProxyInstance(
                 IBinder::class.java.classLoader,
@@ -300,27 +289,14 @@ object WindowSessionProxy {
                     val data = args[1] as Parcel
                     val reply = args[2] as? Parcel
                     val flags = args[3] as Int
-                    if (code in txCodeByName.values) {
-                        // Known limitation, pending a device-verified rewrite: addToDisplay parcels carry the
-                        // IWindow Binder, and Parcel.marshall() throws for any parcel holding Binder objects or
-                        // FDs. This relay therefore fails and the caller falls back to type 2038
-                        // (attachPreferringPrivilegedType logs it). A working relay must forward the live
-                        // parcels with Parcel.appendFrom inside the Binder transaction, both ways.
-                        val payload = runCatching { data.marshall() }.getOrElse {
-                            Log.w(TAG, "Type 2021 relay cannot marshal addToDisplay (it carries Binder objects)", it)
-                            throw IllegalStateException("privileged window relay unavailable", it)
-                        }
-                        val relayed = worker.windowSessionTransact(originalBinder, code, flags, payload)
-                            ?: throw IllegalStateException("privileged window relay: worker unavailable")
-                        val (ok, replyBytes) = relayed
-                        if (reply != null && replyBytes.isNotEmpty()) {
-                            reply.unmarshall(replyBytes, 0, replyBytes.size)
-                            reply.setDataPosition(0)
-                        }
-                        return@newProxyInstance ok
+                    when (worker.relayWindowSessionTransact(originalBinder, code, data, reply, flags)) {
+                        true -> return@newProxyInstance true
+                        false -> Log.w(TAG, "Worker refused the type 2021 relay (code=$code)")
+                        null -> Log.w(TAG, "Root worker unavailable for the type 2021 relay")
                     }
+                    // Sent as the app, the add is denied and the caller falls back to type 2038.
                 }
-                if (args == null) method.invoke(originalBinder) else method.invoke(originalBinder, *args)
+                invokeUnwrapped(method, originalBinder, args)
             } as IBinder
 
             val relayedSession = stubClass.getMethod("asInterface", IBinder::class.java)
@@ -330,30 +306,33 @@ object WindowSessionProxy {
                 sessionInterface.classLoader,
                 arrayOf(sessionInterface),
             ) { _, method, args ->
-                val isAddToDisplay = method.name.startsWith("addToDisplay")
                 val lp = args?.firstOrNull { it is WindowManager.LayoutParams } as? WindowManager.LayoutParams
-                if (isAddToDisplay && lp?.type == TYPE_BOOT_PROGRESS) {
+                if (method.name.startsWith("addToDisplay") && lp?.type == TYPE_BOOT_PROGRESS) {
                     relayActive.set(true)
                     try {
-                        return@newProxyInstance if (args == null) {
-                            method.invoke(relayedSession)
-                        } else {
-                            method.invoke(relayedSession, *args)
-                        }
+                        return@newProxyInstance invokeUnwrapped(method, relayedSession, args)
                     } finally {
                         relayActive.set(false)
                     }
                 }
-                if (args == null) method.invoke(original) else method.invoke(original, *args)
+                invokeUnwrapped(method, original, args)
             }
 
             val field = wmgClass.getDeclaredField("sWindowSession")
             field.isAccessible = true
             field.set(null, sessionProxy)
             installed = true
+            Log.i(TAG, "Installed the type 2021 window session relay")
             true
         }.onFailure {
             Log.w(TAG, "Failed to install WindowSessionProxy", it)
         }.getOrDefault(false)
     }
+
+    private fun invokeUnwrapped(method: java.lang.reflect.Method, target: Any, args: Array<out Any?>?): Any? =
+        try {
+            if (args == null) method.invoke(target) else method.invoke(target, *args)
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            throw e.targetException ?: e
+        }
 }

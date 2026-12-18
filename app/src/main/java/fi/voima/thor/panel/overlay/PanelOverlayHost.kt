@@ -19,6 +19,9 @@ import android.view.View
 import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
@@ -37,6 +40,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.root.PanelPrivilegedBridge
+import fi.voima.thor.panel.media.PanelMedia
 import fi.voima.thor.panel.theme.ThorMetrics
 import fi.voima.thor.panel.ui.ThorPanelCallbacks
 import fi.voima.thor.panel.ui.ThorPanelScreen
@@ -151,7 +155,29 @@ class PanelOverlayHost(
                 setViewTreeViewModelStoreOwner(owner)
                 setContent {
                     val state by uiState.collectAsState()
+                    val media = if (state.mediaEnabled && !state.setupPreviewActive && !state.tileEdit.active) {
+                        val sessions = remember { PanelMedia(displayContext) }
+                        DisposableEffect(sessions) {
+                            sessions.start()
+                            onDispose { sessions.stop() }
+                        }
+                        sessions
+                    } else null
+                    val track = media?.track
+                    val takeInput = track != null && state.mediaDpad
+                    LaunchedEffect(takeInput) {
+                        if (isAttachedToWindow && isFocusable != takeInput) {
+                            isFocusable = takeInput
+                            isFocusableInTouchMode = takeInput
+                            val flag = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            lp.flags = if (takeInput) lp.flags and flag.inv() else lp.flags or flag
+                            wm.updateViewLayout(this@apply, lp)
+                            if (takeInput) requestFocus()
+                        }
+                    }
                     ThorPanelScreen(
+                        media = track,
+                        onMediaCommand = { media?.command(it) },
                         state = state,
                         callbacks = callbacks,
                     )

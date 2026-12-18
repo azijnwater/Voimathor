@@ -8,14 +8,9 @@ import java.nio.file.Files
  */
 object WatchdogPolicy {
     const val ALLOWED_WRITABLE_PROP: String = "sys.temp.disabled.touch"
-    const val SCREENSHOT_DIR_PREFIX: String = "/sdcard/Pictures/Screenshots/"
     const val RECORDING_DIR_SDCARD_PREFIX: String = "/sdcard/Movies/"
     const val RECORDING_DIR_EMULATED_PREFIX: String = "/storage/emulated/0/Movies/"
 
-    private val SCREENSHOT_DIR_PREFIXES = listOf(
-        SCREENSHOT_DIR_PREFIX,
-        "/storage/emulated/0/Pictures/Screenshots/",
-    )
     private val RECORDING_DIR_PREFIXES = listOf(
         RECORDING_DIR_SDCARD_PREFIX,
         RECORDING_DIR_EMULATED_PREFIX,
@@ -42,14 +37,6 @@ object WatchdogPolicy {
     fun isValidSettingNamespace(namespace: String): Boolean = namespace in ALLOWED_NAMESPACES
 
     fun isValidSettingKey(key: String): Boolean = SETTING_KEY_REGEX.matches(key)
-
-    fun isValidScreenshotPath(path: String): Boolean {
-        if (path.isEmpty() || path.contains("..")) return false
-        val prefix = SCREENSHOT_DIR_PREFIXES.firstOrNull { path.startsWith(it) } ?: return false
-        if (!path.endsWith(".png", ignoreCase = true)) return false
-        val name = path.removePrefix(prefix)
-        return name.isNotEmpty() && !name.contains('/') && !name.contains('\\')
-    }
 
     fun isValidRecordingPath(path: String): Boolean {
         if (path.isEmpty() || path.contains("..")) return false
@@ -83,12 +70,6 @@ object WatchdogPolicy {
                 canonicalFile.startsWith("$expectedDir${File.separator}")
         }
     }
-
-    fun isCanonicalScreenshotPath(
-        path: String,
-        storageRoots: List<File> = DEFAULT_STORAGE_ROOTS,
-    ): Boolean = isValidScreenshotPath(path) &&
-        isCanonicalPathUnderSubdir(path, "Pictures/Screenshots", storageRoots)
 
     fun isCanonicalRecordingPath(
         path: String,

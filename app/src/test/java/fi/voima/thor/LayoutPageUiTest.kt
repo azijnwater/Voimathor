@@ -20,8 +20,8 @@ import fi.voima.thor.panel.model.Readouts
 import fi.voima.thor.panel.model.StartPage
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.ui.assistant.PanelSettings
-import fi.voima.thor.ui.assistant.ButtonPage
-import fi.voima.thor.ui.assistant.ModeControlsPage
+import fi.voima.thor.ui.assistant.ButtonSections
+import fi.voima.thor.ui.assistant.ModePageSection
 import fi.voima.thor.ui.assistant.QuickToggleModel
 import fi.voima.thor.ui.assistant.TileGridControls
 import fi.voima.thor.ui.theme.VoimaTheme
@@ -62,8 +62,8 @@ class LayoutPageUiTest {
                 val layout = runtime.layout.collectAsState().value
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     TileGridControls(layout, QuickToggleModel(snap).activeKeys.size) { runtime.updateLayout(it) }
-                    ModeControlsPage(panel, snap)
-                    ButtonPage(panel, snap)
+                    ModePageSection(panel, snap)
+                    ButtonSections(panel, snap)
                 }
             }
         }

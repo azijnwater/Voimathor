@@ -41,14 +41,6 @@ class WatchdogPolicyTest {
         assertFalse(WatchdogPolicy.isValidSettingKey("bad;key"))
         assertFalse(WatchdogPolicy.isValidSettingKey(""))
 
-        // Screenshot path
-        assertTrue(WatchdogPolicy.isValidScreenshotPath("/sdcard/Pictures/Screenshots/Screenshot_2026_top.png"))
-        assertTrue(WatchdogPolicy.isValidScreenshotPath("/storage/emulated/0/Pictures/Screenshots/Screenshot_2026_top.png"))
-        assertFalse(WatchdogPolicy.isValidScreenshotPath("/sdcard/Pictures/Screenshots/../evil.png"))
-        assertFalse(WatchdogPolicy.isValidScreenshotPath("/sdcard/Pictures/Screenshots/sub/a.png"))
-        assertFalse(WatchdogPolicy.isValidScreenshotPath("/data/local/tmp/a.png"))
-        assertFalse(WatchdogPolicy.isValidScreenshotPath("/sdcard/Pictures/Screenshots/a.jpg"))
-
         // Recording path
         assertTrue(WatchdogPolicy.isValidRecordingPath("/sdcard/Movies/Voimathor_2026.mp4"))
         assertTrue(WatchdogPolicy.isValidRecordingPath("/storage/emulated/0/Movies/Voimathor_2026.mp4"))

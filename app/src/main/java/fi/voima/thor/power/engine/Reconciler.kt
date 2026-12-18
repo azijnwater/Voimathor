@@ -166,11 +166,15 @@ internal class Reconciler(
 
     private fun CpuPolicy.allOffline() = cpus.all { it in offline }
 
-    /** Holds AYN's performance mode at Standard, recording the old value first, so the vendor doesn't pin the mins. */
+    /**
+     * Holds AYN's performance mode at Standard, so the vendor doesn't pin the mins. The mode found when power first
+     * tunes, Standard included, is the one hand-back puts back: a mode the vendor sets later, while power holds
+     * Standard, was never the owner's own and must not be restored when Manage power goes off.
+     */
     private fun holdStandardPerfMode() {
         val mode = vendorPerfMode() ?: return
-        if (mode == PowerPlans.PERF_STANDARD) return
         ledger.edit { it.perfMode(mode) }
+        if (mode == PowerPlans.PERF_STANDARD) return
         port.apply(listOf(PowerPlans.perfMode(PowerPlans.PERF_STANDARD)))
         settleUntil = now() + PERF_SETTLE_MS
     }
