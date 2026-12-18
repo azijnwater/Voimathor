@@ -39,6 +39,35 @@ class PowerStoreTest {
         assertEquals("only once", FrameShare.HALF, reopen().value.frameShare)
     }
 
+    @Test fun goingBackToStableSavesSharesItRunsTheSame() {
+        val store = PowerStore(prefs())
+        store.setFrameShare(FrameShare.QUARTER)
+        store.saveGame(GameSettings("com.g", share = FrameShare.HALF))
+        store.saveAsScreenShares(60)
+        // Stable 1.0.1 at 60 Hz: Half is 30 fps, Match 60, as this build ran them.
+        assertEquals(FrameShare.HALF, reopen().value.frameShare)
+        assertEquals(FrameShare.MATCH, reopen().value.games.getValue("com.g").share)
+        assertEquals("the running settings stay fixed rates", FrameShare.QUARTER, store.value.frameShare)
+        store.setPark(false)
+        assertEquals("later writes keep the shares", FrameShare.HALF, reopen().value.frameShare)
+
+        // Back on a newer build, the shares move to the fps they ran at.
+        val newer = reopen()
+        newer.migrateFrameTargets(60)
+        assertEquals(FrameShare.QUARTER, newer.value.frameShare)
+        assertEquals(FrameShare.HALF, newer.value.games.getValue("com.g").share)
+    }
+
+    @Test fun aFailedSwitchKeepsTheFixedRates() {
+        val store = PowerStore(prefs())
+        store.setFrameShare(FrameShare.QUARTER)
+        store.saveAsScreenShares(60)
+        store.keepFixedTargets()
+        val again = reopen()
+        again.migrateFrameTargets(60)
+        assertEquals(FrameShare.QUARTER, again.value.frameShare)
+    }
+
     @Test fun aNewStoreNeedsNoMove() {
         val store = PowerStore(prefs())
         store.setFrameShare(FrameShare.MATCH)

@@ -47,6 +47,15 @@ class FrameTargetTest {
         assertEquals(FrameShare.QUARTER, FrameTarget.fromScreenShare(FrameShare.QUARTER, 60))
     }
 
+    @Test fun aShareForAnOlderBuildRunsAtTheSameFps() {
+        for (hz in listOf(60, 120)) for (target in FrameShare.entries) {
+            val share = FrameTarget.toScreenShare(target, hz)
+            assertEquals("$target at $hz Hz", FrameTarget.resolve(target, hz).fps, hz / share.divisor)
+            assertEquals("$target at $hz Hz, back", FrameTarget.resolve(target, hz).running, FrameTarget.fromScreenShare(share, hz))
+        }
+        for (target in FrameShare.entries) assertEquals(target, FrameTarget.toScreenShare(target, 120))
+    }
+
     @Test fun unreadableRateHolds60() {
         for (share in FrameShare.entries) assertEquals(60, FrameTarget.resolve(share, null).fps)
     }

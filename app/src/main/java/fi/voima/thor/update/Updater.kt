@@ -13,6 +13,7 @@ import fi.voima.thor.BuildConfig
 import fi.voima.thor.core.TopScreen
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.settings.AppConfigBackup
+import fi.voima.thor.power.facade.VoimaPower
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -284,13 +285,17 @@ class Updater internal constructor(
         Log.i(TAG, "install ${release.key}")
         _state.value = UpdateState.Installing(release)
         // Going back to Stable keeps the settings; a copy is saved first all the same.
-        if (release.toStable) AppConfigBackup.saveCopy(app, "before-switch")
+        if (release.toStable) {
+            AppConfigBackup.saveCopy(app, "before-switch")
+            device.saveForStable()
+        }
         // The window closes with the old app; MY_PACKAGE_REPLACED opens it again when it was open (reopenIfAsked).
         prefs.edit().putLong(KEY_REOPEN, if (windowOpen) System.currentTimeMillis() else 0L).commit()
         device.commit(fileFor(release))
     }
 
     internal fun installFailed(message: String?) {
+        device.keepSettings()
         _state.value = UpdateState.Failed(UpdateProblem.INSTALL_FAILED, message)
     }
 
@@ -389,9 +394,20 @@ internal interface UpdaterDevice {
     fun commit(file: File)
     fun screenOn(): Boolean
     fun top(): TopApp
+
+    /** Before going back to Stable: saves the settings the way the stable build reads them. */
+    fun saveForStable() {}
+
+    /** After an install that failed: saves the settings this build's way again. */
+    fun keepSettings() {}
 }
 
 internal class AndroidUpdaterDevice(private val app: Context) : UpdaterDevice {
+    // Stable 1.0.1 reads a frame target as a share of the screen's rate; this build saves fixed rates.
+    override fun saveForStable() = VoimaPower.of(app).let { it.store.saveAsScreenShares(it.state.value.screenHz) }
+
+    override fun keepSettings() = VoimaPower.of(app).store.keepFixedTargets()
+
     override fun readApk(file: File): ApkFacts? {
         val pm = app.packageManager
         val signing = PackageManager.GET_SIGNING_CERTIFICATES.toLong()

@@ -76,4 +76,13 @@ object FrameTarget {
         val ran = offers.lastOrNull { it.first.divisor <= share.divisor }?.second ?: offers.firstOrNull()?.second ?: FALLBACK_FPS
         return FrameShare.entries.minBy { abs(fps(it) - ran) }
     }
+
+    /**
+     * The reverse of [fromScreenShare], for a build that reads the target as a share of the screen's rate (settings
+     * format 1, Stable 1.0.1): the share that runs at the fps [target] runs at on a [screenHz] screen.
+     */
+    fun toScreenShare(target: FrameShare, screenHz: Int): FrameShare {
+        val fps = resolve(target, screenHz).fps
+        return FrameShare.entries.firstOrNull { screenHz % it.divisor == 0 && screenHz / it.divisor == fps } ?: FrameShare.MATCH
+    }
 }

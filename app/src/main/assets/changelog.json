@@ -1,5 +1,19 @@
 [
   {
+    "version": "1.1.1",
+    "nightly": true,
+    "Changes": [
+      {
+        "text": "New version numbers: stable releases use even numbers in the middle (1.0.x, then 1.2.0), nightlies the odd number in between (1.1.1, 1.1.2, ...). A nightly no longer looks like a fix for the stable before it."
+      }
+    ],
+    "Fixes": [
+      {
+        "text": "Going back to Stable works again. Set the channel to Stable in About > Updates and Voimathor offers Stable 1.0.1 without losing your settings. Your frame targets are saved the way 1.0.1 reads them, so games keep the same fps. On nightly 1.0.3, update to this nightly first."
+      }
+    ]
+  },
+  {
     "version": "1.0.3",
     "nightly": true,
     "New": [

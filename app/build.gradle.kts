@@ -25,8 +25,9 @@ val voimaVersionCode: Int = providers.gradleProperty("voimathor.versionCode").or
 
 // The format of the stored settings. Raise it with any change to a stored format that an older build can't read: the
 // updater only goes back from a nightly to a stable build of the same format. The APK carries it as meta-data.
-// 2 (nightly 1.0.3): frame targets became fixed rates; an older build reads them as shares of the screen rate.
-val settingsFormat = 2
+// Nightly 1.0.3 said 2 (frame targets became fixed rates, which an older build reads as shares of the screen rate).
+// From 1.1.1 a switch to Stable saves them as shares first (PowerStore.saveAsScreenShares), so it is 1 again.
+val settingsFormat = 1
 
 // The GitHub API the updater asks. A local test server for the updater sets it to an http:// address; then that one
 // host may be reached without TLS. Normal builds keep api.github.com and no cleartext.

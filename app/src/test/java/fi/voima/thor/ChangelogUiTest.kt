@@ -75,8 +75,10 @@ class ChangelogUiTest {
         rule.onNodeWithText("Full changelog").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
         rule.onNodeWithText("Changelog").assertIsDisplayed()
         assertEquals(SystemPage.CHANGELOG.name, nav.route.child)
-        val notes = Changelog.read(rule.activity)
-        repeat(notes.first().entries.size + 1) {
+        // Down through the items until the page scrolls; a short newest entry fits without scrolling.
+        val items = Changelog.read(rule.activity).sumOf { it.entries.size }
+        for (i in 0..items) {
+            if (nav.scrolls.getValue(nav.route.scrollKey).value > 0) break
             rule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
             rule.waitForIdle()
         }
