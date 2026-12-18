@@ -66,6 +66,8 @@ data class DiagnosticsData(
     val problems: List<Problem>,
     /** What lies behind the problem now, one line per value that didn't take. */
     val problemDetail: String? = null,
+    /** For the bug report: name a game in front only when it has its own settings; any other is "a game". */
+    val nameOnlySavedGames: Boolean = false,
 )
 
 /** Section 18's "Copy diagnostics" text. */
@@ -76,6 +78,8 @@ object PowerDiagnostics {
 
         val st = d.state
         val s = st.settings
+        val onlySaved = d.nameOnlySavedGames
+        fun gameName(pkg: String) = if (!onlySaved || pkg in s.games) pkg else "a game"
         append("Voimathor power diagnostics\n")
         line("App version", d.about?.appVersion)
         line("Android", d.about?.android)
@@ -86,7 +90,7 @@ object PowerDiagnostics {
         line("Blocked", st.blocked?.name?.lowercase() ?: "no")
         line("Helper", helper(st.helper))
         line("PServer", d.rootUp?.let { if (it) "up" else "down" })
-        line("Mode in effect", mode(st.modeInEffect))
+        line("Mode in effect", modeName(st.modeInEffect))
         line("Why", st.source?.name?.lowercase() ?: "not running")
         line("Problem now", st.problem ?: "none")
         if (st.problem != null) d.problemDetail?.lines()?.forEach { append("  ").append(it).append('\n') }
@@ -158,10 +162,10 @@ object PowerDiagnostics {
         }
 
         section("Game and Auto")
-        line("Game in front", st.game ?: "none")
+        line("Game in front", st.game?.let(::gameName) ?: "none")
         val a = st.auto
         if (a == null) line("Auto", "no session") else {
-            line("Auto session", "${a.pkg} (${a.key})")
+            line("Auto session", if (onlySaved) gameName(a.pkg) else "${a.pkg} (${a.key})")
             line("GPU level", "${a.gpuLevel}${a.gpuMhz?.let { ", ${mhz(it)}" }.orEmpty()}")
             line("Big core parked", yesNo(a.parked))
             line("Cooling", yesNo(a.cooling))
@@ -195,7 +199,7 @@ object PowerDiagnostics {
         is HelperStatus.NotRunning -> "not running: ${h.message}"
     }
 
-    private fun mode(m: GameMode) = when (m) {
+    internal fun modeName(m: GameMode) = when (m) {
         is GameMode.Of -> m.mode.name
         is GameMode.Setup -> "setup ${m.id}"
         GameMode.Stock -> "STOCK"
@@ -205,7 +209,7 @@ object PowerDiagnostics {
         .joinToString(", ").ifEmpty { "all at top" }
 
     private fun game(g: GameSettings) = listOfNotNull(
-        g.mode?.let { "mode ${mode(it)}" },
+        g.mode?.let { "mode ${modeName(it)}" },
         g.fan?.let { "fan ${it.name}" },
         g.share?.let { "target ${it.name}" },
         g.park?.let { "park ${onOff(it)}" },

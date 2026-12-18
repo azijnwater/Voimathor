@@ -28,6 +28,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import fi.voima.thor.R
+import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
 import fi.voima.thor.ui.MainActivity
 import fi.voima.thor.panel.controls.MappingServiceBinder
@@ -152,7 +153,12 @@ class ThorPanelService : Service() {
                     runtime.controls.onExternalVolumeChanged()
                 }
                 displayModeUri -> runtime.prefs.writeAsync {
+                    val before = runtime.controls.state.value.displayMode
                     runtime.controls.refreshAll()
+                    val after = runtime.controls.state.value.displayMode
+                    if (after != before) {
+                        PanelEvents.record("Display mode", "${ThorSystemControls.displayModeName(after)}, changed outside the panel")
+                    }
                 }
             }
         }
@@ -202,9 +208,6 @@ class ThorPanelService : Service() {
             onDisplaysOffChanged = { off -> runtime.onDisplaysOffChanged(off) },
             isTouchLocked = { runtime.controls.state.value.touchLock },
         )
-        runtime.bridge.onSavedBrightnessUpdated = { displayId, linear ->
-            blankingHost.updateSavedBrightness(displayId, linear)
-        }
         toastHost = PanelToastHost(
             context = applicationContext,
             bridge = runtime.bridge,
@@ -337,7 +340,6 @@ class ThorPanelService : Service() {
             runtime.onRequestHideAfterSetupPreview = null
             runtime.setTileEditMode(false)
             runtime.setSetupPreviewMode(false)
-            runtime.bridge.onSavedBrightnessUpdated = null
             runtime.telemetry.stop()
             runtime.refreshRate.unregister()
             runtime.overviewProxyBinder.unbind()
@@ -442,6 +444,7 @@ class ThorPanelService : Service() {
         if (blankingHost.isDisplaysOff) {
             if (keyActionDown) {
                 wokeDisplaysOnButtonDown = true
+                PanelEvents.record("AYN button", "press: wake the displays")
                 blankingHost.setDisplaysOff(false)
             }
             return
@@ -463,21 +466,25 @@ class ThorPanelService : Service() {
             stockTakeoverDisabledAndStockActive = stockDisabledAndActive,
         )
         buttonState = result.nextState
+        val gesture = if (isLongPress) "hold" else "press"
 
         when (result.action) {
             AynButtonAction.IGNORE, AynButtonAction.NO_OP -> Unit
             AynButtonAction.BLANK_BOTTOM_SCREEN -> {
+                PanelEvents.record("AYN button", "$gesture: turn the bottom screen off")
                 hideOverlay(immediate = true)
                 runtime.prefs.writeAsync {
                     runtime.controls.setDisplayMode(DisplayMode.TOP_ONLY)
                 }
             }
             AynButtonAction.WAKE_BOTTOM_SCREEN -> {
+                PanelEvents.record("AYN button", "$gesture: turn the bottom screen on")
                 runtime.prefs.writeAsync {
                     runtime.controls.setDisplayMode(DisplayMode.DUAL)
                 }
             }
             AynButtonAction.TOGGLE_PANEL -> {
+                PanelEvents.record("AYN button", "$gesture: ${if (overlayHost.isShowing) "close" else "open"} the panel")
                 toggleOverlay()
                 runtime.prefs.writeAsync {
                     runtime.controls.restoreImePinOnUnlock()

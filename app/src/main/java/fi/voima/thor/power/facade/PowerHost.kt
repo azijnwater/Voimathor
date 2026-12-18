@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.database.ContentObserver
 import android.hardware.display.DisplayManager
 import android.view.Display
+import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
 import android.os.BatteryManager
 import android.os.Handler
@@ -71,6 +72,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -224,6 +226,11 @@ class PowerHost(context: Context) {
             }
         }
         scope.launch { systemIntFlow(FanPlans.KEY_MODE).collect { engine.vendorFanChanged() } }
+        scope.launch {
+            core.state.map { it.modeInEffect }.distinctUntilChanged().drop(1).collect {
+                PanelEvents.record("Power", "mode in effect: ${PowerDiagnostics.modeName(it)}")
+            }
+        }
         scope.launch {
             sampler.collectors.map { it > 0 }.distinctUntilChanged().collect { want ->
                 loop.post { sampleTimer(want) }
@@ -379,6 +386,8 @@ class PowerHost(context: Context) {
         if (after == before) return
         game.value = after
         engine.setGame(after)
+        // Never the package: the report must not say which app is open.
+        PanelEvents.record("Game", if (after != null) "a game started" else "game ended")
         VoimaPower.onForegroundGameChanged?.invoke(app, after != null)
         Banner.text(before, after, store.value, screenHz(), facts::label)?.let { _banners.tryEmit(it) }
     }
@@ -388,6 +397,7 @@ class PowerHost(context: Context) {
         if (game.value == null) return
         game.value = null
         engine.setGame(null)
+        PanelEvents.record("Game", "game ended")
         VoimaPower.onForegroundGameChanged?.invoke(app, false)
     }
 

@@ -39,8 +39,6 @@ class PanelPrivilegedBridge(
     val isDaemonConnected: Boolean get() = daemon.isConnected
     val isWorkerConnected: Boolean get() = worker.isConnected
 
-    @Volatile var onSavedBrightnessUpdated: ((displayId: Int, linear: Float) -> Unit)? = null
-
     fun initialize(replaceStockPreferred: Boolean = true): Boolean {
         return daemon.ensureConnected(replaceStockPreferred)
     }
@@ -155,11 +153,6 @@ class PanelPrivilegedBridge(
     override fun setDisplayBrightness(displayId: Int, linear: Float): Boolean {
         if (worker.setBrightness(displayId, linear, temporary = false)) return true
         return shellFallback.setDisplayBrightness(displayId, linear)
-    }
-
-    override fun updateSavedDisplayBrightness(displayId: Int, linear: Float): Boolean {
-        onSavedBrightnessUpdated?.invoke(displayId, linear)
-        return worker.updateSavedBrightness(displayId, linear)
     }
 
     override fun getImePinMode(): Int = worker.getPinScreenMode()

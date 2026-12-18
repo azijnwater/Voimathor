@@ -50,6 +50,8 @@ data class DiagnosticsData(
     val battery: BatteryNow,
     val sessions: List<SleepSession>,
     val log: List<LogGroup>,
+    /** Older activity log groups left out of [log]. */
+    val logOmitted: Int = 0,
 )
 
 /** Section 15's "Copy diagnostics" text. */
@@ -129,6 +131,7 @@ object Diagnostics {
 
         section("Activity log")
         if (d.log.isEmpty()) append("Empty\n")
+        if (d.logOmitted > 0) append("Newest ${d.log.size}; ${d.logOmitted} older left out\n")
         d.log.forEach { g ->
             append(time(g.startedAt)).append(' ').append(g.kind.name.lowercase()).append('\n')
             g.steps.forEach { append("  ").append(it).append('\n') }

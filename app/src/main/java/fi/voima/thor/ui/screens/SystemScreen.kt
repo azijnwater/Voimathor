@@ -371,13 +371,13 @@ private fun DiagnosticsPage() {
     }
 }
 
-/** One text with everything a bug report needs: the app, the device, power, sleep, lights and the panel. */
+/** One text with everything a bug report needs; its note says it holds no personal data. */
 @Composable
 private fun BugReportRow() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var copying by remember { mutableStateOf(false) }
-    SettingRow("Copy report for a bug", "The app, this Thor, and power, sleep, lights and panel diagnostics", onClick = {
+    SettingRow("Copy report for a bug", BUG_REPORT_NOTE, onClick = {
         if (!copying) {
             copying = true
             scope.launch {
@@ -389,6 +389,8 @@ private fun BugReportRow() {
         }
     }) { ActionPill(if (copying) "Copying…" else "Copy") }
 }
+
+internal const val BUG_REPORT_NOTE = "Settings, this Thor's state and recent events. No personal data"
 
 @Composable
 fun AboutScreen() {

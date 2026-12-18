@@ -27,6 +27,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 
 class ThorSystemControlsTest {
 
@@ -124,7 +128,11 @@ class ThorSystemControlsTest {
         override fun sendTargetedBroadcast(action: String, targetPackage: String, extraKey: String, extraValue: Boolean) {
             broadcasts += Triple(action, targetPackage, extraKey to extraValue)
         }
-        override fun isWifiEnabledDirect(): Boolean? = null
+        var onWifiQuery: () -> Unit = {}
+        override fun isWifiEnabledDirect(): Boolean? {
+            onWifiQuery()
+            return null
+        }
         override fun setWifiEnabledDirect(enabled: Boolean): Boolean = wifiDirectSuccess
         override fun isBluetoothEnabledDirect(): Boolean? = null
         override fun setBluetoothEnabledDirect(enabled: Boolean): Boolean = btDirectSuccess
@@ -145,8 +153,9 @@ class ThorSystemControlsTest {
 
     private class FakeBackend : PrivilegedControlBackend {
         val props = mutableMapOf<String, String>()
-        val brightnessWrites = mutableListOf<Triple<Int, Float, Boolean>>() // displayId, linear, temporary
-        val savedBrightnessUpdates = mutableListOf<Pair<Int, Float>>()
+        // displayId, linear, temporary
+        val brightnessWrites: MutableList<Triple<Int, Float, Boolean>> = Collections.synchronizedList(mutableListOf())
+        var brightnessInfoReads = 0
         val forceStopped = mutableListOf<String>()
         var currentImePinMode = 0
         var swapCalled = false
@@ -166,17 +175,16 @@ class ThorSystemControlsTest {
         override fun getSystemProperty(key: String): String? = props[key]
         override fun setSystemProperty(key: String, value: String): Boolean { props[key] = value; return true }
         override fun readSysfsOrProc(path: String): String? = null
-        override fun getDisplayBrightnessInfo(displayId: Int): DisplayBrightnessInfo? = null
+        override fun getDisplayBrightnessInfo(displayId: Int): DisplayBrightnessInfo? {
+            brightnessInfoReads++
+            return null
+        }
         override fun setTemporaryDisplayBrightness(displayId: Int, linear: Float): Boolean {
             brightnessWrites += Triple(displayId, linear, true)
             return true
         }
         override fun setDisplayBrightness(displayId: Int, linear: Float): Boolean {
             brightnessWrites += Triple(displayId, linear, false)
-            return true
-        }
-        override fun updateSavedDisplayBrightness(displayId: Int, linear: Float): Boolean {
-            savedBrightnessUpdates += displayId to linear
             return true
         }
         override fun getImePinMode(): Int = currentImePinMode
@@ -288,25 +296,104 @@ class ThorSystemControlsTest {
         assertEquals(1, backend.currentImePinMode)
     }
 
+    /** Runs queued brightness writes only when the test says so, like a writer thread that stalled. */
+    private class ManualExecutor : Executor {
+        private val queue = ArrayDeque<Runnable>()
+        override fun execute(command: Runnable) { queue.addLast(command) }
+        fun runAll() { while (queue.isNotEmpty()) queue.removeFirst().run() }
+    }
+
     @Test
-    fun `brightness defers writes on OLED-blanked display and flushes on unblank`() {
+    fun `brightness on an OLED-blanked display applies directly`() {
+        val backend = FakeBackend()
+        val controls = ThorSystemControls(FakePlatform(), backend, newPrefs(), clockMs = { 1000L }, brightnessExecutor = { it.run() })
+
+        // Top Only mode: Display 4 (bottom) is covered, and its brightness still follows the slider.
+        controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_TOP_ONLY)
+        controls.setBottomBrightness(80, temporary = false)
+
+        assertEquals(listOf(Triple(Thor.BOTTOM_DISPLAY, 0.8f, false)), backend.brightnessWrites)
+    }
+
+    @Test
+    fun `a stalled drag applies only the newest value per display and ends on the commit`() {
+        val backend = FakeBackend()
+        val writer = ManualExecutor()
+        val controls = ThorSystemControls(FakePlatform(), backend, newPrefs(), clockMs = { 1000L }, brightnessExecutor = writer)
+
+        for (pct in 10..49) controls.setTopBrightness(pct, temporary = true)
+        writer.runAll()
+        assertEquals(listOf(Triple(Thor.TOP_DISPLAY, 0.49f, true)), backend.brightnessWrites)
+
+        backend.brightnessWrites.clear()
+        for (pct in 50..69) controls.setTopBrightness(pct, temporary = true)
+        controls.setTopBrightness(70, temporary = false)
+        writer.runAll()
+        assertEquals(listOf(Triple(Thor.TOP_DISPLAY, 0.7f, false)), backend.brightnessWrites)
+        assertEquals(70, controls.state.value.topBrightness)
+    }
+
+    @Test
+    fun `a stalled dual drag commits the newest value on both displays`() {
+        val backend = FakeBackend()
+        val writer = ManualExecutor()
+        val controls = ThorSystemControls(FakePlatform(), backend, newPrefs(), clockMs = { 1000L }, brightnessExecutor = writer)
+
+        for (pct in 20..59) controls.setDualBrightness(pct, temporary = true)
+        controls.setDualBrightness(60, temporary = false)
+        writer.runAll()
+
+        assertEquals(
+            listOf(
+                Triple(Thor.TOP_DISPLAY, 0.6f, false),
+                Triple(Thor.BOTTOM_DISPLAY, 0.6f, false),
+            ),
+            backend.brightnessWrites,
+        )
+    }
+
+    @Test
+    fun `brightness range is read once, not per write`() {
+        val platform = FakePlatform()
+        val backend = FakeBackend()
+        platform.brightnessInfo[Thor.TOP_DISPLAY] =
+            DisplayBrightnessInfo(brightness = 0.5f, min = 0f, max = 1f, adjustedBrightness = 0.5f)
+        val controls = ThorSystemControls(platform, backend, newPrefs(), clockMs = { 1000L }, brightnessExecutor = { it.run() })
+        val readsAfterInit = backend.brightnessInfoReads
+
+        for (pct in 1..20) controls.setTopBrightness(pct, temporary = true)
+
+        assertEquals(readsAfterInit, backend.brightnessInfoReads)
+        assertEquals(20, backend.brightnessWrites.size)
+    }
+
+    @Test
+    fun `a slow refreshAll on the panel executor does not delay a brightness write`() {
         val platform = FakePlatform()
         val backend = FakeBackend()
         val prefs = newPrefs()
-        var now = 1000L
-        val controls = ThorSystemControls(platform, backend, prefs, clockMs = { now })
+        val controls = ThorSystemControls(platform, backend, prefs, clockMs = { 1000L })
 
-        // Enter Top Only mode -> Display 4 (bottom) is blanked.
-        controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_TOP_ONLY)
-        backend.brightnessWrites.clear()
+        val refreshBlocked = CountDownLatch(1)
+        val releaseRefresh = CountDownLatch(1)
+        platform.onWifiQuery = {
+            refreshBlocked.countDown()
+            releaseRefresh.await(10, TimeUnit.SECONDS)
+        }
+        prefs.writeAsync { controls.refreshAll() }
+        try {
+            assertTrue(refreshBlocked.await(5, TimeUnit.SECONDS))
 
-        controls.setBottomBrightness(80, temporary = false)
-        assertTrue("Blanked display must not write directly to DisplayManager", backend.brightnessWrites.isEmpty())
-        assertEquals(listOf(Thor.BOTTOM_DISPLAY to 0.8f), backend.savedBrightnessUpdates)
+            controls.setTopBrightness(65, temporary = false)
 
-        // Unblank by returning to Dual mode -> stashed linear brightness is flushed.
-        controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_DUAL)
-        assertTrue(backend.brightnessWrites.any { it.first == Thor.BOTTOM_DISPLAY && it.second == 0.8f && !it.third })
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (backend.brightnessWrites.isEmpty() && System.nanoTime() < deadline) Thread.sleep(5)
+            assertEquals(1L, releaseRefresh.count)
+            assertEquals(listOf(Triple(Thor.TOP_DISPLAY, 0.65f, false)), backend.brightnessWrites.toList())
+        } finally {
+            platform.onWifiQuery = {}
+            releaseRefresh.countDown()
+        }
     }
 
     @Test
@@ -315,7 +402,7 @@ class ThorSystemControlsTest {
         val backend = FakeBackend()
         val prefs = newPrefs()
         var now = 1000L
-        val controls = ThorSystemControls(platform, backend, prefs, clockMs = { now })
+        val controls = ThorSystemControls(platform, backend, prefs, clockMs = { now }, brightnessExecutor = { it.run() })
 
         controls.setTopBrightness(40, temporary = false)
         platform.brightnessInfo[Thor.TOP_DISPLAY] = DisplayBrightnessInfo(
@@ -346,10 +433,16 @@ class ThorSystemControlsTest {
         assertEquals(60, controls.state.value.secondaryVolume)
         assertEquals(9, platform.currentMusicVolume)
 
-        // External volume change clears dual volume active, while step-rounding stability preserves 60% if step matches.
+        // The echo of the Both slider's own write leaves both screens on the dual level: dual stays active.
+        controls.onExternalVolumeChanged()
+        assertTrue(controls.state.value.isDualVolumeActive)
+        assertEquals(60, controls.state.value.primaryVolume)
+
+        // A real outside change (volume keys) moves one screen off the dual level: dual turns off.
+        platform.currentMusicVolume = 3
         controls.onExternalVolumeChanged()
         assertFalse(controls.state.value.isDualVolumeActive)
-        assertEquals(60, controls.state.value.primaryVolume)
+        assertEquals(20, controls.state.value.primaryVolume)
     }
 
     @Test

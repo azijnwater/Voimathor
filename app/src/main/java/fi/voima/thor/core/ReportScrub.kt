@@ -1,0 +1,50 @@
+package fi.voima.thor.core
+
+/**
+ * Masks what could identify a person in text the bug report copies from logs and crashes: email addresses, MAC, IPv4
+ * and IPv6 addresses, runs of 9 or more digits (phone and serial numbers), and shared-storage paths other than
+ * Voimathor's own clip and screenshot folders.
+ */
+object ReportScrub {
+    // Colons inside [...] are escaped: Android's regex engine reads "[:" and ":]" as a POSIX class and fails to compile.
+    private val email = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
+    private val mac = Regex("""(?<![0-9A-Fa-f\:])(?:[0-9A-Fa-f]{2}[\:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f\:])""")
+
+    // Eight groups, or a "::" form; either must hold a digit so "Foo::bar" and clock times stay.
+    private val ipv6 = Regex(
+        """(?<![0-9A-Za-z\:])(?=[0-9A-Fa-f\:]*\d)(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|""" +
+            """(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{0,4}::(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{0,4})(?![0-9A-Za-z\:])""",
+    )
+    private val ipv4 = Regex("""(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])""")
+    private val longNumber = Regex("""\d{9,}""")
+    // A file name may hold spaces, so a path runs to a quote, bracket, comma, ": ", the next path or the end of the line.
+    private val storagePath = Regex(
+        """(?:/storage/emulated/\d+|/storage/self/primary|/sdcard|/data/media/\d+|/storage/[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4})/""" +
+            """[^\n'",;)\]}]*?(?=: |\s/|['",;)\]}\n]|$)""",
+    )
+    private val keptFolders = listOf("Movies/Voimathor", "Pictures/Screenshots")
+
+    fun scrub(text: String): String {
+        var t = email.replace(text, "<email>")
+        t = storagePath.replace(t) { m ->
+            val folder = folderOf(m.value)
+            if (keptFolders.any { folder == it || folder.startsWith("$it/") }) m.value else "<path>"
+        }
+        t = mac.replace(t, "<mac>")
+        t = ipv6.replace(t) { m -> if (m.value.count { it == ':' } >= 2) "<ip>" else m.value }
+        t = ipv4.replace(t) { m -> if (m.groupValues.drop(1).all { it.toInt() <= 255 }) "<ip>" else m.value }
+        return longNumber.replace(t, "<number>")
+    }
+
+    /** The part of a shared-storage path below the storage root, e.g. `Movies/Voimathor/clip.mp4`. */
+    private fun folderOf(path: String): String {
+        val roots = listOf("/storage/emulated/", "/data/media/")
+        roots.firstOrNull { path.startsWith(it) }?.let { root ->
+            return path.removePrefix(root).substringAfter('/', "")
+        }
+        if (path.startsWith("/storage/self/primary/")) return path.removePrefix("/storage/self/primary/")
+        if (path.startsWith("/sdcard/")) return path.removePrefix("/sdcard/")
+        // A removable card: /storage/XXXX-XXXX/...
+        return path.removePrefix("/storage/").substringAfter('/', "")
+    }
+}

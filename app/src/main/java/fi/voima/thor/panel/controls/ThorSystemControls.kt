@@ -17,12 +17,17 @@ import android.os.Handler
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
+import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -367,24 +372,56 @@ class AndroidThorPlatformGateway(
     }
 }
 
+/** One requested brightness change for a display: a slider position and whether it is a drag preview. */
+data class BrightnessWrite(val percent: Int, val temporary: Boolean)
+
+/**
+ * Latest-value-wins brightness writes. Each display has one pending slot; a new request replaces the
+ * pending one, so after a stall the display jumps to the newest value instead of replaying every step
+ * of a drag. Slots drain on [executor], which must be serial, so writes for one display stay in order
+ * and the drag-end commit, always submitted last, is never followed by an older value.
+ */
+class ConflatedBrightnessWriter(
+    private val executor: Executor,
+    private val write: (displayId: Int, BrightnessWrite) -> Unit,
+) {
+    private val pending = ConcurrentHashMap<Int, BrightnessWrite>()
+
+    fun submit(displayId: Int, request: BrightnessWrite) {
+        if (pending.put(displayId, request) == null) {
+            executor.execute { pending.remove(displayId)?.let { write(displayId, it) } }
+        }
+    }
+
+    fun hasPending(displayId: Int): Boolean = pending.containsKey(displayId)
+}
+
 /**
  * Testable controller for the Thor's Android 13 hardware and OS controls the panel uses.
+ *
+ * Brightness setters may be called from any thread: they update [state] at once and hand the display
+ * write to [brightnessExecutor], a thread of its own, so slider drags never wait behind [refreshAll]
+ * or other panel work.
  */
 class ThorSystemControls(
     private val platform: ThorPlatformGateway,
     private val backend: PrivilegedControlBackend,
     private val prefs: PanelPrefs,
     private val clockMs: () -> Long = SystemClock::elapsedRealtime,
+    private val brightnessExecutor: Executor = defaultBrightnessExecutor(),
 ) {
     private val _state = MutableStateFlow(ThorControlState())
     val state: StateFlow<ThorControlState> = _state.asStateFlow()
 
-    private var topBrightnessInitialized = false
-    private var bottomBrightnessInitialized = false
-    private var pendingTopLinear: Float? = null
-    private var pendingBottomLinear: Float? = null
-    private var isDraggingBrightness = false
-    private var lastSelfBrightnessWriteMs = Long.MIN_VALUE / 2
+    @Volatile private var topBrightnessInitialized = false
+    @Volatile private var bottomBrightnessInitialized = false
+    @Volatile private var isDraggingBrightness = false
+    private val lastSelfBrightnessWriteMs = AtomicLong(Long.MIN_VALUE / 2)
+    private val brightnessRanges = ConcurrentHashMap<Int, ClosedFloatingPointRange<Float>>()
+    private val brightnessWriter = ConflatedBrightnessWriter(brightnessExecutor) { displayId, request ->
+        applyDisplayBrightness(displayId, request.percent, request.temporary)
+        markSelfBrightnessWrite()
+    }
     private var castDisconnectUntilMs = Long.MIN_VALUE / 2
 
     init {
@@ -400,8 +437,8 @@ class ThorSystemControls(
         val touchLock = mode == DISPLAY_MODE_DUAL && touchProp == TOUCH_DISABLE_BOTTOM
 
         val dualBright = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_BRIGHTNESS_LEVEL, DEFAULT_DUAL_BRIGHTNESS).coerceIn(0, 100)
-        val topBright = readDisplayBrightnessPercent(Thor.TOP_DISPLAY, mode)
-        val bottomBright = readDisplayBrightnessPercent(Thor.BOTTOM_DISPLAY, mode)
+        val topBright = readDisplayBrightnessPercent(Thor.TOP_DISPLAY)
+        val bottomBright = readDisplayBrightnessPercent(Thor.BOTTOM_DISPLAY)
         val dualBrightActive = prefs.dualBrightnessActive && topBright == bottomBright && topBright == dualBright
 
         val primaryVol = readPrimaryVolumePercent(_state.value.primaryVolume)
@@ -536,7 +573,6 @@ class ThorSystemControls(
                     systemKeyFocusLock = restoredKeyFocus,
                 )
             }
-            flushPendingBrightnessForUnblankedDisplays(prevMode, DISPLAY_MODE_DUAL)
         } else if (prevMode != clamped) {
             // Switching between Top Only (1) and Bottom Only (2).
             writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, clamped)
@@ -553,7 +589,6 @@ class ThorSystemControls(
                     touchLock = false,
                 )
             }
-            flushPendingBrightnessForUnblankedDisplays(prevMode, clamped)
         }
     }
 
@@ -647,10 +682,10 @@ class ThorSystemControls(
     fun setTopBrightness(percent: Int, temporary: Boolean = false) {
         val clamped = percent.coerceIn(0, 100)
         isDraggingBrightness = temporary
-        lastSelfBrightnessWriteMs = clockMs()
+        markSelfBrightnessWrite()
         topBrightnessInitialized = true
 
-        applyDisplayBrightness(Thor.TOP_DISPLAY, clamped, temporary)
+        brightnessWriter.submit(Thor.TOP_DISPLAY, BrightnessWrite(clamped, temporary))
 
         _state.update { prev ->
             val diverged = clamped != prev.bottomBrightness || clamped != prev.dualBrightness
@@ -665,10 +700,10 @@ class ThorSystemControls(
     fun setBottomBrightness(percent: Int, temporary: Boolean = false) {
         val clamped = percent.coerceIn(0, 100)
         isDraggingBrightness = temporary
-        lastSelfBrightnessWriteMs = clockMs()
+        markSelfBrightnessWrite()
         bottomBrightnessInitialized = true
 
-        applyDisplayBrightness(Thor.BOTTOM_DISPLAY, clamped, temporary)
+        brightnessWriter.submit(Thor.BOTTOM_DISPLAY, BrightnessWrite(clamped, temporary))
 
         _state.update { prev ->
             val diverged = clamped != prev.topBrightness || clamped != prev.dualBrightness
@@ -683,15 +718,18 @@ class ThorSystemControls(
     fun setDualBrightness(percent: Int, temporary: Boolean = false) {
         val clamped = percent.coerceIn(0, 100)
         isDraggingBrightness = temporary
-        lastSelfBrightnessWriteMs = clockMs()
+        markSelfBrightnessWrite()
         topBrightnessInitialized = true
         bottomBrightnessInitialized = true
 
-        applyDisplayBrightness(Thor.TOP_DISPLAY, clamped, temporary)
-        applyDisplayBrightness(Thor.BOTTOM_DISPLAY, clamped, temporary)
+        val request = BrightnessWrite(clamped, temporary)
+        brightnessWriter.submit(Thor.TOP_DISPLAY, request)
+        brightnessWriter.submit(Thor.BOTTOM_DISPLAY, request)
 
         if (!temporary) {
-            writeIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_BRIGHTNESS_LEVEL, clamped)
+            brightnessExecutor.execute {
+                writeIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_BRIGHTNESS_LEVEL, clamped)
+            }
         }
         if (!_state.value.isDualBrightnessActive) prefs.dualBrightnessActive = true
         _state.update {
@@ -707,15 +745,12 @@ class ThorSystemControls(
     /**
      * Handles an external `DisplayManager.DisplayListener.onDisplayChanged` brightness callback.
      * Suppresses self-echoes during dragging and within [SELF_ECHO_GRACE_MS] (250 ms) of the last
-     * self write, and tracks Android Quick Settings' live `adjustedBrightness` on Display 0.
+     * self write (requested or applied), and tracks Android Quick Settings' live `adjustedBrightness`
+     * on Display 0.
      */
     fun onExternalDisplayBrightnessChanged(displayId: Int) {
-        if (isDraggingBrightness) return
-        if (clockMs() - lastSelfBrightnessWriteMs < SELF_ECHO_GRACE_MS) return
+        if (isSelfBrightnessWriteRecent(displayId)) return
         if (!platform.isInteractive()) return
-
-        val mode = _state.value.displayMode
-        if (isDisplayBlanked(displayId, mode)) return
 
         val info = queryBrightnessInfo(displayId)
         val useValue = if (displayId == Thor.TOP_DISPLAY && abs(info.adjustedBrightness - info.brightness) > ADJUSTED_BRIGHTNESS_DELTA) {
@@ -724,6 +759,11 @@ class ThorSystemControls(
             info.brightness
         }
         val pct = linearToPercent(useValue, info.min, info.max)
+        val before = if (displayId == Thor.TOP_DISPLAY) _state.value.topBrightness else _state.value.bottomBrightness
+        if (pct != before && (displayId == Thor.TOP_DISPLAY || displayId == Thor.BOTTOM_DISPLAY)) {
+            val screen = if (displayId == Thor.TOP_DISPLAY) "Top" else "Bottom"
+            PanelEvents.record("$screen brightness", "$pct %, changed outside the panel", merge = true)
+        }
 
         _state.update { prev ->
             when (displayId) {
@@ -746,21 +786,19 @@ class ThorSystemControls(
         }
     }
 
-    private fun applyDisplayBrightness(displayId: Int, percent: Int, temporary: Boolean) {
-        val info = queryBrightnessInfo(displayId)
-        val linear = percentToLinear(percent, info.min, info.max)
+    private fun markSelfBrightnessWrite() {
+        lastSelfBrightnessWriteMs.accumulateAndGet(clockMs(), ::maxOf)
+    }
 
-        if (isDisplayBlanked(displayId, _state.value.displayMode)) {
-            if (displayId == Thor.TOP_DISPLAY) {
-                pendingTopLinear = linear
-            } else if (displayId == Thor.BOTTOM_DISPLAY) {
-                pendingBottomLinear = linear
-            }
-            if (!temporary) {
-                backend.updateSavedDisplayBrightness(displayId, linear)
-            }
-            return
-        }
+    /** True while our own write for [displayId] is queued, a drag is on, or a write landed within the echo grace. */
+    private fun isSelfBrightnessWriteRecent(displayId: Int): Boolean =
+        isDraggingBrightness ||
+            brightnessWriter.hasPending(displayId) ||
+            clockMs() - lastSelfBrightnessWriteMs.get() < SELF_ECHO_GRACE_MS
+
+    private fun applyDisplayBrightness(displayId: Int, percent: Int, temporary: Boolean) {
+        val range = brightnessRange(displayId)
+        val linear = percentToLinear(percent, range.start, range.endInclusive)
 
         val helperOk = if (temporary) {
             backend.setTemporaryDisplayBrightness(displayId, linear)
@@ -778,32 +816,22 @@ class ThorSystemControls(
         }
     }
 
-    private fun flushPendingBrightnessForUnblankedDisplays(prevMode: Int, newMode: Int) {
-        if (isDisplayBlanked(Thor.TOP_DISPLAY, prevMode) && !isDisplayBlanked(Thor.TOP_DISPLAY, newMode)) {
-            pendingTopLinear?.let { linear ->
-                pendingTopLinear = null
-                if (!backend.setDisplayBrightness(Thor.TOP_DISPLAY, linear)) {
-                    platform.setDisplayBrightnessReflection(Thor.TOP_DISPLAY, linear, temporary = false)
-                }
-            }
-        }
-        if (isDisplayBlanked(Thor.BOTTOM_DISPLAY, prevMode) && !isDisplayBlanked(Thor.BOTTOM_DISPLAY, newMode)) {
-            pendingBottomLinear?.let { linear ->
-                pendingBottomLinear = null
-                if (!backend.setDisplayBrightness(Thor.BOTTOM_DISPLAY, linear)) {
-                    platform.setDisplayBrightnessReflection(Thor.BOTTOM_DISPLAY, linear, temporary = false)
-                }
-            }
-        }
+    /** The display's brightness range, read once and cached; `0..1` until a read succeeds. */
+    private fun brightnessRange(displayId: Int): ClosedFloatingPointRange<Float> {
+        brightnessRanges[displayId]?.let { return it }
+        readLiveBrightnessInfo(displayId)
+        return brightnessRanges[displayId] ?: 0f..1f
     }
 
-    private fun readDisplayBrightnessPercent(displayId: Int, displayMode: Int): Int {
+    private fun readDisplayBrightnessPercent(displayId: Int): Int {
         val cached = if (displayId == Thor.TOP_DISPLAY) _state.value.topBrightness else _state.value.bottomBrightness
         val initialized = if (displayId == Thor.TOP_DISPLAY) topBrightnessInitialized else bottomBrightnessInitialized
 
-        if (!platform.isInteractive() || isDisplayBlanked(displayId, displayMode)) {
+        if (!platform.isInteractive()) {
             return if (initialized) cached else 50
         }
+        // The slider leads while our own write is in flight; Android would report the older level.
+        if (initialized && isSelfBrightnessWriteRecent(displayId)) return cached
 
         val info = queryBrightnessInfo(displayId)
         val pct = linearToPercent(info.brightness, info.min, info.max)
@@ -812,9 +840,16 @@ class ThorSystemControls(
         return pct
     }
 
+    private fun readLiveBrightnessInfo(displayId: Int): DisplayBrightnessInfo? {
+        val info = backend.getDisplayBrightnessInfo(displayId)
+            ?: platform.getDisplayBrightnessInfoReflection(displayId)
+            ?: return null
+        if (info.max > info.min) brightnessRanges[displayId] = info.min..info.max
+        return info
+    }
+
     private fun queryBrightnessInfo(displayId: Int): DisplayBrightnessInfo {
-        backend.getDisplayBrightnessInfo(displayId)?.let { return it }
-        platform.getDisplayBrightnessInfoReflection(displayId)?.let { return it }
+        readLiveBrightnessInfo(displayId)?.let { return it }
         if (displayId == Thor.TOP_DISPLAY) {
             val raw = platform.getIntSetting(SettingsNamespace.SYSTEM, Settings.System.SCREEN_BRIGHTNESS, 128)
             val linear = (raw / 255f).coerceIn(0f, 1f)
@@ -861,15 +896,27 @@ class ThorSystemControls(
         }
     }
 
+    /**
+     * A volume change from outside the panel (volume keys, another app) or the echo of the panel's own write.
+     * Dual stays active while both screens still sit on the dual level, so the Both slider's own echo
+     * doesn't switch it off.
+     */
     fun onExternalVolumeChanged() {
         val primary = readPrimaryVolumePercent(_state.value.primaryVolume)
         val secondary = readSecondaryVolumePercent(_state.value.secondaryVolume)
-        if (_state.value.isDualVolumeActive) prefs.dualVolumeActive = false
+        if (primary != _state.value.primaryVolume) PanelEvents.record("Top volume", "$primary %, changed outside the panel", merge = true)
+        if (secondary != _state.value.secondaryVolume) PanelEvents.record("Bottom volume", "$secondary %, changed outside the panel", merge = true)
+        val (min, max) = platform.getMusicVolumeRange()
+        val dual = _state.value.dualVolume
+        val stillDual = _state.value.isDualVolumeActive &&
+            percentToStep(primary, min, max) == percentToStep(dual, min, max) &&
+            percentToStep(secondary, 0, SECONDARY_VOLUME_MAX) == percentToStep(dual, 0, SECONDARY_VOLUME_MAX)
+        if (_state.value.isDualVolumeActive && !stillDual) prefs.dualVolumeActive = false
         _state.update {
             it.copy(
                 primaryVolume = primary,
                 secondaryVolume = secondary,
-                isDualVolumeActive = false,
+                isDualVolumeActive = stillDual,
             )
         }
     }
@@ -1154,6 +1201,13 @@ class ThorSystemControls(
         const val DISPLAY_MODE_TOP_ONLY = 1
         const val DISPLAY_MODE_BOTTOM_ONLY = 2
 
+        fun displayModeName(mode: Int): String = when (mode) {
+            DISPLAY_MODE_DUAL -> "dual"
+            DISPLAY_MODE_TOP_ONLY -> "top only"
+            DISPLAY_MODE_BOTTOM_ONLY -> "bottom only"
+            else -> "unknown"
+        }
+
         const val FOCUS_LOCK_AUTO = 0
         const val FOCUS_LOCK_TOP = 1
         const val FOCUS_LOCK_BOTTOM = 2
@@ -1164,6 +1218,11 @@ class ThorSystemControls(
 
         const val EVENT_FLAG_DISPLAY_BRIGHTNESS = 8L
         const val SELF_ECHO_GRACE_MS = 250L
+
+        private fun defaultBrightnessExecutor(): Executor =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "voima-brightness-io").apply { isDaemon = true }
+            }
         const val ADJUSTED_BRIGHTNESS_DELTA = 0.005f
         const val CAST_SETTLE_WINDOW_MS = 350L
 
@@ -1217,11 +1276,6 @@ class ThorSystemControls(
          */
         fun shouldResetFocusLockOnStockRestore(displayMode: Int): Boolean {
             return displayMode == DISPLAY_MODE_TOP_ONLY || displayMode == DISPLAY_MODE_BOTTOM_ONLY
-        }
-
-        fun isDisplayBlanked(displayId: Int, displayMode: Int): Boolean {
-            return (displayId == Thor.TOP_DISPLAY && displayMode == DISPLAY_MODE_BOTTOM_ONLY) ||
-                (displayId == Thor.BOTTOM_DISPLAY && displayMode == DISPLAY_MODE_TOP_ONLY)
         }
 
         fun linearToPercent(value: Float, min: Float, max: Float): Int {

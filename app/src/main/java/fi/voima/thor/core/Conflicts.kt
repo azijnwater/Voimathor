@@ -27,3 +27,23 @@ enum class Conflict(val pkgs: Set<String>, val label: String) {
         fun installed(context: Context): List<Conflict> = entries.filter { it.installed(context) }
     }
 }
+
+/**
+ * The fixed list of apps the bug report says are installed, package to why it matters: every [Conflict] package, and
+ * Key Mapper, which remaps the same buttons the panel listens to. Only these packages are ever named.
+ */
+object ReportedApps {
+    private const val KEY_MAPPER = "remaps buttons"
+
+    val packages: Map<String, String> = Conflict.entries.flatMap { c -> c.pkgs.map { it to c.label } }.toMap() + mapOf(
+        "io.github.sds100.keymapper" to KEY_MAPPER,
+        "io.github.sds100.keymapper.debug" to KEY_MAPPER,
+        "io.github.sds100.keymapper.ci" to KEY_MAPPER,
+    )
+
+    /** `package (why)` for each installed package on the list, `, disabled` when it is turned off. */
+    fun installed(context: Context): List<String> = packages.mapNotNull { (pkg, why) ->
+        val info = runCatching { context.packageManager.getApplicationInfo(pkg, 0) }.getOrNull() ?: return@mapNotNull null
+        "$pkg ($why${if (info.enabled) "" else ", disabled"})"
+    }
+}

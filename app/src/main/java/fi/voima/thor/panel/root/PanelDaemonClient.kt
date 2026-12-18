@@ -7,6 +7,7 @@ import android.net.LocalSocketAddress
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.root.RootClient
 import java.io.File
@@ -45,6 +46,13 @@ class PanelDaemonClient(
     val isConnected: Boolean
         get() = connected
 
+    /** Records a real change of the control connection for the bug report's recent events. */
+    private fun markConnected(now: Boolean) {
+        if (connected == now) return
+        connected = now
+        PanelEvents.record("Panel helper", if (now) "connected" else "disconnected")
+    }
+
     /**
      * Ensures the native daemon is running and this client is registered on the persistent
      * `control_fd`. Grants any missing startup permissions once via `PServerBinder`.
@@ -74,7 +82,7 @@ class PanelDaemonClient(
         synchronized(controlLock) {
             runCatching { controlSocket?.close() }
             controlSocket = null
-            connected = false
+            markConnected(false)
         }
     }
 
@@ -277,7 +285,7 @@ class PanelDaemonClient(
         synchronized(controlLock) {
             runCatching { controlSocket?.close() }
             controlSocket = null
-            connected = false
+            markConnected(false)
             val sock = openSocket(CONTROL_TIMEOUT_MS) ?: return false
             return try {
                 val payload = buildRegisterClientPayload(
@@ -299,7 +307,7 @@ class PanelDaemonClient(
                         false
                     } else {
                         controlSocket = sock
-                        connected = true
+                        markConnected(true)
                         true
                     }
                 }
@@ -363,7 +371,7 @@ class PanelDaemonClient(
                 Log.w(TAG, "Control call op=$op failed; re-registering", e)
                 runCatching { sock.close() }
                 controlSocket = null
-                connected = false
+                markConnected(false)
                 tryConnectAndRegister(lastReplaceStock)
                 null
             }

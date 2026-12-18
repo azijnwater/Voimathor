@@ -38,7 +38,7 @@ object WorkerProtocol {
     const val TX_START_SCREEN_RECORD: Int = IBinder.FIRST_CALL_TRANSACTION + 24
     const val TX_STOP_SCREEN_RECORD: Int = IBinder.FIRST_CALL_TRANSACTION + 25
     const val TX_GET_SCREEN_RECORD_STATE: Int = IBinder.FIRST_CALL_TRANSACTION + 26
-    const val TX_UPDATE_SAVED_BRIGHTNESS: Int = IBinder.FIRST_CALL_TRANSACTION + 27
+    // FIRST_CALL_TRANSACTION + 27 is retired; don't reuse it.
     const val TX_GET_MIC_MUTED: Int = IBinder.FIRST_CALL_TRANSACTION + 28
     const val TX_SET_MIC_MUTED: Int = IBinder.FIRST_CALL_TRANSACTION + 29
     const val TX_SET_DISPLAY_WAKE_ON_KEY: Int = IBinder.FIRST_CALL_TRANSACTION + 30

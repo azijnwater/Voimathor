@@ -16,6 +16,7 @@ import android.os.BatteryManager
 import android.provider.Settings
 import android.text.format.DateFormat
 import androidx.compose.ui.graphics.toArgb
+import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.controls.AndroidRefreshRateSettingsIo
 import fi.voima.thor.panel.controls.AndroidTelemetryDataSource
@@ -242,20 +243,26 @@ class PanelRuntime private constructor(
             ) {
                 _activeDialog.value = PanelDialog.CloseBottomScreenTip
             } else {
+                recordDisplayMode(targetMode)
                 prefs.writeAsync { controls.setDisplayMode(targetMode) }
             }
         },
         onSwapScreensClick = {
             runSwapScreens()
         },
+        // Brightness setters queue their own latest-value-wins display writes; going through
+        // prefs.writeAsync would put every drag step behind refreshAll and other panel jobs.
         onDualBrightnessChange = { pct, temp ->
-            prefs.writeAsync { controls.setDualBrightness(pct, temp) }
+            PanelEvents.slider("Both brightness", pct, temp)
+            controls.setDualBrightness(pct, temp)
         },
         onTopBrightnessChange = { pct, temp ->
-            prefs.writeAsync { controls.setTopBrightness(pct, temp) }
+            PanelEvents.slider("Top brightness", pct, temp)
+            controls.setTopBrightness(pct, temp)
         },
         onBottomBrightnessChange = { pct, temp ->
-            prefs.writeAsync { controls.setBottomBrightness(pct, temp) }
+            PanelEvents.slider("Bottom brightness", pct, temp)
+            controls.setBottomBrightness(pct, temp)
         },
         onStickLightsSliderChange = { pct, _ ->
             val lights = LightsPanelContract.delegate
@@ -265,13 +272,16 @@ class PanelRuntime private constructor(
                 prefs.writeAsync { controls.setStockLightsBrightness(pct) }
             }
         },
-        onDualVolumeChange = { pct, _ ->
+        onDualVolumeChange = { pct, temp ->
+            PanelEvents.slider("Both volume", pct, temp)
             prefs.writeAsync { controls.setDualVolume(pct) }
         },
-        onTopVolumeChange = { pct, _ ->
+        onTopVolumeChange = { pct, temp ->
+            PanelEvents.slider("Top volume", pct, temp)
             prefs.writeAsync { controls.setPrimaryVolume(pct) }
         },
-        onBottomVolumeChange = { pct, _ ->
+        onBottomVolumeChange = { pct, temp ->
+            PanelEvents.slider("Bottom volume", pct, temp)
             prefs.writeAsync { controls.setSecondaryVolume(pct) }
         },
         onToggleRefreshRate = {
@@ -431,6 +441,7 @@ class PanelRuntime private constructor(
             _activeDialog.value = null
             scope.launch {
                 delay(CLOSE_TIP_CONFIRM_DELAY_MS)
+                recordDisplayMode(DisplayMode.TOP_ONLY)
                 prefs.writeAsync { controls.setDisplayMode(DisplayMode.TOP_ONLY) }
             }
         },
@@ -1202,9 +1213,18 @@ class PanelRuntime private constructor(
             PanelTile.FORCE_LANDSCAPE -> prefs.writeAsync { controls.setForceLandscape(!ctrl.forceLandscape) }
             PanelTile.THEME_MODE -> _activeDialog.value = PanelDialog.ThemeMode
             PanelTile.REFRESH_RATE -> refreshRate.toggleRefreshRate()
-            PanelTile.WIFI -> prefs.writeAsync { controls.setWifiEnabled(!ctrl.wifiEnabled) }
-            PanelTile.BLUETOOTH -> prefs.writeAsync { controls.setBluetoothEnabled(!ctrl.bluetoothEnabled) }
-            PanelTile.DO_NOT_DISTURB -> prefs.writeAsync { controls.setDoNotDisturb(!ctrl.dndEnabled) }
+            PanelTile.WIFI -> {
+                recordTile("Wi-Fi", !ctrl.wifiEnabled)
+                prefs.writeAsync { controls.setWifiEnabled(!ctrl.wifiEnabled) }
+            }
+            PanelTile.BLUETOOTH -> {
+                recordTile("Bluetooth", !ctrl.bluetoothEnabled)
+                prefs.writeAsync { controls.setBluetoothEnabled(!ctrl.bluetoothEnabled) }
+            }
+            PanelTile.DO_NOT_DISTURB -> {
+                recordTile("Do Not Disturb", !ctrl.dndEnabled)
+                prefs.writeAsync { controls.setDoNotDisturb(!ctrl.dndEnabled) }
+            }
             PanelTile.AIRPLANE_MODE -> prefs.writeAsync { controls.setAirplaneMode(!ctrl.airplaneModeEnabled) }
             PanelTile.SCREEN_CAST -> {
                 if (ctrl.screenCast.active || ctrl.screenCast.connecting) {
@@ -1559,6 +1579,14 @@ class PanelRuntime private constructor(
         data class SystemSettings(val actions: List<String>) : LongPressAction
         data class OpenAppExtra(val extraKey: String) : LongPressAction
         data object FallbackClick : LongPressAction
+    }
+
+    private fun recordTile(kind: String, on: Boolean) {
+        PanelEvents.record(kind, "${if (on) "on" else "off"} from the panel tile")
+    }
+
+    private fun recordDisplayMode(mode: Int) {
+        PanelEvents.record("Display mode", "${ThorSystemControls.displayModeName(mode)} from the panel")
     }
 
     companion object {

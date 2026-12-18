@@ -376,21 +376,26 @@ class SleepHost(
         pendingRestore = record.state.pending.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.label },
     )
 
-    fun diagnostics(): String = Diagnostics.text(
-        DiagnosticsData(
-            appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-            android = "${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
-            model = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})",
-            settings = store.value,
-            capabilities = capabilities(),
-            switches = switchStates(),
-            apps = apps.status(store.value),
-            record = record.state,
-            battery = battery.read(),
-            sessions = sessions.history(),
-            log = log.groups(),
-        ),
-    )
+    /** [logLimit] keeps the newest activity log groups only, for the bug report. */
+    fun diagnostics(logLimit: Int = Int.MAX_VALUE): String {
+        val groups = log.groups()
+        return Diagnostics.text(
+            DiagnosticsData(
+                appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                android = "${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
+                model = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})",
+                settings = store.value,
+                capabilities = capabilities(),
+                switches = switchStates(),
+                apps = apps.status(store.value),
+                record = record.state,
+                battery = battery.read(),
+                sessions = sessions.history(),
+                log = groups.take(logLimit),
+                logOmitted = (groups.size - logLimit).coerceAtLeast(0),
+            ),
+        )
+    }
 
     /** Stops the threads: a host replaced in [VoimaSleep] (tests only), or a test's own. */
     internal fun shutdown() {

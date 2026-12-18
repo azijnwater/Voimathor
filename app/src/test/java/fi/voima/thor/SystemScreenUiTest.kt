@@ -18,6 +18,7 @@ import fi.voima.thor.core.priv.Grant
 import fi.voima.thor.ui.AppShell
 import fi.voima.thor.ui.Dest
 import fi.voima.thor.ui.screens.AccessContent
+import fi.voima.thor.ui.screens.BugReport
 import fi.voima.thor.ui.screens.SystemScreen
 import fi.voima.thor.ui.screens.accessOrder
 import fi.voima.thor.ui.screens.accessSummary
@@ -131,9 +132,11 @@ class SystemScreenUiTest {
         val clipboard = ctx.getSystemService(ClipboardManager::class.java)
         rule.waitUntil(20_000) { clipboard.primaryClip?.description?.label == "Voimathor bug report" }
         val text = clipboard.primaryClip!!.getItemAt(0).text.toString()
-        assertTrue(text.startsWith("Voimathor bug report\nApp version: "))
-        listOf("Build type: ", "Build fingerprint: ", "-------- Panel connection --------", "Root access: ", "-------- Power --------",
-            "-------- Sleep --------", "-------- Lights --------").forEach { assertTrue("$it is missing", it in text) }
+        assertTrue(text.startsWith("Voimathor bug report\n${BugReport.PRIVACY}\nApp version: "))
+        listOf("Build type: ", "Build fingerprint: ", "-------- Recent events --------", "-------- Recent crashes --------",
+            "-------- Setup --------", "-------- Health --------", "-------- Panel connection --------", "Root access: ",
+            "-------- Power --------", "-------- Sleep --------", "-------- Lights --------", "-------- Voimathor log --------",
+        ).forEach { assertTrue("$it is missing", it in text) }
     }
 
     @Test fun homeDeviceLinkOpensDeviceHealthUnderSystem() {

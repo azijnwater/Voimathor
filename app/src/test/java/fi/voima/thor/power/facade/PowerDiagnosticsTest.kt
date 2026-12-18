@@ -76,7 +76,20 @@ class PowerDiagnosticsTest {
         }
     }
 
-    @Test fun aProblemsDetailShowsWhatWasAskedAndReadBack() {
+    @Test fun theBugReportNamesOnlyGamesWithTheirOwnSettings() {
+        val unnamed = core.diagnosticsText(nameOnlySavedGames = true)
+        assertTrue("Game in front: a game\n" in unnamed)
+        assertTrue("Auto session: a game\n" in unnamed)
+        assertFalse("com.game" in unnamed)
+
+        core.saveGame(GameSettings("com.game", share = FrameShare.HALF))
+        val named = core.diagnosticsText(nameOnlySavedGames = true)
+        assertTrue("Game in front: com.game\n" in named)
+        assertTrue("Auto session: com.game\n" in named)
+        assertTrue("Auto session: com.game (com.game)\n" in core.diagnosticsText())
+    }
+
+        @Test fun aProblemsDetailShowsWhatWasAskedAndReadBack() {
         val detail = "policy3 max: asked 2803200, read 2016000, min 2803200\npolicy7 max: asked 3187200, read 2419200"
         engine.problemDetail.value = detail
         engine.problem.value = "Could not set the limits: middle cores, big cores"

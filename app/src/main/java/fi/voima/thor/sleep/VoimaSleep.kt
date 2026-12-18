@@ -107,7 +107,7 @@ object VoimaSleep {
     fun clearBatteryHistory(context: Context) = host(context).sessions.clear()
 
     /** Blocks. The "Copy diagnostics" text. */
-    fun diagnostics(context: Context): String = host(context).diagnostics()
+    fun diagnostics(context: Context, logLimit: Int = Int.MAX_VALUE): String = host(context).diagnostics(logLimit)
 
     /** Home: "On", "Off", "On, restore pending" or "Off: another sleep app is installed". */
     fun summary(context: Context): String = control(context).summary()

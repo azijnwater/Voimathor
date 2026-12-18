@@ -1181,15 +1181,15 @@ void performStockRestore(DaemonContext& ctx, const char* reason) {
     // Step 1: Cancel broadcast safety timer & release wakelock.
     releaseBroadcastWakeLock();
 
-    // Steps 2 & 3: Worker overlays & brightness are restored by the Java worker on client death.
+    // Step 2: worker overlays are removed by the Java worker on client death.
 
-    // Step 4: Read dual_screen_display_mode first, then write "0" (Dual-Screen).
+    // Step 3: Read dual_screen_display_mode first, then write "0" (Dual-Screen).
     auto modeRes = runCommand({"/system/bin/settings", "get", "system", "dual_screen_display_mode"}, 3'000);
     bool modeReadOk = modeRes.completed && modeRes.exitCode == 0;
     std::string preRestoreMode = trimString(modeRes.output);
     runCommand({"/system/bin/settings", "put", "system", "dual_screen_display_mode", "0"}, 3'000);
 
-    // Step 5 (Voimathor focus-lock fix): Reset focus-lock ONLY when pre-restore mode was single-screen.
+    // Step 4 (Voimathor focus-lock fix): Reset focus-lock ONLY when pre-restore mode was single-screen.
     if (shouldResetFocusLockOnRestore(modeReadOk, preRestoreMode)) {
         LOGI("Pre-restore mode was single-screen (%s); resetting focus lock", preRestoreMode.c_str());
         runCommand({"/system/bin/settings", "put", "system", "enable_system_key_focus_lock", "0"}, 3'000);
@@ -1199,12 +1199,12 @@ void performStockRestore(DaemonContext& ctx, const char* reason) {
              modeReadOk ? 1 : 0, preRestoreMode.c_str());
     }
 
-    // Step 6: Restore touch input.
+    // Step 5: Restore touch input.
     runCommand({"/system/bin/setprop", kAllowedWritableProp, "0,0"}, 2'000);
 
-    // Step 7: OS theme overlay dropped in Voimathor.
+    // Step 6: OS theme overlay dropped in Voimathor.
 
-    // Step 8: Re-enable stock AYN assistant on disk, kill stopped/suppressed PID if present, and start TccServices.
+    // Step 7: Re-enable stock AYN assistant on disk, kill stopped/suppressed PID if present, and start TccServices.
     reenableStockOnDisk(stockPkg);
     auto pids = findPidsByCmdline(stockPkg);
     bool killedAny = false;

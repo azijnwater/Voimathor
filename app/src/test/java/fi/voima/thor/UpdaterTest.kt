@@ -154,7 +154,7 @@ class UpdaterTest {
 
         updater.setChannel(UpdateChannel.STABLE)
         val back = withTimeout(5_000) { updater.state.first { it !is UpdateState.Available && it != UpdateState.Checking } }
-        assertEquals("installed 1.0.0 is above Stable 0.0.1", UpdateState.AheadOfStable(updater.installed), back)
+        assertEquals("installed ${updater.installed} is above Stable 0.0.1", UpdateState.AheadOfStable(updater.installed), back)
         assertEquals(listOf(UpdateChannel.NIGHTLY, UpdateChannel.STABLE), synchronized(asked) { asked.toList() })
 
         // Choosing the current channel again does not check.
@@ -332,15 +332,18 @@ class UpdaterTest {
         }
     }
 
-    // This build is 1.0.0 (code 1000000). A nightly 1.0.0 on Stable, with 0.9.0 the newest full release.
+    // This build's version, from gradle.properties, and the one after it. Installed here as a nightly on Stable, with
+    // 0.9.0 the newest full release.
+    private val here = Version.parse(BuildConfig.VERSION_NAME)!!
+    private val next = here.copy(patch = here.patch + 1).toString()
     private val stable090 = release("0.9.0").copy(notes = "Stable 0.9.0.")
-    private val own100 = nightly("1.0.0", rebuildOf = "0.9.0")
+    private val ownNightly = nightly("$here", rebuildOf = "0.9.0")
 
     @Test fun backToStableSavesASettingsCopyBeforeItInstalls() {
         freshPrefs()
         val backups = File(app.filesDir, "backups").apply { deleteRecursively() }
         val device = FakeDevice(facts("0.9.0"), backups)
-        val updater = Updater(app, FakeSource(stable090, own = own100), enabled = true, device = device)
+        val updater = Updater(app, FakeSource(stable090, own = ownNightly), enabled = true, device = device)
         updater.checkNow()
         val offered = (updater.awaitState { it is UpdateState.Available } as UpdateState.Available).release
         assertTrue(offered.toStable)
@@ -358,25 +361,25 @@ class UpdaterTest {
     @Test fun backToStableWithAnotherSettingsFormatWaitsForTheNextStable() {
         freshPrefs()
         val device = FakeDevice(facts("0.9.0", format = BuildConfig.SETTINGS_FORMAT + 1))
-        val source = FakeSource(stable090, own = own100)
+        val source = FakeSource(stable090, own = ownNightly)
         val updater = Updater(app, source, enabled = true, device = device)
         updater.checkNow()
         updater.awaitState { it is UpdateState.Available }
         updater.install()
-        assertEquals(UpdateState.SwitchLater(Version(1, 0, 0), Version(0, 9, 0)), updater.awaitState { it is UpdateState.SwitchLater })
+        assertEquals(UpdateState.SwitchLater(here, Version(0, 9, 0)), updater.awaitState { it is UpdateState.SwitchLater })
         assertEquals(emptyList<String>(), device.installs)
         awaitTrue("nothing waits") { updater.waiting.value == null }
         // The next check remembers it and downloads nothing.
         updater.checkNow()
         Thread.sleep(300)
-        assertEquals(UpdateState.SwitchLater(Version(1, 0, 0), Version(0, 9, 0)), updater.awaitState { it !is UpdateState.Checking })
+        assertEquals(UpdateState.SwitchLater(here, Version(0, 9, 0)), updater.awaitState { it !is UpdateState.Checking })
         assertEquals(1, synchronized(source.downloads) { source.downloads.size })
     }
 
     @Test fun aLowerVersionCodeIsRefused() {
         freshPrefs()
-        val device = FakeDevice(facts("1.0.1", code = BuildConfig.VERSION_CODE - 1L))
-        val updater = Updater(app, FakeSource(release("1.0.1")), enabled = true, device = device)
+        val device = FakeDevice(facts(next, code = BuildConfig.VERSION_CODE - 1L))
+        val updater = Updater(app, FakeSource(release(next)), enabled = true, device = device)
         updater.checkNow()
         updater.awaitState { it is UpdateState.Available }
         updater.install()
@@ -390,19 +393,20 @@ class UpdaterTest {
         val nm = app.getSystemService(android.app.NotificationManager::class.java)
         val shadow = org.robolectric.Shadows.shadowOf(nm)
         nm.cancelAll()
-        // From the stable rebuild (1.0.0 with nightly 1.0.1's code) to nightly 1.0.1: the same code installs.
-        val device = FakeDevice(facts("1.0.1"))
-        val updater = Updater(app, FakeSource(stable = null, nightly = release("1.0.1", true).copy(notes = "Nightly notes.")), enabled = true, device = device)
+        // From the stable rebuild (this version with the next nightly's code) to that nightly: the same code installs.
+        val device = FakeDevice(facts(next))
+        val nightlyNext = release(next, true).copy(notes = "Nightly notes.")
+        val updater = Updater(app, FakeSource(stable = null, nightly = nightlyNext), enabled = true, device = device)
         updater.setChannel(UpdateChannel.NIGHTLY)
         updater.awaitState { it is UpdateState.Available }
         updater.start()
         updater.awaitState { it is UpdateState.Ready }
         awaitTrue("notified") { shadow.allNotifications.isNotEmpty() }
         val n = shadow.allNotifications.single()
-        assertEquals("Voimathor 1.0.1 is ready", n.extras.getString(android.app.Notification.EXTRA_TITLE))
+        assertEquals("Voimathor $next is ready", n.extras.getString(android.app.Notification.EXTRA_TITLE))
         assertEquals(listOf("Install", "Later"), n.actions.map { it.title.toString() })
         assertEquals(emptyList<String>(), device.installs)
-        assertEquals(release("1.0.1", true).copy(notes = "Nightly notes."), updater.waiting.value)
+        assertEquals(nightlyNext, updater.waiting.value)
 
         // Later: neither asks again today.
         updater.later()
@@ -413,6 +417,6 @@ class UpdaterTest {
         // Install (the notification's or the window's) installs it.
         updater.install()
         awaitTrue("installed") { synchronized(device.installs) { device.installs.isNotEmpty() } }
-        assertEquals(listOf("1.0.1.apk"), device.installs)
+        assertEquals(listOf("$next.apk"), device.installs)
     }
 }

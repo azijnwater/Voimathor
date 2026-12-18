@@ -101,7 +101,7 @@ object VoimaPower {
     }
 
     /** Section 18's text. Reads the device; call it off the main thread. */
-    fun diagnosticsText(context: Context): String = of(context).diagnosticsText()
+    fun diagnosticsText(context: Context, nameOnlySavedGames: Boolean = false): String = of(context).diagnosticsText(nameOnlySavedGames)
 
     /** The Device page's readings: read once per collection, live rows every 2 s. Collect it while the page shows. */
     fun device(context: Context): Flow<DeviceReport> = host(context).device()

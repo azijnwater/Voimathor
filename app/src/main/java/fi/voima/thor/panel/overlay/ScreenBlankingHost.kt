@@ -20,6 +20,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.root.PanelPrivilegedBridge
@@ -97,11 +98,11 @@ data class DisplayBlankingState(
  *   title `"primaryScreenTopLayout"`.
  * - Bottom blanking window (Display 4): exact `1240×1080` px, **never** `FLAG_LAYOUT_NO_LIMITS`,
  *   title `"secondaryScreenBottomLayout"`.
- * - Fades alpha `0 -> 1` over `200 ms` before setting display brightness to `-1.0f`, and restores
- *   saved brightness before fading `1 -> 0` over `200 ms` and removing the view.
- * - Restores saved brightness on device sleep (`onScreenOff`) and re-asserts single-screen blanking
- *   on wake (`onScreenOn`); temporary dual-display OLED-off mode is cleared on real sleep so waking
- *   the device never leaves both screens black.
+ * - Fades alpha `0 -> 1` over `200 ms`, then marks the screen blanked through the bridge; unblanking
+ *   clears that mark and fades `1 -> 0` over `200 ms` before removing the view. Display brightness is
+ *   left alone: Android rejects a negative brightness, so only the black cover hides the screen.
+ * - Re-asserts single-screen blanking on wake (`onScreenOn`); temporary dual-display OLED-off mode is
+ *   cleared on real sleep (`onScreenOff`) so waking the device never leaves both screens black.
  */
 class ScreenBlankingHost(
     private val context: Context,
@@ -117,24 +118,11 @@ class ScreenBlankingHost(
     private var topEntry: BlankWindowEntry? = null
     private var bottomEntry: BlankWindowEntry? = null
 
-    @Volatile private var savedTopBrightness: Float = DEFAULT_RESTORE_BRIGHTNESS
-    @Volatile private var savedBottomBrightness: Float = DEFAULT_RESTORE_BRIGHTNESS
     @Volatile private var state: DisplayBlankingState = DisplayBlankingState()
 
     val isTopBlanked: Boolean get() = topEntry != null
     val isBottomBlanked: Boolean get() = bottomEntry != null
     val isDisplaysOff: Boolean get() = state.displaysOff
-
-    /** Updates the cached restore brightness for a blanked display without waking it. */
-    fun updateSavedBrightness(displayId: Int, linear: Float) {
-        if (linear > MIN_VALID_BRIGHTNESS) {
-            if (displayId == Thor.TOP_DISPLAY) {
-                savedTopBrightness = linear
-            } else if (displayId == Thor.BOTTOM_DISPLAY) {
-                savedBottomBrightness = linear
-            }
-        }
-    }
 
     /** Applies blanking overlays to match [displayMode] (`0`=Dual, `1`=Top only, `2`=Bottom only). */
     fun applyDisplayMode(displayMode: Int) {
@@ -155,7 +143,7 @@ class ScreenBlankingHost(
         }
     }
 
-    /** On device sleep, clear temporary OLED-off mode and restore saved brightness prior to sleep so displays never stick at `-1.0f`. */
+    /** On device sleep, clear temporary OLED-off mode so waking the device never stays black. */
     fun onScreenOff() {
         runOnMain {
             if (state.displaysOff) {
@@ -163,23 +151,10 @@ class ScreenBlankingHost(
                 if (!state.shouldBlankTop) removeEntryImmediate(Thor.TOP_DISPLAY)
                 if (!state.shouldBlankBottom) removeEntryImmediate(Thor.BOTTOM_DISPLAY)
             }
-            val restoreTop = topEntry != null
-            val restoreBottom = bottomEntry != null
-            if (!restoreTop && !restoreBottom) return@runOnMain
-            val topTarget = safeRestoreBrightness(savedTopBrightness)
-            val bottomTarget = safeRestoreBrightness(savedBottomBrightness)
-            ipcExecutor.execute {
-                if (restoreTop) {
-                    bridge.setDisplayBrightness(Thor.TOP_DISPLAY, topTarget)
-                }
-                if (restoreBottom) {
-                    bridge.setDisplayBrightness(Thor.BOTTOM_DISPLAY, bottomTarget)
-                }
-            }
         }
     }
 
-    /** On device wake, re-assert blanked hardware state and `-1.0f` brightness if in single-screen mode. */
+    /** On device wake, re-assert the blanked hardware state if in single-screen mode. */
     fun onScreenOn() {
         runOnMain {
             when (state.displayMode) {
@@ -189,7 +164,6 @@ class ScreenBlankingHost(
                     } else {
                         ipcExecutor.execute {
                             bridge.setBottomScreenBlanked(blank = true, showCoverWindow = true)
-                            bridge.setDisplayBrightness(Thor.BOTTOM_DISPLAY, BRIGHTNESS_OFF)
                         }
                     }
                 }
@@ -199,7 +173,6 @@ class ScreenBlankingHost(
                     } else {
                         ipcExecutor.execute {
                             bridge.setTopScreenBlanked(blank = true, showCoverWindow = true)
-                            bridge.setDisplayBrightness(Thor.TOP_DISPLAY, BRIGHTNESS_OFF)
                         }
                     }
                 }
@@ -220,6 +193,7 @@ class ScreenBlankingHost(
         val prevOff = state.displaysOff
         state = next
         if (prevOff != next.displaysOff) {
+            PanelEvents.record("Displays", if (next.displaysOff) "off" else "on")
             val touchProp = next.expectedTouchProperty(touchLock = isTouchLocked())
             val wakeOnKey = next.displaysOff
             ipcExecutor.execute {
@@ -259,21 +233,6 @@ class ScreenBlankingHost(
         val displayContext = context.applicationContext.createDisplayContext(display)
         val wm = displayContext.getSystemService(WindowManager::class.java) ?: return
 
-        // Snapshot current brightness off the main thread; serial executor guarantees this
-        // completes before the fade-in end callback writes BRIGHTNESS_OFF, and also updates the
-        // worker's saved brightness so binder-death recovery restores the exact pre-blank level.
-        ipcExecutor.execute {
-            val currentBrightness = bridge.getDisplayBrightnessInfo(displayId)?.brightness
-            if (currentBrightness != null && currentBrightness > MIN_VALID_BRIGHTNESS) {
-                if (displayId == Thor.TOP_DISPLAY) {
-                    savedTopBrightness = currentBrightness
-                } else {
-                    savedBottomBrightness = currentBrightness
-                }
-                bridge.updateSavedDisplayBrightness(displayId, currentBrightness)
-            }
-        }
-
         bridge.installWindowSessionProxy()
 
         val (w, h) = resolveDisplayRealSize(display, displayId)
@@ -307,12 +266,10 @@ class ScreenBlankingHost(
                     if (displayId == Thor.TOP_DISPLAY && topEntry === entry) {
                         ipcExecutor.execute {
                             bridge.setTopScreenBlanked(blank = true, showCoverWindow = true)
-                            bridge.setDisplayBrightness(Thor.TOP_DISPLAY, BRIGHTNESS_OFF)
                         }
                     } else if (displayId == Thor.BOTTOM_DISPLAY && bottomEntry === entry) {
                         ipcExecutor.execute {
                             bridge.setBottomScreenBlanked(blank = true, showCoverWindow = true)
-                            bridge.setDisplayBrightness(Thor.BOTTOM_DISPLAY, BRIGHTNESS_OFF)
                         }
                     }
                 }
@@ -326,19 +283,10 @@ class ScreenBlankingHost(
 
         if (displayId == Thor.TOP_DISPLAY) {
             topEntry = null
-            val restore = safeRestoreBrightness(savedTopBrightness)
-            ipcExecutor.execute {
-                bridge.setTopScreenBlanked(blank = false, showCoverWindow = false)
-                bridge.setDisplayBrightness(Thor.TOP_DISPLAY, restore)
-            }
         } else {
             bottomEntry = null
-            val restore = safeRestoreBrightness(savedBottomBrightness)
-            ipcExecutor.execute {
-                bridge.setBottomScreenBlanked(blank = false, showCoverWindow = false)
-                bridge.setDisplayBrightness(Thor.BOTTOM_DISPLAY, restore)
-            }
         }
+        clearBlankedMark(displayId)
 
         entry.view.animate().setListener(null).cancel()
         entry.view.animate()
@@ -362,17 +310,15 @@ class ScreenBlankingHost(
 
         entry.view.animate().setListener(null).cancel()
         runCatching { entry.wm.removeViewImmediate(entry.view) }
-        if (displayId == Thor.TOP_DISPLAY) {
-            val restore = safeRestoreBrightness(savedTopBrightness)
-            ipcExecutor.execute {
+        clearBlankedMark(displayId)
+    }
+
+    private fun clearBlankedMark(displayId: Int) {
+        ipcExecutor.execute {
+            if (displayId == Thor.TOP_DISPLAY) {
                 bridge.setTopScreenBlanked(blank = false, showCoverWindow = false)
-                bridge.setDisplayBrightness(Thor.TOP_DISPLAY, restore)
-            }
-        } else {
-            val restore = safeRestoreBrightness(savedBottomBrightness)
-            ipcExecutor.execute {
+            } else {
                 bridge.setBottomScreenBlanked(blank = false, showCoverWindow = false)
-                bridge.setDisplayBrightness(Thor.BOTTOM_DISPLAY, restore)
             }
         }
     }
@@ -439,9 +385,6 @@ class ScreenBlankingHost(
         }.getOrDefault(fallback)
     }
 
-    private fun safeRestoreBrightness(saved: Float): Float =
-        if (saved > MIN_VALID_BRIGHTNESS) saved.coerceIn(0.01f, 1f) else DEFAULT_RESTORE_BRIGHTNESS
-
     private fun runOnMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             block()
@@ -464,9 +407,6 @@ class ScreenBlankingHost(
             }
         const val TYPE_BOOT_PROGRESS: Int = 2021
         const val FADE_DURATION_MS: Long = 200L
-        const val BRIGHTNESS_OFF: Float = -1.0f
-        const val MIN_VALID_BRIGHTNESS: Float = 0.01f
-        const val DEFAULT_RESTORE_BRIGHTNESS: Float = 0.4f
 
         const val TOP_WIDTH_PX: Int = 1920
         const val TOP_HEIGHT_PX: Int = 1080

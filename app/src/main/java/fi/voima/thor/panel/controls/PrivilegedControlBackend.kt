@@ -59,7 +59,6 @@ interface PrivilegedControlBackend {
     fun getDisplayBrightnessInfo(displayId: Int): DisplayBrightnessInfo?
     fun setTemporaryDisplayBrightness(displayId: Int, linear: Float): Boolean
     fun setDisplayBrightness(displayId: Int, linear: Float): Boolean
-    fun updateSavedDisplayBrightness(displayId: Int, linear: Float): Boolean
 
     /** Returns vendor IME pin mode (`0` = unpinned, `> 0` = pinned, `< 0` = unavailable). */
     fun getImePinMode(): Int
@@ -134,8 +133,6 @@ class RootShellControlBackend(
         return root.exec("cmd display set-brightness $formatted").isSuccess
     }
 
-    override fun updateSavedDisplayBrightness(displayId: Int, linear: Float): Boolean = false
-
     override fun getImePinMode(): Int = -1
 
     override fun setImePinMode(mode: Int): Boolean = false
@@ -161,7 +158,7 @@ class RootShellControlBackend(
     }
 
     override fun setDoNotDisturb(enabled: Boolean): Boolean {
-        return root.exec("cmd notification set_dnd ${if (enabled) "on" else "off"}").isSuccess
+        return root.exec("cmd notification set_dnd ${if (enabled) "priority" else "off"}").isSuccess
     }
 
     override fun setAirplaneMode(enabled: Boolean): Boolean {

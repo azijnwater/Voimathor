@@ -45,4 +45,10 @@ class DiagnosticsTest {
         val sessions = text.substringAfter("== Last 5 sessions ==").substringBefore("== Activity log ==").trim().lines()
         assertTrue(sessions.toString(), sessions.size == 5 && sessions.all { "counts" in it })
     }
+
+    @Test fun saysHowManyOlderLogGroupsWereLeftOut() {
+        val trimmed = Diagnostics.text(data.copy(logOmitted = 24))
+        assertTrue("Newest 1; 24 older left out" in trimmed)
+        assertTrue("left out" !in Diagnostics.text(data))
+    }
 }

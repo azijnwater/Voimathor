@@ -2,6 +2,7 @@ package fi.voima.thor
 
 import android.app.Application
 import android.os.UserManager
+import fi.voima.thor.core.CrashStore
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.dual.Assistant
@@ -22,6 +23,8 @@ import fi.voima.thor.sleep.VoimaSleep
 class VoimaApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // First, so a crash anywhere below is kept for the bug report.
+        CrashStore.install(this)
         // The RootMain / PanelWorkerMain entry points run in app_process without an Application; nothing here may assume root.
         // "Lower clocks while asleep": power's sleep caps follow sleep's sleep and wake points.
         VoimaSleep.onSleepStarted = { VoimaPower.onSleepStarted(it) }

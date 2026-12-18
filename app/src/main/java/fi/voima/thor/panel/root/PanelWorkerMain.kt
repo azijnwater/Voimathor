@@ -80,8 +80,6 @@ object PanelWorkerMain {
     private var bottomCoverView: View? = null
     private var bottomCoverWm: WindowManager? = null
     private val statusBarToken = Binder()
-    private var lastSavedTopBrightness: Float = 0.4f
-    private var lastSavedBottomBrightness: Float = 0.4f
 
     // FPS tracking state.
     private val fpsTrackingActive = AtomicBoolean(false)
@@ -462,7 +460,7 @@ object PanelWorkerMain {
         )
     }
 
-    private fun cleanupAndExit(restoreForCrash: Boolean = false) {
+    private fun cleanupAndExit() {
         stopDisplayWakeWatcher()
         recorder.stop("worker_exit")
         stopFpsTracking()
@@ -471,20 +469,7 @@ object PanelWorkerMain {
             setTopScreenBlankedOnMain(blank = false, showCover = false)
             setBottomScreenBlankedOnMain(blank = false, showCover = false)
         }
-        if (restoreForCrash) {
-            // Restore brightness if left blanked (< 0.005f) after client binder death.
-            restoreBrightnessIfBlanked(Thor.TOP_DISPLAY, lastSavedTopBrightness)
-            restoreBrightnessIfBlanked(Thor.BOTTOM_DISPLAY, lastSavedBottomBrightness)
-        }
         exitProcess(0)
-    }
-
-    private fun restoreBrightnessIfBlanked(displayId: Int, saved: Float) {
-        val info = getBrightness(displayId)
-        if (info != null && info[0] < 0.005f) {
-            val target = if (saved > 0.01f) saved else 0.4f
-            setBrightness(displayId, target, temporary = false)
-        }
     }
 
     private fun runOnMainSync(block: () -> Unit) {
@@ -534,7 +519,7 @@ object PanelWorkerMain {
                     val linked = token != null && runCatching {
                         token.linkToDeath({
                             Log.w(TAG, "Client process died; cleaning up worker and exiting")
-                            cleanupAndExit(restoreForCrash = true)
+                            cleanupAndExit()
                         }, 0)
                     }.isSuccess
                     if (linked) clientToken.set(token)
@@ -572,24 +557,9 @@ object PanelWorkerMain {
                     val displayId = data.readInt()
                     val brightness = data.readFloat()
                     val temporary = data.readInt() != 0
-                    if (brightness > 0.01f) {
-                        if (displayId == Thor.TOP_DISPLAY) lastSavedTopBrightness = brightness
-                        else if (displayId == Thor.BOTTOM_DISPLAY) lastSavedBottomBrightness = brightness
-                    }
                     val ok = setBrightness(displayId, brightness, temporary)
                     reply?.writeNoException()
                     reply?.writeInt(if (ok) 1 else 0)
-                    return true
-                }
-                WorkerProtocol.TX_UPDATE_SAVED_BRIGHTNESS -> {
-                    val displayId = data.readInt()
-                    val brightness = data.readFloat()
-                    if (brightness > 0.01f) {
-                        if (displayId == Thor.TOP_DISPLAY) lastSavedTopBrightness = brightness
-                        else if (displayId == Thor.BOTTOM_DISPLAY) lastSavedBottomBrightness = brightness
-                    }
-                    reply?.writeNoException()
-                    reply?.writeInt(1)
                     return true
                 }
                 WorkerProtocol.TX_GET_BRIGHTNESS -> {

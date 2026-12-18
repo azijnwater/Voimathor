@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.core.content.res.ResourcesCompat
 import fi.voima.thor.R
+import fi.voima.thor.core.PanelEvents
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -321,8 +322,10 @@ fun ThorPanelScreen(
             } ?: false
             if (!interacted) {
                 isIdleDimmed = true
+                PanelEvents.record("Dim when idle", "dimmed")
                 interactionSignals.first()
                 isIdleDimmed = false
+                PanelEvents.record("Dim when idle", "undimmed")
             }
         }
     }

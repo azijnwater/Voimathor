@@ -13,6 +13,7 @@ import fi.voima.thor.power.facade.VoimaPower
  * adb shell am broadcast -a fi.voima.thor.DEBUG --es op <op> [--es arg <value>]
  * ops: exec <cmd> | state | profile <AUTO|MAX|BALANCED|SAVER|CUSTOM> | power | panel | onboard <true|false>
  *      | sleep (sleep's status)
+ *      | bugreport (writes the "Copy report for a bug" text to the app's cache as bugreport.txt; answers its size)
  *      | tile [<key>] (presses a host panel tile, e.g. fps_target; prints every host tile's state)
  *      | lights [preset --es value <name> | effect --es value <STATIC|BREATHE|CYCLE|BATTERY|TEMPERATURE>]
  *        (prints the lights state line; the lights only act once VoimaLights is started)
@@ -58,6 +59,10 @@ class DebugReceiver : BroadcastReceiver() {
                         "summary=${fi.voima.thor.sleep.VoimaSleep.summary(context)} wifi=${it.switches.wifi} bt=${it.switches.bluetooth} " +
                             "saver=${it.switches.batterySaver} lid=${it.capabilities.lidFound} saverControl=${it.capabilities.batterySaverControl} " +
                             "restore=${it.pendingRestore} last=${it.log.firstOrNull()?.let { g -> "${g.kind} ${g.steps}" }}"
+                    }
+                    "bugreport" -> fi.voima.thor.ui.screens.BugReport.read(context).let { text ->
+                        java.io.File(context.cacheDir, "bugreport.txt").writeText(text)
+                        "bugreport ${text.length} chars in cache/bugreport.txt"
                     }
                     else -> "unknown op"
                 }

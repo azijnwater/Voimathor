@@ -124,16 +124,6 @@ class PanelWorkerClient(
         }) == true
     }
 
-    fun updateSavedBrightness(displayId: Int, brightness: Float): Boolean {
-        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return false
-        return transact(binder, WorkerProtocol.TX_UPDATE_SAVED_BRIGHTNESS, { data ->
-            data.writeInt(displayId)
-            data.writeFloat(brightness)
-        }, { reply ->
-            reply.readInt() != 0
-        }) == true
-    }
-
     fun getBrightness(displayId: Int): DisplayBrightnessInfo? {
         val binder = ensureConnected() ?: return null
         return transact(binder, WorkerProtocol.TX_GET_BRIGHTNESS, { data ->

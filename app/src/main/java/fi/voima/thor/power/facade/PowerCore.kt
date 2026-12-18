@@ -404,7 +404,7 @@ class PowerCore(
     }
 
     /** Section 18's text. Reads the device; call it off the main thread. */
-    fun diagnosticsText(): String {
+    fun diagnosticsText(nameOnlySavedGames: Boolean = false): String {
         val st = state.value
         return PowerDiagnostics.text(
             DiagnosticsData(
@@ -415,6 +415,7 @@ class PowerCore(
                 now = reads?.now(st.tables),
                 problems = problems.all(),
                 problemDetail = engine.problemDetail.value,
+                nameOnlySavedGames = nameOnlySavedGames,
             ),
         )
     }
