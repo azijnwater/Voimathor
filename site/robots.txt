@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://azijnwater.github.io/Voimathor/sitemap.xml

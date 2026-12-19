@@ -7,7 +7,7 @@
   </picture>
 </h1>
 
-**Your AYN Thor, kept in balance by one small seal.**
+**Voimathor: your AYN Thor, kept in balance by one small seal.**
 
 [![Latest release](https://img.shields.io/github/v/release/azijnwater/Voimathor?label=release&labelColor=182233&color=2F74D8)](https://github.com/azijnwater/Voimathor/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-2F74D8?labelColor=182233)](LICENSE)
