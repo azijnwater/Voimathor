@@ -1,19 +1,24 @@
 <div align="center">
 
-<img src="docs/images/voima.svg" width="112" height="112" alt="Voima, the white seal on Voimathor's icon">
-
-# Voimathor
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/wordmark-dark.png">
+    <img src="docs/images/wordmark.png" width="416" alt="Voimathor">
+  </picture>
+</h1>
 
 **Your AYN Thor, kept in balance by one small seal.**
 
-[![Latest release](https://img.shields.io/github/v/release/azijnwater/Voimathor?label=release&color=4A8FF0)](https://github.com/azijnwater/Voimathor/releases/latest)
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-4A8FF0)](LICENSE)
-[![Platform: AYN Thor](https://img.shields.io/badge/platform-AYN%20Thor-4A8FF0)](#questions)
-[![Downloads](https://img.shields.io/github/downloads/azijnwater/Voimathor/total?label=downloads&color=4A8FF0)](https://github.com/azijnwater/Voimathor/releases)
+[![Latest release](https://img.shields.io/github/v/release/azijnwater/Voimathor?label=release&labelColor=182233&color=2F74D8)](https://github.com/azijnwater/Voimathor/releases/latest)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-2F74D8?labelColor=182233)](LICENSE)
+[![Platform: AYN Thor](https://img.shields.io/badge/platform-AYN%20Thor-2F74D8?labelColor=182233)](#questions)
+[![Downloads](https://img.shields.io/github/downloads/azijnwater/Voimathor/total?label=downloads&labelColor=182233&color=2F74D8)](https://github.com/azijnwater/Voimathor/releases)
 
-[![Download Stable](https://img.shields.io/badge/Download-Stable-4A8FF0?style=for-the-badge)](https://github.com/azijnwater/Voimathor/releases/latest)
+<a href="https://github.com/azijnwater/Voimathor/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/button-stable-dark.png"><img src="docs/images/button-stable.png" width="211" height="48" alt="Download Stable"></picture></a>
 &nbsp;
-[![Download Nightly](https://img.shields.io/badge/Download-Nightly-6B7280?style=for-the-badge)](https://github.com/azijnwater/Voimathor/releases)
+<a href="https://github.com/azijnwater/Voimathor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/button-nightly-dark.png"><img src="docs/images/button-nightly.png" width="219" height="48" alt="Download Nightly"></picture></a>
+&nbsp;
+<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22fi.voima.thor%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fazijnwater%2FVoimathor%22%2C%22author%22%3A%22azijnwater%22%2C%22name%22%3A%22Voimathor%22%7D"><img src="docs/images/badge-obtainium.png" width="161" height="48" alt="Get it on Obtainium"></a>
 
 <img src="docs/images/hero.png" width="760" alt="A white AYN Thor playing Silksong at 60 FPS with Voimathor's panel on the bottom screen, and Voima the seal beside it">
 
@@ -30,14 +35,16 @@ walk you through it.
 - **A quieter fan.** Fan curves made for handheld play, with safety guards that step in whenever the Thor gets hot.
 - **An FPS counter you can trust.** AYN's counter is known for showing 60 when the game isn't there. Voimathor counts
   the game's own frames.
-- **A bottom panel that's yours.** Two styles, lots of themes, your own tiles, and instant replay.
+- **A bottom panel that's yours.** Two styles, lots of themes, a wallpaper, music controls, your own tiles, and
+  instant replay on a button hold.
 - **A Thor that sleeps properly.** Radios off, lid and dock handled, battery saved overnight.
+- **A battery that lasts longer.** Stop charging at 70 to 90 % when the Thor lives on the dock.
 
 ## Stock Thor vs. Voimathor
 
 <p align="center">
   <img src="docs/images/panel-compare.png" width="760" alt="The stock AYN bottom panel on the left, Voimathor's panel on the right">
-  <br><sub>The stock panel (left) and Voimathor's panel in AYN Style (right), in the same game at the same battery level.</sub>
+  <br><sub>The stock panel (left) and Voimathor's panel in AYN Style (right), both in a game.</sub>
 </p>
 
 | | Stock Thor | With Voimathor |
@@ -45,8 +52,9 @@ walk you through it.
 | **Performance** | You pick Standard, Medium or High | Auto adjusts itself to hit your frame target, or pick Max, Balanced, Battery saver or Custom, per game if you like |
 | **Fan** | AYN's fan presets | Quiet to Performance, plus Custom and Off, all with safety guards |
 | **FPS counter** | Can show 60 while the game runs slower | Shows the game's real frame rate |
-| **Bottom panel** | One fixed look | Two styles, 16 themes and your own tile layout |
-| **Instant replay** | Not available | Save the last 30 seconds, with sound |
+| **Bottom panel** | One fixed look | Two styles, 16 themes, a wallpaper, music controls and your own tile layout |
+| **Instant replay** | Not available | Save the last 30 seconds, with sound, from the panel or a button hold |
+| **Charging** | AYN's 80 % limit, on or off | Stop at 70, 80, 85 or 90 % |
 | **Screen off** | Wi-Fi and Bluetooth keep running | Radios off and Battery Saver on until you wake it |
 | **Stick lights** | One colour and a brightness slider | Effects, presets, and colours that follow the battery or temperature |
 
@@ -54,11 +62,14 @@ walk you through it.
 
 ### Power and fan
 
-- **Auto** watches the game and gives it what it needs to hit your frame target, and no more.
+- **Auto** watches the game and gives it what it needs to hit your frame target (120, 60, 40 or 30 FPS), and no
+  more.
 - Fan modes from Quiet to Performance. Auto picks a calm curve in your hands and a strong one on the dock.
 - **Safety first:** if the board, battery or chip gets hot, Voimathor runs the fan until it cools, in every mode,
   Off included.
 - Settings per game, an in-game overlay and a quick menu.
+- **Charge limit:** at 70, 80, 85 or 90 % the Thor stops charging and runs from the charger. Charging starts again 5 %
+  below the limit or when you unplug.
 
 <p align="center"><img src="docs/images/power.png" width="640" alt="The Fan page with live temperatures and the fan curve Auto is running"></p>
 
@@ -67,8 +78,9 @@ walk you through it.
 The AYN button opens Voimathor's panel instead of the stock one. **AYN Style** is the one to try first: it keeps the
 Thor's own look, so the panel feels built in. **Voima Style** is softer and rounder, to match the app. Live CPU, GPU,
 power and RAM gauges, a temperature that only warms up in colour from 75 °C, tiles you arrange yourself, plus mic
-mute, Turn off displays and OLED care. Add a photo as wallpaper, put music controls at the top of the panel, and turn
-off the extras you don't need, like the network speed or the battery time left.
+mute, Turn off displays and OLED care. Add a photo as wallpaper, with your own tint and blur. Turn on the media
+island, a small pill at the top of the panel that shows what's playing: tap it for play, pause, skip and the audio
+output. Turn off the extras you don't need, like the network speed, the battery time left or the frame time graph.
 
 <p align="center"><img src="docs/images/panel-styles.png" width="760" alt="The bottom panel in AYN Style and in Voima Style"></p>
 
@@ -83,6 +95,10 @@ theme works in both styles.
 
 Did something amazing? Tap **Save 30 s** and the last moments of the top screen become a clip, sound included. The
 buffer lives in memory, so it doesn't wear your storage while it waits.
+
+You don't have to open the panel: in Capture, set a controller shortcut, like holding Select + Start, to save a replay
+or take a screenshot. It fires while you're still holding. Clips and screenshots go to any folder you pick, on
+internal storage or an SD card.
 
 <p align="center"><img src="docs/images/replay.png" width="480" alt="The instant replay dialog on the bottom panel"></p>
 
@@ -107,7 +123,7 @@ Voima walks you through setup on the bottom screen while the top screen shows ea
 the panel (any of its themes, and a wallpaper if you like), your tiles, the fan, the stick lights, replay and sleep.
 Music controls on the panel are offered along the way, with a preview of what they look like. The bottom screen shows
 the real panel as it will be once setup is done. Nothing on the Thor changes until you finish. Backup, restore and a
-fresh start are in System.
+fresh start are in System. Tuning and diagnostic options stay hidden until you turn on Advanced settings in System.
 
 <p align="center"><img src="docs/images/setup.png" width="420" alt="Voima guiding the setup on the bottom screen"></p>
 
@@ -144,17 +160,22 @@ The things we're proud of, all measured on a real Thor:
 - Animated stick lights cost under 1 % of one CPU core.
 - One app instead of three, written from scratch. No rooting needed.
 - Turn any part off, or uninstall, and the Thor goes back to its own settings.
-- Over 1,200 automated tests.
+- Over 1,300 automated tests.
 
 The full reports, with every reading and the scripts that took them, are in [docs/thermal](docs/thermal) and
 [docs/battery](docs/battery).
 
 ## Install
 
-1. Download the APK: [Stable](https://github.com/azijnwater/Voimathor/releases/latest) or
+1. Download the APK on your Thor: [Stable](https://github.com/azijnwater/Voimathor/releases/latest) or
    [Nightly](https://github.com/azijnwater/Voimathor/releases).
-2. Install it on your Thor.
+2. Open it from Downloads and tap Install. The first time, Android asks you to allow installs from your browser or
+   Files app: allow it, then go back and tap Install again.
 3. Open Voimathor and let Voima show you around.
+
+**Using Obtainium?** Tap the [Obtainium button](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22fi.voima.thor%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fazijnwater%2FVoimathor%22%2C%22author%22%3A%22azijnwater%22%2C%22name%22%3A%22Voimathor%22%7D)
+at the top, or add `https://github.com/azijnwater/Voimathor`. It follows Stable; turn on "Include prereleases" in the
+app's Obtainium settings for Nightly.
 
 **Stable or Nightly?** Stable builds are tested on a Thor before they go out. Nightly builds get new features and
 fixes first, and may have rough edges. Pick either in System > Updates and switch whenever you like; your settings
@@ -171,6 +192,16 @@ playing. You can also update by hand from System > Updates.
 
 **Why does the CPU sometimes drop to about 2500 MHz in heavy games?** That's the chip protecting itself when it gets
 hot. Every Thor does it, and no app or fan setting can stop it. Voimathor's panel just shows it honestly.
+
+**I already use another app for power, sleep or the bottom screen.** That's fine. While a known app for the same job is
+installed, the matching part of Voimathor stays off and says why, so the two never fight over the Thor. To use
+Voimathor's version instead, disable or uninstall the other app.
+
+**Does Voimathor use battery itself?** Very little. In a game, all of Voimathor together used about 2.5 % of one CPU
+core in our tests, with replay off. With the Thor asleep, about 0.1 %.
+
+**What changed in the latest version?** System > Changelog, offline. After an update, a short What's new shows the
+new features once.
 
 **How do I go back to stock?** Turn off the part you don't want, or uninstall Voimathor. The Thor goes back to its own
 settings and its own panel.

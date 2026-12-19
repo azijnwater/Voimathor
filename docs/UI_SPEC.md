@@ -159,7 +159,7 @@ profile, a shortcut) may open from that page. Power's tabs switch in place and c
 System > Advanced settings (off by default, `advancedSettings` in `voima` prefs and backups) shows the tuning and
 diagnostic rows. Off only hides rows: hidden settings keep their values and keep working, and a hidden choice that is
 in effect stays visible (the Custom power or fan mode while it runs, a game's own Priority). Pages read it through
-`advanced()` in `ui/components`. See `docs/UX_SIMPLIFY.md` for the full list.
+`advanced()` in `ui/components`.
 
 ## Setup wizard
 
