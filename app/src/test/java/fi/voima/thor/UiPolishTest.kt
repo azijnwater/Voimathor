@@ -8,7 +8,6 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
@@ -19,6 +18,7 @@ import fi.voima.thor.ui.assistant.PanelSettings
 import fi.voima.thor.ui.assistant.BottomScreenPage
 import fi.voima.thor.ui.power.fanModeLine
 import fi.voima.thor.ui.power.drawTile
+import fi.voima.thor.ui.screens.SystemScreen
 import fi.voima.thor.ui.screens.powerReason
 import fi.voima.thor.core.settings.AppTheme
 import fi.voima.thor.core.settings.VoimaSettings
@@ -140,13 +140,11 @@ class UiPolishTest {
             VoimaTheme {
                 val current = Voima.Dark
                 androidx.compose.runtime.SideEffect { dark = current }
-                val snap = panel.snapshot.collectAsState().value
-                androidx.compose.foundation.layout.Column { fi.voima.thor.ui.assistant.AppearancePage(panel, snap) }
+                androidx.compose.foundation.layout.Column { SystemScreen(rerunSetup = {}) }
             }
         }
-        // The panel swatches farther down this same page also include Light and Dark.
         for (choice in listOf(AppTheme.DARK, AppTheme.LIGHT, AppTheme.SYSTEM)) {
-            rule.onAllNodesWithText(choice.label).onFirst().performClick()
+            rule.onNodeWithText(choice.label).performClick()
             rule.runOnIdle {
                 assertEquals(choice == AppTheme.DARK, dark)
                 assertEquals(choice, VoimaSettings.get(ctx).value.appTheme)
@@ -165,6 +163,7 @@ class UiPolishTest {
                 androidx.compose.foundation.layout.Column { fi.voima.thor.ui.assistant.AppearancePage(panel, snap) }
             }
         }
+        rule.onNodeWithText("App theme").assertDoesNotExist()
         rule.onNodeWithText("Raise background transparency to see blur.").assertExists()
         panel.write { overlayTransparencyPercent = 20 }
         rule.waitUntil(3000) { rule.onAllNodesWithText("Raise background transparency to see blur.").fetchSemanticsNodes().isEmpty() }

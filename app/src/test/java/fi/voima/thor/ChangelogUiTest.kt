@@ -21,6 +21,7 @@ import fi.voima.thor.ui.AppShell
 import fi.voima.thor.ui.Dest
 import fi.voima.thor.ui.screens.SystemPage
 import fi.voima.thor.ui.screens.WhatsNewDialog
+import fi.voima.thor.ui.screens.changeRoute
 import fi.voima.thor.ui.theme.VoimaTheme
 import fi.voima.thor.update.Change
 import fi.voima.thor.update.ChangeKind
@@ -67,6 +68,11 @@ class ChangelogUiTest {
         rule.onNodeWithText("Choose wallpaper").performClick()
         rule.onNodeWithText("Got it").assertDoesNotExist()
         rule.onNodeWithText("Panel photo").assertIsDisplayed()
+    }
+
+    @Test fun appThemeAndPanelAppearanceOpenDifferentSettings() {
+        assertEquals(AppRoute(Dest.SYSTEM, key = "app-theme"), changeRoute("app-theme"))
+        assertEquals(Dest.BOTTOM_SCREEN, changeRoute("appearance").dest)
     }
 
     @Test fun fullHistoryScrollsWithTheDpad() {

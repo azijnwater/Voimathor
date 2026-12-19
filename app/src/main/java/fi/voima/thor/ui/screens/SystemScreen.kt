@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +34,7 @@ import fi.voima.thor.core.priv.Grant
 import fi.voima.thor.core.priv.Privileges
 import fi.voima.thor.core.settings.AppConfigBackup
 import fi.voima.thor.core.settings.AppConfigResetter
+import fi.voima.thor.core.settings.AppTheme
 import fi.voima.thor.core.settings.ConfigImportResult
 import fi.voima.thor.core.settings.VoimaSettings
 import fi.voima.thor.ui.assistant.PanelConnection
@@ -42,6 +44,7 @@ import fi.voima.thor.ui.components.advanced
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.ui.components.ActionPill
+import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.DangerButton
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.PrimaryButton
@@ -78,7 +81,7 @@ enum class SystemPage(val label: String) {
 }
 
 /**
- * "System": the Advanced settings switch, updates, this Thor's permissions and health, backup & reset, and about.
+ * "System": appearance, advanced settings, updates, this Thor's permissions and health, backup & reset, and about.
  * Diagnostics shows only with Advanced settings on.
  */
 @Composable
@@ -107,6 +110,12 @@ fun SystemScreen(
     fun Open(p: SystemPage, detail: String? = null, value: String? = null) =
         NavRow(p.label, detail, value = value, modifier = Modifier.focusOnReturn(p.name)) { child = p.name }
 
+    val app by settings.state.collectAsState()
+    Section("Appearance", Modifier.changeTarget("app-theme")) {
+        ChoiceRow("App theme", options = AppTheme.entries, selected = app.appTheme, optionLabel = { it.label }) { theme ->
+            settings.update { it.copy(appTheme = theme) }
+        }
+    }
     Section("") {
         ToggleRow("Advanced settings", advanced, "Show tuning and diagnostic options") { on ->
             settings.update { it.copy(advancedSettings = on) }

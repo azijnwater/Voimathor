@@ -29,9 +29,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import fi.voima.thor.core.settings.AppTheme
-import fi.voima.thor.core.settings.VoimaSettings
-import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
@@ -59,13 +56,6 @@ private fun hex(argb: Int) = String.format("#%06X", 0xFFFFFF and argb)
 /** Look & theme settings for the Thor bottom-screen panel. */
 @Composable
 internal fun AppearancePage(panel: PanelSettings, s: PanelSettingsSnapshot) {
-    val settings = VoimaSettings.get(LocalContext.current)
-    val app by settings.state.collectAsState()
-    Section("") {
-        ChoiceRow("App theme", options = AppTheme.entries, selected = app.appTheme, optionLabel = { it.label }) { theme ->
-            settings.update { it.copy(appTheme = theme) }
-        }
-    }
     val selected = PanelThemeId.migrate(s.themeId)
     Section("Style") {
         Column(Modifier.padding(vertical = 10.dp)) {

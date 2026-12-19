@@ -1,11 +1,21 @@
 [
   {
+    "version": "1.3.2",
+    "nightly": true,
+    "Settings": [
+      {
+        "text": "App theme has moved to System > Appearance. Change the bottom panel's theme in Bottom screen > Appearance.",
+        "open": "app-theme"
+      }
+    ]
+  },
+  {
     "version": "1.3.1",
     "nightly": true,
     "New": [
       {
-        "text": "Choose Light, Dark or Follow system during setup or later in Bottom screen > Appearance. The bottom panel keeps its own theme.",
-        "open": "appearance"
+        "text": "Choose Light, Dark or Follow system during setup or later in System > Appearance. The bottom panel keeps its own theme.",
+        "open": "app-theme"
       }
     ],
     "Settings": [

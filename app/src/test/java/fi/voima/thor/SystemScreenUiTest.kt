@@ -69,7 +69,7 @@ class SystemScreenUiTest {
 
     @Test fun firstScreenHoldsEverydayRowsAndAdvancedShowsDiagnostics() {
         show()
-        listOf("Advanced settings", "Updates", "Permissions and setup", "Device health", "Version", "Changelog", "Copy report for a bug", "Credits")
+        listOf("Appearance", "App theme", "Advanced settings", "Updates", "Permissions and setup", "Device health", "Version", "Changelog", "Copy report for a bug", "Credits")
             .forEach { assertTrue("$it is missing", shows(it)) }
         listOf("Diagnostics", "Debug tools").forEach { assertTrue("$it shows without Advanced settings", !shows(it)) }
         click("Advanced settings")
