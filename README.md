@@ -1,3 +1,5 @@
+<a href="https://keepandroidopen.org"><img src="docs/images/keep-android-open.png" width="100%" alt="Android will become a locked-down platform in 2027. Learn more at keepandroidopen.org"></a>
+
 <div align="center">
 
 <h1>
