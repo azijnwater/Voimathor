@@ -14,8 +14,14 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="fonts/nunito.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="preload" href="fonts/nunito-black.ttf" as="font" type="font/ttf" crossorigin>
+<script>
+// Before the styles paint: mark scripts as on, and apply a theme chosen with the switch in the top bar.
+(function (root) {
+  root.className = "js";
+  try { var t = localStorage.getItem("voimathor-theme"); if (t === "light" || t === "dark") root.setAttribute("data-theme", t); } catch (e) {}
+})(document.documentElement);
+</script>
 <link rel="stylesheet" href="style.css">
-<script>document.documentElement.className = "js";</script>
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Voimathor">
@@ -66,6 +72,10 @@
       <li><a href="#features">Features</a></li>
       <li><a href="#install">Install</a></li>
       <li><a href="#questions">FAQ</a></li>
+      <li><button class="theme-toggle" type="button" aria-label="Switch to dark theme">
+        <svg class="moon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><path fill="currentColor" d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a.6.6 0 0 0-.8-.7A9.5 9.5 0 1 0 21.2 15.4a.6.6 0 0 0-.7-.8Z"/></svg>
+        <svg class="sun" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></g></svg>
+      </button></li>
       <li><a class="nav-gh" href="https://github.com/azijnwater/Voimathor">GitHub</a></li>
     </ul>
   </nav>
@@ -123,9 +133,9 @@
 <section class="section alt" id="compare" aria-labelledby="compare-title">
   <div class="wrap">
     <h2 id="compare-title">Stock Thor vs. Voimathor</h2>
-    <figure class="compare-figure">
+    <figure class="compare-figure thor">
       <div class="thor-base">
-        <div class="thor-side" aria-hidden="true"><span class="stick"></span><span class="dpad"></span></div>
+        <div class="thor-side" aria-hidden="true"><span class="stick" data-k="ls"><b></b></span><span class="dpad"><i data-k="up"></i><i data-k="right"></i><i data-k="down"></i><i data-k="left"></i></span><span class="nub nub-top" data-k="select"></span><span class="nub nub-low" data-k="home"></span><span class="grille"></span></div>
         <div class="screen compare-slider">
           <div class="compare-pane">
             <img src="shots/panel-stock.webp" width="1040" height="906" loading="lazy" alt="The stock AYN bottom panel, dark, with Top screen, High Performance and Smart Mode tiles">
@@ -137,9 +147,9 @@
           </div>
           <input class="compare-range" type="range" min="0" max="100" value="50" aria-label="Slide between the stock panel and Voimathor's panel">
         </div>
-        <div class="thor-side" aria-hidden="true"><span class="abxy"><i></i><i></i><i></i><i></i></span><span class="stick"></span></div>
+        <div class="thor-side" aria-hidden="true"><span class="abxy"><i data-k="x">X</i><i data-k="y">Y</i><i data-k="a">A</i><i data-k="b">B</i></span><span class="stick" data-k="rs"><b></b></span><span class="nub nub-top" data-k="start"></span><span class="nub nub-low" data-k="ayn"></span><span class="grille"></span></div>
       </div>
-      <figcaption>The stock panel and Voimathor's panel in AYN Style, captured on the same Thor a few minutes apart. <span class="js-only">Drag across the screen to compare.</span></figcaption>
+      <figcaption>The stock panel and Voimathor's panel in AYN Style, captured on the same Thor a few minutes apart. <span class="js-only">Drag across the screen to compare.<span class="wide-only"> The buttons and sticks work too.</span></span></figcaption>
     </figure>
     <div class="table-card">
       <table class="compare">
@@ -268,13 +278,13 @@
       <p>Music controls on the panel are offered along the way, with a preview of what they look like. The bottom screen shows the real panel as it will be once setup is done. Nothing on the Thor changes until you finish.</p>
       <p>Backup, restore and a fresh start are in System. Tuning and diagnostic options stay hidden until you turn on Advanced settings in System.</p>
     </div>
-    <figure class="thor-open">
+    <figure class="thor-open thor">
       <div class="thor-lid"><div class="screen screen-top"><img src="shots/setup-top.webp" width="905" height="456" loading="lazy" alt="The top screen during setup: Welcome to Voimathor, step 1 of 11, with a Let's go button"></div></div>
       <div class="thor-hinge" aria-hidden="true"></div>
       <div class="thor-base">
-        <div class="thor-side" aria-hidden="true"><span class="stick"></span><span class="dpad"></span></div>
+        <div class="thor-side" aria-hidden="true"><span class="stick" data-k="ls"><b></b></span><span class="dpad"><i data-k="up"></i><i data-k="right"></i><i data-k="down"></i><i data-k="left"></i></span><span class="nub nub-top" data-k="select"></span><span class="nub nub-low" data-k="home"></span><span class="grille"></span></div>
         <div class="screen screen-bottom"><img src="shots/setup-bottom.webp" width="545" height="463" loading="lazy" alt="The bottom screen during setup: Voima the seal says Hi, I'm Voima!"></div>
-        <div class="thor-side" aria-hidden="true"><span class="abxy"><i></i><i></i><i></i><i></i></span><span class="stick"></span></div>
+        <div class="thor-side" aria-hidden="true"><span class="abxy"><i data-k="x">X</i><i data-k="y">Y</i><i data-k="a">A</i><i data-k="b">B</i></span><span class="stick" data-k="rs"><b></b></span><span class="nub nub-top" data-k="start"></span><span class="nub nub-low" data-k="ayn"></span><span class="grille"></span></div>
       </div>
     </figure>
   </div>
@@ -399,6 +409,32 @@
   </div>
 </footer>
 <script>
+// Light or dark: follows the system until the switch in the top bar picks one, then remembers that choice.
+(function () {
+  var root = document.documentElement, system = matchMedia("(prefers-color-scheme: dark)");
+  var button = document.querySelector(".theme-toggle");
+  var sources = document.querySelectorAll('source[media="(prefers-color-scheme: dark)"]');
+  var metas = document.querySelectorAll('meta[name="theme-color"]');
+  function theme() { return root.getAttribute("data-theme") || (system.matches ? "dark" : "light"); }
+  function apply() {
+    var forced = root.getAttribute("data-theme");
+    sources.forEach(function (s) { s.media = forced ? (forced === "dark" ? "all" : "not all") : "(prefers-color-scheme: dark)"; });
+    metas.forEach(function (m) {
+      var dark = m.content === "#182233";
+      m.media = forced ? ((forced === "dark") === dark ? "all" : "not all") : "(prefers-color-scheme: " + (dark ? "dark" : "light") + ")";
+    });
+    button.setAttribute("aria-label", theme() === "dark" ? "Switch to light theme" : "Switch to dark theme");
+  }
+  button.addEventListener("click", function () {
+    var next = theme() === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    try { localStorage.setItem("voimathor-theme", next); } catch (e) {}
+    apply();
+  });
+  system.addEventListener("change", apply);
+  apply();
+})();
+
 // Stock vs. Voimathor: the range input moves the divide. Without scripts both panels show side by side.
 document.querySelectorAll(".compare-slider").forEach(function (box) {
   var range = box.querySelector(".compare-range");
@@ -407,5 +443,6 @@ document.querySelectorAll(".compare-slider").forEach(function (box) {
   set();
 });
 </script>
+<script src="thor.js" defer></script>
 </body>
 </html>

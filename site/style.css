@@ -41,13 +41,31 @@
   --glass: #0C1018;
   --key: #FFFFFF;
   --key-edge: #C9CDD6;
+  --key-down: #E4E8F0;
+  --key-text: #A3AAB6;
   --glow: 0 24px 60px -18px rgba(47, 116, 216, .45);
   --lift: 0 2px 4px rgba(24, 34, 51, .10), 0 18px 40px -12px rgba(24, 34, 51, .30);
+  --pill: #182233;
+  --pill-hover: #22304A;
+  --pill-text: #F4F8FF;
+  --combo-key: #182233;
+  --footer-bg: #182233;
+  --toast-bg: #182233;
+  --toast-text: #F4F8FF;
+  /* The hero artwork: in light mode its own pale backdrop melts into the page instead of sitting in a box. */
+  --hero-radius: 0;
+  --hero-shadow: none;
+  --hero-width: 1120px;
+  --hero-mask: linear-gradient(180deg, transparent, #000 14%, #000 84%, transparent),
+    linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
+  --sun: none;
+  --moon: block;
   color-scheme: light;
 }
 
+/* Dark: follows the system unless the switch in the top bar chose light, and always when it chose dark. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #111927;
     --bg-alt: #182233;
     --card: #1F2B40;
@@ -66,10 +84,63 @@
     --glass: #06080C;
     --key: #2C3340;
     --key-edge: #11151C;
+    --key-down: #232934;
+    --key-text: #6E7889;
     --glow: 0 28px 70px -16px rgba(74, 143, 240, .45);
     --lift: 0 2px 4px rgba(0, 0, 0, .35), 0 22px 48px -12px rgba(0, 0, 0, .6);
+    --pill: #F4F8FF;
+    --pill-hover: #DCE7F8;
+    --pill-text: #182233;
+    --combo-key: #26344D;
+    --footer-bg: #0B111C;
+    --toast-bg: #F4F8FF;
+    --toast-text: #182233;
+    --hero-radius: 28px;
+    --hero-shadow: var(--glow), var(--shadow);
+    --hero-width: 1040px;
+    --hero-mask: none;
+    --sun: block;
+    --moon: none;
     color-scheme: dark;
   }
+}
+:root[data-theme="dark"] {
+  --bg: #111927;
+  --bg-alt: #182233;
+  --card: #1F2B40;
+  --card-hi: #26344D;
+  --border: #2E3D57;
+  --text: #F4F8FF;
+  --muted: #A9B6CB;
+  --link: #7FB0F6;
+  --accent-text: #7FB0F6;
+  --chip-bg: #4A8FF0;
+  --chip-text: #0D1420;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .25), 0 10px 28px rgba(0, 0, 0, .28);
+  --shell: #222834;
+  --shell-edge: #11151C;
+  --shell-shade: #1A1F28;
+  --glass: #06080C;
+  --key: #2C3340;
+  --key-edge: #11151C;
+  --key-down: #232934;
+  --key-text: #6E7889;
+  --glow: 0 28px 70px -16px rgba(74, 143, 240, .45);
+  --lift: 0 2px 4px rgba(0, 0, 0, .35), 0 22px 48px -12px rgba(0, 0, 0, .6);
+  --pill: #F4F8FF;
+  --pill-hover: #DCE7F8;
+  --pill-text: #182233;
+  --combo-key: #26344D;
+  --footer-bg: #0B111C;
+  --toast-bg: #F4F8FF;
+  --toast-text: #182233;
+  --hero-radius: 28px;
+  --hero-shadow: var(--glow), var(--shadow);
+  --hero-width: 1040px;
+  --hero-mask: none;
+  --sun: block;
+  --moon: none;
+  color-scheme: dark;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -139,6 +210,13 @@ code {
 .nav-links a:hover { background: var(--card); }
 .nav-links .nav-gh { background: var(--blue); color: #fff; }
 .nav-links .nav-gh:hover { background: #2763BC; }
+.theme-toggle { display: grid; place-items: center; width: 38px; height: 38px; padding: 0; border: 0; border-radius: 50%;
+  background: none; color: var(--text); cursor: pointer; }
+.theme-toggle:hover { background: var(--card); }
+.theme-toggle:focus-visible { outline: 3px solid var(--app-blue); outline-offset: 2px; }
+.theme-toggle .sun { display: var(--sun); }
+.theme-toggle .moon { display: var(--moon); }
+.no-js .theme-toggle { display: none; }
 @media (max-width: 600px) {
   .brand span { display: none; }
   .nav-links a { padding: 6px 9px; font-size: .9rem; }
@@ -162,25 +240,13 @@ code {
 .downloads img { height: 48px; width: auto; }
 .repo-line { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 16px; margin-bottom: 36px; }
 .repo-link { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 999px;
-  background: var(--navy); color: #F4F8FF; text-decoration: none; font-weight: 800; }
-.repo-link:hover { background: #22304A; }
+  background: var(--pill); color: var(--pill-text); text-decoration: none; font-weight: 800; }
+.repo-link:hover { background: var(--pill-hover); }
 .repo-link.small { padding: 8px 16px; font-size: .95rem; }
-@media (prefers-color-scheme: dark) {
-  .repo-link { background: #F4F8FF; color: var(--navy); }
-  .repo-link:hover { background: #DCE7F8; }
-}
 .repo-meta { color: var(--muted); font-weight: 700; font-size: .95rem; }
-.hero-shot { margin: 0 auto 36px; width: 100%; max-width: 1040px; border-radius: 28px; box-shadow: var(--glow), var(--shadow); }
-/* In light mode the artwork's own pale backdrop melts into the page instead of sitting in a box. */
-@media (prefers-color-scheme: light) {
-  .hero-shot { border-radius: 0; box-shadow: none; max-width: 1120px;
-    -webkit-mask-image: linear-gradient(180deg, transparent, #000 14%, #000 84%, transparent),
-      linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
-    -webkit-mask-composite: source-in;
-    mask-image: linear-gradient(180deg, transparent, #000 14%, #000 84%, transparent),
-      linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
-    mask-composite: intersect; }
-}
+.hero-shot { margin: 0 auto 36px; width: 100%; max-width: var(--hero-width); border-radius: var(--hero-radius);
+  box-shadow: var(--hero-shadow); -webkit-mask-image: var(--hero-mask); -webkit-mask-composite: source-in;
+  mask-image: var(--hero-mask); mask-composite: intersect; }
 .lede { max-width: 62ch; margin: 0 auto; font-size: 1.15rem; text-align: left; }
 @media (min-width: 700px) { .lede { text-align: center; } }
 
@@ -218,22 +284,58 @@ figcaption { color: var(--muted); font-size: .92rem; font-weight: 700; }
   padding: 4% 4%; border-radius: 34px; background: linear-gradient(180deg, var(--shell), var(--shell-shade));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 -3px 0 var(--shell-edge), var(--glow), var(--shadow); }
 .thor-base .screen { box-shadow: 0 0 0 1px var(--shell-edge); border-radius: 14px; padding: 1.8%; }
-.thor-side { display: grid; justify-items: center; align-content: space-between; gap: 22%; height: 100%; padding: 4% 0; }
-.stick { width: 78%; aspect-ratio: 1; border-radius: 50%; background:
-  radial-gradient(circle at 50% 45%, #8A919C 0 38%, #6C727C 39% 46%, transparent 47%),
-  radial-gradient(circle, var(--shell-shade) 0 66%, var(--shell-edge) 67% 70%, var(--shell) 71%);
+.thor-side { position: relative; display: grid; justify-items: center; align-content: space-between; gap: 22%; height: 100%; padding: 4% 0; }
+.stick { position: relative; width: 78%; aspect-ratio: 1; border-radius: 50%;
+  background: radial-gradient(circle, var(--shell-shade) 0 66%, var(--shell-edge) 67% 70%, var(--shell) 71%);
   box-shadow: inset 0 2px 6px rgba(0, 0, 0, .12); }
-.dpad { position: relative; width: 60%; aspect-ratio: 1; }
+/* The stick light ring, in the app's effects: Breathe by default, the rest from a stick press. */
+.stick::before { content: ""; position: absolute; inset: 17%; border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--ring), 0 0 12px 2px color-mix(in srgb, var(--ring) 60%, transparent); }
+.stick b { position: absolute; inset: 25%; border-radius: 50%;
+  background: radial-gradient(circle at 50% 42%, #9AA1AC 0 52%, #7E858F 56% 70%, #6C727C 72%);
+  box-shadow: calc(var(--sx, 0) * -3px) calc(3px - var(--sy, 0) * 3px) 6px rgba(0, 0, 0, .28);
+  transform: translate(calc(var(--sx, 0) * 34%), calc(var(--sy, 0) * 34%));
+  transition: transform .45s cubic-bezier(.3, 1.7, .5, 1), box-shadow .45s ease; }
+.dpad { position: relative; width: 60%; aspect-ratio: 1; transition: transform .08s ease; }
 .dpad::before, .dpad::after { content: ""; position: absolute; inset: 33% 0; border-radius: 6px; background: var(--key);
   box-shadow: 0 0 0 1px var(--key-edge), 0 2px 0 var(--key-edge); }
 .dpad::after { inset: 0 33%; }
-.abxy { position: relative; width: 70%; aspect-ratio: 1; }
-.abxy i { position: absolute; width: 33%; aspect-ratio: 1; border-radius: 50%; background: var(--key);
-  box-shadow: 0 0 0 1px var(--key-edge), 0 2px 0 var(--key-edge); }
+.dpad i { position: absolute; z-index: 1; inset: 0 33% 62%; border-radius: 6px 6px 0 0; }
+.dpad i:nth-child(2) { inset: 33% 0 33% 62%; border-radius: 0 6px 6px 0; }
+.dpad i:nth-child(3) { inset: 62% 33% 0; border-radius: 0 0 6px 6px; }
+.dpad i:nth-child(4) { inset: 33% 62% 33% 0; border-radius: 6px 0 0 6px; }
+/* A small arrow on each arm, pointing outward. */
+.dpad i::after { content: ""; position: absolute; left: 50%; top: 42%; width: 26%; aspect-ratio: 1; margin-left: -13%;
+  border-radius: 1px; background: var(--key-edge); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.dpad i:nth-child(2)::after { transform: rotate(90deg); top: 37%; }
+.dpad i:nth-child(3)::after { transform: rotate(180deg); top: 32%; }
+.dpad i:nth-child(4)::after { transform: rotate(-90deg); top: 37%; }
+.dpad[data-tilt="up"] { transform: perspective(160px) rotateX(9deg); }
+.dpad[data-tilt="down"] { transform: perspective(160px) rotateX(-9deg); }
+.dpad[data-tilt="left"] { transform: perspective(160px) rotateY(-9deg); }
+.dpad[data-tilt="right"] { transform: perspective(160px) rotateY(9deg); }
+.abxy { position: relative; width: 70%; aspect-ratio: 1; container-type: inline-size; }
+.abxy i, .nub { position: absolute; display: grid; place-items: center; border-radius: 50%; background: var(--key);
+  box-shadow: 0 0 0 1px var(--key-edge), 0 2px 0 var(--key-edge);
+  transition: transform .07s ease, box-shadow .07s ease, background-color .07s ease; }
+.abxy i { width: 33%; aspect-ratio: 1; font: normal 900 13cqw/1 "Nunito", sans-serif; color: var(--key-text); }
 .abxy i:nth-child(1) { top: 0; left: 33.5%; }
 .abxy i:nth-child(2) { top: 33.5%; left: 0; }
 .abxy i:nth-child(3) { top: 33.5%; right: 0; }
 .abxy i:nth-child(4) { bottom: 0; left: 33.5%; }
+/* Select, Start, Home and the AYN button sit in the four corners beside the bottom screen. */
+.nub { width: 15%; aspect-ratio: 1; }
+.nub-top { top: 0; }
+.nub-low { bottom: 2%; }
+.thor-side:first-child .nub { right: -12%; }
+.thor-side:last-child .nub { left: -12%; }
+.grille { position: absolute; bottom: 4%; width: 40%; height: 5px;
+  background: radial-gradient(circle, var(--shell-edge) 0 1.3px, transparent 1.8px) 0 50% / 6px 5px repeat-x; }
+.thor-side:first-child .grille { left: 4%; }
+.thor-side:last-child .grille { right: 4%; }
+.abxy i.on, .nub.on { transform: translateY(2px); background-color: var(--key-down);
+  box-shadow: 0 0 0 1px var(--key-edge), 0 0 0 var(--key-edge), inset 0 1px 3px rgba(0, 0, 0, .18); }
+.dpad i.on { background: color-mix(in srgb, var(--key-edge) 45%, transparent); }
 
 /* Stock vs. Voimathor slider */
 .compare-figure { max-width: 900px; margin: 0 auto 40px; }
@@ -259,6 +361,7 @@ figcaption { color: var(--muted); font-size: .92rem; font-weight: 700; }
 .no-js .compare-after { clip-path: none; }
 .no-js .compare-after .screen-tag { left: 10px; right: auto; }
 .no-js .compare-slider::before, .no-js .compare-slider::after, .no-js .compare-range, .no-js .js-only { display: none; }
+@media (max-width: 700px) { .wide-only { display: none; } }
 @media (max-width: 700px) {
   .compare-figure .thor-base { display: block; padding: 0; background: none; box-shadow: none; }
   .compare-figure .thor-side { display: none; }
@@ -340,10 +443,9 @@ tbody th { font-weight: 900; white-space: nowrap; }
 .replay-figure { display: grid; justify-items: center; gap: 22px; padding: 12px 0; }
 .replay-dialog { width: 100%; max-width: 460px; border-radius: 18px; box-shadow: var(--glow), var(--lift); }
 .combo { display: flex; align-items: center; gap: 10px; margin: 0; }
-.combo span { padding: 8px 18px; border-radius: 999px; background: var(--navy); color: #F4F8FF; font-weight: 900; font-size: .95rem;
+.combo span { padding: 8px 18px; border-radius: 999px; background: var(--combo-key); color: #F4F8FF; font-weight: 900; font-size: .95rem;
   box-shadow: 0 3px 0 #0B111C; }
 .combo b { color: var(--muted); font-weight: 900; }
-@media (prefers-color-scheme: dark) { .combo span { background: var(--card-hi); box-shadow: 0 3px 0 #0B111C; } }
 
 /* Stick lights: the artwork fills the card's end and fades into it */
 .feature.lights { overflow: hidden; }
@@ -351,14 +453,71 @@ tbody th { font-weight: 900; white-space: nowrap; }
 .lights-art img { width: 100%; height: 100%; object-fit: cover;
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 28%); mask-image: linear-gradient(90deg, transparent, #000 28%); }
 
-/* Setup: the whole Thor, open */
-.thor-open { width: 100%; max-width: 470px; justify-self: center; }
-.thor-lid { padding: 4% 4% 3%; border-radius: 30px 30px 10px 10px; background: linear-gradient(180deg, var(--shell), var(--shell-shade));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), var(--shadow); }
-.thor-lid .screen { box-shadow: 0 0 0 1px var(--shell-edge); }
-.thor-hinge { height: 14px; margin: 0 9%; background: linear-gradient(180deg, var(--shell-edge), var(--shell-shade) 40%, var(--shell-edge));
-  border-radius: 4px; }
-.thor-open .thor-base { border-radius: 10px 10px 34px 34px; padding: 4% 4.5% 5%; }
+/* Setup: the whole Thor, open. The lid folds shut over the base; its back is the plain shell. */
+.thor-open { position: relative; width: 100%; max-width: 470px; justify-self: center; perspective: 1600px; }
+.thor-lid { position: relative; z-index: 2; padding: 4% 4% 3%; transform-origin: 50% calc(100% + 7px); transform-style: preserve-3d;
+  transition: transform .75s cubic-bezier(.55, 0, .25, 1); }
+.thor-lid::before, .thor-lid::after { content: ""; position: absolute; inset: 0; border-radius: 30px 30px 10px 10px;
+  background: linear-gradient(180deg, var(--shell), var(--shell-shade)); -webkit-backface-visibility: hidden; backface-visibility: hidden; }
+.thor-lid::before { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), var(--shadow); }
+.thor-lid::after { transform: rotateX(180deg); border-radius: 10px 10px 30px 30px;
+  background: radial-gradient(70% 60% at 50% 45%, rgba(255, 255, 255, .16), transparent 70%), linear-gradient(0deg, var(--shell), var(--shell-shade));
+  box-shadow: inset 0 0 0 1px var(--shell-edge), 0 14px 30px -10px rgba(0, 0, 0, .45); }
+.thor-lid .screen { -webkit-backface-visibility: hidden; backface-visibility: hidden; box-shadow: 0 0 0 1px var(--shell-edge); }
+/* The top screen is 16:9; the capture is a little wider, so it sits letterboxed on the glass. */
+.thor-lid .screen img { aspect-ratio: 16 / 9; object-fit: contain; }
+.thor-hinge { height: 14px; margin: 0 7%;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .35), transparent 45%, rgba(0, 0, 0, .12)),
+    linear-gradient(90deg, var(--shell-edge) 0 15%, var(--shell) 15% 15.6%, var(--shell-shade) 15.6% 84.4%, var(--shell) 84.4% 85%, var(--shell-edge) 85%);
+  border-radius: 7px; }
+.thor-open .thor-base { position: relative; aspect-ratio: 1.68; border-radius: 10px 10px 34px 34px; padding: 4% 4.5% 5%; }
+.thor-open .thor-base .screen img { aspect-ratio: 545 / 463; object-fit: cover; }
+.thor-open.closed .thor-lid { transform: rotateX(-180deg); }
+.thor-base .screen img { transition: filter .6s ease; }
+.thor.closed .thor-base .screen img { filter: brightness(.2); }
+.thor.closed .stick::before { opacity: 0; }
+
+/* The playable parts. Without scripts the Thor stays a drawing. */
+.thor { --ring: #4A8FF0; }
+.js .thor { position: relative; }
+.js .thor .nub, .js .thor .abxy i, .js .thor .dpad i { cursor: pointer; touch-action: manipulation; }
+.js .thor .stick { cursor: grab; touch-action: none; }
+.js .thor .stick.held { cursor: grabbing; }
+.js .thor .stick.held b { transition: none; }
+.js .thor-lid, .js .thor-hinge { cursor: pointer; }
+.thor-play:focus-visible { outline: 3px solid var(--app-blue); outline-offset: 6px; }
+.thor-open.thor-play:focus-visible { border-radius: 30px; }
+.js .stick::before { animation: ring-breathe 3.2s ease-in-out infinite; }
+.thor[data-fx="Cycle"] .stick::before { animation: ring-cycle 6s linear infinite; }
+.thor[data-fx="Battery"] { --ring: #3CC66E; }
+.thor[data-fx="Battery"] .stick::before, .thor[data-fx="Static"] .stick::before { animation: none; }
+.thor[data-fx="Temperature"] .stick::before { animation: ring-heat 7s ease-in-out infinite alternate; }
+.js .thor.flash .stick::before { animation: ring-flash .32s ease-in-out 4; }
+.thor:not(.awake) .stick::before { animation-play-state: paused; }
+@keyframes ring-breathe { 50% { opacity: .3; } }
+@keyframes ring-cycle { to { filter: hue-rotate(360deg); } }
+@keyframes ring-heat { to { box-shadow: 0 0 0 2px #FF8A3D, 0 0 12px 2px rgba(255, 138, 61, .6); } }
+@keyframes ring-flash { 50% { box-shadow: 0 0 0 3px #fff, 0 0 18px 6px var(--ring); } }
+
+.thor-toast { position: absolute; z-index: 5; left: 50%; top: 12px; width: max-content; max-width: min(92%, 420px); margin: 0;
+  padding: 7px 16px; border-radius: 18px; background: var(--toast-bg); color: var(--toast-text); box-shadow: var(--lift);
+  font-weight: 800; font-size: .92rem; line-height: 1.35; text-align: center; pointer-events: none;
+  opacity: 0; transform: translate(-50%, -6px); transition: opacity .2s ease, transform .2s ease; }
+.thor-toast.show { opacity: 1; transform: translate(-50%, 0); }
+.thor-lid-btn { display: block; margin: 18px auto 0; padding: 9px 20px; border: 0; border-radius: 999px; cursor: pointer;
+  background: var(--card); color: var(--text); box-shadow: var(--shadow); font: inherit; font-weight: 800; font-size: .95rem; }
+.thor-lid-btn:hover { background: var(--card-hi); }
+.thor-lid-btn:focus-visible { outline: 3px solid var(--app-blue); outline-offset: 3px; }
+.voima-peek { position: absolute; z-index: 4; right: 2%; top: 30%; width: 24%; max-width: 110px; pointer-events: none;
+  opacity: 0; transform: translateY(40%) scale(.5) rotate(10deg); transition: opacity .25s ease, transform .5s cubic-bezier(.3, 1.6, .5, 1);
+  filter: drop-shadow(0 8px 12px rgba(24, 34, 51, .3)); }
+.voima-peek.show { opacity: 1; transform: none; animation: voima-wave 1.2s ease-in-out .5s 2; }
+@keyframes voima-wave { 25% { transform: rotate(-8deg); } 75% { transform: rotate(8deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .js .stick::before, .thor[data-fx] .stick::before, .js .thor.flash .stick::before { animation: none; }
+  .thor-lid, .stick b, .dpad, .thor-toast, .voima-peek, .thor-base .screen img { transition: none; }
+  .voima-peek.show { animation: none; }
+}
 
 @media (min-width: 860px) {
   .feature { grid-template-columns: 1fr 1.25fr; gap: 44px; padding: 40px; }
@@ -417,13 +576,12 @@ tbody th { font-weight: 900; white-space: nowrap; }
 .credits li a { font-weight: 800; }
 
 /* Footer */
-.footer { padding: 48px 0 56px; background: var(--navy); color: #F4F8FF; text-align: center; }
+.footer { padding: 48px 0 56px; background: var(--footer-bg); color: #F4F8FF; text-align: center; }
 .footer-inner { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .footer-inner img { margin-bottom: 6px; }
 .footer p { margin: 0; font-weight: 800; }
 .footer-links { font-weight: 700; color: #A9B6CB; }
 .footer a { color: #A9C9F8; }
-@media (prefers-color-scheme: dark) { .footer { background: #0B111C; } }
 
 /* 404 */
 .notfound { min-height: 70vh; display: grid; place-items: center; text-align: center; padding-top: 48px; padding-bottom: 48px; }
