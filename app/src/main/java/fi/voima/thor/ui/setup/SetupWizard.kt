@@ -487,7 +487,7 @@ internal fun SetupWizard(
                 val isCurrent = target == step
                 val computed = when (target) {
                     Step.WELCOME -> {
-                        WelcomeStep(dualScreenLive = dualScreenLive)
+                        WelcomeStep(core.settings, undo, dualScreenLive)
                         StepActions("Let's go", enabled = true, skippable = false)
                     }
                     Step.ACCESS -> {
@@ -504,7 +504,7 @@ internal fun SetupWizard(
                     Step.COOLING -> if (power) CoolingStep(undo, dualScreenLive) else StepActions()
                     Step.LIGHTS -> LightsStep(undo, dualScreenLive && isCurrent, index, steps.size)
                     Step.REPLAY -> ReplayStep(undo, dualScreenLive && isCurrent, index, steps.size)
-                    Step.SLEEP -> SleepStep(undo, dualScreenLive && isCurrent, index, steps.size)
+                    Step.SLEEP -> SleepStep(exit == null, dualScreenLive && isCurrent, index, steps.size, primary)
                     Step.FINISH -> {
                         FinishStep(dualScreenLive && isCurrent, index, steps.size)
                         StepActions("Start using Voimathor", enabled = true, skippable = false)

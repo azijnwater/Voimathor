@@ -1,5 +1,6 @@
 package fi.voima.thor.ui.lights
 
+import fi.voima.thor.panel.overlay.Toasts
 import fi.voima.thor.ui.percent
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -8,7 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -328,4 +328,4 @@ internal fun rememberBattery(): Pair<Int, Boolean> {
     return battery
 }
 
-private fun toast(context: Context, text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+private fun toast(context: Context, text: String) = Toasts.show(context, text)

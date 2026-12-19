@@ -1,7 +1,7 @@
 package fi.voima.thor.ui.power
 
+import fi.voima.thor.panel.overlay.Toasts
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -94,12 +94,11 @@ internal fun Context.openGrant(grant: Grant?) {
             Grant.USAGE_ACCESS -> "Allow usage access for Voimathor, then come back"
             Grant.OVERLAY -> "Allow \"Display over other apps\" for Voimathor, then come back"
         },
-        long = true,
     )
 }
 
-internal fun Context.toast(text: String, long: Boolean = false) =
-    Toast.makeText(applicationContext, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+/** A short notice on the top screen ([Toasts]); a longer line stays a little longer. */
+internal fun Context.toast(text: String) = Toasts.show(this, text)
 
 /** The Thor's tables: the facade's once power runs, else read here once (before setup, or while it is blocked). */
 @Composable

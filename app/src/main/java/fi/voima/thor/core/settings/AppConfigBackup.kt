@@ -149,7 +149,11 @@ object AppConfigBackup {
 
         // 1. Core (keep onboardingDone as-is so importing never locks the user out)
         VoimaSettings.get(app).update {
-            it.copy(stopWifiDebugLog = parsed.stopWifiDebugLog, advancedSettings = parsed.advancedSettings ?: it.advancedSettings)
+            it.copy(
+                stopWifiDebugLog = parsed.stopWifiDebugLog,
+                advancedSettings = parsed.advancedSettings ?: it.advancedSettings,
+                appTheme = parsed.appTheme ?: it.appTheme,
+            )
         }
 
         // 2. Updater
@@ -189,6 +193,7 @@ object AppConfigBackup {
     private fun exportCore(s: Settings) = JSONObject().apply {
         put("stopWifiDebugLog", s.stopWifiDebugLog)
         put("advancedSettings", s.advancedSettings)
+        put("appTheme", s.appTheme.name)
     }
 
     private fun exportUpdater(updater: Updater) = JSONObject().apply {
@@ -299,6 +304,9 @@ object AppConfigBackup {
         put("wifiOff", s.wifiOff)
         put("bluetoothOff", s.bluetoothOff)
         put("batterySaverOn", s.batterySaverOn)
+        put("locationOff", s.locationOff)
+        put("deepDoze", s.deepDoze)
+        put("pauseGame", s.pauseGame)
         put("delayMs", s.delayMs)
         put("batteryCondition", s.batteryCondition)
         put("batteryBelow", s.batteryBelow)
@@ -312,6 +320,8 @@ object AppConfigBackup {
         s.syncthingPackage?.let { put("syncthingPackage", it) }
         put("basicSync", s.basicSync)
         put("syncAroundSleep", s.syncAroundSleep)
+        put("tailscale", s.tailscale)
+        put("keyMapper", s.keyMapper)
     }
 
     private fun exportLights(s: LightsSettings) = JSONObject().apply {
@@ -336,6 +346,7 @@ object AppConfigBackup {
         put("audio", s.audio.name)
         // Picked folders stay out: their access grant belongs to this install, so a restore uses the defaults.
         put("shortcuts", org.json.JSONArray(CaptureShortcuts.encode(s.shortcuts)))
+        put("shortcutVibration", s.shortcutVibration)
     }
 
     // ---- Parse & validate ------------------------------------------------------------------------------------------
@@ -386,6 +397,8 @@ object AppConfigBackup {
         val stopWifiDebugLog: Boolean,
         /** Null when the backup predates the switch: the switch stays as it is. */
         val advancedSettings: Boolean?,
+        /** Null when the backup predates the choice: it stays as it is. */
+        val appTheme: AppTheme?,
         val autoUpdate: Boolean,
         val updateChannel: UpdateChannel,
         val panel: PanelBackup,
@@ -425,6 +438,7 @@ object AppConfigBackup {
         ParsedBackup(
             stopWifiDebugLog = coreObj.optBoolean("stopWifiDebugLog", false),
             advancedSettings = if (coreObj.has("advancedSettings")) coreObj.optBoolean("advancedSettings") else null,
+            appTheme = if (coreObj.has("appTheme")) AppTheme.parse(coreObj.optString("appTheme")) else null,
             autoUpdate = updaterObj?.optBoolean("autoUpdate", true) ?: true,
             updateChannel = UpdateChannel.of(updaterObj?.optString("channel")),
             panel = parsePanel(panelObj),
@@ -569,6 +583,9 @@ object AppConfigBackup {
             wifiOff = o.optBoolean("wifiOff", d.wifiOff),
             bluetoothOff = o.optBoolean("bluetoothOff", d.bluetoothOff),
             batterySaverOn = o.optBoolean("batterySaverOn", d.batterySaverOn),
+            locationOff = o.optBoolean("locationOff", d.locationOff),
+            deepDoze = o.optBoolean("deepDoze", d.deepDoze),
+            pauseGame = o.optBoolean("pauseGame", d.pauseGame),
             delayMs = o.optLong("delayMs", d.delayMs),
             batteryCondition = o.optBoolean("batteryCondition", d.batteryCondition),
             batteryBelow = o.optInt("batteryBelow", d.batteryBelow),
@@ -582,6 +599,8 @@ object AppConfigBackup {
             syncthingPackage = o.optStringOrNull("syncthingPackage"),
             basicSync = o.optBoolean("basicSync", d.basicSync),
             syncAroundSleep = o.optBoolean("syncAroundSleep", d.syncAroundSleep),
+            tailscale = o.optBoolean("tailscale", d.tailscale),
+            keyMapper = o.optBoolean("keyMapper", d.keyMapper),
         ).normalized()
     }
 
@@ -619,6 +638,7 @@ object AppConfigBackup {
             quality = o.optStringOrNull("quality")?.let { enumOrNull<ReplayQuality>(it) } ?: d.quality,
             audio = o.optStringOrNull("audio")?.let { enumOrNull<ReplayAudio>(it) } ?: d.audio,
             shortcuts = o.optJSONArray("shortcuts")?.let { CaptureShortcuts.decode(it.toString()) } ?: d.shortcuts,
+            shortcutVibration = o.optBoolean("shortcutVibration", d.shortcutVibration),
         )
     }
 

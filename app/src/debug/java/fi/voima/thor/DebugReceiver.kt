@@ -46,6 +46,11 @@ class DebugReceiver : BroadcastReceiver() {
                         }
                         "${r.status.value} ${r.bufferSummary()} ${r.settings.value}"
                     }
+                    "shortcut" -> {
+                        fi.voima.thor.dual.ControllerShortcuts.get(context).run(fi.voima.thor.replay.ShortcutAction.valueOf(arg!!))
+                        "ran $arg"
+                    }
+                    "toast" -> { fi.voima.thor.panel.overlay.Toasts.show(context, arg ?: "Test"); "ok" }
                     "lights" -> fi.voima.thor.lights.VoimaLights.debug(context, arg, intent.getStringExtra("value"))
                     "onboard" -> { core.settings.update { it.copy(onboardingDone = arg == "true") }; "ok" }
                     "panel" -> { Assistant.toggle(context); "ok" }

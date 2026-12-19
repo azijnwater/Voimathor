@@ -62,18 +62,23 @@ class SleepHost(
     private val lid = LidGuard(settings, record, separation, SleepKey.root(shell), HandlerScheduler(lidHandler), log, Pause.REAL)
     private val lidMemory = LidMemory.open(app)
     private val basicSyncStates = BasicSyncStates()
+    private val keyMapperStates = KeyMapperStates()
     private val broadcaster = AndroidBroadcaster(app)
     private val link = BasicSyncLink(broadcaster, basicSyncStates, elapsed, Pause.REAL)
     val apps = SleepApps(
         settings, AndroidPackages(app), broadcaster, link, LocalHealthProbe(),
         BasicSyncRun(link, AndroidNetwork(app), wakeLock, elapsed, Pause.REAL), PrefsSyncModeStore.open(app),
         ScreenWatch(device, lid::isFalseWake, ::falseWake), log, elapsed, Pause.REAL,
+        VpnAndKeys(AndroidPackages(app), broadcaster, RootTailscaleProbe(shell), keyMapperStates, elapsed, Pause.REAL),
     )
     private val steps = object : SleepSteps by CoreSteps(SleepConditions(settings, { BatteryReading.read(app) }), lid, apps) {
         override fun onFalseWake() = falseWake()
     }
     private val timer: DelayTimer = AndroidDelayTimer(app, cycleHandler, wakeLock) { onCycle { cycle.delayDue() } }
-    val cycle: SleepCycle = SleepCycle(settings, device, switches, record, timer, log, Pause.REAL, steps)
+    private val deepDoze = DeepDoze(RootDoze(shell))
+    private val freezer = RootFreezer(app, shell)
+    private val gameFreeze = GameFreeze(freezer, Pause.REAL)
+    val cycle: SleepCycle = SleepCycle(settings, device, switches, record, timer, log, Pause.REAL, steps, deepDoze, gameFreeze)
     val control = SleepControl(store, this, this)
 
     // Owned by the caller's thread, under this object's lock.
@@ -83,6 +88,7 @@ class SleepHost(
     private var pageOpen = false
     private var screenReceiverOn = false
     private var basicSyncReceiver: Cancel? = null
+    private var keyMapperReceiver: Cancel? = null
 
     // Touched only on the lid thread.
     private var lidReader: InputEventThread? = null
@@ -101,6 +107,8 @@ class SleepHost(
         if (before.lidStayAsleep != after.lidStayAsleep || before.lidCharge != after.lidCharge) lidFailed = false
         onLid { lid.settingsChanged() }
         onCycle { apps.settingsChanged(before, after, record) }
+        if (before.deepDoze && !after.deepDoze) onCycle { cycle.deepDozeSwitchedOff() }
+        if (before.pauseGame && !after.pauseGame) onCycle { cycle.pauseGameSwitchedOff() }
         reconcile()
     }
 
@@ -192,6 +200,11 @@ class SleepHost(
         val wantBasicSync = (run && s.basicSync) || pageOpen
         if (wantBasicSync && basicSyncReceiver == null) basicSyncReceiver = BasicSyncReceiver.register(app, basicSyncStates)
         if (!wantBasicSync) basicSyncReceiver = basicSyncReceiver?.let { it.cancel(); null }
+
+        // Key Mapper reports only changes, so its receiver stays up from the moment the option is on.
+        val wantKeyMapper = (run && s.keyMapper) || pageOpen
+        if (wantKeyMapper && keyMapperReceiver == null) keyMapperReceiver = KeyMapperReceiver.register(app, keyMapperStates)
+        if (!wantKeyMapper) keyMapperReceiver = keyMapperReceiver?.let { it.cancel(); null }
     }
 
     fun mayRun(): Boolean = onboardingDone() && !standaloneInstalled()
@@ -345,6 +358,8 @@ class SleepHost(
     override fun syncthingBlocker() = apps.syncthingBlocker()
     override fun basicSyncBlocker() = apps.basicSyncBlocker()
     override fun syncBlocker(s: SleepSettings) = apps.syncBlocker(s)
+    override fun tailscaleBlocker() = apps.tailscaleBlocker()
+    override fun keyMapperBlocker() = apps.keyMapperBlocker()
 
     // ---- Status (off the main thread) -----------------------------------------------------------------------------
 
@@ -363,7 +378,19 @@ class SleepHost(
         )
     }
 
-    fun switchStates() = SwitchStates(switches.wifi.read(), switches.bluetooth.read(), switches.batterySaver.read(), separation?.read())
+    fun switchStates() = SwitchStates(
+        switches.wifi.read(), switches.bluetooth.read(), switches.batterySaver.read(), separation?.read(), switches.location?.read(),
+    )
+
+    /** Diagnostics: the app in front and whether it is frozen now. */
+    private fun gameNow(): String {
+        val pkg = freezer.top().getOrNull() ?: return "none or unknown"
+        if (!freezer.isRealApp(pkg)) return "$pkg (not a game)"
+        val uid = freezer.uid(pkg) ?: return "$pkg, uid unknown"
+        val pids = freezer.pids(uid).orEmpty()
+        val frozen = freezer.frozen(uid, pids)?.count { it.value }
+        return "$pkg, ${pids.size} processes, ${frozen ?: "unknown"} frozen"
+    }
 
     /** Blocks for up to about 2 s while BasicSync is asked for its state. */
     fun status(): SleepStatus = SleepStatus(
@@ -373,7 +400,7 @@ class SleepHost(
         battery = sessions.view(),
         log = log.groups(),
         lastLogAt = log.lastAt(),
-        pendingRestore = record.state.pending.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.label },
+        pendingRestore = record.state.pending.takeIf { it.isNotEmpty() }?.let(Item::labels),
     )
 
     /** [logLimit] keeps the newest activity log groups only, for the bug report. */
@@ -387,6 +414,8 @@ class SleepHost(
                 settings = store.value,
                 capabilities = capabilities(),
                 switches = switchStates(),
+                doze = deepDoze.now(),
+                game = gameNow(),
                 apps = apps.status(store.value),
                 record = record.state,
                 battery = battery.read(),

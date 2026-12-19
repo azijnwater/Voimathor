@@ -109,12 +109,16 @@ class Replay private constructor(private val app: Context) {
         val currentRing = ring ?: return say("Replay is off. Press it to turn it on.")
         val plan = currentRing.plan(length.us) ?: return say("Replay just started; nothing to save yet.")
         _status.update { it.copy(saving = true) }
+        // Said before the write, which takes seconds: the press is answered at once.
+        say(savingMessage(plan.durationUs, length))
         saver.launch {
             try {
                 val tree = settings.value.clipTree
+                val opened = System.nanoTime()
                 val output = CaptureFolders.open(app, CaptureKind.CLIP, tree, ClipWriter.fileName())
                 // Access to the picked folder is gone for good: back to the default, as the page then shows.
                 if (output.lost) settings.update { if (it.clipTree == tree) it.copy(clipTree = null) else it }
+                Log.i(TAG, "clip file opened in ${(System.nanoTime() - opened) / 1_000_000} ms")
                 ClipWriter.save(app, plan, output)
                 onClipSaved?.invoke(app)
                 say(savedMessage(plan.durationUs, length) + if (output.missing) ". Your clip folder isn't available, so it went to ${output.folder}" else "")
@@ -133,6 +137,13 @@ class Replay private constructor(private val app: Context) {
         val storage = if (it.inMemory) "ram=${it.bytesBuffered / 1_000_000}MB" else "disk=${it.bytesOnDisk / 1_000_000}MB"
         "buffered=${it.bufferedUs / 1_000_000}s $storage"
     } ?: "no buffer"
+
+    /** Test seam: records into [testRing] as if a session ran, without starting capture. */
+    @androidx.annotation.VisibleForTesting
+    internal fun recordIntoForTest(testRing: SegmentRing) {
+        ring = testRing
+        setState(ReplayState.Recording)
+    }
 
     private fun retry() {
         control.launch {
@@ -273,11 +284,15 @@ class Replay private constructor(private val app: Context) {
             return estimatedBytes <= minOf(MAX_IN_MEMORY_BYTES, heapCap)
         }
 
+        /** "Saving last 1 min…", or how much there is when less was buffered, as [savedMessage]. */
+        fun savingMessage(durationUs: Long, asked: ClipLength): String = "Saving last ${clipLabel(durationUs, asked)}…"
+
         /** "Saved last 1 min" when the clip covers what was asked; otherwise how much there was, e.g. "Saved last 42 s". */
-        fun savedMessage(durationUs: Long, asked: ClipLength): String {
-            if (durationUs >= asked.us) return "Saved last ${asked.label}"
-            val s = ((durationUs + 500_000) / 1_000_000).coerceAtLeast(1)
-            return "Saved last ${seconds(s)}"
+        fun savedMessage(durationUs: Long, asked: ClipLength): String = "Saved last ${clipLabel(durationUs, asked)}"
+
+        private fun clipLabel(durationUs: Long, asked: ClipLength): String {
+            if (durationUs >= asked.us) return asked.label
+            return seconds(((durationUs + 500_000) / 1_000_000).coerceAtLeast(1))
         }
     }
 }

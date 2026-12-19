@@ -9,13 +9,11 @@ import androidx.compose.ui.unit.IntSize
 import fi.voima.thor.power.facade.PowerCore
 import fi.voima.thor.power.facade.PowerSample
 import fi.voima.thor.power.facade.PowerState
-import fi.voima.thor.power.games.Banner
 import fi.voima.thor.core.helper.HelperStatus
 import fi.voima.thor.power.store.OverlayPosition
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,9 +27,9 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Drives section 10's in-game overlay and quick menu and section 9's banner from the facade's state, sample, banner
- * texts and the helper's shortcut pushes. Each window is added once and then shown and hidden. Run it on the main
- * thread: [start] with a main-thread scope, [stop] to remove the windows.
+ * Drives section 10's in-game overlay and quick menu from the facade's state, sample and the helper's shortcut pushes,
+ * and hands section 9's banner texts to [notice] (the shared [Notices] banner). Each window is added once and then shown
+ * and hidden. Run it on the main thread: [start] with a main-thread scope, [stop] to remove the windows.
  */
 class PowerOverlays(
     private val state: StateFlow<PowerState>,
@@ -41,8 +39,10 @@ class PowerOverlays(
     private val watchShortcut: (Set<Int>) -> Unit,
     private val writes: PowerWrites,
     private val windows: WindowFactory,
+    /** Shows a banner text; [Notices] outside tests. */
+    private val notice: (String) -> Unit,
     private val screen: () -> IntSize?,
-    /** 24 dp in px: the overlay's default inset and the banner's distance from the top. */
+    /** 24 dp in px: the overlay's default inset. */
     private val insetPx: Int,
     private val gameName: (String) -> String,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -52,19 +52,15 @@ class PowerOverlays(
     private val preview = MutableStateFlow(false)
     private val _cells = MutableStateFlow<List<OverlayCell>>(emptyList())
     private val _style = MutableStateFlow(OverlayStyle())
-    private val _banner = MutableStateFlow("")
     private val _menuOpen = MutableStateFlow(false)
 
     val cells: StateFlow<List<OverlayCell>> = _cells.asStateFlow()
     val style: StateFlow<OverlayStyle> = _style.asStateFlow()
-    val banner: StateFlow<String> = _banner.asStateFlow()
     val menuOpen: StateFlow<Boolean> = _menuOpen.asStateFlow()
 
     private var overlay: WindowHost? = null
-    private var bannerWindow: WindowHost? = null
     private var menu: WindowHost? = null
     private var overlayShown = false
-    private var bannerJob: Job? = null
     private var jobs: List<Job> = emptyList()
     private var lastSample = PowerSample()
     private var viewSize = IntSize.Zero
@@ -100,17 +96,16 @@ class PowerOverlays(
                     .collect { watchShortcut(it.first) }
             },
             scope.launch { combos.collect { onCombo() } },
-            scope.launch { banners.collect { showBanner(scope, it) } },
+            scope.launch { banners.collect(::showBanner) },
         )
     }
 
     fun stop() {
         jobs.forEach { it.cancel() }
         jobs = emptyList()
-        bannerJob?.cancel()
         watchShortcut(emptySet())
-        listOfNotNull(overlay, bannerWindow, menu).forEach { it.remove() }
-        overlay = null; bannerWindow = null; menu = null
+        listOfNotNull(overlay, menu).forEach { it.remove() }
+        overlay = null; menu = null
         overlayShown = false
         _menuOpen.value = false
     }
@@ -198,22 +193,8 @@ class PowerOverlays(
 
     // ---- Banner ---------------------------------------------------------------------------------------------------
 
-    private fun showBanner(scope: CoroutineScope, text: String) {
-        if (!state.value.grants.overlay) return
-        _banner.value = text
-        val w = bannerWindow ?: windows.create { BannerContentView() }.also { it.add(WindowSpec.banner(insetPx)); bannerWindow = it }
-        w.show()
-        bannerJob?.cancel()
-        bannerJob = scope.launch {
-            delay(Banner.SHOW_MS)
-            w.hide()
-        }
-    }
-
-    @androidx.compose.runtime.Composable
-    private fun BannerContentView() {
-        val text by banner.collectAsState()
-        BannerView(text)
+    private fun showBanner(text: String) {
+        if (state.value.grants.overlay) notice(text)
     }
 
     // ---- Quick menu -----------------------------------------------------------------------------------------------
@@ -288,6 +269,7 @@ class PowerOverlays(
             return PowerOverlays(
                 core.state, sample, banners, combos, watchShortcut, writesTo(core),
                 windows = { content -> ComposeWindowHost(app, content) },
+                notice = { Notices.show(app, it) },
                 screen = { topScreen(app) },
                 insetPx = (24 * density).roundToInt(),
                 gameName = gameName,

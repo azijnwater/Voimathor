@@ -35,7 +35,7 @@ internal fun SaveFolderRows(prefs: ReplayPrefs, update: ((ReplayPrefs) -> Replay
         picking = null
         if (uri == null) return@rememberLauncherForActivityResult
         if (!CaptureFolders.keep(ctx, uri)) {
-            ctx.toast("Voimathor can't save to that folder. Pick another one.", long = true)
+            ctx.toast("Voimathor can't save to that folder. Pick another one.")
             return@rememberLauncherForActivityResult
         }
         val picked = uri.toString()

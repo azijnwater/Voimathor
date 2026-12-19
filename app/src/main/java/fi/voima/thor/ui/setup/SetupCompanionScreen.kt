@@ -66,12 +66,12 @@ fun SetupCompanionScreen(
     val bgTop = when (state.kind) {
         SetupCompanionKind.LIGHTS -> Color(0xFF141824)
         SetupCompanionKind.SLEEP -> Color(0xFF161C2E)
-        else -> Color(0xFFE7ECF5)
+        else -> if (Voima.Dark) Voima.Raised else Color(0xFFE7ECF5)
     }
     val bgBottom = when (state.kind) {
         SetupCompanionKind.LIGHTS -> Color(0xFF0E121C)
         SetupCompanionKind.SLEEP -> Color(0xFF101524)
-        else -> Color(0xFFDCE4F2)
+        else -> if (Voima.Dark) Voima.Surface else Color(0xFFDCE4F2)
     }
 
     Box(
@@ -298,7 +298,8 @@ private fun SleepCompanion(state: SetupCompanionState) {
         )
         Spacer(Modifier.height(8.dp))
         Txt(
-            "Shut the lid and toss it in your bag. Battery lasts way longer overnight.",
+            if (state.sleepEnabled) "I'll put things back when you wake your Thor."
+            else "Your Thor will use its usual sleep settings.",
             style = VoimaType.Body.copy(fontSize = 18.sp, lineHeight = 26.sp, color = Color(0xFFA5B4CE), textAlign = TextAlign.Center),
         )
     }
@@ -335,17 +336,18 @@ private fun MiniClamshellBadge(label: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val accent = Voima.Accent
         Canvas(modifier = Modifier.size(width = 30.dp, height = 26.dp)) {
             val w = size.width
             val h = size.height
             drawRoundRect(
-                color = Voima.Accent,
+                color = accent,
                 topLeft = Offset(w * 0.08f, 0f),
                 size = Size(w * 0.84f, h * 0.44f),
                 cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
             )
             drawRoundRect(
-                color = Voima.Accent.copy(alpha = 0.45f),
+                color = accent.copy(alpha = 0.45f),
                 topLeft = Offset(w * 0.16f, h * 0.56f),
                 size = Size(w * 0.68f, h * 0.42f),
                 cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),

@@ -1,12 +1,12 @@
 package fi.voima.thor.ui.sleep
 
+import fi.voima.thor.panel.overlay.Toasts
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -155,9 +155,22 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
         val needsRoot = if (root) null else "Needs system access, see System > Permissions and setup"
         ToggleRow("Turn off Wi-Fi", s.wifiOff, needsRoot, enabled = root) { v -> VoimaSleep.setWifiOff(ctx, v) }
         ToggleRow("Turn off Bluetooth", s.bluetoothOff, needsRoot, enabled = root) { v -> VoimaSleep.setBluetoothOff(ctx, v) }
+        ToggleRow("Turn off location", s.locationOff, needsRoot, enabled = root) { v -> VoimaSleep.setLocationOff(ctx, v) }
         if (status?.capabilities?.batterySaverControl == true) {
             ToggleRow("Enable Battery Saver", s.batterySaverOn, null) { v -> VoimaSleep.setBatterySaverOn(ctx, v) }
         }
+        ToggleRow(
+            "Deep Doze",
+            s.deepDoze,
+            needsRoot ?: "Apps can't wake the Thor while it sleeps. Messages and downloads wait until you wake it.",
+            enabled = root,
+        ) { v -> VoimaSleep.setDeepDoze(ctx, v) }
+        ToggleRow(
+            "Pause the game",
+            s.pauseGame,
+            needsRoot ?: "Freezes the game in front so it can't keep the Thor awake. Some games may not like it.",
+            enabled = root,
+        ) { v -> VoimaSleep.setPauseGame(ctx, v) }
         ToggleRow(
             "Slow down the processor",
             saveOn,
@@ -249,11 +262,13 @@ private fun Conditions(s: SleepSettings) {
 
 // ---- Apps and sync -----------------------------------------------------------------------------------------------
 
-private enum class SleepAppRow(val title: String) { SYNCTHING("Syncthing-Fork"), BASICSYNC("BasicSync") }
+private enum class SleepAppRow(val title: String) {
+    SYNCTHING("Syncthing-Fork"), BASICSYNC("BasicSync"), TAILSCALE("Tailscale"), KEYMAPPER("Key Mapper"),
+}
 
 /**
- * The sync apps Voimathor pauses and wakes around sleep. Shown only once one of them is installed (or sync around sleep
- * is still on), since it offers nothing otherwise.
+ * The apps Voimathor pauses and wakes around sleep. Shown only once one of them is installed (or sync around sleep is
+ * still on), since it offers nothing otherwise.
  */
 @Composable
 private fun AppsAndSync(s: SleepSettings, status: SleepStatus?) {
@@ -263,6 +278,8 @@ private fun AppsAndSync(s: SleepSettings, status: SleepStatus?) {
     val rows = listOf(
         Triple(SleepAppRow.SYNCTHING, apps.syncthing, s.syncthing),
         Triple(SleepAppRow.BASICSYNC, apps.basicSync, s.basicSync),
+        Triple(SleepAppRow.TAILSCALE, apps.tailscale, s.tailscale),
+        Triple(SleepAppRow.KEYMAPPER, apps.keyMapper, s.keyMapper),
     )
     val installed = rows.filter { it.second.installed }
     if (installed.isEmpty() && !s.syncAroundSleep) return
@@ -274,6 +291,8 @@ private fun AppsAndSync(s: SleepSettings, status: SleepStatus?) {
                         when (row) {
                             SleepAppRow.SYNCTHING -> VoimaSleep.setSyncthing(ctx, v)
                             SleepAppRow.BASICSYNC -> VoimaSleep.setBasicSync(ctx, v)
+                            SleepAppRow.TAILSCALE -> VoimaSleep.setTailscale(ctx, v)
+                            SleepAppRow.KEYMAPPER -> VoimaSleep.setKeyMapper(ctx, v)
                         }
                     }
                     when {
@@ -293,14 +312,17 @@ private fun AppsAndSync(s: SleepSettings, status: SleepStatus?) {
                 ) { c -> VoimaSleep.setSyncthingPackage(ctx, c.packageName) }
             }
         }
-        // It can always be turned off; turning it on needs BasicSync 3.19 or newer, on.
-        val syncReady = apps.syncReady
-        ToggleRow("Sync before sleep and after wake", s.syncAroundSleep, null, enabled = syncReady || s.syncAroundSleep) { v ->
-            scope.launch {
-                withContext(Dispatchers.IO) { VoimaSleep.setSyncAroundSleep(ctx, v) }?.let { toast(ctx, it) }
+        // Only a sync app makes the sync row mean anything. It can always be turned off; turning it on needs BasicSync
+        // 3.19 or newer, on.
+        if (apps.syncthing.installed || apps.basicSync.installed || s.syncAroundSleep) {
+            val syncReady = apps.syncReady
+            ToggleRow("Sync before sleep and after wake", s.syncAroundSleep, null, enabled = syncReady || s.syncAroundSleep) { v ->
+                scope.launch {
+                    withContext(Dispatchers.IO) { VoimaSleep.setSyncAroundSleep(ctx, v) }?.let { toast(ctx, it) }
+                }
             }
+            if (!syncReady) Txt(syncNeeds(apps.basicSync, s.basicSync), style = VoimaType.Muted)
         }
-        if (!syncReady) Txt(syncNeeds(apps.basicSync, s.basicSync), style = VoimaType.Muted)
     }
 }
 
@@ -468,7 +490,7 @@ private fun kindLabel(kind: LogKind): String = when (kind) {
 
 // ---- Formatting ------------------------------------------------------------------------------------------------
 
-private fun toast(context: Context, text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+private fun toast(context: Context, text: String) = Toasts.show(context, text)
 
 private fun openSettings(context: Context, intent: Intent) {
     runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }

@@ -285,10 +285,13 @@ fun ThorPanelScreen(
             cardAlpha = 1f,
             modifier = modifier,
         ) {
-            fi.voima.thor.ui.setup.SetupCompanionScreen(
-                state = state.setupCompanion,
-                modifier = Modifier.fillMaxSize(),
-            )
+            // The companion belongs to setup on the top screen, so it follows the app's theme, not the panel's.
+            fi.voima.thor.ui.theme.VoimaTheme {
+                fi.voima.thor.ui.setup.SetupCompanionScreen(
+                    state = state.setupCompanion,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
         return
     }

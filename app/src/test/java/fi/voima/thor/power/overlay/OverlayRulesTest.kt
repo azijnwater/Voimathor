@@ -87,4 +87,11 @@ class OverlayRulesTest {
         assertTrue(hidden and FLAG_NOT_TOUCHABLE != 0)
         assertEquals(0, hidden and FLAG_DIM_BEHIND)
     }
+
+    @Test fun onlyNoticesStayOutOfCaptures() {
+        assertFalse(WindowSpec.inCaptures(WindowSpec.banner(60).title))
+        assertTrue(WindowSpec.inCaptures(WindowSpec.overlay(10, 20, preview = false).title))
+        assertTrue(WindowSpec.inCaptures(WindowSpec.quickMenu.title))
+        assertTrue(WindowSpec.inCaptures(null))
+    }
 }

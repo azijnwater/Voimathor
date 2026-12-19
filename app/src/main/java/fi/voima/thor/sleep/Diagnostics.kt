@@ -23,7 +23,13 @@ data class Capabilities(
 }
 
 /** The state of the things sleep changes, right now. Null is unreadable. */
-data class SwitchStates(val wifi: Boolean?, val bluetooth: Boolean?, val batterySaver: Boolean?, val chargingSeparation: Boolean?)
+data class SwitchStates(
+    val wifi: Boolean?,
+    val bluetooth: Boolean?,
+    val batterySaver: Boolean?,
+    val chargingSeparation: Boolean?,
+    val location: Boolean? = null,
+)
 
 /** Everything the Sleep page polls. */
 data class SleepStatus(
@@ -45,6 +51,10 @@ data class DiagnosticsData(
     val settings: SleepSettings,
     val capabilities: Capabilities,
     val switches: SwitchStates,
+    /** Deep Doze and the two Doze constants as read now, or null. */
+    val doze: String? = null,
+    /** The app in front and whether its processes are frozen, as read now, or null. */
+    val game: String? = null,
     val apps: AppsStatus,
     val record: CycleState,
     val battery: BatteryNow,
@@ -70,7 +80,10 @@ object Diagnostics {
         line("Manage sleep", onOff(s.enabled))
         line("Turn off Wi-Fi", onOff(s.wifiOff))
         line("Turn off Bluetooth", onOff(s.bluetoothOff))
+        line("Turn off location", onOff(s.locationOff))
         line("Turn on Battery Saver", onOff(s.batterySaverOn))
+        line("Deep Doze", onOff(s.deepDoze))
+        line("Pause the game", onOff(s.pauseGame))
         line("Sleep after (ms)", s.delayMs)
         line("Only below a battery level", "${onOff(s.batteryCondition)}, below ${percent(s.batteryBelow)}")
         line("Only when not charging", onOff(s.notChargingOnly))
@@ -80,6 +93,8 @@ object Diagnostics {
         line("Syncthing-Fork", "${onOff(s.syncthing)}, pick ${s.syncthingPackage ?: "none"}")
         line("BasicSync", onOff(s.basicSync))
         line("Sync before sleep and after wake", onOff(s.syncAroundSleep))
+        line("Tailscale", onOff(s.tailscale))
+        line("Key Mapper", onOff(s.keyMapper))
 
         section("Capabilities")
         val c = d.capabilities
@@ -94,8 +109,11 @@ object Diagnostics {
         section("Now")
         line("Wi-Fi", d.switches.wifi?.let(::onOff))
         line("Bluetooth", d.switches.bluetooth?.let(::onOff))
+        line("Location", d.switches.location?.let(::onOff))
         line("Battery Saver", d.switches.batterySaver?.let(::onOff))
         line("Charging separation", d.switches.chargingSeparation?.let(::onOff))
+        line("Doze", d.doze)
+        line("Game in front", d.game)
 
         section("Apps")
         line("Syncthing-Fork", app(d.apps.syncthing))
@@ -103,13 +121,15 @@ object Diagnostics {
         line("Syncthing-Fork pick", d.apps.syncthingPick ?: "none")
         line("BasicSync", app(d.apps.basicSync))
         line("Sync ready", yesNo(d.apps.syncReady))
+        line("Tailscale", app(d.apps.tailscale))
+        line("Key Mapper", app(d.apps.keyMapper))
 
         section("Cycle record")
         line("Active", yesNo(d.record.active))
         line("Charging separation held by the lid", yesNo(d.record.separationHeld))
         if (d.record.changes.isEmpty()) append("No entries\n")
         d.record.changes.forEach { (item, change) -> line(item.label, "${change.earlier} -> ${change.setTo}") }
-        line("Pending restore", d.record.pending.joinToString { it.label }.ifEmpty { "none" })
+        line("Pending restore", Item.labels(d.record.pending).ifEmpty { "none" })
 
         section("Battery")
         val b = d.battery

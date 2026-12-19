@@ -61,6 +61,8 @@ object VoimaSleep {
 
     // ---- Settings -------------------------------------------------------------------------------------------------
 
+    internal fun applySetup(context: Context, pick: SleepSettings) = control(context).applySetup(pick)
+    internal fun hasSavedSettings(context: Context) = host(context).store.hasSavedSettings
     fun settings(context: Context): StateFlow<SleepSettings> = host(context).store.state
 
     /** Null, or why Manage sleep can't be turned on. */
@@ -68,6 +70,9 @@ object VoimaSleep {
     fun setWifiOff(context: Context, on: Boolean) = control(context).setWifiOff(on)
     fun setBluetoothOff(context: Context, on: Boolean) = control(context).setBluetoothOff(on)
     fun setBatterySaverOn(context: Context, on: Boolean) = control(context).setBatterySaverOn(on)
+    fun setLocationOff(context: Context, on: Boolean) = control(context).setLocationOff(on)
+    fun setDeepDoze(context: Context, on: Boolean) = control(context).setDeepDoze(on)
+    fun setPauseGame(context: Context, on: Boolean) = control(context).setPauseGame(on)
 
     /** False when the delay needs the exact-alarm permission and it is missing; nothing is stored then. */
     fun setDelay(context: Context, ms: Long): Boolean = control(context).setDelay(ms)
@@ -91,6 +96,8 @@ object VoimaSleep {
 
     /** Blocks. Null, or why it can't be turned on. */
     fun setSyncAroundSleep(context: Context, on: Boolean): String? = control(context).setSyncAroundSleep(on)
+    fun setTailscale(context: Context, on: Boolean): String? = control(context).setTailscale(on)
+    fun setKeyMapper(context: Context, on: Boolean): String? = control(context).setKeyMapper(on)
 
     // ---- Status ---------------------------------------------------------------------------------------------------
 

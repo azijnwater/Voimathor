@@ -8,6 +8,7 @@ import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
+import android.view.SurfaceControl
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.panel.controls.DisplayBrightnessInfo
 import fi.voima.thor.panel.controls.ScreenCastInfo
@@ -185,6 +186,12 @@ class PanelWorkerClient(
         val binder = ensureConnected() ?: return null
         return WindowSessionRelay.send(binder, sessionBinder, code, data, reply, flags)
             .also { if (it == null && !binder.isBinderAlive) activeBinder.compareAndSet(binder, null) }
+    }
+
+    /** Leaves [surface] out of screenshots and the replay mirror; it still shows on its own screen. */
+    fun skipScreenshot(surface: SurfaceControl): Boolean {
+        val binder = ensureConnected() ?: return false
+        return transact(binder, WorkerProtocol.TX_SKIP_SCREENSHOT, { it.writeTypedObject(surface, 0) }, { it.readInt() != 0 }) == true
     }
 
     fun swapDisplayTasks(): Boolean {

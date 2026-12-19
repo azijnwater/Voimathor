@@ -4,7 +4,6 @@ import android.graphics.PixelFormat
 import android.view.Gravity
 import android.view.WindowManager
 import fi.voima.thor.panel.overlay.PanelOverlayHost
-import fi.voima.thor.panel.overlay.PanelToastHost
 import fi.voima.thor.panel.overlay.ScreenBlankingHost
 import fi.voima.thor.panel.root.PanelWorkerMain
 import fi.voima.thor.panel.theme.ThorMetrics
@@ -109,17 +108,5 @@ class PanelOverlayHostParamsTest {
         PanelWorkerMain.applyTrustedOverlay(lp)
         val privateFlags = WindowManager.LayoutParams::class.java.getField("privateFlags").getInt(lp)
         assertTrue((privateFlags and 0x20000000) != 0)
-    }
-
-    @Test
-    fun toastParamsMatchThorVisualMetrics() {
-        val lp = PanelToastHost.buildToastLayoutParams(normalizedDensity = 1.5f)
-        assertEquals(WindowManager.LayoutParams.WRAP_CONTENT, lp.width)
-        assertEquals(WindowManager.LayoutParams.WRAP_CONTENT, lp.height)
-        assertEquals(2021, lp.type)
-        assertEquals(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, lp.gravity)
-        assertEquals(185, lp.y)
-        assertTrue((lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0)
-        assertTrue((lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0)
     }
 }

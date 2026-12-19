@@ -44,19 +44,21 @@ Every surface uses these words, in this order.
 
 ## Tokens (`ui/theme/Theme.kt`)
 
-| Role | Value | Use |
-|---|---|---|
-| Surface | `#E4E5EA` | page background, metric tiles, hairlines |
-| Raised | `#F8F9FB` | cards, the selected rail item |
-| Sunken | `#D6D8DE` | pill tracks, secondary buttons |
-| Border | `#C6C9D0` | unpicked card outlines |
-| Text | `#1B1C20` | primary text and icons |
-| Muted | `#5A5E66` | detail lines, captions |
-| Accent | `#4A8FF0` | focus ring, icons, switch on, picked-card border |
-| AccentFill | `#2F74D8` | fills behind white text: primary buttons, selected chips (white on it is 4.6:1) |
-| Ok / Warn / Error | `#2E9E63` / `#C48A14` / `#D24C4C` | status dots; Warn is never text on a light surface |
+| Role | Light | Dark | Use |
+|---|---|---|---|
+| Surface | `#E4E5EA` | `#181818` | page background, metric tiles, hairlines |
+| Raised | `#F8F9FB` | `#232323` | cards, the selected rail item |
+| Sunken | `#D6D8DE` | `#303030` | pill tracks, secondary buttons |
+| Lift | `#FFFFFF` | `#484848` | the selected chip, a stepper's value |
+| Border | `#C6C9D0` | `#505050` | unpicked card outlines |
+| Text | `#1B1C20` | `#EDEDED` | primary text and icons |
+| Muted | `#5A5E66` | `#B8B8B8` | detail lines, captions |
+| Accent | `#4A8FF0` | `#6EA8FF` | focus ring, icons, switch on, picked-card border |
+| AccentFill | `#2F74D8` | `#2F74D8` | fills behind white text: primary buttons, selected chips (white on it is 4.6:1) |
+| Ok / Warn / Error | `#2E9E63` / `#C48A14` / `#D24C4C` | `#5BCB93` / `#E8B04A` / `#FF8585` | status dots; light Warn is never text on a light surface |
+| ErrorFill | `#C24141` | `#C24141` | danger buttons behind white text |
 
-One light theme. Radii: cards 20 dp, rows 18 dp, picker cards 16 dp, controls are full pills.
+Bottom screen > Appearance > App theme offers Light, Dark and Follow system. Follow system is the default. Backups include the choice. The dark one keeps the accent hue on neutral dark greys that get lighter as a surface rises; text and muted text meet WCAG AA on every surface in both (`VoimaColorsTest`). The notice chip, the quick menu and the setup companion on the bottom screen follow it; the in-game overlay keeps its own dark scrim, and the bottom panel its own themes. Radii: cards 20 dp, rows 18 dp, picker cards 16 dp, controls are full pills.
 
 ## Type
 
@@ -144,7 +146,7 @@ Below 600 dp of screen width (`compactWidth()` in `Components.kt`; the app on th
 | Screen | Contents |
 |---|---|
 | Home | **Live stats:** four tiles, CPU temp, Power draw (or Charging), Fan and Battery, one row of four (two by two when compact), then a "Device health" NavRow. **Power mode** chips sit directly under them, above the fold, with one line saying why the mode in effect differs from the pick. **Fan and sleep:** a Fan NavRow ("Auto, 38%") and a Sleep NavRow with its summary, both with icons. The full readings live in Device health. |
-| Bottom screen | The panel card: a live preview, "Panel tiles" with "8 tiles on 2 pages", and Edit tiles, Grid & labels, Show panel (Reconnect when the panel is not connected, with the state as a line under the title). Then, on the same page: an Appearance NavRow (style and theme as its value), **Media island**, **Show on the panel** (Network speed, Battery time left, Frame time graph; Bluetooth and Wi-Fi icons with Advanced settings), **AYN button**, **Opening**, **Readouts** (temperature unit). Advanced settings adds Panel buttons, the fps and CPU speed readouts, and the **Mode page** card. **Appearance:** the preview with its style and theme name, a Style card (the two panel styles as picker cards), a Theme card (every theme as a swatch, grouped Voimathor / Palettes / Stock), Accent colour (Dark and Dark OLED only), Wallpaper, Transparency and blur, OLED protection (Pixel shift, Dim when idle). **Grid & labels:** Columns, Rows, Tile names (only from 5 columns, see the panel), FPS and refresh rate, Temperature and load; each limit says what to turn off for more room. **Edit tiles** is the full-screen dual-screen editor. |
+| Bottom screen | The panel card: a live preview, "Panel tiles" with "8 tiles on 2 pages", and Edit tiles, Grid & labels, Show panel (Reconnect when the panel is not connected, with the state as a line under the title). Then, on the same page: an Appearance NavRow (style and theme as its value), **Media island**, **Show on the panel** (Network speed, Battery time left, Frame time graph; Bluetooth and Wi-Fi icons with Advanced settings), **AYN button**, **Opening**, **Readouts** (temperature unit). Advanced settings adds Panel buttons, the fps and CPU speed readouts, and the **Mode page** card. **Appearance:** App theme (Light / Dark / Follow system), a Style card (the two panel styles as picker cards), a Theme card (every theme as a swatch, grouped Voimathor / Palettes / Stock), Accent colour (Dark and Dark OLED only), Wallpaper, Transparency and blur, OLED protection (Pixel shift, Dim when idle). **Grid & labels:** Columns, Rows, Tile names (only from 5 columns, see the panel), FPS and refresh rate, Temperature and load; each limit says what to turn off for more room. **Edit tiles** is the full-screen dual-screen editor. |
 | Power | Tabs: **Performance** (Manage power, the modes, Auto's frame target and refresh rate; the Custom chip and its clock limits, Priority, Park big cores, Saved profiles, the clock list and the Quick Settings tile need Advanced settings; Charging), **Fan** (profile chips ending in "Thor's own", so one chip is always selected; the live readings; Custom with its curve, and the preset curves, need Advanced settings), **Games** (per-game settings), **Overlay** (in-game overlay, its elements and look; Quick Access). |
 | Capture | **Instant replay:** the switch, Length, Quality, Audio. **Screenshots:** "Screenshot captures" (Top screen, Bottom screen, Both screens, Ask every time), the default the panel's Screenshot tile uses, and joining both screens into one image. **Controller shortcuts:** the list with Add; each opens the editor dialog. **Save folders.** |
 | Sleep | Manage sleep; When to sleep (Sleep after and the conditions); During sleep; Lid; Apps and sync (only once a supported sync app is installed); Sleep history (Battery drain and Activity open as pages). |
@@ -165,7 +167,7 @@ in effect stays visible (the Custom power or fan mode while it runs, a game's ow
 
 Full screen and mandatory on first run. One linear walk with one subject per step:
 
-1. Welcome
+1. Welcome (Light, Dark or Follow system for the app, independent of the panel theme)
 2. Access (permissions)
 3. Your bottom panel (use Voimathor for the AYN button; music controls on the panel, which asks for notification
    access, beside a picture of the panel's top with the island open on a sample track, "Do It" by underscores, whose
@@ -179,7 +181,8 @@ Full screen and mandatory on first run. One linear walk with one subject per ste
    Pick a look's, and a line pointing to Power > Fan)
 8. Stick lights (Thor only)
 9. Replay & screenshots (Instant replay, and what the Screenshot tile captures)
-10. Sleep & lid
+10. Sleep & lid (Manage sleep, Wi-Fi, Bluetooth, location, Battery Saver, Deep Doze and Pause the game).
+    On first setup, all except Pause the game are preselected. Reruns show the saved choices.
 11. You're all set! (a shortcut sheet)
 
 Steps that do not apply are left out (Cooling while another power app is installed, Stick lights off a Thor).
@@ -187,7 +190,8 @@ Steps that do not apply are left out (Cooling while another power app is install
 - **Frame:** progress pills with "N of M", the step centred, and a footer mapping each action to a pad button:
   B Back, Y Skip, A Continue.
 - Changes apply as they are made, so the effect shows at once (the bottom panel restyles as a style or theme is
-  picked). Skip (Y) puts back everything the step changed.
+  picked). Sleep previews the choices on the lower screen and saves them together on Continue or Turn on sleep.
+  Skip (Y) puts back everything the step changed.
 - Top-screen step text is calm and neutral. Voima speaks in the speech bubbles and on Display 4, warmly.
 - "Pick a look" says where it all lives afterwards: "All of it is in Bottom screen > Appearance later."
 - Every picture of the panel in setup is the panel itself (`ThorPanelScreen` on the live state, on Display 4 or through
@@ -277,7 +281,7 @@ OLED with its custom accent kept. Unknown ids fall back to Stock dark.
   its press.
 - Switching the refresh rate never changes the frame target. The target is a fixed rate (120, 60, 40 or 30 fps); a
   target the screen can't hold runs at the nearest faster one it can and comes back when the rate does.
-- A tile press leaves the panel open and confirms in place (the tile's state or a toast). The panel closes only for
+- A tile press leaves the panel open and confirms in place (the tile's state or a notice banner on the top screen). The panel closes only for
   what needs the screen: a page or app that opens on the bottom screen, Touch lock, Turn off displays, Sleep, and a
   recording of the bottom screen. A screenshot of the bottom screen hides the panel for the capture only.
 - The status bar's extras (network speed, battery time left, Bluetooth and Wi-Fi icons) and the FPS card's frame-time

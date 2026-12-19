@@ -74,9 +74,11 @@ internal fun PanelPreview(
     Box(Modifier.clip(RoundedCornerShape(14.dp)).clearAndSetSemantics { }) {
         if (uiState.backgroundTransparencyPercent > 0) {
             val radius = width * (blurPercent / ThorMetrics.CANONICAL_SHORT_SIDE_DP) * (PANEL_H / PANEL_W)
+            val accent = Voima.Accent
+            val muted = Voima.Muted
             Canvas(Modifier.matchParentSize().background(Voima.Text).blur(radius)) {
-                drawCircle(Voima.Accent, size.width * 0.48f, Offset.Zero)
-                drawCircle(Voima.Muted, size.width * 0.55f, Offset(size.width, size.height))
+                drawCircle(accent, size.width * 0.48f, Offset.Zero)
+                drawCircle(muted, size.width * 0.55f, Offset(size.width, size.height))
             }
         }
         // A picture holds no focus targets, so D-pad search passes over it to the next real element. Its own

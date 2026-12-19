@@ -5,6 +5,7 @@ import android.os.IBinder
 import android.os.IInterface
 import android.os.Parcel
 import android.util.Log
+import android.view.SurfaceControl
 import android.view.WindowManager
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.panel.controls.DisplayBrightnessInfo
@@ -13,6 +14,7 @@ import fi.voima.thor.panel.controls.RootShellControlBackend
 import fi.voima.thor.panel.controls.ScreenCastInfo
 import fi.voima.thor.panel.controls.ScreenshotTarget
 import fi.voima.thor.panel.controls.SettingsNamespace
+import fi.voima.thor.power.overlay.WindowSpec
 import fi.voima.thor.replay.CaptureFolders
 import fi.voima.thor.replay.CaptureKind
 import fi.voima.thor.replay.CaptureOutput
@@ -20,8 +22,10 @@ import fi.voima.thor.replay.ReplaySettings
 import java.io.File
 import java.lang.reflect.Proxy
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Date
 import java.util.Locale
+import java.util.WeakHashMap
 
 /**
  * Primary [PrivilegedControlBackend] implementation combining:
@@ -302,11 +306,17 @@ object WindowSessionProxy {
             val relayedSession = stubClass.getMethod("asInterface", IBinder::class.java)
                 .invoke(null, proxiedBinder)
 
+            // Windows that must stay out of captures, by their IWindow Binder; marked at add, flagged at relayout.
+            val uncaptured = Collections.synchronizedMap(WeakHashMap<IBinder, Unit>())
             val sessionProxy = Proxy.newProxyInstance(
                 sessionInterface.classLoader,
                 arrayOf(sessionInterface),
             ) { _, method, args ->
                 val lp = args?.firstOrNull { it is WindowManager.LayoutParams } as? WindowManager.LayoutParams
+                val window = (args?.firstOrNull() as? IInterface)?.asBinder()
+                if (method.name.startsWith("addToDisplay") && window != null && lp != null && !WindowSpec.inCaptures(lp.title)) {
+                    uncaptured[window] = Unit
+                }
                 if (method.name.startsWith("addToDisplay") && lp?.type == TYPE_BOOT_PROGRESS) {
                     relayActive.set(true)
                     try {
@@ -315,7 +325,18 @@ object WindowSessionProxy {
                         relayActive.set(false)
                     }
                 }
-                invokeUnwrapped(method, original, args)
+                val result = invokeUnwrapped(method, original, args)
+                // relayout hands back the window's surface, made new each time the window is shown again. The flag
+                // goes on before relayout returns, so before the window draws its first frame on that surface.
+                if (method.name.startsWith("relayout") && window != null && uncaptured.containsKey(window)) {
+                    (args.firstOrNull { it is SurfaceControl } as? SurfaceControl)?.takeIf { it.isValid }?.let { sc ->
+                        if (!worker.skipScreenshot(sc)) {
+                            Log.w(TAG, "Notice surface not marked skip-screenshot; it can show in captures")
+                        }
+                    }
+                }
+                if (method.name == "remove" && window != null) uncaptured.remove(window)
+                result
             }
 
             val field = wmgClass.getDeclaredField("sWindowSession")

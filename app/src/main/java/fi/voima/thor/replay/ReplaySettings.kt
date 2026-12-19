@@ -39,6 +39,8 @@ data class ReplayPrefs(
     /** The folder picked for screenshots (a document tree URI), or null for [CaptureKind.SHOT]'s default. */
     val shotTree: String? = null,
     val shortcuts: List<ControllerShortcut> = emptyList(),
+    /** A short soft vibration when a controller shortcut fires, so a held combo is felt to have taken. */
+    val shortcutVibration: Boolean = true,
 ) {
     /** Stream bits per second the live ring buffer holds: video plus uncompressed 48 kHz 16-bit stereo PCM audio. */
     val bitsPerSecond: Long get() = quality.bitRate + if (audio == ReplayAudio.OFF) 0L else RAW_AUDIO_BIT_RATE.toLong()
@@ -73,6 +75,7 @@ class ReplaySettings private constructor(private val prefs: SharedPreferences) {
             .putString("clipTree", next.clipTree)
             .putString("shotTree", next.shotTree)
             .putString(KEY_SHORTCUTS, CaptureShortcuts.encode(next.shortcuts))
+            .putBoolean("shortcutVibration", next.shortcutVibration)
         // The first version's keys: read into the list until the first write.
         OLD_KEYS.forEach(edit::remove)
         edit.apply()
@@ -99,6 +102,7 @@ class ReplaySettings private constructor(private val prefs: SharedPreferences) {
             } else {
                 CaptureShortcuts.fromOldHolds(prefs.getInt("replayHold", 0), prefs.getInt("shotHold", 0))
             },
+            shortcutVibration = prefs.getBoolean("shortcutVibration", d.shortcutVibration),
         )
     }
 

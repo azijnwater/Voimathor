@@ -49,6 +49,7 @@ import fi.voima.thor.ui.theme.VoimaType
 internal val PickShape = RoundedCornerShape(16.dp)
 
 /** A picked card: a 2 dp accent border marks the choice; the focus mark stays the only tint. */
+@Composable
 internal fun Modifier.pickBorder(picked: Boolean) =
     border(if (picked) 2.dp else 1.dp, if (picked) Voima.Accent else Voima.Border.copy(alpha = 0.6f), PickShape)
 

@@ -716,6 +716,13 @@ object PanelWorkerMain {
                     writeRecordState(reply, state)
                     return true
                 }
+                WorkerProtocol.TX_SKIP_SCREENSHOT -> {
+                    val surface = data.readTypedObject(SurfaceControl.CREATOR) ?: return false
+                    val ok = skipScreenshot(surface)
+                    reply?.writeNoException()
+                    reply?.writeInt(if (ok) 1 else 0)
+                    return true
+                }
                 WorkerProtocol.TX_REMOTE_ROUTES -> {
                     val player = data.readString() ?: return false
                     val session = data.readTypedObject(MediaSession.Token.CREATOR)
@@ -1597,6 +1604,19 @@ object PanelWorkerMain {
         }
         return null
     }
+
+    /**
+     * Sets SurfaceFlinger's skip-screenshot flag on [surface]: the layer and its children stay out of screen captures
+     * and virtual displays (the replay mirror) and are composed only on the built-in screen they are on.
+     */
+    private fun skipScreenshot(surface: SurfaceControl): Boolean = runCatching {
+        SurfaceControl.Transaction().use { tx ->
+            tx.javaClass.getMethod("setSkipScreenshot", SurfaceControl::class.java, Boolean::class.javaPrimitiveType)
+                .invoke(tx, surface, true)
+            tx.apply()
+        }
+        true
+    }.onFailure { Log.w(TAG, "Skip-screenshot flag not set", it) }.getOrDefault(false).also { surface.release() }
 
     private fun setMicrophoneMuted(muted: Boolean): Boolean {
         val spm = getServiceInterface("sensor_privacy", "android.hardware.ISensorPrivacyManager") ?: return false

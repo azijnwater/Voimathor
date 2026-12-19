@@ -12,6 +12,9 @@ data class SleepSettings(
     val wifiOff: Boolean = false,
     val bluetoothOff: Boolean = false,
     val batterySaverOn: Boolean = false,
+    val locationOff: Boolean = true,
+    val deepDoze: Boolean = false,
+    val pauseGame: Boolean = false,
     val delayMs: Long = 0,
     val batteryCondition: Boolean = false,
     val batteryBelow: Int = 30,
@@ -25,6 +28,8 @@ data class SleepSettings(
     val syncthingPackage: String? = null,
     val basicSync: Boolean = false,
     val syncAroundSleep: Boolean = false,
+    val tailscale: Boolean = false,
+    val keyMapper: Boolean = false,
 ) {
     fun normalized(): SleepSettings = copy(
         delayMs = delayMs.takeIf { it in DELAYS_MS } ?: 0,
@@ -47,6 +52,7 @@ class SleepSettingsStore(private val prefs: SharedPreferences) {
     private val _state = MutableStateFlow(read())
     val state: StateFlow<SleepSettings> = _state.asStateFlow()
     val value: SleepSettings get() = _state.value
+    internal val hasSavedSettings get() = prefs.contains("enabled")
 
     @Synchronized fun update(transform: (SleepSettings) -> SleepSettings) {
         val next = transform(_state.value).normalized()
@@ -68,6 +74,9 @@ class SleepSettingsStore(private val prefs: SharedPreferences) {
             .putBoolean("wifi_off", s.wifiOff)
             .putBoolean("bluetooth_off", s.bluetoothOff)
             .putBoolean("battery_saver_on", s.batterySaverOn)
+            .putBoolean("location_off", s.locationOff)
+            .putBoolean("deep_doze", s.deepDoze)
+            .putBoolean("pause_game", s.pauseGame)
             .putLong("delay_ms", s.delayMs)
             .putBoolean("battery_condition", s.batteryCondition)
             .putInt("battery_below", s.batteryBelow)
@@ -81,6 +90,8 @@ class SleepSettingsStore(private val prefs: SharedPreferences) {
             .putString("syncthing_package", s.syncthingPackage)
             .putBoolean("basicsync", s.basicSync)
             .putBoolean("sync_around_sleep", s.syncAroundSleep)
+            .putBoolean("tailscale", s.tailscale)
+            .putBoolean("keymapper", s.keyMapper)
             .apply()
     }
 
@@ -91,6 +102,9 @@ class SleepSettingsStore(private val prefs: SharedPreferences) {
             wifiOff = prefs.getBoolean("wifi_off", d.wifiOff),
             bluetoothOff = prefs.getBoolean("bluetooth_off", d.bluetoothOff),
             batterySaverOn = prefs.getBoolean("battery_saver_on", d.batterySaverOn),
+            locationOff = prefs.getBoolean("location_off", d.locationOff),
+            deepDoze = prefs.getBoolean("deep_doze", d.deepDoze),
+            pauseGame = prefs.getBoolean("pause_game", d.pauseGame),
             delayMs = prefs.getLong("delay_ms", d.delayMs),
             batteryCondition = prefs.getBoolean("battery_condition", d.batteryCondition),
             batteryBelow = prefs.getInt("battery_below", d.batteryBelow),
@@ -104,6 +118,8 @@ class SleepSettingsStore(private val prefs: SharedPreferences) {
             syncthingPackage = prefs.getString("syncthing_package", d.syncthingPackage),
             basicSync = prefs.getBoolean("basicsync", d.basicSync),
             syncAroundSleep = prefs.getBoolean("sync_around_sleep", d.syncAroundSleep),
+            tailscale = prefs.getBoolean("tailscale", d.tailscale),
+            keyMapper = prefs.getBoolean("keymapper", d.keyMapper),
         ).normalized()
     }
 

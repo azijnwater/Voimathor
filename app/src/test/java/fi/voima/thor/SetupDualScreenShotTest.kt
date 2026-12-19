@@ -71,6 +71,7 @@ class SetupDualScreenShotTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()
 
     @Before fun setUp() {
+        ShotTheme.apply()
         LightsUiFakes.install(ctx, started = false, manage = false, setupDone = false)
         ReplaySettings.resetForTest()
         VoimaPower.of(ctx).setFanMode(null)

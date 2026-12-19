@@ -30,6 +30,7 @@ class FocusMarkGeometryTest {
     @get:Rule val rule = createComposeRule()
 
     @Test fun rowMarkClearsTheTextAndStaysInTheCard() {
+        ShotTheme.apply()
         rule.setContent {
             VoimaTheme {
                 Card(Modifier.testTag("card")) {

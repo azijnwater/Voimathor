@@ -44,6 +44,7 @@ class PowerOverlaysTest {
     private val sample = MutableStateFlow(PowerSample())
     private val banners = MutableSharedFlow<String>(extraBufferCapacity = 4)
     private val combos = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    private val notices = mutableListOf<String>()
 
     private fun TestScope.overlays(): PowerOverlays {
         val o = PowerOverlays(
@@ -51,6 +52,7 @@ class PowerOverlaysTest {
             watchShortcut = { watched += it },
             writes = { writes += it },
             windows = { _: @Composable () -> Unit -> FakeWindow().also { created += it } },
+            notice = { notices += it },
             screen = { IntSize(1920, 1080) },
             insetPx = 55,
             gameName = { "Hades" },
@@ -63,7 +65,6 @@ class PowerOverlaysTest {
     private fun window(title: String) = created.single { it.spec?.title == title }
     private fun overlayWindow() = window("Voimathor overlay")
     private fun menuWindow() = window("Voimathor quick menu")
-    private fun bannerWindow() = window("Voimathor banner")
 
     private fun set(s: PowerSettings, game: String? = GAME, grant: Boolean = true) {
         state.value = powerState(s, game, overlayGrant = grant)
@@ -235,36 +236,19 @@ class PowerOverlaysTest {
         assertEquals(1520 to 1020, overlayWindow().spec!!.x to overlayWindow().spec!!.y)
     }
 
-    @Test fun bannerShowsForTwoAndAHalfSecondsAndANewOneReplacesIt() = runTest {
-        val o = overlays()
+    @Test fun bannerTextsGoToTheSharedNoticeBanner() = runTest {
+        overlays()
         banners.tryEmit("Hades · Auto 60 fps")
-        val w = bannerWindow()
-        assertTrue(w.shown)
-        assertFalse(w.spec!!.focusable || w.spec!!.touchable)
-        assertEquals("Hades · Auto 60 fps", o.banner.value)
-
-        advanceTimeBy(2_499); runCurrent()
-        assertTrue(w.shown)
-        advanceTimeBy(1); runCurrent()
-        assertFalse(w.shown)
-
-        banners.tryEmit("Hades · Max")
-        advanceTimeBy(2_000); runCurrent()
         banners.tryEmit("Back to Auto 120 fps")
-        assertEquals("Back to Auto 120 fps", o.banner.value)
-        advanceTimeBy(2_000); runCurrent()
-        assertTrue("the new banner gets its own 2.5 s", w.shown)
-        advanceTimeBy(500); runCurrent()
-        assertFalse(w.shown)
-        assertEquals(1, created.size)
-        assertEquals(1, w.adds)
+        assertEquals(listOf("Hades · Auto 60 fps", "Back to Auto 120 fps"), notices)
+        assertTrue("no window of its own", created.isEmpty())
     }
 
     @Test fun noBannerWithoutTheOverlayGrant() = runTest {
         set(PowerSettings(), grant = false)
         overlays()
         banners.tryEmit("Hades · Max")
+        assertTrue(notices.isEmpty())
         assertTrue(created.isEmpty())
     }
 }
-

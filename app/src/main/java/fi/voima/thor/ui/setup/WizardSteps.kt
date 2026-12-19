@@ -1,5 +1,6 @@
 package fi.voima.thor.ui.setup
 
+import fi.voima.thor.panel.overlay.Toasts
 import fi.voima.thor.R
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.ui.res.painterResource
@@ -38,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -50,6 +52,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.core.Conflict
 import fi.voima.thor.core.priv.Grant
+import fi.voima.thor.core.settings.AppTheme
+import fi.voima.thor.core.settings.VoimaSettings
 import fi.voima.thor.lights.InEffect
 import fi.voima.thor.lights.LightsState
 import fi.voima.thor.lights.Look
@@ -96,6 +100,8 @@ import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.khzAsMhz
 import fi.voima.thor.ui.lights.BrightnessSlider
 import fi.voima.thor.ui.lights.PresetChip
+import fi.voima.thor.ui.theme.LocalVoimaColors
+import fi.voima.thor.ui.theme.VoimaColors
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlin.coroutines.resume
@@ -158,10 +164,11 @@ private fun AiryStep(
 // ---- Step 1: Welcome -------------------------------------------------------------------------------------------
 
 @Composable
-internal fun WelcomeStep(dualScreenLive: Boolean) {
+internal fun WelcomeStep(settings: VoimaSettings, undo: StepUndo, dualScreenLive: Boolean) {
+    val app by settings.state.collectAsState()
     AiryStep(maxWidthDp = 580) {
         // With both screens live, Voima waves from Display 4 instead.
-        if (!dualScreenLive) SealCompanion(mood = SealMood.WAVING, size = 104.dp)
+        if (!dualScreenLive) SealCompanion(mood = SealMood.WAVING, size = 60.dp)
         Txt(
             "Welcome to Voimathor",
             style = VoimaType.Title.copy(fontSize = 32.sp, lineHeight = 38.sp, textAlign = TextAlign.Center),
@@ -175,7 +182,16 @@ internal fun WelcomeStep(dualScreenLive: Boolean) {
                 textAlign = TextAlign.Center,
             ),
         )
-        Spacer(Modifier.height(2.dp))
+        Card(modifier = Modifier.fillMaxWidth()) {
+            ChoiceRow("App theme", options = AppTheme.entries, selected = app.appTheme, optionLabel = { it.label }) { theme ->
+                undo.before {
+                    val before = settings.value.appTheme
+                    val restore: () -> Unit = { settings.update { it.copy(appTheme = before) } }
+                    restore
+                }
+                settings.update { it.copy(appTheme = theme) }
+            }
+        }
         Txt(
             "Turn off or uninstall Voimathor at any time and the stock setup comes back.",
             style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
@@ -448,12 +464,12 @@ internal fun PickLookStep(undo: StepUndo, dualScreenLive: Boolean): StepActions 
 
 // ---- Step 5: Handy Panel Tricks (Calm 3-pill guide, Display 4 shows live panel) --------------------------------
 
-private data class PanelTrick(val badge: String, val title: String, val detail: String, val tint: Color)
+private data class PanelTrick(val badge: String, val title: String, val detail: String, val tint: (VoimaColors) -> Color)
 
 private val PANEL_TRICKS = listOf(
-    PanelTrick("Tap", "Refresh rate", "Tap the FPS card to switch between 60 and 120 Hz.", Voima.Accent),
-    PanelTrick("Hold", "Tile settings", "Hold any tile to open its settings.", Color(0xFF8B5CF6)),
-    PanelTrick("Tap", "Displays off", "Turns both screens off while the game keeps running. Tap or press anything to wake.", Voima.Ok),
+    PanelTrick("Tap", "Refresh rate", "Tap the FPS card to switch between 60 and 120 Hz.", { it.accent }),
+    PanelTrick("Hold", "Tile settings", "Hold any tile to open its settings.", { it.hold }),
+    PanelTrick("Tap", "Displays off", "Turns both screens off while the game keeps running. Tap or press anything to wake.", { it.ok }),
 )
 
 @Composable
@@ -475,6 +491,7 @@ internal fun PanelTricksStep(dualScreenLive: Boolean) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             PANEL_TRICKS.forEach { trick ->
+                val tint = trick.tint(LocalVoimaColors.current)
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -486,10 +503,10 @@ internal fun PanelTricksStep(dualScreenLive: Boolean) {
                 ) {
                     Box(
                         modifier = Modifier
-                            .background(trick.tint.copy(alpha = 0.14f), ChipShape)
+                            .background(tint.copy(alpha = 0.14f), ChipShape)
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                     ) {
-                        Txt(trick.badge, style = VoimaType.Label.copy(color = trick.tint))
+                        Txt(trick.badge, style = VoimaType.Label.copy(color = tint))
                     }
                     Txt(trick.title, style = VoimaType.RowTitle)
                     Txt(trick.detail, style = VoimaType.Muted)
@@ -824,18 +841,18 @@ internal fun ReplayStep(
     }
 
     AiryStep(maxWidthDp = 620) {
-        if (!dualScreenLive) {
-            SealCompanion(mood = SealMood.PLAYFUL, size = 76.dp)
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Txt(
-                "Replay & screenshots",
-                style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp, textAlign = TextAlign.Center),
-            )
-            Txt(
-                "Keep the last ${prefs.length.label} ready to save, and choose what a screenshot takes.",
-                style = VoimaType.Body.copy(fontSize = 16.sp, color = Voima.Muted, textAlign = TextAlign.Center),
-            )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (!dualScreenLive) SealCompanion(mood = SealMood.PLAYFUL, size = 60.dp)
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Txt(
+                    "Replay & screenshots",
+                    style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp, textAlign = TextAlign.Center),
+                )
+                Txt(
+                    "Keep the last ${prefs.length.label} ready to save, and choose what a screenshot takes.",
+                    style = VoimaType.Body.copy(fontSize = 16.sp, color = Voima.Muted, textAlign = TextAlign.Center),
+                )
+            }
         }
         Card(modifier = Modifier.fillMaxWidth()) {
             ToggleRow(
@@ -852,7 +869,7 @@ internal fun ReplayStep(
             ) { pickShotTarget(it) }
         }
         Txt(
-            "Clip length, quality, audio, controller shortcuts and joined screenshots are in Capture.",
+            "Set clip length, quality, audio, shortcuts, vibration and joined screenshots in Capture.",
             style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
         )
     }
@@ -861,39 +878,26 @@ internal fun ReplayStep(
     }
 }
 
-// ---- Step 9: Sleep & Lid (Airy 1-question card, Display 4 shows curled-up sleepy seal + moon) ------------------
+// ---- Sleep & lid ---------------------------------------------------------------------------------------------
 
 @Composable
 internal fun SleepStep(
-    undo: StepUndo,
-    dualScreenLive: Boolean = false,
-    stepIndex: Int = 0,
-    stepCount: Int = 10,
+    firstRun: Boolean,
+    dualScreenLive: Boolean,
+    stepIndex: Int,
+    stepCount: Int,
+    primary: FocusRequester,
 ): StepActions {
     val ctx = LocalContext.current
-    val settings = remember { VoimaSleep.settings(ctx) }
     val runtime = remember(ctx) { PanelRuntime.get(ctx) }
-    val sleep by settings.collectAsState()
-
-    fun change(apply: () -> Unit) {
-        undo.before {
-            val was = settings.value
-            {
-                VoimaSleep.setWifiOff(ctx, was.wifiOff)
-                VoimaSleep.setBluetoothOff(ctx, was.bluetoothOff)
-                if (settings.value.enabled != was.enabled) VoimaSleep.setEnabled(ctx, was.enabled)
-            }
-        }
-        apply()
-    }
-
-    // Someone who never set sleep up gets sensible radio defaults ticked; Skip puts them back.
-    LaunchedEffect(Unit) {
-        val s = settings.value
-        if (!s.enabled && !s.wifiOff && !s.bluetoothOff) change {
-            VoimaSleep.setWifiOff(ctx, true)
-            VoimaSleep.setBluetoothOff(ctx, true)
-        }
+    val original = remember { VoimaSleep.settings(ctx).value }
+    // Stage the offer until Continue. Skip and Back must never write the suggested defaults.
+    var sleep by remember {
+        val fresh = firstRun && !VoimaSleep.hasSavedSettings(ctx)
+        mutableStateOf(
+            if (fresh) original.copy(enabled = true, wifiOff = true, bluetoothOff = true, batterySaverOn = true, deepDoze = true)
+            else original,
+        )
     }
 
     LaunchedEffect(dualScreenLive, sleep.enabled) {
@@ -910,44 +914,54 @@ internal fun SleepStep(
         }
     }
 
-    AiryStep(maxWidthDp = 620) {
-        if (!dualScreenLive) {
-            SealCompanion(mood = SealMood.SLEEPY, size = 76.dp)
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Txt(
-                "Sleep & lid",
-                style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp, textAlign = TextAlign.Center),
-            )
-            Txt(
-                "Save battery when you shut the lid?",
-                style = VoimaType.Body.copy(fontSize = 16.sp, color = Voima.Muted, textAlign = TextAlign.Center),
-            )
-        }
+    val basics: @Composable () -> Unit = {
         Card(modifier = Modifier.fillMaxWidth()) {
+            ToggleRow("Manage sleep", sleep.enabled) { sleep = sleep.copy(enabled = it) }
+            ToggleRow("Turn off Wi-Fi", sleep.wifiOff, enabled = sleep.enabled) { sleep = sleep.copy(wifiOff = it) }
+            ToggleRow("Turn off Bluetooth", sleep.bluetoothOff, enabled = sleep.enabled) { sleep = sleep.copy(bluetoothOff = it) }
+            ToggleRow("Turn off location", sleep.locationOff, enabled = sleep.enabled) { sleep = sleep.copy(locationOff = it) }
+        }
+    }
+    val power: @Composable ColumnScope.() -> Unit = {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            ToggleRow("Enable Battery Saver", sleep.batterySaverOn, enabled = sleep.enabled) { sleep = sleep.copy(batterySaverOn = it) }
             ToggleRow(
-                "Manage sleep",
-                sleep.enabled,
-                "Turns off Wi-Fi and Bluetooth while asleep, then turns them right back on",
-            ) { v ->
-                change {
-                    VoimaSleep.setEnabled(ctx, v)?.let {
-                        android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_LONG).show()
-                    }
-                }
+                "Deep Doze", sleep.deepDoze, "Messages and downloads may be delayed.", enabled = sleep.enabled,
+            ) { sleep = sleep.copy(deepDoze = it) }
+            // The left column extends lower. Down from the last switch should reach the footer.
+            Box(Modifier.focusProperties { down = primary }) {
+                ToggleRow(
+                    "Pause the game", sleep.pauseGame, "Some games may have trouble resuming.", enabled = sleep.enabled,
+                ) { sleep = sleep.copy(pauseGame = it) }
             }
         }
         Txt(
-            "Lid guard and schedules are in Sleep whenever you want them.",
+            "Lid guard and schedules are in Sleep. Tailscale and Key Mapper appear there if installed.",
             style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
         )
     }
-    return if (sleep.enabled) StepActions() else StepActions("Turn on sleep") {
-        change {
-            VoimaSleep.setEnabled(ctx, true)?.let {
-                android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_LONG).show()
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.widthIn(max = 780.dp).fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Txt("Sleep & lid", style = VoimaType.Title.copy(fontSize = 26.sp, lineHeight = 30.sp))
+            if (compactWidth()) {
+                basics()
+                power()
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Box(Modifier.weight(1f)) { basics() }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp), content = power)
+                }
             }
         }
+    }
+    return StepActions(if (sleep.enabled && !original.enabled) "Turn on sleep" else "Continue") {
+        VoimaSleep.applySetup(ctx, sleep)?.let { Toasts.show(ctx, it) }
     }
 }
 

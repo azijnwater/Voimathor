@@ -1,6 +1,9 @@
 package fi.voima.thor.dual
 
 import android.content.Context
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import android.util.Log
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.helper.HelperClient
@@ -118,7 +121,13 @@ class ControllerShortcuts private constructor(private val app: Context, private 
 
     private fun fire(id: Int) {
         val shortcut = settings.value.shortcuts.firstOrNull { it.id == id } ?: return
-        when (shortcut.action) {
+        run(shortcut.action)
+    }
+
+    /** What a fired shortcut does: vibrate first, so it is felt at the hold, then the action. Public for the debug driver. */
+    fun run(action: ShortcutAction) {
+        if (settings.value.shortcutVibration) vibrate(app)
+        when (action) {
             ShortcutAction.SAVE_CLIP -> Replay.get(app).saveFromShortcut()
             ShortcutAction.SCREENSHOT -> PanelRuntime.get(app).takeScreenshot()
         }
@@ -126,6 +135,29 @@ class ControllerShortcuts private constructor(private val app: Context, private 
 
     companion object {
         private const val TAG = "VoimaShortcuts"
+
+        /**
+         * A short soft tick, felt as soon as the held combo fires. Accessibility usage, because Android 13 drops every
+         * other usage while the system's Vibrate setting is off, and this vibration has its own switch on the Capture page.
+         */
+        internal fun vibrate(context: Context) {
+            val vibrator = context.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return
+            if (!vibrator.hasVibrator()) return
+            val effect = if (vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)) {
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, VIBRATION_SCALE)
+                    .compose()
+            } else {
+                VibrationEffect.createOneShot(VIBRATION_MS, VIBRATION_AMPLITUDE)
+            }
+            runCatching {
+                vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ACCESSIBILITY))
+            }.onFailure { Log.w(TAG, "vibrate", it) }
+        }
+
+        private const val VIBRATION_SCALE = 0.6f
+        private const val VIBRATION_MS = 25L
+        private const val VIBRATION_AMPLITUDE = 110
         @Volatile private var instance: ControllerShortcuts? = null
 
         /** The app's one instance; the first call starts it. */

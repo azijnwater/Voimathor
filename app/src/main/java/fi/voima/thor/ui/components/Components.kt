@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import fi.voima.thor.ui.theme.Voima
+import fi.voima.thor.ui.theme.VoimaColors
 import fi.voima.thor.ui.theme.VoimaType
 
 /** Cards and rail items. */
@@ -108,16 +109,17 @@ fun compactWidth(): Boolean = androidx.compose.ui.platform.LocalConfiguration.cu
  * [outset] grows the mark past the element's bounds. Rows set it: their text runs to their edges, so a mark on the
  * bounds would sit on the text. Chips keep 0: chip rows scroll sideways and clip anything outside.
  */
-fun Modifier.focusMark(focused: Boolean, shape: Shape, outset: DpSize = DpSize.Zero): Modifier = drawWithContent {
+@Composable
+fun Modifier.focusMark(focused: Boolean, shape: Shape, outset: DpSize = DpSize.Zero, accent: Color = Voima.Accent): Modifier = drawWithContent {
     if (!focused) { drawContent(); return@drawWithContent }
     val ox = outset.width.toPx()
     val oy = outset.height.toPx()
     val area = Size(size.width + 2 * ox, size.height + 2 * oy)
-    translate(-ox, -oy) { drawOutline(shape.createOutline(area, layoutDirection, this), FocusTint) }
+    translate(-ox, -oy) { drawOutline(shape.createOutline(area, layoutDirection, this), accent.copy(alpha = FOCUS_TINT)) }
     drawContent()
     val w = 2.5.dp.toPx()
     val ring = shape.createOutline(Size(area.width - w, area.height - w), layoutDirection, this)
-    translate(w / 2 - ox, w / 2 - oy) { drawOutline(ring, Voima.Accent, style = Stroke(w)) }
+    translate(w / 2 - ox, w / 2 - oy) { drawOutline(ring, accent, style = Stroke(w)) }
 }
 
 /** How far a row's focus mark reaches past the row: into the card's side padding, and a little above and below. */
@@ -126,7 +128,8 @@ val RowFocusOutset = DpSize(12.dp, 3.dp)
 /** Accent-filled buttons: an accent ring on the fill would vanish, so the ring sits outside it with a tinted gap. */
 val FilledFocusOutset = DpSize(4.dp, 4.dp)
 
-private val FocusTint = Color(0x294A8FF0)
+/** The focus mark's fill: the accent at this alpha. */
+private const val FOCUS_TINT = 0.16f
 
 /**
  * Test-only switch: draw every focus mark at once. Robolectric's native graphics can't hold focus, so without this no
@@ -170,6 +173,7 @@ fun Section(title: String, modifier: Modifier = Modifier, content: @Composable (
 @Composable
 fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val bounds = remember { IntArrayHolder() }
+    val divider = Voima.Surface
     val gap = 5.dp
     Layout(
         content,
@@ -179,7 +183,7 @@ fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 2.dp)
             .drawBehind {
                 val line = 1.dp.toPx()
-                bounds.values.forEach { y -> drawRect(Voima.Surface, Offset(0f, y - line / 2), Size(size.width, line)) }
+                bounds.values.forEach { y -> drawRect(divider, Offset(0f, y - line / 2), Size(size.width, line)) }
             },
     ) { measurables, constraints ->
         val pad = gap.roundToPx()
@@ -351,7 +355,7 @@ private val WrappedChipsShape = RoundedCornerShape(23.dp)
 fun Chip(text: String, selected: Boolean, minHeight: Dp = 36.dp, onClick: () -> Unit) {
     val base = Modifier.defaultMinSize(minHeight = minHeight).focusClick(ChipShape, role = Role.RadioButton, onClick = onClick)
     Box(
-        (if (selected) base.shadow(2.dp, ChipShape).background(Color.White, ChipShape) else base)
+        (if (selected) base.shadow(2.dp, ChipShape).background(Voima.Lift, ChipShape) else base)
             .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) { Txt(text, style = VoimaType.BodyStrong.copy(color = if (selected) Voima.Text else Voima.Muted), maxLines = 1) }
@@ -466,7 +470,7 @@ fun Stepper(
             StepButton(Icons.Rounded.ChevronLeft) { if (enabled) onDec() }
             Txt(
                 value,
-                Modifier.shadow(1.dp, ChipShape).background(Color.White, ChipShape).widthIn(min = 72.dp).padding(horizontal = 12.dp, vertical = 5.dp),
+                Modifier.shadow(1.dp, ChipShape).background(Voima.Lift, ChipShape).widthIn(min = 72.dp).padding(horizontal = 12.dp, vertical = 5.dp),
                 style = VoimaType.BodyStrong.copy(textAlign = TextAlign.Center),
                 maxLines = 1,
             )
@@ -516,6 +520,9 @@ fun SliderRow(
         }
     }
     val fraction = (shown - range.first).toFloat() / (range.last - range.first).coerceAtLeast(1)
+    val sunken = Voima.Sunken
+    val accent = Voima.Accent
+    val border = Voima.Border
     SettingRow(label, detail, modifier = keys, onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // Measured after the value, so on a narrow row the track gives up width and the value stays whole.
@@ -541,10 +548,10 @@ fun SliderRow(
                 if (track != null) {
                     drawRoundRect(track, left, Size(width, bar), corner)
                 } else {
-                    drawRoundRect(Voima.Sunken, left, Size(width, bar), corner)
-                    drawRoundRect(Voima.Accent, left, Size(x - thumb, bar), corner)
+                    drawRoundRect(sunken, left, Size(width, bar), corner)
+                    drawRoundRect(accent, left, Size(x - thumb, bar), corner)
                 }
-                drawCircle(Voima.Border, thumb + 1.dp.toPx(), Offset(x, y))
+                drawCircle(border, thumb + 1.dp.toPx(), Offset(x, y))
                 drawCircle(Color.White, thumb, Offset(x, y))
             }
             Txt(
@@ -625,7 +632,7 @@ fun PrimaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolean 
 fun DangerButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         modifier.defaultMinSize(minHeight = 40.dp).focusClick(ChipShape, enabled = enabled, outset = FilledFocusOutset, onClick = onClick)
-            .background(if (enabled) Voima.Error else Voima.Sunken, ChipShape).padding(horizontal = 20.dp, vertical = 9.dp),
+            .background(if (enabled) Voima.ErrorFill else Voima.Sunken, ChipShape).padding(horizontal = 20.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) { Txt(text, style = VoimaType.BodyStrong.copy(color = if (enabled) Voima.OnAccent else Voima.Muted)) }
 }
@@ -674,7 +681,7 @@ fun ColorSwatch(color: Color, selected: Boolean, modifier: Modifier = Modifier, 
         clickable.background(color, CircleShape).border(3.dp, Color.White.copy(alpha = 0.7f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        if (selected) RowIcon(Icons.Rounded.Check, tint = if (color.luminance() > 0.6f) Voima.Text else Color.White, size = size * 0.55f)
+        if (selected) RowIcon(Icons.Rounded.Check, tint = if (color.luminance() > 0.6f) VoimaColors.Light.text else Color.White, size = size * 0.55f)
     }
 }
 

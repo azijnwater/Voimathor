@@ -82,6 +82,8 @@ import fi.voima.thor.ui.components.SmallButton
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.components.focusMark
+import fi.voima.thor.ui.theme.LocalVoimaColors
+import fi.voima.thor.ui.theme.VoimaColors
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlin.math.max
@@ -123,11 +125,12 @@ fun StickRings(inEffect: InEffect, ownColours: StickPair?, brightness: Int, inpu
 
 @Composable
 private fun Ring(label: String, colour: Rgb?, alpha: Float) {
+    val colors = LocalVoimaColors.current
     Box(Modifier.size(56.dp).semantics { contentDescription = "$label stick ${colour?.hex ?: "off"}" }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(56.dp)) {
             val track = 12.dp.toPx()
             val r = size.minDimension / 2 - track / 2
-            drawCircle(Voima.Sunken, r, style = Stroke(track))
+            drawCircle(colors.sunken, r, style = Stroke(track))
             if (colour != null && colour != Rgb.OFF) drawCircle(colour.color(alpha), r, style = Stroke(track - 4.dp.toPx()))
         }
         Txt(label, style = VoimaType.BodyStrong.copy(color = Voima.Muted))
@@ -137,6 +140,7 @@ private fun Ring(label: String, colour: Rgb?, alpha: Float) {
 /** A preset's or a look's two colours as one dot, left half and right half; the moving effects get their own marks. */
 @Composable
 fun SplitDot(look: Look, modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 22.dp) {
+    val colors = LocalVoimaColors.current
     Canvas(modifier.size(size)) {
         val d = this.size.minDimension
         when (look.effect) {
@@ -145,7 +149,7 @@ fun SplitDot(look: Look, modifier: Modifier = Modifier, size: androidx.compose.u
             Effect.TEMPERATURE -> half(Scales.BLUE.color(), Scales.DARK_RED.color(), d)
             Effect.STATIC, Effect.BREATHE -> half(look.colours.left.color(), look.colours.right.color(), d)
         }
-        drawCircle(Voima.Border, d / 2 - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
+        drawCircle(colors.border, d / 2 - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
     }
 }
 
@@ -284,6 +288,7 @@ private fun Sample(c: Rgb, name: String) {
  */
 @Composable
 private fun ColourField(hsv: Hsv, colour: Rgb, modifier: Modifier, onMove: (Hsv) -> Unit, onKeep: () -> Unit) {
+    val colors = LocalVoimaColors.current
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     val current by rememberUpdatedState(hsv)
@@ -341,7 +346,7 @@ private fun ColourField(hsv: Hsv, colour: Rgb, modifier: Modifier, onMove: (Hsv)
                     drawOutline(outline, shadeBrush)
                     val c = Offset(inset + (size.width - 2 * inset) * hsv.hue / 359f, inset + (size.height - 2 * inset) * hsv.whiteness / 100f)
                     drawCircle(Color.White, rOuter, c)
-                    drawCircle(Voima.Text, rMid, c)
+                    drawCircle(colors.text, rMid, c)
                     drawCircle(colour.color(), rInner, c)
                 }
             },
@@ -350,6 +355,7 @@ private fun ColourField(hsv: Hsv, colour: Rgb, modifier: Modifier, onMove: (Hsv)
 
 @Composable
 private fun QuickPick(name: String, colour: Rgb, selected: Boolean, onClick: () -> Unit) {
+    val colors = LocalVoimaColors.current
     val off = colour == Rgb.OFF
     Box(
         Modifier.size(QuickSize)
@@ -361,17 +367,24 @@ private fun QuickPick(name: String, colour: Rgb, selected: Boolean, onClick: () 
             val r = size.minDimension / 2
             if (off) {
                 // Off: a sunken ring with a slash.
-                drawCircle(Voima.Sunken, r)
-                drawCircle(Voima.Raised, r - 4.dp.toPx())
+                drawCircle(colors.sunken, r)
+                drawCircle(colors.raised, r - 4.dp.toPx())
                 val k = (r - 8.dp.toPx()) * 0.7071f
-                drawLine(Voima.Muted, Offset(center.x - k, center.y + k), Offset(center.x + k, center.y - k), 3.dp.toPx(), StrokeCap.Round)
+                drawLine(colors.muted, Offset(center.x - k, center.y + k), Offset(center.x + k, center.y - k), 3.dp.toPx(), StrokeCap.Round)
             } else {
                 drawCircle(colour.color(), r)
-                drawCircle(Voima.Border, r - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
+                drawCircle(colors.border, r - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
             }
         }
-        val light = off || 0.2126f * colour.r + 0.7152f * colour.g + 0.0722f * colour.b > 150
-        if (selected) RowIcon(Icons.Rounded.Check, tint = if (light) Voima.Text else Color.White, size = 22.dp)
+        val light = 0.2126f * colour.r + 0.7152f * colour.g + 0.0722f * colour.b > 150
+        if (selected) {
+            val tint = when {
+                off -> Voima.Text
+                light -> VoimaColors.Light.text
+                else -> Color.White
+            }
+            RowIcon(Icons.Rounded.Check, tint = tint, size = 22.dp)
+        }
     }
 }
 

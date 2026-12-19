@@ -41,7 +41,9 @@ import fi.voima.thor.panel.model.AynButtonMachine
 import fi.voima.thor.panel.model.AynButtonState
 import fi.voima.thor.panel.model.DisplayMode
 import fi.voima.thor.panel.overlay.PanelOverlayHost
-import fi.voima.thor.panel.overlay.PanelToastHost
+import fi.voima.thor.panel.overlay.attachPreferringPrivilegedType
+import fi.voima.thor.power.overlay.Notices
+import fi.voima.thor.power.overlay.PrivilegedAttach
 import fi.voima.thor.panel.overlay.ScreenBlankingHost
 import fi.voima.thor.panel.root.ScreenRecordState
 import kotlinx.coroutines.CoroutineScope
@@ -95,8 +97,9 @@ enum class PanelServiceAction(val action: String) {
  * - Handles `DUMP`-guarded `action.tcc.button.key.event` hardware button events via
  *   [AynButtonMachine], `ACTION_CLOSE_SYSTEM_DIALOGS` (`homekey`), and [MappingServiceBinder]
  *   Home-key dismissals.
- * - Routes host delegate toast streams ([ReplayPanelContract], [HostTilesContract],
- *   [LightsPanelContract]) and panel action feedback to [PanelToastHost].
+ * - Routes host delegate message streams ([ReplayPanelContract], [HostTilesContract],
+ *   [LightsPanelContract]) and panel action feedback to the shared [Notices] banner, and tells it which screens are
+ *   blanked and how to attach above the panel on the bottom screen.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThorPanelService : Service() {
@@ -105,7 +108,6 @@ class ThorPanelService : Service() {
     private lateinit var runtime: PanelRuntime
     private lateinit var overlayHost: PanelOverlayHost
     private lateinit var blankingHost: ScreenBlankingHost
-    private lateinit var toastHost: PanelToastHost
     private var mappingBinder: MappingServiceBinder? = null
 
     private var buttonState: AynButtonState = AynButtonState()
@@ -208,13 +210,20 @@ class ThorPanelService : Service() {
             onDisplaysOffChanged = { off -> runtime.onDisplaysOffChanged(off) },
             isTouchLocked = { runtime.controls.state.value.touchLock },
         )
-        toastHost = PanelToastHost(
+        runtime.bridge.installWindowSessionProxy()
+        Notices.attachPanel(
             context = applicationContext,
-            bridge = runtime.bridge,
-            panelState = { runtime.uiState.value },
-            isBottomBlanked = {
+            topBlanked = {
+                blankingHost.isTopBlanked ||
+                    runtime.controls.state.value.displayMode == DisplayMode.BOTTOM_ONLY
+            },
+            bottomBlanked = {
                 blankingHost.isBottomBlanked ||
                     runtime.controls.state.value.displayMode == DisplayMode.TOP_ONLY
+            },
+            attach = PrivilegedAttach { wm, view, lp ->
+                runtime.bridge.installWindowSessionProxy()
+                attachPreferringPrivilegedType(wm, view, lp, TAG, "Notice")
             },
         )
         overlayHost = PanelOverlayHost(
@@ -357,9 +366,7 @@ class ThorPanelService : Service() {
         if (::blankingHost.isInitialized) {
             blankingHost.releaseAll()
         }
-        if (::toastHost.isInitialized) {
-            toastHost.dismiss()
-        }
+        Notices.detachPanel()
         if (::serviceScope.isInitialized) {
             serviceScope.cancel()
         }
@@ -573,7 +580,7 @@ class ThorPanelService : Service() {
                         runtime.updateRecordingState(state)
                         updateNotification(buildIdleNotification(this@ThorPanelService))
                         if (state.lastStopReason == STOP_REASON_LOW_STORAGE) {
-                            toastHost.show("Recording stopped: low storage")
+                            notice("Recording stopped: low storage")
                         }
                     }
                     break
@@ -615,6 +622,8 @@ class ThorPanelService : Service() {
         }
     }
 
+    private fun notice(text: String) = Notices.show(applicationContext, text)
+
     private fun startCollectors() {
         // Display mode -> apply top/bottom blanking overlays.
         serviceScope.launch {
@@ -636,26 +645,26 @@ class ThorPanelService : Service() {
                 }
         }
 
-        // Internal panel action toasts.
+        // Internal panel action feedback.
         serviceScope.launch {
-            runtime.toasts.collect { msg -> toastHost.show(msg) }
+            runtime.toasts.collect(::notice)
         }
 
-        // Host delegate toast streams (Replay, HostTiles, Lights).
+        // Host delegate message streams (Replay, HostTiles, Lights).
         serviceScope.launch {
             ReplayPanelContract.delegateFlow
                 .flatMapLatest { it?.messages ?: emptyFlow() }
-                .collect { msg -> toastHost.show(msg) }
+                .collect(::notice)
         }
         serviceScope.launch {
             HostTilesContract.delegateFlow
                 .flatMapLatest { it?.messages ?: emptyFlow() }
-                .collect { msg -> toastHost.show(msg) }
+                .collect(::notice)
         }
         serviceScope.launch {
             LightsPanelContract.delegateFlow
                 .flatMapLatest { it?.messages ?: emptyFlow() }
-                .collect { msg -> toastHost.show(msg) }
+                .collect(::notice)
         }
     }
 

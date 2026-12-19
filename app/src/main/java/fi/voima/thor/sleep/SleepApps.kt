@@ -13,6 +13,8 @@ data class AppsStatus(
     val syncthingPick: String?,
     /** BasicSync is on and 3.19 or newer: "Sync before sleep and after wake" can be turned on. */
     val syncReady: Boolean,
+    val tailscale: AppStatus = AppStatus(false, null, null, false),
+    val keyMapper: AppStatus = AppStatus(false, null, null, false),
 )
 
 /**
@@ -31,6 +33,7 @@ class SleepApps(
     private val log: SleepLog,
     private val now: () -> Long,
     private val pause: Pause,
+    private val vpnAndKeys: VpnAndKeys? = null,
 ) : SleepSteps {
     /** Set by [stopApps] for [waitForAppsToStop]: null when Syncthing-Fork was not stopped this cycle. */
     private var syncthingAnswered: Boolean? = null
@@ -76,6 +79,7 @@ class SleepApps(
         syncthingAnswered = null
         basicSyncStopMark = null
         val s = settings()
+        vpnAndKeys?.stop(s, record, log)
         if (s.syncthing) stopSyncthing(s, record, log)
         // With the sync option on, the before-sleep sync has already left BasicSync stopped, on purpose and unrecorded.
         if (s.basicSync && !syncEffective(s)) stopBasicSync(record, log)
@@ -153,6 +157,7 @@ class SleepApps(
     override fun giveBack(record: CycleRecord, log: MutableList<String>) {
         if (Item.SYNCTHING in record.changes) giveBackSyncthing(record, log)
         record.changes[Item.BASICSYNC]?.let { giveBackBasicSync(record, it, log) }
+        vpnAndKeys?.giveBack(record, log)
     }
 
     /** FOLLOW is safe whatever Syncthing-Fork's state, so this is idempotent. */
@@ -213,6 +218,7 @@ class SleepApps(
             lines += "BasicSync switched off"
             giveBackBasicSync(record, basicSyncEntry, lines)
         }
+        vpnAndKeys?.settingsChanged(before, after, record, lines)
         if (lines.isNotEmpty()) log.write(LogKind.RECOVERY, lines)
 
         val was = syncEffective(before)
@@ -273,7 +279,11 @@ class SleepApps(
             }
         }
         val syncReady = s.basicSync && (facts?.versionCode ?: 0) >= BasicSync.REPORTS_COUNTS
-        return AppsStatus(syncthing, basicSync, choices, pick, syncReady)
+        return AppsStatus(
+            syncthing, basicSync, choices, pick, syncReady,
+            tailscale = vpnAndKeys?.tailscaleStatus() ?: AppStatus(false, null, null, false),
+            keyMapper = vpnAndKeys?.keyMapperStatus() ?: AppStatus(false, null, null, false),
+        )
     }
 
     /** Why the Syncthing-Fork switch can't be turned on, or null. */
@@ -286,6 +296,9 @@ class SleepApps(
         if (facts.versionCode < BasicSync.REPORTS_STATE) return null
         return if ((link.states.latest ?: link.await(PAGE_WAIT_MS)) == null) REMOTE_CONTROL else null
     }
+
+    fun tailscaleBlocker(): String? = vpnAndKeys?.tailscaleBlocker()
+    fun keyMapperBlocker(): String? = vpnAndKeys?.keyMapperBlocker()
 
     /** Why "Sync before sleep and after wake" can't be turned on, or null. */
     fun syncBlocker(s: SleepSettings): String? =

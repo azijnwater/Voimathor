@@ -1,5 +1,45 @@
 [
   {
+    "version": "1.3.1",
+    "nightly": true,
+    "New": [
+      {
+        "text": "Choose Light, Dark or Follow system during setup or later in Bottom screen > Appearance. The bottom panel keeps its own theme.",
+        "open": "appearance"
+      }
+    ],
+    "Settings": [
+      {
+        "text": "Setup now offers Wi-Fi, Bluetooth and location off during sleep, with Battery Saver and Deep Doze on. Deep Doze can delay messages and downloads until wake.",
+        "open": "sleep"
+      },
+      {
+        "text": "Turn on Pause the game to freeze the foreground game during sleep and resume it when the screen wakes. This option is off by default because some games may have trouble resuming.",
+        "open": "sleep"
+      },
+      {
+        "text": "Voimathor restores location on wake if sleep turned it off.",
+        "open": "sleep"
+      },
+      {
+        "text": "If you use Tailscale or Key Mapper, you can disconnect Tailscale or pause Key Mapper during sleep. Voimathor restores them on wake.",
+        "open": "sleep"
+      },
+      {
+        "text": "Controller shortcuts give a short vibration when they fire. Turn it off with Vibrate in Capture.",
+        "open": "capture"
+      }
+    ],
+    "Changes": [
+      {
+        "text": "When you save a replay, you see how much footage is available right away and a confirmation once the clip is saved."
+      },
+      {
+        "text": "Voimathor messages use the same small banner as game settings on the top screen. The banner stays out of clips and screenshots."
+      }
+    ]
+  },
+  {
     "version": "1.2.0",
     "Changes": [
       {

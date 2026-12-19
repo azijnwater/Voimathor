@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * What a controller shortcut does. New actions go here; the AYN button gestures in docs/IDEAS.md share this list.
+ * What a controller shortcut does. New actions go here.
  */
 enum class ShortcutAction(val label: String) {
     SAVE_CLIP("Save a replay clip"),

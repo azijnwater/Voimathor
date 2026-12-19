@@ -66,6 +66,7 @@ import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.advanced
 import fi.voima.thor.ui.components.focusClick
+import fi.voima.thor.ui.theme.LocalVoimaColors
 import fi.voima.thor.ui.theme.Mono
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
@@ -568,13 +569,14 @@ internal fun InteractiveCurveGraph(
     onInsert: (Int, Int) -> Unit,
 ) {
     val textMeasurer = rememberTextMeasurer()
+    val colors = LocalVoimaColors.current
     var draggingIndex by remember { mutableIntStateOf(-1) }
     val latestPoints by rememberUpdatedState(points)
     val latestShift by rememberUpdatedState(shift)
 
-    val axisStyle = remember { VoimaType.Muted.copy(fontSize = 10.sp, fontFamily = Mono) }
-    val pillStyle = remember { VoimaType.BodyStrong.copy(fontSize = 11.sp, color = Voima.OnAccent, fontFamily = Mono) }
-    val badgeStyle = remember { VoimaType.Label.copy(fontSize = 10.sp, color = Voima.Warn) }
+    val axisStyle = VoimaType.Muted.copy(fontSize = 10.sp, fontFamily = Mono)
+    val pillStyle = VoimaType.BodyStrong.copy(fontSize = 11.sp, color = Voima.OnAccent, fontFamily = Mono)
+    val badgeStyle = VoimaType.Label.copy(fontSize = 10.sp, color = Voima.Warn)
     val yAxisLabels = remember(textMeasurer, axisStyle) {
         intArrayOf(20, 40, 60, 80, 100).map { pct -> pct to textMeasurer.measure(percent(pct), axisStyle) }
     }
@@ -688,21 +690,21 @@ internal fun InteractiveCurveGraph(
         val y50 = at(GRAPH_MIN_C.toFloat(), 50f).y
         val y65 = at(GRAPH_MIN_C.toFloat(), 65f).y
         val x85 = at(85f, 0f).x
-        drawRect(Voima.Ok.copy(alpha = 0.08f), Offset(padL, y50), Size(w, padT + h - y50))
-        drawRect(Voima.Warn.copy(alpha = 0.08f), Offset(padL, padT), Size(w, y65 - padT))
-        drawRect(Voima.Error.copy(alpha = 0.10f), Offset(x85, padT), Size(padL + w - x85, h))
+        drawRect(colors.ok.copy(alpha = 0.08f), Offset(padL, y50), Size(w, padT + h - y50))
+        drawRect(colors.warn.copy(alpha = 0.08f), Offset(padL, padT), Size(w, y65 - padT))
+        drawRect(colors.error.copy(alpha = 0.10f), Offset(x85, padT), Size(padL + w - x85, h))
 
         // Grid + Y-axis labels (20%, 40%, 60%, 80%, 100%)
         for ((pct, m) in yAxisLabels) {
             val y = at(GRAPH_MIN_C.toFloat(), pct.toFloat()).y
-            drawLine(Voima.Border.copy(alpha = 0.7f), Offset(padL, y), Offset(padL + w, y), 1f)
+            drawLine(colors.border.copy(alpha = 0.7f), Offset(padL, y), Offset(padL + w, y), 1f)
             drawText(m, topLeft = Offset((padL - m.size.width - 6.dp.toPx()).coerceAtLeast(2f), y - m.size.height / 2f))
         }
 
         // Grid + X-axis labels (30°, 45°, 60°, 75°, 90°)
         for ((t, m) in xAxisLabels) {
             val x = at(t.toFloat(), 0f).x
-            drawLine(Voima.Border.copy(alpha = 0.7f), Offset(x, padT), Offset(x, padT + h), 1f)
+            drawLine(colors.border.copy(alpha = 0.7f), Offset(x, padT), Offset(x, padT + h), 1f)
             drawText(m, topLeft = Offset(x - m.size.width / 2f, padT + h + 5.dp.toPx()))
         }
 
@@ -725,21 +727,21 @@ internal fun InteractiveCurveGraph(
         drawPath(
             fillPath,
             Brush.verticalGradient(
-                colors = listOf(Voima.Accent.copy(alpha = 0.22f), Voima.Accent.copy(alpha = 0.02f)),
+                colors = listOf(colors.accent.copy(alpha = 0.22f), colors.accent.copy(alpha = 0.02f)),
                 startY = padT,
                 endY = padT + h,
             ),
         )
-        drawPath(linePath, Voima.Accent, style = Stroke(width = 3.dp.toPx()))
+        drawPath(linePath, colors.accent, style = Stroke(width = 3.dp.toPx()))
 
         // Live operating crosshair (SoC °C, live fan %)
         liveSocC?.let { lt ->
             val fanY = (liveFanPercent ?: FanSpeed.curve(points, lt.toDouble(), shift)).toFloat()
             val dot = at(lt.toFloat(), fanY)
             val dotColor = when {
-                lt >= 85 -> Voima.Error
-                lt >= 72 -> Voima.Warn
-                else -> Voima.Ok
+                lt >= 85 -> colors.error
+                lt >= 72 -> colors.warn
+                else -> colors.ok
             }
             drawLine(dotColor.copy(alpha = 0.65f), Offset(dot.x, padT + h), dot, 1.5.dp.toPx(), pathEffect = dashEffect)
             drawLine(dotColor.copy(alpha = 0.65f), Offset(padL, dot.y), dot, 1.5.dp.toPx(), pathEffect = dashEffect)
@@ -753,10 +755,10 @@ internal fun InteractiveCurveGraph(
             val o = at(p.tempC.toFloat(), effPct.toFloat())
             val isSelected = interactive && (i == selectedIndex || i == draggingIndex)
             if (isSelected) {
-                drawCircle(Voima.Accent.copy(alpha = 0.22f), 15.dp.toPx(), o)
+                drawCircle(colors.accent.copy(alpha = 0.22f), 15.dp.toPx(), o)
             }
-            drawCircle(Voima.Raised, 7.5.dp.toPx(), o)
-            drawCircle(if (isSelected) Voima.Accent else Voima.Accent.copy(alpha = 0.85f), 5.5.dp.toPx(), o)
+            drawCircle(colors.raised, 7.5.dp.toPx(), o)
+            drawCircle(if (isSelected) colors.accent else colors.accent.copy(alpha = 0.85f), 5.5.dp.toPx(), o)
         }
 
         // Floating callout pill while dragging
@@ -770,7 +772,7 @@ internal fun InteractiveCurveGraph(
             val px = (o.x - pillW / 2f).coerceIn(padL, (size.width - padR - pillW).coerceAtLeast(padL))
             val py = (o.y - pillH - 16.dp.toPx()).coerceAtLeast(4.dp.toPx())
             drawRoundRect(
-                color = Voima.Text.copy(alpha = 0.92f),
+                color = colors.text.copy(alpha = 0.92f),
                 topLeft = Offset(px, py),
                 size = Size(pillW, pillH),
                 cornerRadius = CornerRadius(pillH / 2f, pillH / 2f),

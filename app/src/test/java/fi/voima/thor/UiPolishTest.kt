@@ -8,6 +8,8 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
@@ -18,6 +20,9 @@ import fi.voima.thor.ui.assistant.BottomScreenPage
 import fi.voima.thor.ui.power.fanModeLine
 import fi.voima.thor.ui.power.drawTile
 import fi.voima.thor.ui.screens.powerReason
+import fi.voima.thor.core.settings.AppTheme
+import fi.voima.thor.core.settings.VoimaSettings
+import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -124,6 +129,30 @@ class UiPolishTest {
     private fun noManualPage(): Int {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         return Grant.entries.count { it != Grant.PSERVER && fi.voima.thor.core.priv.Privileges.manualIntent(ctx, it) == null }
+    }
+
+    @Test fun appThemeChangesImmediatelyAndLeavesThePanelAlone() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val panel = PanelSettings(ctx)
+        val original = panel.runtime.themeId
+        var dark: Boolean? = null
+        rule.setContent {
+            VoimaTheme {
+                val current = Voima.Dark
+                androidx.compose.runtime.SideEffect { dark = current }
+                val snap = panel.snapshot.collectAsState().value
+                androidx.compose.foundation.layout.Column { fi.voima.thor.ui.assistant.AppearancePage(panel, snap) }
+            }
+        }
+        // The panel swatches farther down this same page also include Light and Dark.
+        for (choice in listOf(AppTheme.DARK, AppTheme.LIGHT, AppTheme.SYSTEM)) {
+            rule.onAllNodesWithText(choice.label).onFirst().performClick()
+            rule.runOnIdle {
+                assertEquals(choice == AppTheme.DARK, dark)
+                assertEquals(choice, VoimaSettings.get(ctx).value.appTheme)
+                assertEquals(original, panel.runtime.themeId)
+            }
+        }
     }
 
     /** Blur needs a see-through background: until there is one, the stepper is dimmed and says why. */

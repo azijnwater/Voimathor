@@ -58,6 +58,7 @@ class OverlayShotsTest {
     private fun shoot(name: String, content: @Composable () -> Unit) {
         val out = System.getenv("VOIMA_SHOTS")
         assumeTrue(out != null)
+        fi.voima.thor.ShotTheme.apply()
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         activity.setContent { VoimaTheme { Box(Modifier.fillMaxSize().background(game)) { content() } } }
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(800))
@@ -84,6 +85,12 @@ class OverlayShotsTest {
     @Test fun banner() = shoot("banner") {
         Box(Modifier.fillMaxSize().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
             BannerView("Hades · Auto Half (60) · Fan Sport")
+        }
+    }
+
+    @Test fun noticeLong() = shoot("notice_long") {
+        Box(Modifier.fillMaxSize().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
+            NoticeView("Couldn’t save the clip: Voimathor has no root access, so it can’t write to the recordings folder")
         }
     }
 

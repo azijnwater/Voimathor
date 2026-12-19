@@ -86,6 +86,8 @@ class SleepCycle(
     private val log: SleepLog,
     private val pause: Pause,
     private val steps: SleepSteps = SleepSteps.None,
+    private val doze: DeepDoze? = null,
+    private val game: GameFreeze? = null,
 ) {
     /** Called once a cycle passes its conditions, never for a skipped or cancelled one. */
     @Volatile var onSleepStarted: (() -> Unit)? = null
@@ -94,6 +96,8 @@ class SleepCycle(
 
     private var running = false
     private var delayPending = false
+    /** A false wake thawed the paused game: the screen-off that ends it pauses the game again. */
+    private var refreezeGame = false
 
     val state: CycleState get() = record.state
 
@@ -118,6 +122,7 @@ class SleepCycle(
     /** Manage sleep turned off: cancel a pending delay and give back everything recorded. An active cycle ends here. */
     @Synchronized fun stop() {
         running = false
+        refreezeGame = false
         cancelDelay()
         if (record.state.active) fire(onRealWake)
         if (!record.state.exists) return
@@ -129,7 +134,8 @@ class SleepCycle(
 
     @Synchronized fun screenOff() {
         if (!running || device.screenOn()) return
-        if (record.state.active || delayPending) return
+        if (record.state.active) return pauseGameAgain()
+        if (delayPending) return
         beginDelay()
     }
 
@@ -142,17 +148,28 @@ class SleepCycle(
 
     @Synchronized fun screenOn() {
         if (!running || !device.screenOn()) return
-        if (steps.isFalseWake()) return steps.onFalseWake()
+        // A frozen game that gets a touch stops answering, so it is thawed before anything else, false wakes included.
+        val lines = mutableListOf<String>()
+        val thawTried = Item.GAME in record.changes
+        if (thawTried) game?.giveBack(record, lines)
+        if (steps.isFalseWake()) {
+            if (lines.isNotEmpty()) {
+                refreezeGame = record.state.active
+                log.write(LogKind.LID, listOf("Screen on with the lid closed") + lines)
+            }
+            return steps.onFalseWake()
+        }
+        refreezeGame = false
         fire(onRealWake)
         val wokeInDelay = delayPending
         cancelDelay()
         if (!record.state.exists) {
-            if (wokeInDelay) log.write(LogKind.WAKE, listOf("Woke during the delay, nothing changed"))
+            if (lines.isNotEmpty()) log.write(LogKind.WAKE, lines)
+            else if (wokeInDelay) log.write(LogKind.WAKE, listOf("Woke during the delay, nothing changed"))
             return
         }
         val endedCycle = record.state.active
-        val lines = mutableListOf<String>()
-        giveBackAll(lines)
+        giveBackAll(lines, thawTried)
         log.write(LogKind.WAKE, lines.ifEmpty { listOf("Nothing to give back") })
         if (!endedCycle) return
         val after = mutableListOf<String>()
@@ -179,12 +196,29 @@ class SleepCycle(
         log.write(LogKind.SLEEP, lines)
     }
 
+    /** Deep Doze switched off while awake: a pending restore of it is given back now. */
+    @Synchronized fun deepDozeSwitchedOff() {
+        if (record.state.active || doze == null) return
+        if (Item.DEEP_DOZE !in record.changes && Item.DOZE_WINDOWS !in record.changes) return
+        val lines = mutableListOf("Deep Doze switched off")
+        doze.giveBack(record, lines)
+        log.write(LogKind.RECOVERY, lines)
+    }
+
+    /** Pause the game switched off while awake: a paused game left from a failed thaw is thawed now. */
+    @Synchronized fun pauseGameSwitchedOff() {
+        if (record.state.active || game == null || Item.GAME !in record.changes) return
+        val lines = mutableListOf("Pause the game switched off")
+        game.giveBack(record, lines)
+        log.write(LogKind.RECOVERY, lines)
+    }
+
     /** "Dismiss" on the pending-restore line. */
     @Synchronized fun forgetPendingRestore() {
         val pending = record.state.pending
         if (pending.isEmpty()) return
         pending.forEach(record::remove)
-        log.write(LogKind.RECOVERY, listOf("Pending restore dismissed: " + pending.joinToString(", ") { it.label }))
+        log.write(LogKind.RECOVERY, listOf("Pending restore dismissed: " + Item.labels(pending)))
     }
 
     private fun beginDelay() {
@@ -223,16 +257,35 @@ class SleepCycle(
             if (s.batterySaverOn) add(Item.BATTERY_SAVER to true)
             if (s.wifiOff) add(Item.WIFI to false)
             if (s.bluetoothOff) add(Item.BLUETOOTH to false)
+            if (s.locationOff) add(Item.LOCATION to false)
         }
+        var woke = false
         for ((item, on) in wanted) {
             if (device.screenOn()) {
-                lines += "Woke before everything was changed"
+                woke = true
                 break
             }
             if (item == Item.BATTERY_SAVER && device.pluggedIn()) lines += "Battery Saver not turned on: charging"
             else apply(item, on, lines)
         }
+        if (!woke && s.deepDoze && doze != null) {
+            if (device.screenOn()) woke = true else doze.apply(record, lines)
+        }
+        if (!woke && s.pauseGame && game != null) {
+            if (device.screenOn()) woke = true else game.apply(record, lines)
+        }
+        if (woke) lines += "Woke before everything was changed"
         log.write(LogKind.SLEEP, lines.ifEmpty { listOf("Asleep, nothing to change") })
+    }
+
+    /** The false wake is over and the cycle goes on: the game it thawed is paused again. */
+    private fun pauseGameAgain() {
+        if (!refreezeGame) return
+        refreezeGame = false
+        if (!settings().pauseGame || game == null) return
+        val lines = mutableListOf("Back to sleep")
+        game.apply(record, lines)
+        log.write(LogKind.SLEEP, lines)
     }
 
     private fun apply(item: Item, on: Boolean, lines: MutableList<String>) {
@@ -240,12 +293,14 @@ class SleepCycle(
     }
 
     /** Ends the cycle and gives back every entry. What can't be given back stays as a pending restore. */
-    private fun giveBackAll(lines: MutableList<String>) {
+    private fun giveBackAll(lines: MutableList<String>, thawTried: Boolean = false) {
+        if (!thawTried) game?.giveBack(record, lines)
         for (item in Item.SWITCHES) record.changes[item]?.let { restoreSwitch(item, it, lines) }
+        doze?.giveBack(record, lines)
         steps.giveBack(record, lines)
         record.setActive(false)
         val pending = record.state.pending
-        if (pending.isNotEmpty()) lines += "Not given back: " + pending.joinToString(", ") { it.label }
+        if (pending.isNotEmpty()) lines += "Not given back: " + Item.labels(pending)
     }
 
     private fun restoreSwitch(item: Item, change: Change, lines: MutableList<String>) {

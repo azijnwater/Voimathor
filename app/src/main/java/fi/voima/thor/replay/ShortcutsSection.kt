@@ -47,6 +47,7 @@ import fi.voima.thor.ui.components.SecondaryButton
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.Status
 import fi.voima.thor.ui.components.Stepper
+import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.power.Notice
 import fi.voima.thor.ui.theme.Voima
@@ -83,6 +84,11 @@ internal fun ShortcutsSection(prefs: ReplayPrefs, update: ((ReplayPrefs) -> Repl
             if (list.isEmpty()) "Hold buttons together in a game to save a clip or take a screenshot." else null,
             onClick = { editing = newShortcut(list) },
         ) { ActionPill("Add", accent = true) }
+        if (list.isNotEmpty()) {
+            ToggleRow("Vibrate", prefs.shortcutVibration, detail = "A short, soft buzz as soon as a shortcut works.") { on ->
+                update { it.copy(shortcutVibration = on) }
+            }
+        }
     }
 
     editing?.let { initial ->

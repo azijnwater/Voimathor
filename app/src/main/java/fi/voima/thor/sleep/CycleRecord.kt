@@ -5,15 +5,24 @@ import android.content.SharedPreferences
 
 /** What sleep can change and give back. Restore runs in [restoreOrder]; apps are given back after the radios. */
 enum class Item(val label: String) {
+    GAME("Paused game"),
     BATTERY_SAVER("Battery Saver"),
     BLUETOOTH("Bluetooth"),
     WIFI("Wi-Fi"),
+    LOCATION("Location"),
+    DEEP_DOZE("Deep Doze"),
+    DOZE_WINDOWS("Deep Doze"),
     CHARGING_SEPARATION("Charging separation"),
     SYNCTHING("Syncthing-Fork"),
-    BASICSYNC("BasicSync");
+    BASICSYNC("BasicSync"),
+    TAILSCALE("Tailscale"),
+    KEYMAPPER("Key Mapper");
 
     companion object {
-        val SWITCHES = listOf(BATTERY_SAVER, BLUETOOTH, WIFI)
+        val SWITCHES = listOf(BATTERY_SAVER, BLUETOOTH, WIFI, LOCATION)
+
+        /** "Wi-Fi, Deep Doze": each label once, for the pending-restore line. */
+        fun labels(items: List<Item>) = items.map { it.label }.distinct().joinToString(", ")
     }
 }
 

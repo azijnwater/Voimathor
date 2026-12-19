@@ -78,7 +78,7 @@ class AppConfigBackupCoverageTest {
 
     private val setup = SavedSetup("s1", "Quiet RPG", mapOf(0 to 1_500_000), 500_000)
 
-    private val core = Settings(onboardingDone = true, stopWifiDebugLog = true, advancedSettings = true)
+    private val core = Settings(onboardingDone = true, stopWifiDebugLog = true, advancedSettings = true, appTheme = AppTheme.DARK)
 
     private val layout = PanelLayout(
         columns = 5, rows = 3, toggleNames = false, fpsCard = false, readouts = Readouts.LINE,
@@ -129,10 +129,12 @@ class AppConfigBackupCoverageTest {
     ).normalized()
 
     private val sleep = SleepSettings(
-        enabled = true, wifiOff = true, bluetoothOff = true, batterySaverOn = true, delayMs = 5 * 60_000L,
+        enabled = true, wifiOff = true, bluetoothOff = true, locationOff = false, batterySaverOn = true, deepDoze = true,
+        pauseGame = true, delayMs = 5 * 60_000L,
         batteryCondition = true, batteryBelow = 40, notChargingOnly = true, timeCondition = true,
         fromMinute = 22 * 60, untilMinute = 6 * 60, lidStayAsleep = true, lidCharge = true, syncthing = true,
         syncthingPackage = "com.github.catfriend1.syncthingandroid", basicSync = true, syncAroundSleep = true,
+        tailscale = true, keyMapper = true,
     )
 
     private val look = Look(
@@ -156,6 +158,7 @@ class AppConfigBackupCoverageTest {
         clipTree = "content://tree/clips",
         shotTree = "content://tree/shots",
         shortcuts = CaptureShortcuts.decode("""[{"id":1,"action":"SAVE_CLIP","buttons":[314,315]}]"""),
+        shortcutVibration = false,
     )
 
     /** Every panel preference a backup restores, at a value that is not its default. */
@@ -262,6 +265,8 @@ class AppConfigBackupCoverageTest {
 
     @Test fun anOlderBackupKeepsWhatItDoesNotMention() {
         val root = JSONObject(AppConfigBackup.exportJson(ctx))
+        root.getJSONObject("core").remove("appTheme")
+        VoimaSettings.get(ctx).update { it.copy(appTheme = AppTheme.LIGHT) }
         root.getJSONObject("panel").apply { remove("mediaIsland"); remove("mediaIslandDpad"); remove("wallpaperSoften") }
         root.getJSONObject("power").apply { remove("chargeLimit") }
         runtime.prefs.putBoolean(MediaAccess.ENABLED, true)
@@ -269,6 +274,7 @@ class AppConfigBackupCoverageTest {
 
         assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, root.toString()))
 
+        assertEquals(AppTheme.LIGHT, VoimaSettings.get(ctx).value.appTheme)
         assertTrue(runtime.prefs.getBoolean(MediaAccess.ENABLED, false))
         assertEquals(ChargeCap.P80, ChargeLimiter.get(ctx).cap.value)
     }

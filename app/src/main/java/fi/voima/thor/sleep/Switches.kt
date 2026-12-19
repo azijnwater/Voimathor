@@ -2,6 +2,7 @@ package fi.voima.thor.sleep
 
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.location.LocationManager
 import android.net.wifi.WifiManager
 import android.os.PowerManager
 import fi.voima.thor.core.root.RootClient
@@ -102,9 +103,10 @@ internal fun CycleRecord.restore(item: Item, change: Change, switch: Switch, pau
 }
 
 /** Wi-Fi, Bluetooth and Battery Saver on the Thor. */
-class SleepSwitches(val wifi: Switch, val bluetooth: Switch, val batterySaver: Switch) {
+class SleepSwitches(val wifi: Switch, val bluetooth: Switch, val batterySaver: Switch, val location: Switch? = null) {
     operator fun get(item: Item): Switch? = when (item) {
         Item.WIFI -> wifi
+        Item.LOCATION -> location
         Item.BLUETOOTH -> bluetooth
         Item.BATTERY_SAVER -> batterySaver
         else -> null
@@ -116,6 +118,7 @@ class SleepSwitches(val wifi: Switch, val bluetooth: Switch, val batterySaver: S
             val wifiManager = app.getSystemService(WifiManager::class.java)
             val bluetoothManager = app.getSystemService(BluetoothManager::class.java)
             val power = app.getSystemService(PowerManager::class.java)
+            val locationManager = app.getSystemService(LocationManager::class.java)
             val bluetoothRead = {
                 runCatching { bluetoothManager.adapter.isEnabled }.getOrNull()
                     ?: shell.readFlag("settings get global bluetooth_on")
@@ -131,6 +134,10 @@ class SleepSwitches(val wifi: Switch, val bluetooth: Switch, val batterySaver: S
                     shell, { power.isPowerSaveMode }, { "cmd power set-mode ${if (it) 1 else 0}" }, pause,
                     confirm = { shell.readFlag("settings get global low_power") },
                 ),
+                // `cmd location` (Android 12 on) goes through LocationManager, which tells apps; the setting is the fallback.
+                location = RootSwitch(shell, { locationManager.isLocationEnabled }, {
+                    "cmd location set-location-enabled $it || settings put secure location_mode ${if (it) 3 else 0}"
+                }, pause),
             )
         }
     }

@@ -19,6 +19,7 @@ import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.Conflict
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.core.priv.Grant
+import fi.voima.thor.core.settings.AppTheme
 import fi.voima.thor.core.settings.VoimaSettings
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.TileOrder
@@ -186,7 +187,84 @@ class SetupWizardUiTest {
         assertTrue(ReplaySettings.get(ctx).value.enabled)
         val sleep = VoimaSleep.settings(ctx).value
         assertTrue(sleep.enabled)
-        assertTrue(sleep.wifiOff && sleep.bluetoothOff)
+        assertTrue(sleep.wifiOff && sleep.bluetoothOff && sleep.locationOff)
+        assertTrue(sleep.batterySaverOn && sleep.deepDoze)
+        assertFalse(sleep.pauseGame)
+    }
+
+    @Test fun controllerCanChooseDarkAndContinueFromWelcome() {
+        show()
+        key(Key.DirectionUp)
+        rule.onAllNodesWithText("Follow system").onFirst().assertIsFocused()
+        key(Key.DirectionLeft)
+        key(Key.DirectionCenter)
+        assertEquals(AppTheme.DARK, VoimaCore.get(ctx).settings.value.appTheme)
+        key(Key.DirectionDown)
+        key(Key.DirectionCenter)
+        assertStep("Permissions")
+        assertEquals(AppTheme.DARK, VoimaCore.get(ctx).settings.value.appTheme)
+    }
+
+    @Test fun welcomeThemeIsIndependentOfThePanelAndExitRestoresIt() {
+        val settings = VoimaCore.get(ctx).settings
+        val panel = PanelRuntime.get(ctx).themeId
+        show(exit = {})
+        for (theme in listOf(AppTheme.LIGHT, AppTheme.SYSTEM, AppTheme.DARK)) {
+            rule.onAllNodesWithText(theme.label).onFirst().performClick()
+            settle()
+            assertEquals(theme, settings.value.appTheme)
+            assertEquals(panel, PanelRuntime.get(ctx).themeId)
+        }
+        key(Key.ButtonB)
+        assertEquals(AppTheme.SYSTEM, settings.value.appTheme)
+    }
+
+    @Test fun sleepChoicesAreSavedOnContinueAndSkipLeavesThemAlone() {
+        show()
+        repeat(order.indexOf("Sleep & lid")) { key(Key.DirectionCenter) }
+        fun tap(label: String) {
+            rule.onAllNodesWithText(label).onFirst().performClick()
+            settle()
+        }
+        tap("Deep Doze")
+        tap("Pause the game")
+        tap("Turn off Bluetooth")
+        tap("Turn on sleep")
+        val saved = VoimaSleep.settings(ctx).value
+        assertTrue(saved.enabled && saved.pauseGame && saved.batterySaverOn)
+        assertFalse(saved.deepDoze || saved.bluetoothOff)
+        key(Key.ButtonB)
+        tap("Deep Doze")
+        key(Key.ButtonY)
+        assertEquals(saved, VoimaSleep.settings(ctx).value)
+    }
+
+    @Test fun controllerCanOptOutOfDeepDozeAndOptIntoPausing() {
+        show()
+        repeat(order.indexOf("Sleep & lid")) { key(Key.DirectionCenter) }
+        key(Key.DirectionUp)
+        rule.onAllNodesWithText("Pause the game").onFirst().assertIsFocused()
+        key(Key.DirectionCenter)
+        key(Key.DirectionUp)
+        rule.onAllNodesWithText("Deep Doze").onFirst().assertIsFocused()
+        key(Key.DirectionCenter)
+        key(Key.DirectionDown)
+        key(Key.DirectionDown)
+        rule.onAllNodesWithText("Turn on sleep").onFirst().assertIsFocused()
+        key(Key.DirectionCenter)
+        assertStep("You're all set!")
+        val sleep = VoimaSleep.settings(ctx).value
+        assertTrue(sleep.pauseGame)
+        assertFalse(sleep.deepDoze)
+    }
+
+    @Test fun savedSleepChoicesSurviveSetupEvenWithBothRadiosLeftOn() {
+        VoimaSleep.setDelay(ctx, 5_000)
+        val saved = VoimaSleep.settings(ctx).value
+        show()
+        repeat(order.indexOf("Sleep & lid") + 1) { key(Key.DirectionCenter) }
+        assertStep("You're all set!")
+        assertEquals(saved, VoimaSleep.settings(ctx).value)
     }
 
     @Test fun skippingWithTheDpadLeavesEverythingAsItWas() {
@@ -215,10 +293,10 @@ class SetupWizardUiTest {
         }
         assertStep("You're all set!")
         assertFalse(ReplaySettings.get(ctx).value.enabled)
-        // Sleep ticked the radios for the offer; skipping put them back.
+        // Skip leaves the suggested sleep settings unsaved.
         val sleep = VoimaSleep.settings(ctx).value
         assertFalse(sleep.enabled)
-        assertFalse(sleep.wifiOff || sleep.bluetoothOff)
+        assertFalse(sleep.wifiOff || sleep.bluetoothOff || sleep.deepDoze || sleep.batterySaverOn)
         key(Key.DirectionCenter)
         assertTrue(finished)
     }

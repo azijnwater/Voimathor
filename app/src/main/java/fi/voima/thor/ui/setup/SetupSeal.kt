@@ -88,6 +88,7 @@ private val BODY_BOTTOM = Color(0xFFD7E8FC)
 private val SHADOW = Color(0x22102A54)
 private val REC_GREEN = Color(0xFF34D399)
 private val SLEEP_INK = Color(0xFF818CF8)
+private val BREEZE = Color(0x994A8FF0)
 
 private val LEFT_EYE = Offset(46.8f, 48.2f)
 private val RIGHT_EYE = Offset(61.2f, 48.2f)
@@ -195,7 +196,7 @@ private fun DrawScope.drawSeal(mood: SealMood, wave: Float, phase: Float, blinki
             listOf(42f, 47f, 52f).forEachIndexed { i, y ->
                 val x = 24f + shift + i
                 val p = Path().apply { moveTo(x, y); quadraticTo(x + 3f, y - 1.6f, x + 6f, y) }
-                drawPath(p, Voima.Accent.copy(alpha = 0.6f), style = Stroke(1.2f, cap = StrokeCap.Round))
+                drawPath(p, BREEZE, style = Stroke(1.2f, cap = StrokeCap.Round))
             }
         }
         SealMood.PLAYFUL -> drawCircle(REC_GREEN.copy(alpha = 0.6f + 0.4f * sin(phase * 2f * PI).toFloat().coerceAtLeast(0f)), 2.2f, Offset(76f, 40f))

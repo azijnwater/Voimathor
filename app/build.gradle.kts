@@ -34,7 +34,7 @@ val settingsFormat = 1
 val updateApi: String = providers.gradleProperty("voimathor.updateApi").getOrElse("https://api.github.com").trimEnd('/')
 val updateMockHost: String? = updateApi.takeIf { it.startsWith("http://") }?.let { URI(it).host }
 
-// The release key lives outside the repository (see docs/RELEASING.md). Every build is signed with it when it is
+// The release key lives outside the repository. Every build is signed with it when it is
 // present, so debug builds installed over ADB and releases installed by the updater can replace each other.
 val releaseKey = Properties().apply {
     val path = providers.gradleProperty("voimathor.keystore").orNull
@@ -101,7 +101,12 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
-            all { it.maxHeapSize = "1536m" }
+            all {
+                it.maxHeapSize = "1536m"
+                // The screenshot tests read these, so a run with them never counts as up to date.
+                if (System.getenv("VOIMA_SHOTS") != null) it.outputs.upToDateWhen { false }
+                it.inputs.property("voimaTheme", System.getenv("VOIMA_THEME") ?: "")
+            }
         }
     }
     packaging {

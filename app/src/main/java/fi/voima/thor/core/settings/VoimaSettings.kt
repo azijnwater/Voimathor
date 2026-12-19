@@ -14,10 +14,25 @@ data class Settings(
     val stopWifiDebugLog: Boolean = false,
     // Shows tuning and diagnostic rows; off hides them without changing any setting.
     val advancedSettings: Boolean = false,
+    // The app's own screens and its windows over games (notices, quick menu); the bottom-screen panel has its themes.
+    val appTheme: AppTheme = AppTheme.SYSTEM,
     // Performance: owned by power (its own store, voima_power), see power/facade/VoimaPower.kt.
     // Sleep: owned by sleep (its own store, voima_sleep), see sleep/VoimaSleep.kt.
     // Bottom screen: owned by the panel (its own store, voima_panel_prefs), see panel/controls/PanelPrefs.kt.
 )
+
+/** Light, dark, or the system's night mode. */
+enum class AppTheme(val label: String) {
+    LIGHT("Light"),
+    DARK("Dark"),
+    SYSTEM("Follow system");
+
+    fun dark(systemDark: Boolean): Boolean = this == DARK || this == SYSTEM && systemDark
+
+    companion object {
+        fun parse(name: String?): AppTheme = entries.firstOrNull { it.name == name } ?: SYSTEM
+    }
+}
 
 /**
  * The single settings store. Backed by one SharedPreferences file so services read it synchronously,
@@ -49,6 +64,7 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
             onboardingDone = prefs.getBoolean("onboardingDone", d.onboardingDone),
             stopWifiDebugLog = prefs.getBoolean("stopWifiDebugLog", d.stopWifiDebugLog),
             advancedSettings = prefs.getBoolean("advancedSettings", d.advancedSettings),
+            appTheme = AppTheme.parse(prefs.getString("appTheme", null)),
         )
     }
 
@@ -57,6 +73,7 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
             .putBoolean("onboardingDone", s.onboardingDone)
             .putBoolean("stopWifiDebugLog", s.stopWifiDebugLog)
             .putBoolean("advancedSettings", s.advancedSettings)
+            .putString("appTheme", s.appTheme.name)
             .apply()
     }
 

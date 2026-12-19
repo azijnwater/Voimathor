@@ -10,6 +10,8 @@ interface SleepChecks {
     fun exactAlarmsAllowed(): Boolean
     fun syncthingBlocker(): String?
     fun basicSyncBlocker(): String?
+    fun tailscaleBlocker(): String? = null
+    fun keyMapperBlocker(): String? = null
     fun syncBlocker(s: SleepSettings): String?
 }
 
@@ -43,9 +45,25 @@ class SleepControl(
         return null
     }
 
+    internal fun applySetup(pick: SleepSettings): String? {
+        if (!pick.enabled) return setEnabled(false)
+        if (!settings.enabled && settings.lidStayAsleep && !checks.lidSensorFound()) return LID_SENSOR_MISSING
+        change {
+            it.copy(
+                enabled = true, wifiOff = pick.wifiOff, bluetoothOff = pick.bluetoothOff,
+                locationOff = pick.locationOff, batterySaverOn = pick.batterySaverOn,
+                deepDoze = pick.deepDoze, pauseGame = pick.pauseGame,
+            )
+        }
+        return null
+    }
+
     fun setWifiOff(on: Boolean) = change { it.copy(wifiOff = on) }
     fun setBluetoothOff(on: Boolean) = change { it.copy(bluetoothOff = on) }
     fun setBatterySaverOn(on: Boolean) = change { it.copy(batterySaverOn = on) }
+    fun setLocationOff(on: Boolean) = change { it.copy(locationOff = on) }
+    fun setDeepDoze(on: Boolean) = change { it.copy(deepDoze = on) }
+    fun setPauseGame(on: Boolean) = change { it.copy(pauseGame = on) }
 
     /** False, and nothing stored, for a delay of a minute or more without the exact-alarm permission. */
     fun setDelay(ms: Long): Boolean {
@@ -72,6 +90,18 @@ class SleepControl(
     fun setSyncthing(on: Boolean): String? {
         if (on) checks.syncthingBlocker()?.let { return it }
         change { it.copy(syncthing = on) }
+        return null
+    }
+
+    fun setTailscale(on: Boolean): String? {
+        if (on) checks.tailscaleBlocker()?.let { return it }
+        change { it.copy(tailscale = on) }
+        return null
+    }
+
+    fun setKeyMapper(on: Boolean): String? {
+        if (on) checks.keyMapperBlocker()?.let { return it }
+        change { it.copy(keyMapper = on) }
         return null
     }
 

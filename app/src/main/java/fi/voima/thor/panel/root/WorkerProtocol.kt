@@ -8,7 +8,7 @@ import android.os.IBinder
  */
 object WorkerProtocol {
     const val DESCRIPTOR: String = "fi.voima.thor.panel.root.IPanelWorker"
-    const val PROTOCOL_VERSION: Int = 3
+    const val PROTOCOL_VERSION: Int = 4
 
     const val TX_PING: Int = IBinder.FIRST_CALL_TRANSACTION + 0
     const val TX_REGISTER_CLIENT: Int = IBinder.FIRST_CALL_TRANSACTION + 1
@@ -48,6 +48,9 @@ object WorkerProtocol {
     const val TX_MEDIA_OUTPUTS: Int = IBinder.FIRST_CALL_TRANSACTION + 33
 
     const val TX_REMOTE_ROUTES: Int = IBinder.FIRST_CALL_TRANSACTION + 34
+
+    /** A window's SurfaceControl, to be left out of screenshots and virtual displays (skip-screenshot flag). */
+    const val TX_SKIP_SCREENSHOT: Int = IBinder.FIRST_CALL_TRANSACTION + 35
 
     const val DISPLAY_WAKE_CALLBACK_DESCRIPTOR: String = "fi.voima.thor.panel.root.IDisplayWakeCallback"
     const val TX_ON_DISPLAY_WAKE_KEY: Int = IBinder.FIRST_CALL_TRANSACTION + 1

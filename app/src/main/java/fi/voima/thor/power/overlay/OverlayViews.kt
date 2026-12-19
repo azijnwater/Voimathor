@@ -48,6 +48,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -156,6 +158,7 @@ private fun Value(c: OverlayCell, label: TextStyle, value: TextStyle, k: Float) 
 
 @Composable
 private fun TrendLine(points: List<Double>, modifier: Modifier) {
+    val accent = Voima.Accent
     Canvas(modifier) {
         if (points.size < 2) return@Canvas
         val lo = points.min()
@@ -168,16 +171,31 @@ private fun TrendLine(points: List<Double>, modifier: Modifier) {
             val y = size.height - ((v - lo) / span * size.height).toFloat()
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
-        drawPath(path, Voima.Accent, style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path, accent, style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 
+/**
+ * Voimathor's notice chip: the per-game banner and every other short message. One line by default; [maxLines] and
+ * [maxWidth] let a long message wrap, centred, in the same chip.
+ */
 @Composable
-fun BannerView(text: String) {
+fun BannerView(text: String, maxLines: Int = 1, maxWidth: Dp = Dp.Unspecified) {
     Box(
-        Modifier.padding(8.dp).shadow(4.dp, ChipShape).background(Voima.Raised, ChipShape).padding(horizontal = 22.dp, vertical = 10.dp),
-    ) { Txt(text, style = VoimaType.BodyStrong, maxLines = 1) }
+        Modifier.padding(8.dp).widthIn(max = maxWidth).shadow(4.dp, ChipShape).background(Voima.Raised, ChipShape)
+            .padding(horizontal = 22.dp, vertical = 10.dp),
+    ) { Txt(text, style = VoimaType.BodyStrong.copy(textAlign = TextAlign.Center), maxLines = maxLines) }
 }
+
+/** A notice in its window: up to [NOTICE_LINES] lines, at most [NOTICE_WIDTH] of the screen it is on wide. */
+@Composable
+fun NoticeView(text: String) {
+    val screen = LocalConfiguration.current.screenWidthDp
+    BannerView(text, maxLines = NOTICE_LINES, maxWidth = (screen * NOTICE_WIDTH).dp)
+}
+
+const val NOTICE_LINES = 3
+const val NOTICE_WIDTH = 0.6f
 
 /**
  * The quick menu: a dimmed screen with one card on the right third. Up/Down move between rows, Left/Right change the
@@ -231,7 +249,7 @@ private fun QuickRowView(row: QuickRow, modifier: Modifier, onPick: (Int) -> Uni
             Box(Modifier.pointerInput(row) { detectTapGestures { row.step(-1)?.let(onPick) } }) { RowIcon(Icons.Rounded.ChevronLeft, size = 22.dp) }
             Txt(
                 row.value,
-                Modifier.shadow(1.dp, ChipShape).background(Color.White, ChipShape).widthIn(min = 120.dp).padding(horizontal = 10.dp, vertical = 5.dp),
+                Modifier.shadow(1.dp, ChipShape).background(Voima.Lift, ChipShape).widthIn(min = 120.dp).padding(horizontal = 10.dp, vertical = 5.dp),
                 style = VoimaType.BodyStrong.copy(textAlign = TextAlign.Center),
                 maxLines = 1,
             )

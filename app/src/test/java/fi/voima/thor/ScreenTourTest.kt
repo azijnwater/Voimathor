@@ -48,6 +48,7 @@ open class ScreenTourTest {
 
     // Lights on fakes, as on a Thor: off one, the page is a single "not supported" line.
     @org.junit.Before fun lightsOnFakes() {
+        ShotTheme.apply()
         fi.voima.thor.lights.LightsUiFakes.install(androidx.test.core.app.ApplicationProvider.getApplicationContext())
         fi.voima.thor.dual.ControllerShortcuts.installForTest(androidx.test.core.app.ApplicationProvider.getApplicationContext())
     }
@@ -178,7 +179,7 @@ open class ScreenTourTest {
         val dir = out()
         shell(Dest.CAPTURE)
         rule.mainClock.autoAdvance = true
-        rule.onAllNodesWithText("Add a shortcut").onFirst().performScrollTo()
+        rule.onAllNodesWithText("Vibrate").onFirst().performScrollTo()
         settle()
         snap("capture_shortcuts", dir)
     }
@@ -194,7 +195,7 @@ open class ScreenTourTest {
         rule.mainClock.autoAdvance = false
         rule.setContent {
             VoimaTheme {
-                Box(Modifier.fillMaxSize().background(Voima.Muted), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().background(if (Voima.Dark) Voima.Surface else Voima.Muted), contentAlignment = Alignment.Center) {
                     fi.voima.thor.replay.ShortcutEditorCard(
                         draft, isNew = draft === recording, list = list, quickMenu = listOf(314, 315),
                         status = fi.voima.thor.dual.ShortcutsStatus.Ready, pressed = pressed, onSave = {}, onDelete = {}, onDismiss = {},
@@ -226,7 +227,7 @@ open class ScreenTourTest {
         val entries = Changelog.highlights(Changelog.read(rule.activity), 1_000_000, 1_000_002)
         rule.setContent {
             VoimaTheme {
-                Box(Modifier.fillMaxSize().background(Voima.Muted), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().background(if (Voima.Dark) Voima.Surface else Voima.Muted), contentAlignment = Alignment.Center) {
                     WhatsNewCard(entries, {}) {}
                 }
             }

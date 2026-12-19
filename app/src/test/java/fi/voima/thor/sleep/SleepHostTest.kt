@@ -88,7 +88,7 @@ class SleepHostTest {
 
         host = SleepHost(context, shell, InputDevices(sys, dev.path))
         host.trace = { trace += "$it on ${Thread.currentThread().name}" }
-        host.store.update { it.copy(enabled = true, wifiOff = true, lidStayAsleep = true) }
+        host.store.update { it.copy(enabled = true, wifiOff = true, locationOff = false, lidStayAsleep = true) }
         host.start()
         // Opening the writer waits for the host's lid reader to open the node.
         lidEvents = Executors.newSingleThreadExecutor().submit<FileOutputStream> { FileOutputStream(fifo) }.get(10, TimeUnit.SECONDS)

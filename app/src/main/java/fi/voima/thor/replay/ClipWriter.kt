@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.util.Log
 import android.system.Os
 import android.system.OsConstants
 import java.io.File
@@ -17,11 +18,14 @@ import java.util.Locale
 
 /** Writes a [ClipPlan] as an MP4 into a [CaptureOutput]: the default Movies folder or one the user picked. */
 object ClipWriter {
+    private const val TAG = "VoimaReplay"
+
     fun fileName(now: Date = Date()): String = "Replay_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(now)}.mp4"
 
     /** Muxes [plan] into [output] and commits it; aborts it (deleting the file) on failure. Returns the folder's name. */
     fun save(context: Context, plan: ClipPlan, output: CaptureOutput): String {
         try {
+            val start = System.nanoTime()
             val fd = output.pfd.fileDescriptor
             if (seekable(fd)) {
                 mux(plan, fd)
@@ -35,7 +39,9 @@ object ClipWriter {
                     temp.delete()
                 }
             }
+            val muxed = System.nanoTime()
             output.commit()
+            Log.i(TAG, "clip ${plan.durationUs / 1000} ms: mux ${(muxed - start) / 1_000_000} ms, commit ${(System.nanoTime() - muxed) / 1_000_000} ms")
             return output.folder
         } catch (t: Throwable) {
             output.abort()
@@ -83,7 +89,9 @@ object ClipWriter {
     private fun muxFastVideoWithDeferredAac(plan: ClipPlan, fd: FileDescriptor) {
         val targetVideo = plan.formats[Track.VIDEO] ?: error("ClipPlan has no video format")
         val targetAudio = plan.formats[Track.AUDIO] ?: return muxFastPath(plan, fd)
+        val encodeStart = System.nanoTime()
         val encodedAudio = PcmToAacEncoder.encode(plan, targetAudio)
+        Log.i(TAG, "audio encode ${(System.nanoTime() - encodeStart) / 1_000_000} ms")
         val muxer = MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         try {
             val videoTrack = muxer.addTrack(targetVideo.toMediaFormat(Track.VIDEO))

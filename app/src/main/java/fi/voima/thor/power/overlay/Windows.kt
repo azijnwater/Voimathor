@@ -66,7 +66,15 @@ data class WindowSpec(
         fun overlay(x: Int, y: Int, preview: Boolean) =
             WindowSpec("Voimathor overlay", x = x, y = y, touchable = preview, noLimits = true)
 
-        fun banner(y: Int) = WindowSpec("Voimathor banner", gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL, y = y)
+        private const val BANNER = "Voimathor banner"
+
+        fun banner(y: Int) = WindowSpec(BANNER, gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL, y = y)
+
+        /**
+         * Whether a window with this title shows in screenshots and replay clips. Notices don't: the panel's window
+         * session relay marks their surfaces skip-screenshot, so they show only on the screen itself.
+         */
+        fun inCaptures(title: CharSequence?): Boolean = title?.toString() != BANNER
 
         val quickMenu = WindowSpec(
             "Voimathor quick menu", width = MATCH_PARENT, height = MATCH_PARENT,
@@ -82,6 +90,22 @@ interface WindowHost {
     fun show()
     fun hide()
     fun remove()
+
+    /** Whether the window is on screen-capable: false after an add the system refused (no overlay grant). */
+    val attached: Boolean get() = true
+}
+
+/**
+ * Adds a window with a privileged type instead of [WindowSpec.TYPE]; returns whether it was added. The bottom screen's
+ * notices use it while the panel service runs, so they draw above the panel's own windows.
+ */
+fun interface PrivilegedAttach {
+    fun attach(wm: WindowManager, view: View, lp: WindowManager.LayoutParams): Boolean
+
+    companion object {
+        /** `TYPE_BOOT_PROGRESS`, relayed through the panel's UID 0 worker. */
+        const val TYPE = 2021
+    }
 }
 
 fun interface WindowFactory {
@@ -106,8 +130,18 @@ private class WindowOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelSt
     }
 }
 
-/** A Compose window on display 0 through a window context. Call it on the main thread. */
-class ComposeWindowHost(private val context: Context, private val content: @Composable () -> Unit) : WindowHost {
+/**
+ * A Compose window on [display] (display 0 unless named) through a window context, or through [privileged] with its
+ * type when that is set. With [askForWidth], a wrap-content window gets the width its content asks for instead of the
+ * system's dialog width, so text wraps only where the content says. Call it on the main thread.
+ */
+class ComposeWindowHost(
+    private val context: Context,
+    private val content: @Composable () -> Unit,
+    private val display: Int = WindowSpec.DISPLAY,
+    private val privileged: PrivilegedAttach? = null,
+    private val askForWidth: Boolean = false,
+) : WindowHost {
     private var wm: WindowManager? = null
     private var view: View? = null
     private var owner: WindowOwner? = null
@@ -123,26 +157,32 @@ class ComposeWindowHost(private val context: Context, private val content: @Comp
 
     /** Adds the view; a failed add (no grant yet) is tried again on the next [show]. */
     private fun attach(spec: WindowSpec) {
-        val ctx = windowContext(context) ?: return
+        val ctx = (if (privileged != null) displayContext(context, display) else windowContext(context, display)) ?: return
         val manager = ctx.getSystemService(WindowManager::class.java)
         val o = WindowOwner().also { it.start() }
         val compose = ComposeView(ctx).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-            setContent { VoimaTheme(content) }
+            setContent { VoimaTheme(content = content) }
         }
-        val v = FrameLayout(ctx).apply {
+        val v = (if (askForWidth) AskForWidthFrame(ctx) else FrameLayout(ctx)).apply {
             setViewTreeLifecycleOwner(o)
             setViewTreeSavedStateRegistryOwner(o)
             setViewTreeViewModelStoreOwner(o)
             visibility = View.GONE
             addView(compose, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
-        val lp = WindowManager.LayoutParams(spec.width, spec.height, WindowSpec.TYPE, spec.flags(false), PixelFormat.TRANSLUCENT)
+        val type = if (privileged != null) PrivilegedAttach.TYPE else WindowSpec.TYPE
+        val lp = WindowManager.LayoutParams(spec.width, spec.height, type, spec.flags(false), PixelFormat.TRANSLUCENT)
         fill(lp, spec)
-        runCatching { manager.addView(v, lp) }.onSuccess {
+        val added = privileged?.attach(manager, v, lp) ?: runCatching { manager.addView(v, lp) }.isSuccess
+        if (added) {
             wm = manager; view = v; owner = o; params = lp
-        }.onFailure { o.stop() }
+        } else {
+            o.stop()
+        }
     }
+
+    override val attached: Boolean get() = view != null
 
     override fun update(spec: WindowSpec) {
         if (spec == this.spec) return
@@ -191,9 +231,32 @@ class ComposeWindowHost(private val context: Context, private val content: @Comp
     }
 
     companion object {
-        fun windowContext(context: Context): Context? {
-            val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(WindowSpec.DISPLAY) ?: return null
-            return context.createDisplayContext(display).createWindowContext(WindowSpec.TYPE, null)
+        fun windowContext(context: Context, display: Int = WindowSpec.DISPLAY): Context? =
+            displayContext(context, display)?.createWindowContext(WindowSpec.TYPE, null)
+
+        private fun displayContext(context: Context, display: Int): Context? {
+            val d = context.getSystemService(DisplayManager::class.java)?.getDisplay(display) ?: return null
+            return context.createDisplayContext(d)
+        }
+    }
+}
+
+/**
+ * The system first measures a wrap-content window at its dialog width (about 740 px on the Thor) and widens it only
+ * when the view says it is too small. Compose never says so, so this frame asks for the width its content wants.
+ */
+private class AskForWidthFrame(context: Context) : FrameLayout(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val child = getChildAt(0)
+        val wanted = if (child != null && MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.AT_MOST) {
+            child.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), heightMeasureSpec)
+            child.measuredWidth
+        } else {
+            0
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        if (wanted > MeasureSpec.getSize(widthMeasureSpec)) {
+            setMeasuredDimension(measuredWidthAndState or MEASURED_STATE_TOO_SMALL, measuredHeightAndState)
         }
     }
 }

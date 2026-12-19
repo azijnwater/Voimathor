@@ -1,9 +1,9 @@
 package fi.voima.thor.ui.screens
 
+import fi.voima.thor.panel.overlay.Toasts
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -153,7 +153,7 @@ internal fun BackupAndResetSection(
     fun notify(message: String, isError: Boolean = false) {
         feedback = message
         feedbackIsError = isError
-        runCatching { Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show() }
+        Toasts.show(ctx, message)
     }
 
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
@@ -401,7 +401,7 @@ private fun BugReportRow() {
             scope.launch {
                 val text = withContext(Dispatchers.IO) { BugReport.read(ctx) }
                 ctx.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Voimathor bug report", text))
-                runCatching { Toast.makeText(ctx, "Report copied", Toast.LENGTH_SHORT).show() }
+                Toasts.show(ctx, "Report copied")
                 copying = false
             }
         }

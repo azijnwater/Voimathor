@@ -25,12 +25,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.material.icons.Icons
@@ -138,6 +140,7 @@ class MainActivity : ComponentActivity() {
         VoimaService.start(this)
         setContent {
             VoimaTheme {
+                SystemBars()
                 val settings by core.settings.state.collectAsState()
                 var since by rememberSaveable { mutableStateOf(previous) }
                 var rerun by rememberSaveable { mutableStateOf(false) }
@@ -304,3 +307,22 @@ fun AppShell(
 
 /** What Close does, said where a screen reader and a hint can tell it apart from Back. */
 const val CloseLabel = "Close window, services keep running"
+
+/** The status and navigation bars take the page colour, with icons that read on it. */
+@Composable
+private fun SystemBars() {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val surface = Voima.Surface.toArgb()
+    val dark = Voima.Dark
+    SideEffect {
+        val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+        window.statusBarColor = surface
+        window.navigationBarColor = surface
+        window.navigationBarDividerColor = surface
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(surface))
+        androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+}

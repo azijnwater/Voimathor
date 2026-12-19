@@ -55,6 +55,21 @@ class SleepControlTest {
         assertEquals(SleepSettings(wifiOff = true), runtime.changes.last().second)
     }
 
+    @Test fun setupAppliesOneChangeAndKeepsOptionsOutsideTheWizard() {
+        val pick = SleepSettings(enabled = true, deepDoze = true, batterySaverOn = true, wifiOff = true)
+        val before = SleepSettings(delayMs = 5_000, lidStayAsleep = true)
+        store.update { before }
+        checks.lidSensor = false
+        assertEquals(SleepControl.LID_SENSOR_MISSING, control.applySetup(pick))
+        assertEquals(before, store.value)
+        checks.lidSensor = true
+        assertNull(control.applySetup(pick))
+        val after = pick.copy(delayMs = 5_000, lidStayAsleep = true)
+        assertEquals(listOf(before to after), runtime.changes)
+        assertNull(control.applySetup(SleepSettings()))
+        assertEquals(after.copy(enabled = false), store.value)
+    }
+
     @Test fun anUnchangedValueDoesNothing() {
         control.setWifiOff(false)
         control.setDelay(7_000) // not offered: reads as 0, the default
