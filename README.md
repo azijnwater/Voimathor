@@ -30,6 +30,23 @@ Voimathor replaces the Thor's stock bottom panel and takes care of everything ar
 loud the fan gets, what happens while the screen is off, and how the stick lights glow. One app, one setup, and Voima to
 walk you through it.
 
+## Keep Android Open
+
+Voimathor doesn't come from the Play Store: you install it from this page, like thousands of other free apps on
+F-Droid, GitHub and elsewhere. Starting in 2027, Google plans to block every Android app whose developer hasn't
+registered with Google, paid a fee and handed over government ID, on every device, with no opt-out. Apps installed the
+way Voimathor is would stop working unless their developer signs up. **[Read more at keepandroidopen.org](https://keepandroidopen.org)**
+
+Fight back:
+
+- **[Sign the petition](https://www.change.org/p/stop-google-from-limiting-apk-file-usage/)** and join the over
+  100,000 people who already have.
+- **[Contact your regulators](https://keepandroidopen.org/cta/#consumers).** They want to hear from the people affected.
+- **Read and share the [open letter](https://f-droid.org/en/2026/02/24/open-letter-opposing-developer-verification.html)**
+  that F-Droid and over 67 organizations signed.
+- **[Install F-Droid](https://f-droid.org)** and use it. Alternative stores only survive if people use them.
+- **Share [keepandroidopen.org](https://keepandroidopen.org)** everywhere.
+
 ## Why bother
 
 - **More frames, same battery.** Auto aims for your frame target instead of guessing, and in our tests it held
