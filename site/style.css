@@ -221,6 +221,17 @@ code {
   .brand span { display: none; }
   .nav-links a { padding: 6px 9px; font-size: .9rem; }
 }
+@media (max-width: 400px) {
+  .topbar-inner { gap: 6px; padding: 0 10px; }
+  .brand img { width: 28px; height: 28px; }
+  .nav-links { gap: 0; }
+  .nav-links a { padding: 6px 7px; font-size: .85rem; }
+  .theme-toggle { width: 34px; height: 34px; }
+}
+@media (max-width: 340px) {
+  .nav-links a { padding: 5px 6px; font-size: .8rem; }
+  .nav-links .nav-gh { padding: 5px 9px; }
+}
 
 /* Hero */
 .hero { padding: 56px 0 40px; text-align: center;
