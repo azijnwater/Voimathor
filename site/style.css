@@ -603,3 +603,19 @@ tbody th { font-weight: 900; white-space: nowrap; }
 .kao-actions li { color: var(--muted); }
 .kao-actions li::marker { color: #d32f2f; }
 @media (max-width: 800px) { .kao { grid-template-columns: 1fr; padding: 22px; gap: 18px; } }
+
+/* Keep Android Open banner: one line at every width */
+.kao-banner { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 9px 16px;
+  background: linear-gradient(90deg, #9e151b, #7a1218); color: #fff; text-decoration: none; white-space: nowrap;
+  font-weight: 900; font-size: 1.05rem; letter-spacing: -0.01em; overflow: hidden; }
+.kao-banner:focus-visible { outline: 3px solid #fff; outline-offset: -5px; }
+.kao-icon { flex: none; }
+.kao-short { display: none; }
+.kao-btn { display: inline-flex; align-items: center; gap: 8px; flex: none; padding: 5px 14px; border-radius: 999px;
+  background: rgba(255,255,255,.16); border: 1.5px solid rgba(255,255,255,.45); font-size: .8rem;
+  letter-spacing: .06em; text-transform: uppercase; }
+.kao-banner:hover .kao-btn { background: rgba(255,255,255,.28); }
+@media (max-width: 720px) { .kao-long { display: none; } .kao-short { display: inline; } .kao-banner { gap: 10px; font-size: .95rem; } }
+@media (max-width: 480px) { .kao-icon { display: none; } .kao-banner { gap: 8px; padding: 8px 10px; font-size: .9rem; }
+  .kao-btn { padding: 4px 10px; gap: 6px; font-size: .72rem; letter-spacing: .04em; } }
+@media (max-width: 360px) { .kao-banner { font-size: .78rem; gap: 6px; padding: 8px 8px; } .kao-btn { padding: 3px 8px; font-size: .66rem; letter-spacing: .02em; } }
