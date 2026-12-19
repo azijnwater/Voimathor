@@ -1,5 +1,18 @@
 [
   {
+    "version": "1.2.0",
+    "Changes": [
+      {
+        "text": "First stable with everything from nightlies 1.0.2 to 1.1.1."
+      }
+    ],
+    "Fixes": [
+      {
+        "text": "Tapping a brightness slider or stepping it with the D-pad changes the brightness at once, like AYN's own panel. It used to fade there over about a second."
+      }
+    ]
+  },
+  {
     "version": "1.1.1",
     "nightly": true,
     "Changes": [

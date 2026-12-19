@@ -312,7 +312,17 @@ class ThorSystemControlsTest {
         controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_TOP_ONLY)
         controls.setBottomBrightness(80, temporary = false)
 
-        assertEquals(listOf(Triple(Thor.BOTTOM_DISPLAY, 0.8f, false)), backend.brightnessWrites)
+        assertEquals(listOf(Triple(Thor.BOTTOM_DISPLAY, 0.8f, true), Triple(Thor.BOTTOM_DISPLAY, 0.8f, false)), backend.brightnessWrites)
+    }
+
+    @Test
+    fun `a tap commits through a temporary write first, so Android does not animate it`() {
+        val backend = FakeBackend()
+        val controls = ThorSystemControls(FakePlatform(), backend, newPrefs(), clockMs = { 1000L }, brightnessExecutor = { it.run() })
+
+        controls.setTopBrightness(100, temporary = false)
+
+        assertEquals(listOf(Triple(Thor.TOP_DISPLAY, 1f, true), Triple(Thor.TOP_DISPLAY, 1f, false)), backend.brightnessWrites)
     }
 
     @Test
@@ -329,7 +339,7 @@ class ThorSystemControlsTest {
         for (pct in 50..69) controls.setTopBrightness(pct, temporary = true)
         controls.setTopBrightness(70, temporary = false)
         writer.runAll()
-        assertEquals(listOf(Triple(Thor.TOP_DISPLAY, 0.7f, false)), backend.brightnessWrites)
+        assertEquals(listOf(Triple(Thor.TOP_DISPLAY, 0.7f, true), Triple(Thor.TOP_DISPLAY, 0.7f, false)), backend.brightnessWrites)
         assertEquals(70, controls.state.value.topBrightness)
     }
 
@@ -345,7 +355,9 @@ class ThorSystemControlsTest {
 
         assertEquals(
             listOf(
+                Triple(Thor.TOP_DISPLAY, 0.6f, true),
                 Triple(Thor.TOP_DISPLAY, 0.6f, false),
+                Triple(Thor.BOTTOM_DISPLAY, 0.6f, true),
                 Triple(Thor.BOTTOM_DISPLAY, 0.6f, false),
             ),
             backend.brightnessWrites,
@@ -387,9 +399,9 @@ class ThorSystemControlsTest {
             controls.setTopBrightness(65, temporary = false)
 
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (backend.brightnessWrites.isEmpty() && System.nanoTime() < deadline) Thread.sleep(5)
+            while (backend.brightnessWrites.size < 2 && System.nanoTime() < deadline) Thread.sleep(5)
             assertEquals(1L, releaseRefresh.count)
-            assertEquals(listOf(Triple(Thor.TOP_DISPLAY, 0.65f, false)), backend.brightnessWrites.toList())
+            assertEquals(listOf(Triple(Thor.TOP_DISPLAY, 0.65f, true), Triple(Thor.TOP_DISPLAY, 0.65f, false)), backend.brightnessWrites.toList())
         } finally {
             platform.onWifiQuery = {}
             releaseRefresh.countDown()

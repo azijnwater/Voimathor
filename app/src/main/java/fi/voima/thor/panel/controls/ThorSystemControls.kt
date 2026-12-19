@@ -803,13 +803,19 @@ class ThorSystemControls(
         val range = brightnessRange(displayId)
         val linear = percentToLinear(percent, range.start, range.endInclusive)
 
+        // Android animates a committed brightness change (about 1.2 s from bottom to top on the Thor) but applies a
+        // temporary one at once. So a commit goes out as a temporary value first: the screen jumps there, and the
+        // commit that follows, at the same value, has nothing left to animate. A tap or D-pad step is then as
+        // instant as a drag.
         val helperOk = if (temporary) {
             backend.setTemporaryDisplayBrightness(displayId, linear)
         } else {
+            backend.setTemporaryDisplayBrightness(displayId, linear)
             backend.setDisplayBrightness(displayId, linear)
         }
         if (helperOk) return
 
+        if (!temporary) platform.setDisplayBrightnessReflection(displayId, linear, true)
         val reflectionOk = platform.setDisplayBrightnessReflection(displayId, linear, temporary)
         if (reflectionOk) return
 
