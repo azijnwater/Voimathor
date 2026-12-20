@@ -118,6 +118,40 @@ class PowerEngineTest {
         assertNull(engine.problem.value)
     }
 
+    @Test fun aCapTheKernelHoldsLowerIsNotAProblem() {
+        // The mid cluster's boost step (2803 MHz) reads back as 2707 MHz on the Thor: the write lands, the kernel caps it.
+        val p3 = "${FakeThor.CPUFREQ}/policy3/scaling_max_freq"
+        store.setMode(PowerMode.MAX)
+        port.ceiling[p3] = FakeThor.MID[FakeThor.MID.size - 2]
+        running()
+        repeat(40) { tick() }
+        assertNull(engine.problem.value)
+        assertEquals(listOf(FakeThor.MID.last().toString()), port.writes(p3))
+
+        // A heat clamp lowers it further: written once more, still no problem.
+        port.fs.files[p3] = FakeThor.MID[3].toString()
+        port.ceiling[p3] = FakeThor.MID[3]
+        repeat(40) { tick() }
+        assertNull(engine.problem.value)
+        assertEquals(2, port.writes(p3).size)
+
+        // The clamp lifts and the file reads the cap: nothing more to write.
+        port.ceiling.clear()
+        port.fs.files[p3] = FakeThor.MID.last().toString()
+        repeat(5) { tick() }
+        assertEquals(2, port.writes(p3).size)
+        assertNull(engine.problem.value)
+    }
+
+    @Test fun aCapThatReadsHigherStillReports() {
+        store.setMode(PowerMode.BALANCED)
+        port.stuck += "$p7/scaling_max_freq"
+        port.fs.files["$p7/scaling_max_freq"] = FakeThor.BIG.last().toString()
+        running()
+        tick()
+        assertEquals("Could not set the limits: big cores", engine.problem.value)
+    }
+
     @Test fun aGivenUpLimitReportsWhatWasReadBack() {
         store.setMode(PowerMode.BALANCED)
         port.stuck += "$p7/scaling_max_freq"

@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.3.3",
+    "nightly": true,
+    "Fixes": [
+      {
+        "text": "Power no longer says \"Could not set the limits: middle cores\" in Max or Auto. The limit was set; the Thor keeps the middle cores' top speed a step below what was asked, or lower while hot, and that is now counted as working."
+      }
+    ]
+  },
+  {
     "version": "1.3.2",
     "nightly": true,
     "Settings": [

@@ -20,6 +20,8 @@ class FakePort(val fs: FakeFs = FakeThor.fs()) : PowerPort {
     val settings = mutableMapOf<String, String>()
     val stuck = mutableSetOf<String>()
     val failing = mutableSetOf<String>()
+    /** Files the kernel keeps at or below a value, like a cluster's effective max under a QoS or heat limit. */
+    val ceiling = mutableMapOf<String, Int>()
     val batches = mutableListOf<List<Step>>()
     val shells = mutableListOf<String>()
     val fans = mutableListOf<Int?>()
@@ -65,7 +67,11 @@ class FakePort(val fs: FakeFs = FakeThor.fs()) : PowerPort {
         steps.map { step ->
             when (step) {
                 is Step.Write -> {
-                    if (step.path !in stuck && step.path !in failing) fs.files[step.path] = step.value
+                    if (step.path !in stuck && step.path !in failing) {
+                        val cap = ceiling[step.path]
+                        val v = step.value.toIntOrNull()
+                        fs.files[step.path] = if (cap != null && v != null && v > cap) cap.toString() else step.value
+                    }
                     StepOutcome(step.path !in failing)
                 }
                 is Step.Shell -> StepOutcome(step.command !in failing && step.command.split("; ").map { run(it) }.all { it.first })

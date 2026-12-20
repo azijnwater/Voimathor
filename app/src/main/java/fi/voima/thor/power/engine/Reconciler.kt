@@ -6,6 +6,7 @@ import fi.voima.thor.power.device.CpuPolicy
 import fi.voima.thor.power.device.FrameCap
 import fi.voima.thor.power.device.HandBackState
 import fi.voima.thor.power.device.PowerPlans
+import fi.voima.thor.power.device.Step
 import fi.voima.thor.power.device.ThorLayout
 import fi.voima.thor.power.store.Ledger
 import fi.voima.thor.power.store.PowerStore
@@ -54,6 +55,10 @@ internal class Problems(private val changed: (text: String?, detail: String?) ->
  * that doesn't read back is tried once more on the next tick, then reported; a reported value is tried again after
  * [RETRY_MS], and clears as soon as the file reads it. Read-backs that fail within [PERF_SETTLE_MS] of power changing
  * AYN's performance mode don't count, since the vendor daemon reacts to that change for a few seconds.
+ *
+ * A CPU cap that went through but reads back lower than asked is held: the kernel keeps the cluster's effective max
+ * under it (the mid cluster's boost step reads 2707 MHz, heat clamps go lower), which still honours the cap, so it
+ * counts as applied and isn't written again until the file reads something else.
  */
 internal class Reconciler(
     private val port: PowerPort,
@@ -77,6 +82,9 @@ internal class Reconciler(
     private val gaveUp = mutableMapOf<Key, String>()
     private val gaveUpAt = mutableMapOf<Key, Long>()
 
+    /** Caps applied while the kernel holds the file lower: what the file read then. */
+    private val held = mutableMapOf<Key, String>()
+
     /** The last failed read-back per key: what the file read, and for a cap the cluster's min after it. */
     private val readBack = mutableMapOf<Key, String>()
     private var settleUntil: Long? = null
@@ -90,6 +98,7 @@ internal class Reconciler(
         stock = false
         applied.clear()
         offline = emptySet()
+        held.clear()
         attempted.clear()
         failures.clear()
         clearGaveUp()
@@ -126,10 +135,10 @@ internal class Reconciler(
         if (keys.isEmpty()) return
         val minKeys = checked.filterIsInstance<Key.Cap>().map { it to policyOf(it, tables)!! }
         val values = port.read(keys.map { path(it, tables) } + minKeys.map { "${it.second.dir}/scaling_min_freq" }).getOrNull() ?: return
-        checked.forEachIndexed { i, k -> values.getOrNull(i)?.let { if (applied[k] != it) applied.remove(k) } }
+        checked.forEachIndexed { i, k -> values.getOrNull(i)?.let { if (applied[k] != it && held[k] != it) unapply(k) } }
         minKeys.forEachIndexed { i, (k, policy) ->
             val min = values.getOrNull(keys.size + i)?.trim()?.toIntOrNull() ?: return@forEachIndexed
-            if (min > policy.bottom) applied.remove(k)
+            if (min > policy.bottom) unapply(k)
         }
         var healed = false
         healing.forEachIndexed { i, k ->
@@ -140,6 +149,11 @@ internal class Reconciler(
             healed = true
         }
         if (healed) report(tables)
+    }
+
+    private fun unapply(k: Key) {
+        applied.remove(k)
+        held.remove(k)
     }
 
     private fun Tables.offline(k: Key) = policyOf(k, this)?.allOffline() == true
@@ -158,6 +172,7 @@ internal class Reconciler(
         ledger.edit { it.handedBack(PowerPlans.restored(state, tables.policies, plan, outcomes.map { o -> o.ok })) }
         stock = true
         applied.clear()
+        held.clear()
         offline = emptySet()
         failures.clear()
         clearGaveUp()
@@ -188,8 +203,8 @@ internal class Reconciler(
         val takeOffline = want.offline - offline
         for (p in tables.policies) {
             if (p.cpus.any { it in bringOnline }) {
-                applied.remove(Key.Gov(p.id))
-                applied.remove(Key.Cap(p.id))
+                unapply(Key.Gov(p.id))
+                unapply(Key.Cap(p.id))
             }
         }
         val writable = tables.policies.filterNot { p -> p.cpus.all { it in want.offline } }
@@ -235,8 +250,10 @@ internal class Reconciler(
         val failed = mutableListOf<Pair<Key, StepOutcome>>()
         checks.zip(outcomes.takeLast(checks.size)).forEach { (check, o) ->
             val k = keyOf(check.path, tables) ?: return@forEach
-            if (o.ok) {
+            val heldAt = o.actual?.trim()?.takeIf { !o.ok && k is Key.Cap && wrote(check.path, steps, outcomes) && below(it, check.value) }
+            if (o.ok || heldAt != null) {
                 applied[k] = check.value
+                if (heldAt != null) held[k] = heldAt else held.remove(k)
                 forgetFailure(k)
             } else if (!settling) {
                 val n = (failures[k] ?: 0) + 1
@@ -250,6 +267,18 @@ internal class Reconciler(
         }
         recordReadBack(failed, tables)
         report(tables)
+    }
+
+    /** Whether every write to [path] in this batch went through. */
+    private fun wrote(path: String, steps: List<Step>, outcomes: List<StepOutcome>): Boolean {
+        val writes = steps.indices.filter { (steps[it] as? Step.Write)?.path == path }
+        return writes.isNotEmpty() && writes.all { outcomes[it].ok }
+    }
+
+    private fun below(read: String, asked: String): Boolean {
+        val r = read.toIntOrNull() ?: return false
+        val a = asked.toIntOrNull() ?: return false
+        return r in 1 until a
     }
 
     /** Keeps what each given-up check read, and for a cap the cluster's min, for the problem's detail. */
