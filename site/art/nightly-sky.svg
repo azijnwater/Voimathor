@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="210" viewBox="0 0 360 210"><defs>
+  <path id="star" d="M0-12Q1-2 8 0Q1 2 0 12Q-1 2-8 0Q-1-2 0-12Z" />
+  <linearGradient id="ice" x2="0" y2="1"><stop stop-color="#fff" /><stop offset="1" stop-color="#c1eaff" /></linearGradient>
+  <linearGradient id="sun" x2=".2" y2="1"><stop stop-color="#fff692" /><stop offset="1" stop-color="#ffc559" /></linearGradient>
+</defs>
+<g fill="#f9eeae"><path d="M268 17a40 40 0 1 0 45 52c-31 13-60-23-45-52Z" />
+<use href="#star" x="64" y="76" /><use href="#star" x="103" y="117" /><use href="#star" x="303" y="38" /></g>
+<g fill="#defaff"><use href="#star" x="35" y="124" /><use href="#star" x="101" y="33" /><use href="#star" x="277" y="127" /><use href="#star" x="337" y="96" /></g>
+</svg>

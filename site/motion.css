@@ -1,0 +1,104 @@
+/* Keep the rotating backdrop behind the panel inside the page on narrow screens. */
+main { overflow-x: clip }
+
+/* The coast keeps its foreground foam on the page edge as the horizon recedes. */
+.bay, .night, footer {
+  position: relative;
+  isolation: isolate;
+  --travel: 0;
+}
+.bay { background: var(--sky); --clouds: url(art/clouds.svg) }
+[data-theme=dark] .bay {
+  --clouds: url(art/stars.svg);
+  background: linear-gradient(#204075, #356291 65%, #588aba 82%, #0e223c 98%);
+}
+.bay::before, .bay::after, .coast, .coast::before, .coast::after,
+.night::before, .night::after, .range, .editions article > div::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+.bay::before, .bay::after {
+  z-index: -2;
+  inset: 0 auto auto 50%;
+  width: min(100%, 1800px);
+  height: 79%;
+  background: var(--clouds) center / 100% 100% no-repeat;
+  transform: translate3d(-50%, calc(35% * var(--travel)), 0);
+}
+.bay::after {
+  background-image: url(art/birds.svg);
+  transform: translate3d(calc(-50% + 6% * var(--travel)), calc(18% * var(--travel)), 0);
+}
+[data-theme=dark] .bay::after { display: none }
+.bay { overflow: clip }
+.coast {
+  top: auto;
+  height: var(--shore);
+  overflow: clip;
+}
+[data-theme=dark] .coast { mix-blend-mode: multiply }
+.coast::before {
+  background: url(art/horizon.svg) center / 100% 100% no-repeat;
+  transform: translate3d(0, calc(13% * var(--travel)), 0);
+}
+.coast::after { background: url(art/surf.svg) center / 100% 100% no-repeat }
+.floe { transform: translateX(calc(-27% * var(--travel))) }
+footer { --shore: 185px; background: linear-gradient(var(--snow), #cef1ff) }
+[data-theme=dark] footer { background: linear-gradient(var(--snow), #4370a0 60%, var(--snow)) }
+footer .coast::before { transform: translate3d(0, calc(-19% * var(--travel)), 0) }
+
+.breeze, .panel, .parcel, .guide, .daylight, .starlight { --travel: 0 }
+.breeze svg > path { translate: 0 calc(7% * var(--travel)) }
+.breeze svg > g[fill=none] { translate: calc(5% * var(--travel)) 0 }
+.breeze svg > g[fill="#fff"], .breeze svg > g[fill="#56aff6"] { translate: 0 calc(-6% * var(--travel)) }
+.panel::before { translate: 0 calc(8% * var(--travel)); rotate: calc(9deg * var(--travel)) }
+
+.night, [data-theme=dark] .night {
+  background: linear-gradient(#10264a,#1a4380);
+  overflow: clip;
+}
+.night::before {
+  inset: -11% 0;
+  background: url(art/aurora.svg) center / 100% 100% no-repeat;
+  transform: translate3d(0, calc(8% * var(--travel)), 0);
+}
+.range {
+  background: url(art/ridge.svg) center / 100% 100% no-repeat;
+  transform: translate3d(0, calc(3% * var(--travel)), 0);
+}
+.night::after { background: url(art/edge.svg) center / 100% 100% no-repeat }
+[data-theme=dark] .night::after { background-image: url(art/edge.svg#dark) }
+
+.daylight, .starlight { position: relative; isolation: isolate; overflow: clip; background: none }
+.daylight::before, .starlight::before {
+  background: var(--weather) center / 100% 100% no-repeat;
+  transform: translate3d(0, calc(18% * var(--travel)), 0);
+}
+.daylight { --weather: url(art/sky.svg); --sky-art: url(art/stable-sky.svg) }
+.starlight { --weather: url(art/stars.svg); --sky-art: url(art/nightly-sky.svg) }
+.editions article > div::after {
+  content: "";
+  position: absolute;
+  inset: 12px 0 0;
+  z-index: -1;
+  background: var(--sky-art) center / contain no-repeat;
+  transform: translate3d(0, calc(8% * var(--travel)), 0);
+}
+.parcel img { translate: 0 calc(6% - 17% * var(--travel)) }
+.guide img { translate: 0 calc(-6% * var(--travel)) }
+
+@media (max-width: 760px) {
+  .bay::before, .bay::after { top: 39.9%; width: 109%; height: 43% }
+  .night::before {
+    background: url(art/aurora.svg) 66% top / 920px 408px no-repeat,
+                url(art/stars.svg) center 408px / 900px 390px repeat-y;
+  }
+  .editions article > div::after { inset-block-start: 0 }
+  .coast { inset-inline: -14% }
+  footer { --shore: 134px; overflow-x: clip }
+  footer .coast { inset-inline: -22.5% }
+  .floe { transform: translateX(calc(38% * var(--travel))) }
+}

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 660" preserveAspectRatio="none"><style>
+use[href="#glint"] { animation: sparkle 4s ease-in-out infinite }
+use[href="#glint"]:nth-of-type(even) { animation-delay: -2s; animation-duration: 5.3s }
+use[href="#glint"]:nth-of-type(3n) { animation-delay: -1.4s }
+@keyframes sparkle { 0%,100% { opacity: .1 } 50% { opacity: 1 } }
+use[href="#cloud"] { animation: breeze 20s ease-in-out infinite alternate }
+use[href="#cloud"]:nth-of-type(even) { animation-duration: 29s; animation-delay: -19s }
+.flock { animation: glide 14s ease-in-out infinite alternate }
+@keyframes breeze { from { translate: -38px 0 } to { translate: 54px 0 } }
+@keyframes glide { from { transform: translate(4px,0) } 45% { transform: translate(32px,-21px) } to { transform: translate(65px,-7px) } }
+</style>
+<defs>
+  <linearGradient id="mist" x2="0" y2="1">
+    <stop stop-color="#fff" /><stop offset="1" stop-color="#fff" stop-opacity=".28" />
+  </linearGradient>
+  <g id="cloud" fill="url(#mist)">
+    <path d="M0 113q10-21 59-24Q71 46 109 57q12-69 82-54 35 6 44 48 47-3 62 35 45 0 56 26Z" />
+    <rect x="229" y="117" width="166" height="7" rx="4" />
+    <rect x="108" y="126" width="65" height="5" rx="3" />
+  </g>
+  <path id="bird" d="M0 0Q15-4 23 8 29-8 47-8 32-4 25 15Q17 4 0 0" fill="#477dac" />
+  <path id="glint" fill="white" d="M0-15Q1-1 12 0 1 1 0 15-1 1-12 0-1-1 0-15" />
+</defs>
+<g class="flock">
+<use href="#bird" transform="translate(632 301) rotate(-8) scale(.82)" />
+<use href="#bird" transform="translate(680 262) rotate(17) scale(.53)" />
+<use href="#bird" transform="translate(701 314) rotate(5) scale(.41)" />
+<use href="#bird" transform="translate(1475 358) scale(.55)" />
+<use href="#bird" transform="translate(1518 345) rotate(11) scale(.32)" />
+</g>
+<use href="#glint" transform="translate(1416 137) scale(.87)" />
+<use href="#glint" transform="translate(1436 150) scale(.45)" />
+<use href="#glint" transform="translate(727 390) scale(.68)" />
+<use href="#glint" transform="translate(104 179) scale(.47)" />
+</svg>

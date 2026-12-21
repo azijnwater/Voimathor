@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 336" preserveAspectRatio="none"><style>
+use[href="#glint"] { animation: sparkle 4s ease-in-out infinite }
+use[href="#glint"]:nth-of-type(even) { animation-delay: -2s; animation-duration: 5.3s }
+use[href="#glint"]:nth-of-type(3n) { animation-delay: -1.4s }
+@keyframes sparkle { 0%,100% { opacity: .1 } 50% { opacity: 1 } }
+.foam { transform-box: fill-box; transform-origin: center; animation: swell 7.5s ease-in-out infinite alternate }
+.foam.back { animation-delay: -6s; animation-duration: 10s; animation-direction: alternate-reverse }
+.ripples path { animation: current 6s ease-in-out infinite alternate }
+.ripples path:last-child { animation-delay: -3s; animation-direction: alternate-reverse; animation-duration: 8s }
+use[href="#ice"] { animation: float 6.4s ease-in-out infinite }
+use[href="#ice"]:nth-of-type(even) { animation-delay: -3s; animation-duration: 8s }
+@keyframes float { 50% { translate: 9px -5px } }
+@keyframes current { from { transform: translateX(-23px); opacity: .27 } to { transform: translateX(25px); opacity: .96 } }
+@keyframes swell { from { transform: translateX(-45px) scale(1.08,1.08) } to { transform: translateX(48px) scale(1.09,.91) } }
+</style>
+<defs>
+  <linearGradient id="sea" x2="0" y2="1">
+    <stop stop-color="#92e5f4" /><stop offset=".48" stop-color="#64c8f3" /><stop offset="1" stop-color="#459bea" />
+  </linearGradient>
+  <linearGradient id="snow" x2="0" y2="1">
+    <stop stop-color="#fff" /><stop offset="1" stop-color="#d8f6ff" />
+  </linearGradient>
+  <linearGradient id="glow">
+    <stop stop-color="#fff" stop-opacity="0" /><stop offset=".45" stop-color="#fff" stop-opacity=".85" /><stop offset="1" stop-color="#fff" stop-opacity="0" />
+  </linearGradient>
+  <g id="ice">
+    <path d="M0 25 12 6 50 0l38 8 15 15-17 8-54 1Z" fill="#87cfee" />
+    <path d="m0 25 16-6 28 3 6-22-38 6Z" fill="#c6f4ff" />
+    <path d="M12 6 50 0l38 8 8 9-28-4-15 2-4 9-12-10-23 1L0 25Z" fill="url(#snow)" />
+    <path d="M-12 30q65-5 126-3-10 5-126 3" fill="white" />
+  </g>
+  <path id="glint" fill="white" d="M0-12Q1-1 9 0 1 1 0 12-1 1-9 0-1-1 0-12" />
+  <g id="peaks">
+    <path fill="#b9e8fc" d="M0 123V78l87-58 73 61 39-23 47 26 41-15 41 23 37-6 41 13 27-9 25 11 75 13 57-10 27 4 22-4 80 20Z" />
+    <path fill="url(#snow)" d="m50 45 37-25 73 61-64-36-5 10-16-11-26 13zm110 36 39-23 47 26-44-13-8 9-7-5zm86 3 41-15 41 23-38-11-10 4-5-5Z" />
+    <path fill="#93d5f7" d="M0 124V21l47 27 14 26 47 14 48 22 58-19 39 15 66 8 29 10Z" />
+    <path fill="#d2f3ff" d="M0 18 47 48 61 74 108 88 156 110 86 98 50 80 30 55 0 63Zm156 92 58-19 39 15-36-4-10 5-14-2Z" />
+    <path fill="#fff" d="M0 17 47 48 61 74 108 88 73 84 54 77 30 49 23 58 16 44 0 46Z" />
+    <path fill="#6fbde9" d="M0 94 32 91l11 9 50 6 25 15 52 4H0Z" />
+    <path fill="#e2f9ff" d="m0 92 32-1 11 9 50 6 25 15-33-10-53-4-5-6-27 4Z" />
+  </g>
+</defs>
+<path d="M0 124 389 115l118 3 63-5 76 1 81-12 72 16 121-13 122 10 558-5v21H0Z" fill="#c6f0fc" />
+<use href="#peaks" />
+<use href="#peaks" transform="translate(1600 -36) scale(-1.22 1.29)" />
+<path fill="url(#sea)" d="M0 123H1600V336H0Z" />
+<path fill="url(#glow)" d="M39 124H1459L673 136l634 3-546 14 128 8-389 21 115-27-244-4 152-10Z" />
+<path fill="#328ed9" opacity=".23" d="M0 124h209l-122 5 41 4-90 6 62 8-100 21Zm1600 0h-241l159 6-175 5 192 3-63 7 128 18Z" />
+<g class="ripples" fill="none" stroke="#fff" stroke-linecap="round">
+  <path opacity=".85" stroke-width="2" d="M62 143h111m14-5h53m167 5h83m8 0h27m-196 26h60m5 0h10m-193 23h81m626-55h89m322 12h70m-33 9h146m-208 21h62" />
+  <path opacity=".63" stroke-width="4" d="M-20 174h108m15 0h25m-41 47h123m12 0h29m249-39h77m13 0h25m-162 32h50m350-31h135m71 32h61m326-10h35m12 0h154" />
+</g>
+<use href="#ice" transform="translate(210 139) scale(.72 .68)" />
+<use href="#ice" transform="translate(372 129) scale(.37 .3)" />
+<use href="#ice" transform="translate(1440 125) scale(-.82 .96)" />
+<use href="#ice" transform="translate(1550 179) scale(1.7 1.6)" />
+<use href="#ice" transform="translate(-62 169) scale(1.8 1.6)" />
+</svg>
