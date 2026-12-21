@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://azijnwater.github.io/Voimathor/sitemap.xml
+Sitemap: https://voimathor.app/sitemap.xml
