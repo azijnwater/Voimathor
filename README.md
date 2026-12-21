@@ -85,6 +85,9 @@ mute, Turn off displays and OLED care. Add a photo as wallpaper, with your own t
 island, a small pill at the top of the panel that shows what's playing: tap it for play, pause, skip and the audio
 output. Turn off the extras you don't need, like the network speed, the battery time left or the frame time graph.
 
+**Swap Screens** trades the apps on the top and bottom screens with one tap. If only one screen has an app open, it
+moves to the other.
+
 <p align="center"><img src="docs/images/panel-styles.png" width="760" alt="The bottom panel in AYN Style and in Voima Style"></p>
 
 ### Themes
@@ -96,8 +99,8 @@ theme works in both styles.
 
 ### Instant replay
 
-Did something amazing? Tap **Save 30 s** and the last moments of the top screen become a clip, sound included. The
-buffer lives in memory, so it doesn't wear your storage while it waits.
+Did something amazing? Tap **Save 30 s** and the last moments of the top screen become a clip, sound included. Up to a
+minute waits in memory, so it doesn't wear your storage.
 
 You don't have to open the panel: in Capture, set a controller shortcut, like holding Select + Start, to save a replay
 or take a screenshot. It fires while you're still holding. Clips and screenshots go to any folder you pick, on
@@ -159,7 +162,7 @@ The things we're proud of, all measured on a real Thor:
   fan, with the board and battery guarded.
 - A whole night of heavy-load tests in every fan mode, and the board never reached the Thor's 78 °C throttle point.
 - AYN's FPS counter showed 60 while the game ran at 56-58. Voimathor's followed our measurements closely.
-- Instant replay keeps its buffer in memory, so it doesn't write to storage while it waits.
+- Instant replay keeps up to a minute in memory, so it doesn't write to storage while it waits.
 - Animated stick lights cost under 1 % of one CPU core.
 - One app instead of three, written from scratch. No rooting needed.
 - Turn any part off, or uninstall, and the Thor goes back to its own settings.
@@ -192,9 +195,6 @@ playing. You can also update by hand from System > Updates.
 **Does it work on the Thor Lite?** No. The Lite has a different chip, and Voimathor won't start on it.
 
 **Do I need to root my Thor?** No. The Thor already comes with the access Voimathor needs.
-
-**Why does the CPU sometimes drop to about 2500 MHz in heavy games?** That's the chip protecting itself when it gets
-hot. Every Thor does it, and no app or fan setting can stop it. Voimathor's panel just shows it honestly.
 
 **I already use another app for power, sleep or the bottom screen.** That's fine. While a known app for the same job is
 installed, the matching part of Voimathor stays off and says why, so the two never fight over the Thor. To use
