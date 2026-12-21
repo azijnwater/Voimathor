@@ -7,7 +7,10 @@ import fi.voima.thor.ui.celsius
 import fi.voima.thor.core.ProblemLog
 import fi.voima.thor.core.About
 import fi.voima.thor.core.Problem
+import fi.voima.thor.power.auto.AutoStatus
+import fi.voima.thor.power.auto.FrameGenText
 import fi.voima.thor.power.auto.FrameTarget
+import fi.voima.thor.power.device.FrameGenSource
 import fi.voima.thor.power.device.FanNodes
 import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.SysFs
@@ -20,6 +23,7 @@ import fi.voima.thor.power.store.Ledger
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** What diagnostics reads from Android and the device when it is copied. */
 interface DiagnosticsReads {
@@ -170,6 +174,8 @@ object PowerDiagnostics {
             line("Big core parked", yesNo(a.parked))
             line("Cooling", yesNo(a.cooling))
             line("Not rendering", yesNo(a.notRendering))
+            line("Frame generation", frameGen(a, hideOverlay = onlySaved))
+            line("Frame cap", if (a.capLifted) "off for frame generation" else "${a.target.fps} fps")
         }
         line("Holding", st.desired ?: "nothing")
 
@@ -190,6 +196,17 @@ object PowerDiagnostics {
             append(time(p.at)).append(' ').append(p.text).append('\n')
             p.detail?.lines()?.forEach { append("  ").append(it).append('\n') }
         }
+    }
+
+    /** "2x, 30 rendered, 60 handed over, in the game's layer"; "checking without the cap"; "not seen". */
+    internal fun frameGen(a: AutoStatus, hideOverlay: Boolean = false): String {
+        val g = a.frameGen ?: return if (a.capLifted) "checking without the cap" else "not seen"
+        val where = when (g.source) {
+            FrameGenSource.GAME_LAYER -> "in the game's layer"
+            FrameGenSource.OVERLAY -> if (hideOverlay) "from another app's overlay" else "from overlay ${g.overlay}"
+        }
+        val drop = if (g.droppedPercent >= FrameGenText.DROP_NOTE_PERCENT) " (${g.droppedPercent}% dropped)" else ""
+        return "${g.multiplier}x, ${g.realFps.roundToInt()} rendered, ${g.outputFps.roundToInt()} handed over$drop, $where"
     }
 
     private fun helper(h: HelperStatus) = when (h) {

@@ -2,7 +2,12 @@ package fi.voima.thor.core.helper
 
 import fi.voima.thor.power.helper.HoldCombo
 import fi.voima.thor.power.device.FakeThor
+import fi.voima.thor.power.device.BufferFates
+import fi.voima.thor.power.device.Bursts
+import fi.voima.thor.power.device.FrameProbe
+import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.OverlayLayer
 import fi.voima.thor.power.device.HandBackState
 import fi.voima.thor.power.device.InputDeviceList
 import fi.voima.thor.power.device.Step
@@ -157,9 +162,10 @@ class FrameReaderTest {
     @Test fun enablesOnceClearsEachReadAndStops() {
         val calls = mutableListOf<List<String>>()
         val reader = FrameReader { args -> calls += args; if (args == TimeStats.DUMP_AND_CLEAR_ARGS) dump else "" }
-        val w = reader.read("com.example.game", 60, 120)!!
+        val w = reader.read("com.example.game", 60, 120)!!.window
         assertEquals(60L, w.frames)
         assertEquals(4L, w.late)
+        assertEquals(4L, w.repeats)
         assertEquals(60_000.0 / (16 * 50 + 17 * 6 + 25 * 4), w.fps, 1e-9)
         reader.read("com.example.game", 60, 120)
         assertNull(reader.read("com.other.game", 60, 120))
@@ -167,7 +173,10 @@ class FrameReaderTest {
         reader.stop()
         val enable = listOf("--timestats", "-enable")
         assertEquals(
-            listOf(enable, TimeStats.DUMP_AND_CLEAR_ARGS, TimeStats.DUMP_AND_CLEAR_ARGS, TimeStats.DUMP_AND_CLEAR_ARGS, listOf("--timestats", "-disable", "-clear")),
+            listOf(
+                enable, TimeStats.DUMP_AND_CLEAR_ARGS, TimeStats.DUMP_AND_CLEAR_ARGS, TimeStats.DUMP_AND_CLEAR_ARGS, listOf("--list"),
+                listOf("--timestats", "-disable", "-clear"),
+            ),
             calls,
         )
     }
@@ -175,14 +184,100 @@ class FrameReaderTest {
     @Test fun fallsBackWhenTheBinderCallFails() {
         val process = mutableListOf<String>()
         val surface = FirstOf({ null }, DumpsysProcess { cmd -> process += cmd; dump })
-        assertEquals(60L, FrameReader(surface).read("com.example.game", 60, 120)!!.frames)
+        assertEquals(60L, FrameReader(surface).read("com.example.game", 60, 120)!!.window.frames)
         assertEquals(TimeStats.DUMP_AND_CLEAR, process[1])
     }
 
     @Test fun framesReplyRoundTrips() {
-        val w = FrameWindow(60, 59.5, 2)
-        assertEquals(w, FrameCodec.parse(Wire.fields(Wire.ok(FrameCodec.fields(w))).drop(1)))
-        assertNull(FrameCodec.parse(Wire.fields(Wire.ok(FrameCodec.fields(null))).drop(1)))
+        fun trip(r: FrameRead?) = FrameCodec.parse(Wire.fields(Wire.ok(FrameCodec.fields(r))).drop(1))
+        val w = FrameWindow(60, 59.5, 2, 1)
+        assertEquals(FrameRead(w), trip(FrameRead(w)))
+        assertNull(trip(null))
+        val probed = FrameRead(w, FrameProbe(BufferFates(64, 60), Bursts(120, 62), OverlayLayer("com.fg.app/Overlay#9", 60.0)), FrameWindow(61, 60.5, 0))
+        assertEquals(probed, trip(probed))
+        val empty = FrameRead(w, FrameProbe(null, null, null))
+        assertEquals(empty, trip(empty))
+    }
+
+    @Test fun readsTheWindowOfAnOlderHelper() {
+        assertEquals(FrameRead(FrameWindow(60, 59.5, 2)), FrameCodec.parse(listOf("60", "59.5", "2")))
+    }
+
+    @Test fun framesRequestRoundTripsAndOlderRequestsStillDecode() {
+        val r = Request.Frames("com.example.game", 60, 120, probe = true, overlay = "Overlay#9")
+        assertEquals(r, Request.decode(r.encode()))
+        assertEquals(Request.Frames("com.example.game", 60, 120), Request.decode("frames\tcom.example.game\t60\t120"))
+    }
+
+    @Test fun staleLatencyLayerIsClearedSoNewSurfaceViewIsFoundWithoutDoubleDump() {
+        val pkg = "com.example.emu"
+        val menuLayer = "$pkg/$pkg.MainActivity#10"
+        val gameLayer = "SurfaceView[$pkg/$pkg.GameActivity](BLAST)#20"
+        val menuTimeStats = """
+            displayRefreshRate = 60 fps
+            layerName = $menuLayer
+            packageName = $pkg
+            totalFrames = 30
+            present2present histogram is as below:
+            33ms=30
+        """.trimIndent()
+        val oldLatency = "16666666\n" + (1..30).joinToString("\n") { i ->
+            val t = 1_000_000_000L + i * 33_333_333L
+            "$t\t$t\t$t"
+        }
+        val activeLatency = "16666666\n" + (1..40).joinToString("\n") { i ->
+            val t = 5_000_000_000L + i * 16_666_666L
+            "$t\t$t\t$t"
+        }
+        var inMenu = true
+        val calls = mutableListOf<List<String>>()
+        val reader = FrameReader { args ->
+            calls += args
+            when {
+                args == TimeStats.DUMP_AND_CLEAR_ARGS -> if (inMenu) menuTimeStats else ""
+                args == fi.voima.thor.power.device.LayerList.ARGS -> "$menuLayer\n$gameLayer\n"
+                args == fi.voima.thor.power.device.Latency.args(menuLayer) -> oldLatency
+                args == fi.voima.thor.power.device.Latency.args(gameLayer) -> activeLatency
+                else -> ""
+            }
+        }
+        // First read locks onto menuLayer from TimeStats.
+        assertEquals(30L, reader.read(pkg, 60, 60)!!.window.frames)
+        inMenu = false
+        // Menu stops presenting; first fallback read consumes oldLatency, then 2 zero-frame reads clear the stale layer.
+        reader.read(pkg, 60, 60)
+        assertEquals(0L, reader.read(pkg, 60, 60)!!.window.frames)
+        assertEquals(0L, reader.read(pkg, 60, 60)!!.window.frames)
+        calls.clear()
+        // Next read discovers gameLayer via --list and reuses its --latency dump without dumping it twice.
+        val recovered = reader.read(pkg, 60, 60)!!
+        assertTrue(recovered.window.frames > 0)
+        assertEquals(1, calls.count { it == fi.voima.thor.power.device.Latency.args(gameLayer) })
+    }
+
+    @Test fun probeSkipsFrameTimelineAtFullRefreshWithoutBursts() {
+        val pkg = "com.example.game"
+        val gameLayer = "SurfaceView[$pkg/$pkg.MainActivity](BLAST)#812"
+        val steady60 = "16666666\n" + (1..40).joinToString("\n") { i ->
+            val t = 1_000_000_000L + i * 16_666_666L
+            "$t\t$t\t$t"
+        }
+        val calls = mutableListOf<List<String>>()
+        val reader = FrameReader { args ->
+            calls += args
+            when (args) {
+                TimeStats.DUMP_AND_CLEAR_ARGS -> dump
+                fi.voima.thor.power.device.Latency.args(gameLayer) -> steady60
+                else -> ""
+            }
+        }
+        // Target = 60 at 60 Hz, ~60 fps shown, no bursts -> --frametimeline -all is skipped.
+        reader.read(pkg, 60, 60, probe = true)
+        assertTrue(fi.voima.thor.power.device.Timeline.ARGS !in calls)
+        // Target = 60 at 120 Hz (sub-refresh cap) -> --frametimeline -all IS read.
+        calls.clear()
+        reader.read(pkg, 60, 120, probe = true)
+        assertTrue(fi.voima.thor.power.device.Timeline.ARGS in calls)
     }
 }
 

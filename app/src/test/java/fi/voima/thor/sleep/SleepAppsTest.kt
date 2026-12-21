@@ -181,7 +181,7 @@ class SyncthingForkTest {
         assertEquals(listOf("Syncthing-Fork stopped"), r.stopApps())
         assertEquals(true, r.syncthingRecordedAtStop)
         assertEquals(SYNCTHING_OLD to "$SYNCTHING_OLD.action.STOP", r.sent.single())
-        assertEquals(Change(SyncthingFork.ANSWERED, SyncthingFork.STOPPED), r.store.state.changes[Item.SYNCTHING])
+        assertEquals(Change(SyncthingFork.ANSWERED, "${SyncthingFork.STOPPED}:$SYNCTHING_OLD"), r.store.state.changes[Item.SYNCTHING])
 
         assertEquals(listOf("Syncthing-Fork back to its run conditions"), r.giveBack())
         assertEquals(SYNCTHING_OLD to "$SYNCTHING_OLD.action.FOLLOW", r.sent.last())
@@ -192,7 +192,20 @@ class SyncthingForkTest {
         val r = AppsRig(SleepSettings(enabled = true, syncthing = true))
         r.syncthingUp = false
         r.stopApps()
-        assertEquals(Change(SyncthingFork.UNANSWERED, SyncthingFork.STOPPED), r.store.state.changes[Item.SYNCTHING])
+        assertEquals(Change(SyncthingFork.UNANSWERED, "${SyncthingFork.STOPPED}:$SYNCTHING"), r.store.state.changes[Item.SYNCTHING])
+    }
+
+    @Test fun followGoesToStoppedPackageEvenIfSelectionChangesMidRecovery() {
+        val r = AppsRig(
+            SleepSettings(enabled = true, syncthing = true, syncthingPackage = SYNCTHING_OLD),
+            syncthingPackages = listOf(SYNCTHING, SYNCTHING_OLD),
+        )
+        r.stopApps()
+        // Change selected package mid-recovery before FOLLOW runs.
+        r.settings = r.settings.copy(syncthingPackage = SYNCTHING)
+        r.giveBack()
+        assertEquals(SYNCTHING_OLD to "$SYNCTHING_OLD.action.FOLLOW", r.sent.last())
+        assertTrue(r.store.state.changes.isEmpty())
     }
 
     @Test fun stopWaitFollowsAnAnsweringSyncthingUntilItGoesQuiet() {

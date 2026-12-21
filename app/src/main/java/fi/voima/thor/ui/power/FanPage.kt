@@ -37,10 +37,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.engine.AutoTier
 import fi.voima.thor.power.engine.FanProfiles
@@ -48,6 +50,7 @@ import fi.voima.thor.power.engine.FanSpeed
 import fi.voima.thor.power.facade.PowerCore
 import fi.voima.thor.power.facade.PowerSample
 import fi.voima.thor.power.facade.PowerState
+import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.power.games.Banner
 import fi.voima.thor.power.store.FanPoint
 import fi.voima.thor.power.store.FanStyle
@@ -79,7 +82,9 @@ import kotlin.math.roundToInt
  * (for Auto, the tier it picked), and an interactive touch + D-pad curve editor for Custom.
  */
 @Composable
-internal fun FanPage(core: PowerCore, st: PowerState, sample: PowerSample) {
+internal fun FanPage(core: PowerCore, st: PowerState) {
+    val ctx = LocalContext.current
+    val sample by remember { VoimaPower.sampleWithRpm(ctx) }.collectAsStateWithLifecycle()
     val s = st.settings
     var testSecondsLeft by remember { mutableIntStateOf(0) }
     var testPercent by remember { mutableStateOf<Int?>(null) }

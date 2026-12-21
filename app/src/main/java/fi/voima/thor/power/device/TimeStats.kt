@@ -11,8 +11,11 @@ data class LayerStats(
 
 data class TimeStatsDump(val refreshHz: Double?, val globalPresents: Map<Int, Long>, val layers: List<LayerStats>)
 
-/** Frames in one read window: count, rate over the window's length, and how many were late. */
-data class FrameWindow(val frames: Long, val fps: Double, val late: Long)
+/**
+ * Frames in one read window: count, rate over the window's length, and how many were late. [repeats] are the late
+ * frames that came exactly one screen refresh late: the frame before stayed up one refresh longer.
+ */
+data class FrameWindow(val frames: Long, val fps: Double, val late: Long, val repeats: Long = 0)
 
 /** SurfaceFlinger's `--timestats` dump (section 16). */
 object TimeStats {
@@ -27,12 +30,16 @@ object TimeStats {
     private val SKIPPED = listOf("StatusBar", "NavigationBar", "ScreenDecor", "Voimathor", "fi.voima.thor", "Wallpaper", "InputMethod")
 
     /**
-     * Reads the dump in one pass. With [pkg], only that game's candidate layers are built (see [gameLayer]); the rest
-     * are skipped without allocating. A layer is judged at its first line after `layerName` and `packageName`.
+     * Reads the dump in one pass. With [pkg], only that game's candidate layers and the layer named [alsoLayer] are
+     * built (see [gameLayer]); the rest are skipped without allocating. A layer is judged at its first line after
+     * `layerName` and `packageName`.
      */
-    fun parse(text: String, pkg: String? = null): TimeStatsDump = Scanner(text, pkg).run()
+    fun parse(text: String, pkg: String? = null, alsoLayer: String? = null): TimeStatsDump = Scanner(text, pkg, alsoLayer).run()
 
-    private fun isSkipped(name: String) = SKIPPED.any { name.contains(it, ignoreCase = true) }
+    /** The layer named exactly [name], or null. */
+    fun layer(dump: TimeStatsDump, name: String): LayerStats? = dump.layers.firstOrNull { it.layerName == name }
+
+    fun isSkipped(name: String) = SKIPPED.any { name.contains(it, ignoreCase = true) }
 
     /**
      * The game's own layer: the one whose package is [pkg] or whose layer name contains it, with the most frames,
@@ -44,21 +51,27 @@ object TimeStats {
         .maxByOrNull { it.totalFrames }
 
     /** Rate is frames over the time they covered; late frames are those in bins at or above [lateLimitMs]. */
-    fun window(presents: Map<Int, Long>, lateLimitMs: Double): FrameWindow {
+    fun window(presents: Map<Int, Long>, lateLimitMs: Double, refreshHz: Int? = null): FrameWindow {
         val frames = presents.values.sum()
         val ms = presents.entries.sumOf { (bin, count) -> bin.toLong() * count }
+        val repeatUnder = repeatUnderMs(lateLimitMs, refreshHz)
         return FrameWindow(
             frames = frames,
             fps = if (ms > 0) frames * 1000.0 / ms else 0.0,
             late = presents.entries.filter { it.key >= lateLimitMs }.sumOf { it.value },
+            repeats = presents.entries.filter { it.key >= lateLimitMs && it.key < repeatUnder }.sumOf { it.value },
         )
     }
+
+    /** Late gaps under this are one refresh late; 0 without a refresh rate, so nothing counts as a repeat. */
+    fun repeatUnderMs(lateLimitMs: Double, refreshHz: Int?): Double =
+        refreshHz?.takeIf { it > 0 }?.let { lateLimitMs + 1000.0 / it } ?: 0.0
 
     /** A present is late when it comes half a refresh interval or more after the target period: 20.8 ms at 60 on 120 Hz. */
     fun lateLimitMs(targetFps: Int, refreshHz: Int): Double = 1000.0 / targetFps + 500.0 / refreshHz
 
     /** Line-by-line state over [text]; positions index into it so lines and skipped layers allocate nothing. */
-    private class Scanner(private val text: String, private val pkg: String?) {
+    private class Scanner(private val text: String, private val pkg: String?, private val alsoLayer: String?) {
         private var refreshHz: Double? = null
         private val global = HashMap<Int, Long>()
         private val layers = ArrayList<LayerStats>()
@@ -163,7 +176,7 @@ object TimeStats {
                 kept = pkg == null || (
                     (pkgStart >= 0 && equals(pkg, pkgStart, pkgEnd) || find(pkg, nameStart, nameEnd) >= 0) &&
                         !isSkipped(text.substring(nameStart, nameEnd))
-                    )
+                    ) || (alsoLayer != null && equals(alsoLayer, nameStart, nameEnd))
             }
             return kept
         }

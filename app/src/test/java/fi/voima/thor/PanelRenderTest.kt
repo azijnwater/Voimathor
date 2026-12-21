@@ -25,6 +25,8 @@ import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.model.Readouts
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.panel.host.ReplaySaveOption
+import fi.voima.thor.panel.theme.CustomThemeColors
+import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
@@ -75,6 +77,8 @@ class PanelRenderTest {
         dialog: PanelDialog? = null,
         theme: Int = PanelThemeId.STOCK_DARK,
         style: PanelStyle = PanelStyle.AYN,
+        font: PanelFont = PanelFont.STYLE,
+        customColors: CustomThemeColors = CustomThemeColors.DEFAULT,
         playing: Boolean = false,
         steady: Boolean = false,
         wallpaper: Boolean = false,
@@ -106,8 +110,10 @@ class PanelRenderTest {
                     ) else state.statusBar,
                     activeDialog = dialog,
                     themeId = theme,
-                    palette = PanelThemes.resolve(theme),
+                    palette = PanelThemes.resolve(theme, customColors = customColors),
                     style = style,
+                    font = font,
+                    customColors = customColors,
                     fanMode = if (dialog == PanelDialog.FanControl) 6 else state.fanMode,
                     fpsTarget = if (dialog == PanelDialog.FpsTarget) fi.voima.thor.panel.host.HostTileState(
                         active = true, label = "40 FPS",
@@ -279,6 +285,7 @@ class PanelRenderTest {
         }
     }
 
+    @Test fun closeApps() = render("close_apps", 1, dialog = PanelDialog.ConfirmCleanMemory, style = PanelStyle.VOIMA)
     @Test fun playing() = render("playing", 1, playing = true)
     @Test fun playingLight() = render("playing_light", 1, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA, playing = true)
     @Test fun fan() = render("fan", 1, dialog = PanelDialog.FanControl, theme = PanelThemeId.STOCK_LIGHT)
@@ -304,6 +311,45 @@ class PanelRenderTest {
     @Test fun aynModeSand() = render("mode_sand", 0, theme = PanelThemeId.SAND)
     @Test fun mode() = render("mode", 0)
     @Test fun settings() = render("settings", 1)
+
+    // Panel fonts at every text size: the two that are not a style's own, in both styles' letter case.
+    @Test fun fredokaMode() = fontShot(PanelFont.FREDOKA, "mode", 0)
+    @Test fun fredokaSettings() = fontShot(PanelFont.FREDOKA, "settings", 1, playing = true)
+    @Test fun fredokaAllToggles() = fontShot(PanelFont.FREDOKA, "all_toggles", 1, PanelLayout(columns = 9, rows = 9, fpsCard = false, readouts = Readouts.OFF))
+    @Test fun fredokaLine() = fontShot(PanelFont.FREDOKA, "line", 1, PanelLayout(columns = 9, rows = 9, readouts = Readouts.LINE), playing = true)
+    @Test fun fredokaFps() = fontShot(PanelFont.FREDOKA, "fps_target", 1, dialog = PanelDialog.FpsTarget)
+    @Test fun fredokaReplay() = fontShot(PanelFont.FREDOKA, "replay", 1, dialog = PanelDialog.InstantReplay)
+    @Test fun fredokaThemes() = fontShot(PanelFont.FREDOKA, "themes", 1, dialog = PanelDialog.ThemeMode)
+    @Test fun fredokaAyn() = fontShot(PanelFont.FREDOKA, "settings_ayn", 1, playing = true, style = PanelStyle.AYN)
+    @Test fun fredokaAynMode() = fontShot(PanelFont.FREDOKA, "mode_ayn", 0, style = PanelStyle.AYN)
+    @Test fun atkinsonMode() = fontShot(PanelFont.ATKINSON, "mode", 0)
+    @Test fun atkinsonSettings() = fontShot(PanelFont.ATKINSON, "settings", 1, playing = true)
+    @Test fun atkinsonAllToggles() = fontShot(PanelFont.ATKINSON, "all_toggles", 1, PanelLayout(columns = 9, rows = 9, fpsCard = false, readouts = Readouts.OFF))
+    @Test fun atkinsonLine() = fontShot(PanelFont.ATKINSON, "line", 1, PanelLayout(columns = 9, rows = 9, readouts = Readouts.LINE), playing = true)
+    @Test fun atkinsonFps() = fontShot(PanelFont.ATKINSON, "fps_target", 1, dialog = PanelDialog.FpsTarget)
+    @Test fun atkinsonReplay() = fontShot(PanelFont.ATKINSON, "replay", 1, dialog = PanelDialog.InstantReplay)
+    @Test fun atkinsonThemes() = fontShot(PanelFont.ATKINSON, "themes", 1, dialog = PanelDialog.ThemeMode)
+    @Test fun atkinsonAyn() = fontShot(PanelFont.ATKINSON, "settings_ayn", 1, playing = true, style = PanelStyle.AYN)
+    @Test fun atkinsonAynMode() = fontShot(PanelFont.ATKINSON, "mode_ayn", 0, style = PanelStyle.AYN)
+    @Test fun robotoVoima() = fontShot(PanelFont.ROBOTO, "settings", 1, playing = true)
+    @Test fun nunitoAyn() = fontShot(PanelFont.NUNITO, "settings_ayn", 1, playing = true, style = PanelStyle.AYN)
+
+    private fun fontShot(
+        font: PanelFont, name: String, tab: Int, layout: PanelLayout = PanelLayout(), dialog: PanelDialog? = null,
+        playing: Boolean = false, style: PanelStyle = PanelStyle.VOIMA,
+    ) = render("font_${font.name.lowercase()}_$name", tab, layout, dialog, theme = PanelThemeId.DARK, style = style, font = font, playing = playing)
+
+    // The Custom theme: the default picks, light cards on a dark background, and black cards that need their hairline.
+    @Test fun customDefault() = render("custom_default", 1, theme = PanelThemeId.CUSTOM, style = PanelStyle.VOIMA, playing = true)
+    @Test fun customLightCards() = render(
+        "custom_light_cards", 1, theme = PanelThemeId.CUSTOM, style = PanelStyle.VOIMA, playing = true,
+        customColors = CustomThemeColors(PanelThemes.CUSTOM_BACKGROUNDS[4].argb, PanelThemes.CUSTOM_CARDS[7].argb, PanelThemes.CUSTOM_TEXTS[5].argb),
+    )
+    @Test fun customBlackCards() = render(
+        "custom_black_cards", 0, theme = PanelThemeId.CUSTOM, style = PanelStyle.AYN,
+        customColors = CustomThemeColors(PanelThemes.CUSTOM_BACKGROUNDS[0].argb, PanelThemes.CUSTOM_CARDS[0].argb, PanelThemes.CUSTOM_TEXTS[2].argb),
+    )
+    @Test fun customThemes() = render("custom_themes", 1, dialog = PanelDialog.ThemeMode, theme = PanelThemeId.CUSTOM, style = PanelStyle.VOIMA)
 
     @Test fun modeBrightnessOnly() = render("mode_brightness_only", 0, PanelLayout(displayModes = false, volume = false))
     @Test fun modeNoDisplayModes() = render("mode_sliders_only", 0, PanelLayout(displayModes = false))

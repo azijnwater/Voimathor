@@ -22,6 +22,8 @@ import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.Readouts
 import fi.voima.thor.panel.model.StartPage
 import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.panel.theme.CustomThemeColors
+import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.power.device.CustomGovernor
@@ -41,6 +43,7 @@ import fi.voima.thor.power.store.QuickMenuScope
 import fi.voima.thor.replay.CaptureShortcuts
 import fi.voima.thor.replay.ClipLength
 import fi.voima.thor.replay.ReplayAudio
+import fi.voima.thor.replay.ReplayMode
 import fi.voima.thor.replay.ReplayPrefs
 import fi.voima.thor.replay.ReplayQuality
 import fi.voima.thor.replay.ReplaySettings
@@ -224,6 +227,14 @@ object AppConfigBackup {
             put("themeId", runtime.themeId)
             put("panelStyle", runtime.panelStyle.id)
             put("customAccentArgb", runtime.customAccentArgb)
+            put("panelFont", runtime.panelFont.id)
+            runtime.customThemeColors.let { c ->
+                put("customTheme", JSONObject().apply {
+                    put("background", c.background)
+                    put("card", c.card)
+                    put("text", c.text)
+                })
+            }
             put("overlayTransparencyPercent", runtime.overlayTransparencyPercent)
             put("overlayCardTransparencyPercent", runtime.overlayCardTransparencyPercent)
             put("overlayBlurPercent", runtime.overlayBlurPercent)
@@ -252,7 +263,6 @@ object AppConfigBackup {
             put("recordMicrophone", runtime.recordMicrophone)
             put("recordFps", runtime.recordFps)
             put("mediaIsland", prefs.getBoolean(MediaAccess.ENABLED, false))
-            put("mediaIslandDpad", prefs.getBoolean(MediaAccess.DPAD, false))
             put("wallpaperSoften", prefs.getBoolean(PanelWallpaper.SOFTEN, true))
         }
     }
@@ -341,6 +351,7 @@ object AppConfigBackup {
 
     private fun exportReplay(s: ReplayPrefs) = JSONObject().apply {
         put("enabled", s.enabled)
+        put("mode", s.mode.name)
         put("length", s.length.name)
         put("quality", s.quality.name)
         put("audio", s.audio.name)
@@ -360,6 +371,8 @@ object AppConfigBackup {
         /** Null in backups written before the style split: the current style stays. */
         val panelStyle: PanelStyle?,
         val customAccentArgb: Int,
+        val panelFont: PanelFont = PanelFont.DEFAULT,
+        val customThemeColors: CustomThemeColors = CustomThemeColors.DEFAULT,
         val overlayTransparencyPercent: Int,
         val overlayCardTransparencyPercent: Int,
         val overlayBlurPercent: Int,
@@ -389,7 +402,6 @@ object AppConfigBackup {
         val recordFps: Int,
         /** Null in backups written before the value was backed up: it stays as it is. */
         val mediaIsland: Boolean?,
-        val mediaIslandDpad: Boolean?,
         val wallpaperSoften: Boolean?,
     )
 
@@ -474,6 +486,11 @@ object AppConfigBackup {
             themeId = PanelThemeId.migrate(o.optInt("themeId", PanelThemeId.DEFAULT)),
             panelStyle = if (o.has("panelStyle")) PanelStyle.fromId(o.optInt("panelStyle")) else null,
             customAccentArgb = o.optInt("customAccentArgb", 0xFF4A8FF0.toInt()),
+            panelFont = PanelFont.fromId(o.optInt("panelFont", PanelFont.DEFAULT.id)),
+            customThemeColors = o.optJSONObject("customTheme")?.let { c ->
+                val d = CustomThemeColors.DEFAULT
+                CustomThemeColors(c.optInt("background", d.background), c.optInt("card", d.card), c.optInt("text", d.text))
+            } ?: CustomThemeColors.DEFAULT,
             overlayTransparencyPercent = o.optInt("overlayTransparencyPercent", 0).coerceIn(0, 100),
             overlayCardTransparencyPercent = o.optInt("overlayCardTransparencyPercent", 0).coerceIn(0, 100),
             overlayBlurPercent = o.optInt("overlayBlurPercent", PanelRuntime.DEFAULT_BLUR_PERCENT).coerceIn(0, 100),
@@ -502,7 +519,6 @@ object AppConfigBackup {
             recordMicrophone = o.optBoolean("recordMicrophone", false),
             recordFps = if (o.optInt("recordFps", 60) == 30) 30 else 60,
             mediaIsland = o.optBooleanOrNull("mediaIsland"),
-            mediaIslandDpad = o.optBooleanOrNull("mediaIslandDpad"),
             wallpaperSoften = o.optBooleanOrNull("wallpaperSoften"),
         )
     }
@@ -634,6 +650,7 @@ object AppConfigBackup {
         val d = ReplayPrefs()
         return ReplayPrefs(
             enabled = o.optBoolean("enabled", d.enabled),
+            mode = o.optStringOrNull("mode")?.let { enumOrNull<ReplayMode>(it) } ?: d.mode,
             length = o.optStringOrNull("length")?.let { enumOrNull<ClipLength>(it) } ?: d.length,
             quality = o.optStringOrNull("quality")?.let { enumOrNull<ReplayQuality>(it) } ?: d.quality,
             audio = o.optStringOrNull("audio")?.let { enumOrNull<ReplayAudio>(it) } ?: d.audio,
@@ -651,12 +668,15 @@ object AppConfigBackup {
         runtime.themeId = p.themeId
         p.panelStyle?.let { runtime.panelStyle = it }
         runtime.customAccentArgb = p.customAccentArgb
+        runtime.panelFont = p.panelFont
+        runtime.customThemeColors = p.customThemeColors
         runtime.overlayTransparencyPercent = p.overlayTransparencyPercent
         runtime.overlayCardTransparencyPercent = p.overlayCardTransparencyPercent
         runtime.overlayBlurPercent = p.overlayBlurPercent
         runtime.oledPixelShift = p.oledPixelShift
         runtime.oledIdleAutoDim = p.oledIdleAutoDim
         runtime.replaceStockPreferred = p.replaceStockPreferred
+        runtime.prefs.writeAsync { runtime.applyReplaceStock(p.replaceStockPreferred) }
         runtime.hwShortPressEnabled = p.hwShortPressEnabled
         runtime.hwLongPressEnabled = p.hwLongPressEnabled
         runtime.rememberLastTab = p.rememberLastTab
@@ -679,7 +699,6 @@ object AppConfigBackup {
         runtime.recordMicrophone = p.recordMicrophone
         runtime.recordFps = p.recordFps
         p.mediaIsland?.let { prefs.putBoolean(MediaAccess.ENABLED, it) }
-        p.mediaIslandDpad?.let { prefs.putBoolean(MediaAccess.DPAD, it) }
         p.wallpaperSoften?.let { prefs.putBoolean(PanelWallpaper.SOFTEN, it) }
     }
 

@@ -17,10 +17,12 @@ import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
 import android.opengl.EGLDisplay
+import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
-import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Process
 import android.os.StatFs
@@ -33,7 +35,10 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Clean-room Android 13 manual screen recorder running inside the UID 0 [PanelWorkerMain] process.
@@ -59,10 +64,10 @@ internal class ManualScreenRecorder(
     private var audioCodec: MediaCodec? = null
     private var muxer: MediaMuxer? = null
     private val muxerLock = Any()
-    private var muxerStarted = false
-    private var videoTrackIndex = -1
-    private var audioTrackIndex = -1
-    private var expectAudioTrack = false
+    private val muxerGate = MuxerStartGate()
+    private val muxerStarted: Boolean get() = muxerGate.started
+    private val videoTrackIndex: Int get() = muxerGate.videoTrackIndex
+    private val audioTrackIndex: Int get() = muxerGate.audioTrackIndex
     private var lastVideoPtsUs = -1L
     private var lastAudioPtsUs = -1L
 
@@ -73,6 +78,8 @@ internal class ManualScreenRecorder(
     private var audioOutThread: Thread? = null
     private var loopbackRecord: AudioRecord? = null
     private var micRecord: AudioRecord? = null
+    @Volatile private var activeInternalAudio: Boolean = false
+    @Volatile private var activeMicAudio: Boolean = false
     private var micChannels: Int = 2
     private var unregisterPolicy: (() -> Unit)? = null
 
@@ -91,6 +98,8 @@ internal class ManualScreenRecorder(
             elapsedMs = elapsed,
             outputPath = outputPath,
             lastStopReason = lastStopReason,
+            internalAudioActive = active && activeInternalAudio,
+            micAudioActive = active && activeMicAudio,
         )
     }
 
@@ -121,47 +130,55 @@ internal class ManualScreenRecorder(
             this.targetMode = targetMode
             this.outputPath = outputPath
             this.lastStopReason = null
-            this.muxerStarted = false
-            this.videoTrackIndex = -1
-            this.audioTrackIndex = -1
+            synchronized(muxerLock) { muxerGate.reset(expectAudio = false) }
             this.lastVideoPtsUs = -1L
             this.lastAudioPtsUs = -1L
 
             try {
                 muxer = MediaMuxer(outputPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
 
-                // Configure H.264 encoder.
+                // Configure H.264 encoder (true VFR + VBR; no synthetic repeat frames on static screens).
                 val vFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                     setInteger(MediaFormat.KEY_FRAME_RATE, normFps)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                    setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                     setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, normFps.toFloat())
                     setInteger(MediaFormat.KEY_PRIORITY, 1)
                 }
                 val vCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                videoCodec = vCodec
                 vCodec.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 val inputSurface = vCodec.createInputSurface()
-                vCodec.start()
-                videoCodec = vCodec
                 videoInputSurface = inputSurface
+                vCodec.start()
 
                 // Configure audio if requested (non-fatal if audio fails to open).
-                expectAudioTrack = false
-                if (internalAudio || micAudio) {
-                    expectAudioTrack = setupAudio(internalAudio, micAudio)
-                }
+                activeInternalAudio = false
+                activeMicAudio = false
+                val expectAudio = if (internalAudio || micAudio) setupAudio(internalAudio, micAudio) else false
+                synchronized(muxerLock) { muxerGate.reset(expectAudio = expectAudio) }
 
                 running.set(true)
                 startedAtElapsedMs = SystemClock.elapsedRealtime()
 
                 // Attach virtual display(s).
                 if (targetMode == ScreenRecordState.RECORD_TARGET_BOTH) {
+                    val startupLatch = CountDownLatch(1)
+                    val startupError = AtomicReference<Throwable?>(null)
+                    val startupOk = AtomicBoolean(false)
                     dualGlThread = Thread(
-                        { runDualDisplayCompositor(inputSurface, width, height, normFps) },
+                        { runDualDisplayCompositor(inputSurface, width, height, normFps, startupLatch, startupOk, startupError) },
                         "voima-rec-gl",
                     ).apply { start() }
+                    val finished = startupLatch.await(DUAL_START_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    if (!finished || !startupOk.get()) {
+                        throw IllegalStateException(
+                            "Dual-display compositor failed to start",
+                            startupError.get(),
+                        )
+                    }
                 } else {
                     val displayId = if (targetMode == ScreenRecordState.RECORD_TARGET_BOTTOM) {
                         Thor.BOTTOM_DISPLAY
@@ -178,13 +195,13 @@ internal class ManualScreenRecorder(
                     .apply { start() }
 
                 // Start audio threads if active.
-                if (expectAudioTrack) {
+                if (expectAudio) {
                     val aCodec = audioCodec!!
                     audioFeedThread = Thread({ feedAudioLoop(aCodec) }, "voima-rec-aud-in").apply { start() }
                     audioOutThread = Thread({ drainAudioLoop(aCodec) }, "voima-rec-aud-out").apply { start() }
                 }
 
-                Log.i(TAG, "Manual recording started: target=$targetMode ${width}x${height}@${normFps}fps audio=$expectAudioTrack")
+                Log.i(TAG, "Manual recording started: target=$targetMode ${width}x${height}@${normFps}fps audio=$expectAudio")
                 return true
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to start manual screen recording", t)
@@ -206,6 +223,8 @@ internal class ManualScreenRecorder(
         if (wasRunning && lastStopReason == null) {
             lastStopReason = reason
         }
+        activeInternalAudio = false
+        activeMicAudio = false
 
         // Stop virtual displays first so SurfaceFlinger stops drawing into codec surface.
         for (token in displayTokens) {
@@ -244,22 +263,37 @@ internal class ManualScreenRecorder(
         videoInputSurface = null
 
         // Finalize muxer.
-        synchronized(muxerLock) {
-            if (muxerStarted) {
+        val hadMuxerStarted = synchronized(muxerLock) {
+            val started = muxerStarted
+            if (started) {
                 runCatching { muxer?.stop() }
             }
             runCatching { muxer?.release() }
             muxer = null
-            muxerStarted = false
-            videoTrackIndex = -1
-            audioTrackIndex = -1
+            muxerGate.reset(expectAudio = false)
+            started
+        }
+        if (!hadMuxerStarted && reason == "start_error") {
+            outputPath?.let { runCatching { File(it).delete() } }
+            outputPath = null
+        }
+    }
+
+    /** Terminates an active recording once on a fatal runtime failure so state stops advancing. */
+    private fun failActive(reason: String) {
+        if (running.compareAndSet(true, false)) {
+            if (lastStopReason == null) lastStopReason = reason
+            Thread({ stop(reason) }, "voima-rec-fail").apply {
+                isDaemon = true
+                start()
+            }
         }
     }
 
     private fun drainVideoLoop(codec: MediaCodec, storageDir: File) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
         val info = MediaCodec.BufferInfo()
-        var lastKeyframeReqMs = SystemClock.elapsedRealtime()
+        val statFs = runCatching { StatFs(storageDir.absolutePath) }.getOrNull()
         var lastStorageCheckMs = SystemClock.elapsedRealtime()
 
         while (running.get()) {
@@ -267,21 +301,21 @@ internal class ManualScreenRecorder(
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastStorageCheckMs >= STORAGE_CHECK_INTERVAL_MS) {
                     lastStorageCheckMs = now
-                    if (!hasSufficientStorage(storageDir)) {
+                    val ok = if (statFs != null) {
+                        runCatching {
+                            statFs.restat(storageDir.absolutePath)
+                            statFs.availableBytes >= MIN_FREE_STORAGE_BYTES
+                        }.getOrDefault(true)
+                    } else {
+                        hasSufficientStorage(storageDir)
+                    }
+                    if (!ok) {
                         Log.w(TAG, "Stopping recording due to low storage")
-                        lastStopReason = REASON_LOW_STORAGE
-                        running.set(false)
-                        Thread { stop(REASON_LOW_STORAGE) }.start()
+                        failActive(REASON_LOW_STORAGE)
                         break
                     }
                 }
-                if (now - lastKeyframeReqMs >= 1_000L) {
-                    lastKeyframeReqMs = now
-                    runCatching {
-                        codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
-                    }
-                }
-                val idx = codec.dequeueOutputBuffer(info, 100_000L)
+                val idx = codec.dequeueOutputBuffer(info, OUTPUT_WAIT_US)
                 if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     onTrackFormat(isVideo = true, codec.outputFormat)
                 } else if (idx >= 0) {
@@ -290,9 +324,6 @@ internal class ManualScreenRecorder(
                         if (!isConfig && info.size > 0) {
                             val buf = codec.getOutputBuffer(idx)
                             if (buf != null) {
-                                if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
-                                    lastKeyframeReqMs = SystemClock.elapsedRealtime()
-                                }
                                 writeMuxerSample(isVideo = true, buf, info)
                             }
                         }
@@ -303,6 +334,7 @@ internal class ManualScreenRecorder(
             } catch (t: Throwable) {
                 if (running.get()) {
                     Log.e(TAG, "Video encoder loop error", t)
+                    failActive(REASON_ERROR)
                 }
                 break
             }
@@ -333,9 +365,13 @@ internal class ManualScreenRecorder(
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
             audioCodec = codec
+            activeInternalAudio = loopbackRecord != null
+            activeMicAudio = micRecord != null
             true
         } catch (t: Throwable) {
             Log.w(TAG, "AAC encoder setup failed; continuing video-only", t)
+            activeInternalAudio = false
+            activeMicAudio = false
             runCatching { loopbackRecord?.stop(); loopbackRecord?.release() }
             loopbackRecord = null
             runCatching { unregisterPolicy?.invoke() }
@@ -514,10 +550,14 @@ internal class ManualScreenRecorder(
                     framesSent += sampleCount / CHANNELS
                 }
             } catch (t: Throwable) {
-                if (running.get()) Log.w(TAG, "Audio feed loop error", t)
+                if (running.get()) {
+                    Log.w(TAG, "Audio feed loop error", t)
+                    onAudioUnavailable()
+                }
                 break
             }
         }
+        if (running.get()) onAudioUnavailable()
     }
 
     private fun drainAudioLoop(codec: MediaCodec) {
@@ -525,7 +565,7 @@ internal class ManualScreenRecorder(
         val info = MediaCodec.BufferInfo()
         while (running.get()) {
             try {
-                val idx = codec.dequeueOutputBuffer(info, 100_000L)
+                val idx = codec.dequeueOutputBuffer(info, OUTPUT_WAIT_US)
                 if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     onTrackFormat(isVideo = false, codec.outputFormat)
                 } else if (idx >= 0) {
@@ -542,8 +582,21 @@ internal class ManualScreenRecorder(
                     }
                 }
             } catch (t: Throwable) {
-                if (running.get()) Log.w(TAG, "Audio drain loop error", t)
+                if (running.get()) {
+                    Log.w(TAG, "Audio drain loop error", t)
+                    onAudioUnavailable()
+                }
                 break
+            }
+        }
+        if (running.get()) onAudioUnavailable()
+    }
+
+    private fun onAudioUnavailable() {
+        synchronized(muxerLock) {
+            val m = muxer ?: return
+            if (muxerGate.onAudioUnavailable()) {
+                m.start()
             }
         }
     }
@@ -551,16 +604,14 @@ internal class ManualScreenRecorder(
     private fun onTrackFormat(isVideo: Boolean, format: MediaFormat) {
         synchronized(muxerLock) {
             val m = muxer ?: return
-            if (muxerStarted) return
-            if (isVideo && videoTrackIndex < 0) {
-                videoTrackIndex = m.addTrack(format)
-            } else if (!isVideo && audioTrackIndex < 0) {
-                audioTrackIndex = m.addTrack(format)
+            if (muxerGate.started) return
+            val shouldStart = if (isVideo) {
+                muxerGate.onVideoFormat { m.addTrack(format) }
+            } else {
+                muxerGate.onAudioFormat { m.addTrack(format) }
             }
-            val ready = videoTrackIndex >= 0 && (!expectAudioTrack || audioTrackIndex >= 0)
-            if (ready) {
+            if (shouldStart) {
                 m.start()
-                muxerStarted = true
             }
         }
     }
@@ -643,7 +694,15 @@ internal class ManualScreenRecorder(
      * Composites Display 0 (top half: 1280×720) and Display 4 (bottom half: centered 826×720)
      * into the encoder's input [Surface] using EGL14 + GLES20 external OES textures.
      */
-    private fun runDualDisplayCompositor(targetSurface: Surface, outW: Int, outH: Int, fps: Int) {
+    private fun runDualDisplayCompositor(
+        targetSurface: Surface,
+        outW: Int,
+        outH: Int,
+        fps: Int,
+        startupLatch: CountDownLatch,
+        startupOk: AtomicBoolean,
+        startupError: AtomicReference<Throwable?>,
+    ) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
         var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
         var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -654,6 +713,8 @@ internal class ManualScreenRecorder(
         var botSurf: Surface? = null
         var topToken: IBinder? = null
         var botToken: IBinder? = null
+        var cbThread: HandlerThread? = null
+        val frameGate = DualFrameGate()
 
         try {
             eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
@@ -691,14 +752,26 @@ internal class ManualScreenRecorder(
             val botW = (1240 * botH / 1080) and -2
             val botX = (outW - botW) / 2
 
-            topSt = SurfaceTexture(textures[0]).apply { setDefaultBufferSize(topW, topH) }
-            botSt = SurfaceTexture(textures[1]).apply { setDefaultBufferSize(botW, botH) }
+            cbThread = HandlerThread("voima-rec-gl-cb").apply { start() }
+            val cbHandler = Handler(cbThread.looper)
+            topSt = SurfaceTexture(textures[0]).apply {
+                setDefaultBufferSize(topW, topH)
+                setOnFrameAvailableListener({ frameGate.markTopDirty() }, cbHandler)
+            }
+            botSt = SurfaceTexture(textures[1]).apply {
+                setDefaultBufferSize(botW, botH)
+                setOnFrameAvailableListener({ frameGate.markBottomDirty() }, cbHandler)
+            }
             topSurf = Surface(topSt)
             botSurf = Surface(botSt)
             topToken = attachSingleMirror(Thor.TOP_DISPLAY, topSurf, topW, topH)
+                ?: throw IllegalStateException("Failed to create virtual display for ${Thor.TOP_DISPLAY}")
             botToken = attachSingleMirror(Thor.BOTTOM_DISPLAY, botSurf, botW, botH)
+                ?: throw IllegalStateException("Failed to create virtual display for ${Thor.BOTTOM_DISPLAY}")
 
             val program = buildOesProgram()
+            startupOk.set(true)
+            startupLatch.countDown()
             val posLoc = GLES20.glGetAttribLocation(program, "aPos")
             val texLoc = GLES20.glGetAttribLocation(program, "aTex")
             val matLoc = GLES20.glGetUniformLocation(program, "uTexMatrix")
@@ -720,9 +793,17 @@ internal class ManualScreenRecorder(
             val frameIntervalMs = (1000L / fps).coerceAtLeast(16L)
 
             while (running.get()) {
+                val dirty = frameGate.awaitDirty(DUAL_IDLE_WAIT_MS)
+                if (!running.get()) break
+                if (dirty == 0) continue
+
                 val frameStart = SystemClock.elapsedRealtime()
-                runCatching { topSt.updateTexImage(); topSt.getTransformMatrix(texMatTop) }
-                runCatching { botSt.updateTexImage(); botSt.getTransformMatrix(texMatBot) }
+                if ((dirty and DualFrameGate.TOP) != 0) {
+                    runCatching { topSt.updateTexImage(); topSt.getTransformMatrix(texMatTop) }
+                }
+                if ((dirty and DualFrameGate.BOTTOM) != 0) {
+                    runCatching { botSt.updateTexImage(); botSt.getTransformMatrix(texMatBot) }
+                }
 
                 GLES20.glViewport(0, 0, outW, outH)
                 GLES20.glClearColor(0f, 0f, 0f, 1f)
@@ -748,19 +829,29 @@ internal class ManualScreenRecorder(
                 GLES20.glUniformMatrix4fv(matLoc, 1, false, texMatBot, 0)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
+                EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, System.nanoTime())
                 EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                 val sleep = frameIntervalMs - (SystemClock.elapsedRealtime() - frameStart)
                 if (sleep > 1) SystemClock.sleep(sleep)
             }
         } catch (t: Throwable) {
-            if (running.get()) Log.e(TAG, "Dual-display GL compositor error", t)
+            if (!startupOk.get()) {
+                startupError.set(t)
+                startupLatch.countDown()
+            }
+            if (running.get()) {
+                Log.e(TAG, "Dual-display GL compositor error", t)
+                failActive(REASON_ERROR)
+            }
         } finally {
+            startupLatch.countDown()
             topToken?.let(::destroyDisplayToken)
             botToken?.let(::destroyDisplayToken)
             runCatching { topSurf?.release() }
             runCatching { botSurf?.release() }
             runCatching { topSt?.release() }
             runCatching { botSt?.release() }
+            runCatching { cbThread?.quitSafely() }
             if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
                 EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
@@ -800,6 +891,10 @@ internal class ManualScreenRecorder(
     companion object {
         private const val TAG = "ManualScreenRecorder"
         const val REASON_LOW_STORAGE: String = "low_storage"
+        const val REASON_ERROR: String = "error"
+        private const val DUAL_START_TIMEOUT_MS: Long = 3_000L
+        private const val DUAL_IDLE_WAIT_MS: Long = 200L
+        private const val OUTPUT_WAIT_US: Long = 200_000L
         private const val MIN_FREE_STORAGE_BYTES: Long = 100L * 1024L * 1024L
         private const val STORAGE_CHECK_INTERVAL_MS: Long = 5_000L
 
@@ -833,5 +928,93 @@ internal class ManualScreenRecorder(
                 gl_FragColor = texture2D(uTex, vTex);
             }
         """
+    }
+}
+
+/**
+ * Coordinates track registration before calling `MediaMuxer.start()`.
+ *
+ * When audio fails before delivering its output format, [onAudioUnavailable] drops the audio
+ * requirement so video frames are not discarded forever waiting for an audio track that will
+ * never arrive.
+ */
+internal class MuxerStartGate {
+    var started: Boolean = false
+        private set
+    var videoTrackIndex: Int = -1
+        private set
+    var audioTrackIndex: Int = -1
+        private set
+    private var expectAudio: Boolean = false
+
+    fun reset(expectAudio: Boolean) {
+        started = false
+        videoTrackIndex = -1
+        audioTrackIndex = -1
+        this.expectAudio = expectAudio
+    }
+
+    fun onVideoFormat(addTrack: () -> Int): Boolean {
+        if (started) return false
+        if (videoTrackIndex < 0) videoTrackIndex = addTrack()
+        return checkReady()
+    }
+
+    fun onAudioFormat(addTrack: () -> Int): Boolean {
+        if (started) return false
+        if (audioTrackIndex < 0) audioTrackIndex = addTrack()
+        return checkReady()
+    }
+
+    fun onAudioUnavailable(): Boolean {
+        if (started || audioTrackIndex >= 0 || !expectAudio) return false
+        expectAudio = false
+        return checkReady()
+    }
+
+    private fun checkReady(): Boolean {
+        if (started) return false
+        if (videoTrackIndex >= 0 && (!expectAudio || audioTrackIndex >= 0)) {
+            started = true
+            return true
+        }
+        return false
+    }
+}
+
+/**
+ * Tracks whether Display 0 (top) or Display 4 (bottom) delivered a new frame so the dual-screen GL compositor
+ * renders on demand instead of spinning at 60 fps on static screens.
+ */
+internal class DualFrameGate {
+    private val lock = Object()
+    private var dirtyMask = 0
+
+    fun markTopDirty() = mark(TOP)
+
+    fun markBottomDirty() = mark(BOTTOM)
+
+    private fun mark(bit: Int) {
+        synchronized(lock) {
+            dirtyMask = dirtyMask or bit
+            lock.notifyAll()
+        }
+    }
+
+    /** Returns a non-zero bitmask of dirty displays, or 0 if [timeoutMs] elapsed with no new frames. */
+    fun awaitDirty(timeoutMs: Long): Int {
+        synchronized(lock) {
+            if (dirtyMask == 0 && timeoutMs > 0L) {
+                runCatching { lock.wait(timeoutMs) }
+            }
+            val mask = dirtyMask
+            dirtyMask = 0
+            return mask
+        }
+    }
+
+    companion object {
+        const val TOP = 1
+        const val BOTTOM = 2
     }
 }

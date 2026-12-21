@@ -325,7 +325,7 @@ class MediaIslandTest {
 
     @Test fun chargingHidesAnOldBatteryEstimate() {
         rule.setContent {
-            PanelStatusBar(PanelStatusBarState(batteryMinutes = 425, batteryCharging = true), {}, {})
+            PanelStatusBar(PanelStatusBarState(batteryMinutes = 425, batteryCharging = true), {})
         }
         rule.onNodeWithText("7 h 5 min left").assertDoesNotExist()
     }

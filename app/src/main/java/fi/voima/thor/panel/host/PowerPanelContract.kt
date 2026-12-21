@@ -34,6 +34,12 @@ interface PowerPanelDelegate {
     /** The fan modes the panel offers, in order, by the ids [fanMode] and [setFanMode] use; empty for the vendor's. */
     val fanOptions: List<PerformanceOption> get() = emptyList()
 
+    /** Optional scope caption shown in Performance Mode dialog ("This game" / "All games"). */
+    val performanceScopeNote: StateFlow<String?> get() = MutableStateFlow(null)
+
+    /** True when Custom fan mode is running a curve rather than the fixed-speed slider. */
+    val fanCurveActive: StateFlow<Boolean> get() = MutableStateFlow(false)
+
     fun setPerformanceMode(mode: Int)
     fun setFanMode(mode: Int)
     fun setCustomFanSpeed(speed: Int)

@@ -23,6 +23,9 @@ class TelemetryCollectorTest {
         var nowMs: Long = 0L
         val batchCalls = mutableListOf<List<String>>()
         val singleCalls = mutableListOf<String>()
+        var fanCalls = 0
+        var perGameFpsCalls = 0
+        var flipCalls = 0
 
         override fun readFile(path: String): String? {
             singleCalls += path
@@ -33,9 +36,9 @@ class TelemetryCollectorTest {
             batchCalls += paths
             return paths.map { files[it] }
         }
-        override fun readFanSpeedPercentage(): Float = fanSpeedRatio
-        override fun readPerGameFps(): Float? = perGameFps
-        override fun readSurfaceFlingerFlips(): Long? = surfaceFlingerFlips
+        override fun readFanSpeedPercentage(): Float { fanCalls++; return fanSpeedRatio }
+        override fun readPerGameFps(): Float? { perGameFpsCalls++; return perGameFps }
+        override fun readSurfaceFlingerFlips(): Long? { flipCalls++; return surfaceFlingerFlips }
         override fun readSystemMemory(): SystemMemoryBytes? = systemMemory
         override fun elapsedRealtimeMs(): Long = nowMs
     }
@@ -283,5 +286,83 @@ class TelemetryCollectorTest {
         assertEquals(2, ds.batchCalls.size)
         assertEquals(9, ds.batchCalls[1].size)
         assertTrue(ds.singleCalls.isEmpty())
+    }
+
+    @Test
+    fun `update polls only visible telemetry cards and preserves active card on layout change`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val ds = FakeTelemetryDataSource().apply {
+            files[TelemetryParsers.THERMAL_ZONE_48_TYPE] = "cpuss-0-usr"
+            files[TelemetryParsers.THERMAL_ZONE_48_TEMP] = "58000"
+            files[TelemetryParsers.CPU7_INFO_CUR_FREQ] = "2400000"
+            files[TelemetryParsers.CPU7_INFO_MAX_FREQ] = "3187200"
+            files[TelemetryParsers.GPU_CUR_FREQ] = "525000000"
+            files[TelemetryParsers.GPU_MAX_FREQ] = "680000000"
+            files[TelemetryParsers.BATTERY_CURRENT_NOW] = "-1500000"
+            files[TelemetryParsers.BATTERY_VOLTAGE_NOW] = "4000000"
+            files[TelemetryParsers.PROC_MEMINFO] = "MemTotal: 10000000 kB\nMemAvailable: 5000000 kB\n"
+            systemMemory = SystemMemoryBytes(11_520_000_000L, 5_000_000_000L)
+            fanSpeedRatio = 0.5f
+            perGameFps = 60f
+        }
+        val collector = TelemetryCollector(ds, scope = this, ioDispatcher = dispatcher)
+
+        // Readouts only: hardware polls, FPS never polls.
+        collector.update(
+            pollFps = false,
+            pollHardware = true,
+            accurateGameFps = { true },
+            cpuFreqScalingMode = { false },
+            peakRefreshRate = { 120 },
+        )
+        advanceTimeBy(2_100L)
+        runCurrent()
+        assertFalse(collector.isFpsRunning)
+        assertTrue(collector.isHardwareRunning)
+        assertEquals(0, ds.perGameFpsCalls)
+        assertEquals(0, ds.flipCalls)
+        assertTrue(ds.batchCalls.size >= 2)
+        assertTrue(ds.fanCalls >= 2)
+        assertEquals(2400f, collector.snapshot.value.cpuCurFreqMhz, 0.5f)
+
+        // Enable FPS card alongside Readouts: both run.
+        collector.update(
+            pollFps = true,
+            pollHardware = true,
+            accurateGameFps = { true },
+            cpuFreqScalingMode = { false },
+            peakRefreshRate = { 120 },
+        )
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertTrue(collector.isFpsRunning)
+        assertTrue(collector.isHardwareRunning)
+        assertTrue(ds.perGameFpsCalls >= 2)
+        assertEquals(60, collector.snapshot.value.fps)
+        val graphBeforeHideReadouts = collector.snapshot.value.frameTimesMs
+        assertTrue(graphBeforeHideReadouts.isNotEmpty())
+
+        // Hide Readouts while FPS stays visible: hardware stops & zeroes, FPS graph stays intact.
+        val batchCountAtHide = ds.batchCalls.size
+        val fanCountAtHide = ds.fanCalls
+        collector.update(
+            pollFps = true,
+            pollHardware = false,
+            accurateGameFps = { true },
+            cpuFreqScalingMode = { false },
+            peakRefreshRate = { 120 },
+        )
+        assertFalse(collector.isHardwareRunning)
+        assertTrue(collector.isFpsRunning)
+        assertEquals(0f, collector.snapshot.value.cpuCurFreqMhz, 0.001f)
+        assertEquals(0f, collector.snapshot.value.gpuCurFreqMhz, 0.001f)
+        assertEquals(graphBeforeHideReadouts, collector.snapshot.value.frameTimesMs)
+
+        advanceTimeBy(3_000L)
+        runCurrent()
+        assertEquals(batchCountAtHide, ds.batchCalls.size)
+        assertEquals(fanCountAtHide, ds.fanCalls)
+
+        collector.stop()
     }
 }

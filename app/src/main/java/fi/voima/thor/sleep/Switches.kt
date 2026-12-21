@@ -74,7 +74,10 @@ internal fun CycleRecord.change(item: Item, switch: Switch, on: Boolean, lines: 
         null -> lines += "${item.label} state unknown, left as it was"
         on -> lines += "${item.label} already ${state(on)}"
         else -> {
-            if (item !in changes) put(item, Change(state(!on), state(on)))
+            if (item !in changes && !put(item, Change(state(!on), state(on)))) {
+                lines += "${item.label} not changed, could not save recovery record"
+                return
+            }
             lines += if (switch.set(on)) "${item.label} turned ${state(on)}" else "${item.label} could not be turned ${state(on)}"
         }
     }

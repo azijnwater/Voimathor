@@ -141,7 +141,7 @@ class Helper(
             is Request.Holds -> { holds.watch(r.combos); buttons.update(); updateTicker(); Wire.ok() }
             is Request.Live -> { holds.live(r.on); buttons.update(); updateTicker(); Wire.ok() }
             is Request.Capture -> { tracker.capture(r.on); buttons.update(); updateTicker(); Wire.ok() }
-            is Request.Frames -> Wire.ok(FrameCodec.fields(frames.read(r.pkg, r.targetFps, r.refreshHz)))
+            is Request.Frames -> Wire.ok(FrameCodec.fields(frames.read(r.pkg, r.targetFps, r.refreshHz, r.probe, r.overlay)))
             Request.FramesStop -> { frames.stop(); Wire.ok() }
             is Request.LightsLook -> { lights.play(r.look, r.startMs, r.beat); Wire.ok() }
             is Request.LightsInputs -> { lights.inputs(r.batteryPercent, r.charging); Wire.ok() }
@@ -194,7 +194,7 @@ class Helper(
     private class PowerHandBack(val outcomes: List<StepOutcome>, val restored: HandBackState)
 
     companion object {
-        /** A frame read makes up to three dumps; after one times out the rest return at once, so the app's death is seen within a second. */
+        /** A frame read makes several dumps; after one times out the rest return at once, so the app's death is seen within a second. */
         const val DUMP_TIMEOUT_MS = 750L
         const val FAST_TICK_MS = 100L
         const val STEADY_TICK_MS = 500L

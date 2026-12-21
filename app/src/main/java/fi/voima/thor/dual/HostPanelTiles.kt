@@ -21,6 +21,7 @@ import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.core.TopScreen
 import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.power.auto.FrameGenText
 import fi.voima.thor.power.auto.FrameOffer
 import fi.voima.thor.power.auto.FrameTarget
 import fi.voima.thor.power.device.PowerMode
@@ -43,6 +44,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.net.Inet4Address
 
 /**
@@ -68,6 +71,8 @@ object HostPanelTiles {
         /** Null while another power app is installed: no FPS target tile then. */
         private val fps = MutableStateFlow<FpsTile?>(null)
         private var disarm: Job? = null
+        private var adbWifiJob: Job? = null
+        private val closeGameMutex = Mutex()
 
         override val messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
@@ -125,7 +130,8 @@ object HostPanelTiles {
                         label = fpsLabel(f.fps),
                         options = f.offers.map { HostTileOption(it.share.divisor, fpsLabel(it.fps)) },
                         selected = f.running.divisor,
-                        note = fpsNote(f.auto, f.gameInFront),
+                        note = fpsNote(f.auto, f.gameInFront, f.frameGenPaces),
+                        badge = f.frameGen,
                     ),
                 )
             }
@@ -145,17 +151,27 @@ object HostPanelTiles {
                     if (!runCatching { Settings.Secure.putInt(app.contentResolver, NIGHT_DISPLAY_ACTIVATED, if (on) 1 else 0) }.getOrDefault(false)) {
                         RootClient.shared.run("settings put secure $NIGHT_DISPLAY_ACTIVATED ${if (on) 1 else 0}")
                     }
-                    night.value = readNight()
+                    val actual = readNight()
+                    night.value = actual
+                    if (actual != on) {
+                        messages.tryEmit("Couldn't change Night Light")
+                    }
                 }
                 HostTileId.PERF_OVERLAY -> toggleOverlay()
                 HostTileId.CLOSE_GAME -> scope.launch { closeGame() }
                 // The panel opens the tile's menu; without a readable rate there is nothing to pick.
                 HostTileId.FPS_TARGET -> messages.tryEmit("Cannot read the screen's refresh rate")
-                HostTileId.WIRELESS_DEBUGGING -> scope.launch { toggleAdbWifi() }
+                HostTileId.WIRELESS_DEBUGGING -> {
+                    adbWifiJob?.cancel()
+                    adbWifiJob = scope.launch { toggleAdbWifi() }
+                }
                 HostTileId.SLEEP -> scope.launch {
                     val locked = runCatching { PanelRuntime.get(app).bridge.lockScreen() }.getOrDefault(false)
                     if (!locked) {
-                        RootClient.shared.exec("input keyevent 223")
+                        val fallbackOk = RootClient.shared.exec("input keyevent 223").isSuccess
+                        if (!fallbackOk) {
+                            messages.tryEmit("Couldn't put Thor to sleep")
+                        }
                     }
                 }
             }
@@ -165,6 +181,14 @@ object HostPanelTiles {
             muted.value = readMuted()
             night.value = readNight()
             adbWifi.value = readAdbWifi()
+        }
+
+        override fun onPanelHidden() {
+            disarm?.cancel()
+            disarm = null
+            armed.value = null
+            adbWifiJob?.cancel()
+            adbWifiJob = null
         }
 
         override fun choose(id: HostTileId, option: Int) {
@@ -197,7 +221,10 @@ object HostPanelTiles {
                 when {
                     !adbWifi.value -> "Wireless debugging needs a Wi-Fi connection"
                     port == null -> "Wireless debugging on"
-                    else -> "Wireless debugging on: ${wifiAddress() ?: "port"}:$port"
+                    else -> {
+                        val ip = wifiAddress()
+                        if (ip != null) "Wireless debugging on: $ip:$port" else "Wireless debugging on: Port $port"
+                    }
                 },
             )
         }
@@ -223,11 +250,20 @@ object HostPanelTiles {
             power.setOverlay(true)
         }
 
-        private suspend fun closeGame() {
+        private suspend fun closeGame() = closeGameMutex.withLock {
             val target = armed.value
             if (target != null) {
                 disarm?.cancel()
+                disarm = null
                 armed.value = null
+                val currentPkg = TopScreen.app(app).getOrElse {
+                    messages.tryEmit("Close game needs root, which is not answering")
+                    return
+                }
+                if (currentPkg != target.packageName) {
+                    messages.tryEmit("Top app changed; cancelled")
+                    return
+                }
                 val ok = RootClient.shared.exec("am force-stop ${RootClient.quote(target.packageName)}").isSuccess
                 messages.tryEmit(if (ok) "Closed ${target.label}" else "Could not close ${target.label}: root is not answering")
                 return
@@ -240,7 +276,9 @@ object HostPanelTiles {
                 messages.tryEmit("No game is open on the top screen")
                 return
             }
-            armed.value = TopApp(pkg, appLabel(pkg))
+            val label = appLabel(pkg)
+            armed.value = TopApp(pkg, label)
+            messages.tryEmit("Close $label? Tap again to close")
             disarm?.cancel()
             disarm = scope.launch {
                 delay(CONFIRM_WINDOW_MS)
@@ -280,18 +318,26 @@ object HostPanelTiles {
         val offers: List<FrameOffer>,
         val auto: Boolean,
         val gameInFront: Boolean,
+        /** "FG 2x" while frame generation is on in the game in front. */
+        val frameGen: String? = null,
+        val frameGenPaces: Boolean = false,
     )
 
     internal fun fpsTile(st: PowerState): FpsTile {
         val share = QuickMenu.scopedShare(st.settings, st.game)
         val auto = QuickMenu.scopedMode(st.settings, st.game) == GameMode.Of(PowerMode.AUTO)
         val resolved = FrameTarget.resolve(share, st.screenHz)
-        return FpsTile(share, resolved.running, resolved.fps, st.offers, auto, st.game != null)
+        val gen = st.auto?.takeIf { it.pkg == st.game }
+        return FpsTile(
+            share, resolved.running, resolved.fps, st.offers, auto, st.game != null,
+            gen?.frameGen?.let(FrameGenText::badge), gen?.frameGenPaces == true,
+        )
     }
 
-    /** When the target takes effect, under the menu's title; null when it does now. */
-    internal fun fpsNote(auto: Boolean, gameInFront: Boolean): String? = when {
+    /** When the target takes effect, or why it doesn't cap now, under the menu's title; null when it does now. */
+    internal fun fpsNote(auto: Boolean, gameInFront: Boolean, frameGenPaces: Boolean = false): String? = when {
         !auto -> "Applies in Auto mode"
+        frameGenPaces -> FrameGenText.PACES
         gameInFront -> null
         else -> "Applies when a game starts"
     }

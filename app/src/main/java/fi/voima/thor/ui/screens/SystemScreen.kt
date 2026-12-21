@@ -186,17 +186,35 @@ internal fun BackupAndResetSection(
     val loadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         scope.launch {
-            val json = withContext(Dispatchers.IO) {
+            val loaded = withContext(Dispatchers.IO) {
                 runCatching {
-                    ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    val stream = ctx.contentResolver.openInputStream(uri) ?: return@runCatching null
+                    stream.use { input ->
+                        val maxBytes = 1_048_576
+                        val buf = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(chunk)
+                            if (n <= 0) break
+                            total += n
+                            if (total > maxBytes) {
+                                return@runCatching ConfigImportResult.Error("This file is too large to be a Voimathor backup.") to null
+                            }
+                            buf.write(chunk, 0, n)
+                        }
+                        val text = buf.toString(Charsets.UTF_8.name())
+                        AppConfigBackup.validate(text) to text
+                    }
                 }.getOrNull()
             }
-            if (json == null) {
+            if (loaded == null) {
                 notify("Could not read that file.", isError = true)
                 return@launch
             }
-            when (val check = AppConfigBackup.validate(json)) {
-                is ConfigImportResult.Success -> pendingImportJson = json
+            val (check, json) = loaded
+            when (check) {
+                is ConfigImportResult.Success -> if (json != null) pendingImportJson = json
                 is ConfigImportResult.Error -> notify(check.message, isError = true)
             }
         }
@@ -424,7 +442,8 @@ private fun CreditsPage() {
     Section("") {
         listOf(
             "Voimathor" to "Free software under the GNU GPL, version 3",
-            "Nunito and JetBrains Mono" to "via Nori-Oppi/brand · SIL OFL 1.1",
+            "Nunito, Fredoka and JetBrains Mono" to "via Nori-Oppi/brand · SIL OFL 1.1",
+            "Atkinson Hyperlegible Next" to "Braille Institute and Applied Design Works · SIL OFL 1.1",
         ).forEach { (n, d) -> SettingRow(n, d) }
         Txt(
             "Inspired by earlier apps for the bottom screen, power and sleep; it contains none of their code. " +

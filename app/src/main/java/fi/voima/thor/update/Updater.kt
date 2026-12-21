@@ -291,7 +291,13 @@ class Updater internal constructor(
         }
         // The window closes with the old app; MY_PACKAGE_REPLACED opens it again when it was open (reopenIfAsked).
         prefs.edit().putLong(KEY_REOPEN, if (windowOpen) System.currentTimeMillis() else 0L).commit()
-        device.commit(fileFor(release))
+        try {
+            device.commit(fileFor(release))
+        } catch (t: Throwable) {
+            prefs.edit().remove(KEY_REOPEN).commit()
+            if (release.toStable) device.keepSettings()
+            throw t
+        }
     }
 
     internal fun installFailed(message: String?) {
@@ -438,16 +444,21 @@ internal class AndroidUpdaterDevice(private val app: Context) : UpdaterDevice {
             setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
         val id = installer.createSession(params)
-        installer.openSession(id).use { session ->
-            session.openWrite("base.apk", 0, file.length()).use { out ->
-                file.inputStream().use { it.copyTo(out, 256 * 1024) }
-                session.fsync(out)
+        try {
+            installer.openSession(id).use { session ->
+                session.openWrite("base.apk", 0, file.length()).use { out ->
+                    file.inputStream().use { it.copyTo(out, 256 * 1024) }
+                    session.fsync(out)
+                }
+                val result = PendingIntent.getBroadcast(
+                    app, id, Intent(app, InstallResultReceiver::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                )
+                session.commit(result.intentSender)
             }
-            val result = PendingIntent.getBroadcast(
-                app, id, Intent(app, InstallResultReceiver::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-            )
-            session.commit(result.intentSender)
+        } catch (t: Throwable) {
+            runCatching { installer.abandonSession(id) }
+            throw t
         }
     }
 

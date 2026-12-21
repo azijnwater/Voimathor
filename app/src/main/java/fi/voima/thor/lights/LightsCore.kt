@@ -128,8 +128,6 @@ class LightsCore(
     private var helperStatus: HelperStatus = HelperStatus.Stopped
     private var screenOn = true
     private var inGame = false
-    private var savedBrightnessBeforeDim: String? = null
-    private var savedSticksBeforeOff = false
     private var flashing = false
     private var cancelFlash: (() -> Unit)? = null
     private var battery = 100
@@ -198,7 +196,7 @@ class LightsCore(
     fun setFlashOnReplaySave(on: Boolean) = stored { store.setFlashOnReplaySave(on) }
 
     /** Copies the preset's look and turns Manage lights on; false when [id] isn't a preset. */
-    fun pick(id: String): Boolean = store.pick(id).also { if (it) loop.post(::apply) }
+    fun pick(id: String): Boolean = store.pick(id).also { if (it) loop.post { apply(retryHelper = true) } }
 
     /** Null at [Presets.MAX_OWN]. */
     fun saveAsPreset(): Preset? = store.saveAsPreset().also { loop.post(::apply) }
@@ -246,19 +244,19 @@ class LightsCore(
     /** Stores at once, on the caller's thread, so the page reads its change back; applies on the loop. */
     private inline fun stored(change: () -> Unit) {
         change()
-        loop.post(::apply)
+        loop.post { apply(retryHelper = true) }
     }
 
     /** Shared hardware value; works in every state, Manage lights or not. */
     fun setSticks(on: Boolean) = loop.post {
-        savedSticksBeforeOff = false
+        store.editLedger { it.clearOffInGame() }
         put(LightSettings.KEY_ENABLED, if (on) Hardware.STICKS_ON else Hardware.STICKS_OFF)
         apply()
     }
 
     /** Shared hardware value. Without a helper, at most [BRIGHTNESS_PER_S] writes a second, and the last value always lands. */
     fun setBrightness(percent: Int) = loop.post {
-        savedBrightnessBeforeDim = null
+        store.editLedger { it.clearDim() }
         brightness(Hardware.brightnessValue(percent))
     }
 
@@ -299,15 +297,12 @@ class LightsCore(
         if (!supported || !runnable) return@post
         val s = store.value
         if (!s.manage || !s.flashOnReplaySave) return@post
+        if (helperStatus !is HelperStatus.Up) return@post
         hardware = device.read()
         if (!hardware.sticksOn) return@post
         cancelFlash?.invoke()
         flashing = true
-        if (helperStatus is HelperStatus.Up) {
-            play(force = true)
-        } else {
-            put(LightSettings.KEY_COLOR, REPLAY_FLASH_LOOK.colours.keyValue)
-        }
+        play(force = true)
         cancelFlash = loop.schedule(REPLAY_FLASH_MS) {
             cancelFlash = null
             flashing = false
@@ -347,7 +342,7 @@ class LightsCore(
     private val runnable: Boolean get() = started && (setupDone() || forSetup)
 
     /** Converges the helper, the observer and the state on the settings, the screen and the inputs. Idempotent. */
-    private fun apply() {
+    private fun apply(retryHelper: Boolean = false) {
         if (!supported) return publish()
         hardware = device.read()
         val s = store.value
@@ -362,6 +357,9 @@ class LightsCore(
         if (!holding) {
             holding = true
             helper.start()
+        } else if (retryHelper && helperStatus is HelperStatus.NotRunning) {
+            helperStatus = HelperStatus.Starting
+            helper.start()
         }
         inEffect = InEffect.of(hardware.sticksOn, manage = true, charging, s.look)
         if (helperStatus is HelperStatus.Up) play(force = false)
@@ -371,30 +369,47 @@ class LightsCore(
     private fun reconcileInGame(want: Boolean, s: LightsSettings) {
         val activeRule = if (want && inGame) s.inGame else InGameLights.KEEP
         if (activeRule == InGameLights.OFF) {
-            if (!savedSticksBeforeOff && hardware.sticksOn) {
-                savedSticksBeforeOff = true
+            if (!store.ledger.sticksOffInGame && hardware.sticksOn) {
+                store.editLedger { it.offInGame() }
                 put(LightSettings.KEY_ENABLED, Hardware.STICKS_OFF)
                 hardware = device.read()
             }
-        } else if (savedSticksBeforeOff) {
-            savedSticksBeforeOff = false
-            put(LightSettings.KEY_ENABLED, Hardware.STICKS_ON)
-            hardware = device.read()
+        } else if (store.ledger.sticksOffInGame) {
+            restoreInGameOff()
         }
 
         if (activeRule == InGameLights.DIM) {
-            if (savedBrightnessBeforeDim == null && hardware.brightnessPercent > IN_GAME_DIM_PERCENT) {
-                savedBrightnessBeforeDim = hardware.brightness ?: Hardware.brightnessValue(hardware.brightnessPercent)
+            if (store.ledger.brightnessBeforeDim == null && hardware.brightnessPercent > IN_GAME_DIM_PERCENT) {
+                val before = hardware.brightness ?: Hardware.brightnessValue(hardware.brightnessPercent)
+                store.editLedger { it.dim(before) }
                 put(LightSettings.KEY_BRIGHTNESS, Hardware.brightnessValue(IN_GAME_DIM_PERCENT))
                 hardware = device.read()
             }
-        } else if (savedBrightnessBeforeDim != null) {
-            val restore = savedBrightnessBeforeDim
-            savedBrightnessBeforeDim = null
-            if (restore != null) {
-                put(LightSettings.KEY_BRIGHTNESS, restore)
-                hardware = device.read()
-            }
+        } else if (store.ledger.brightnessBeforeDim != null) {
+            restoreInGameDim()
+        }
+    }
+
+    private fun restoreInGameOff() {
+        if (!store.ledger.sticksOffInGame) return
+        if (hardware.sticksOn) {
+            // The owner already turned sticks back on externally.
+            store.editLedger { it.clearOffInGame() }
+        } else if (put(LightSettings.KEY_ENABLED, Hardware.STICKS_ON)) {
+            store.editLedger { it.clearOffInGame() }
+            hardware = device.read()
+        }
+    }
+
+    private fun restoreInGameDim() {
+        val restore = store.ledger.brightnessBeforeDim ?: return
+        val dimmed = Hardware.brightnessValue(IN_GAME_DIM_PERCENT)
+        if (!LightsMigration.sameNumber(hardware.brightness, dimmed)) {
+            // Something else changed brightness since Dim ran: keep that choice.
+            store.editLedger { it.clearDim() }
+        } else if (put(LightSettings.KEY_BRIGHTNESS, restore)) {
+            store.editLedger { it.clearDim() }
+            hardware = device.read()
         }
     }
 
@@ -497,12 +512,16 @@ class LightsCore(
      * unknown, so with one the colour is put back unless the key shows the ledger's colour.
      */
     private fun settleLeftLedger() {
-        val key = device.read().colour
+        hardware = device.read()
+        restoreInGameOff()
+        restoreInGameDim()
         val l = store.ledger
+        if (!l.colourRecorded) return
+        val key = hardware.colour
         val ours = fixedColour(InEffect.of(sticksOn = true, manage = true, charging, store.value.look))
         when {
-            l.colourRecorded && sameColour(key, l.colourBefore) -> store.editLedger { it.handedBack() }
-            ours != null && !sameColour(key, ours) -> store.editLedger { it.handedBack() }
+            sameColour(key, l.colourBefore) -> store.editLedger { it.clearColour() }
+            ours != null && !sameColour(key, ours) -> store.editLedger { it.clearColour() }
             else -> handBack()
         }
     }
@@ -545,7 +564,7 @@ class LightsCore(
         val l = store.ledger
         val ok = !l.colourRecorded || put(LightSettings.KEY_COLOR, l.colourBefore)
         if (ok) {
-            store.editLedger { it.handedBack() }
+            store.editLedger { it.clearColour() }
             sendLedger()
         } else {
             problem("Could not put back the Thor's colours")

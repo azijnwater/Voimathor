@@ -465,7 +465,7 @@ private fun DualScreenTileEditorContent(
                         val idx = board.keys.indexOf(selectedKey)
                         val p = if (idx >= 0) idx / perPage + 1 else activePage + 1
                         val slot = if (idx >= 0) idx % perPage + 1 else 1
-                        Txt("Page $p · Slot $slot · Tap any bottom slot to move/swap", style = VoimaType.Muted, maxLines = 1)
+                        Txt("Page $p · Slot $slot · Tap any bottom slot to move here", style = VoimaType.Muted, maxLines = 1)
                     }
                 }
                 if (isAdding) {

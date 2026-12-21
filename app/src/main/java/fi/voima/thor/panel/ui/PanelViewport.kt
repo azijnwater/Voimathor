@@ -18,9 +18,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelPalette
 import fi.voima.thor.panel.theme.PanelStyle
-import fi.voima.thor.ui.theme.Nunito
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.ReadOnlyComposable
 import fi.voima.thor.panel.theme.PanelThemes
@@ -31,6 +31,9 @@ val LocalPanelPalette = staticCompositionLocalOf<PanelPalette> { PanelThemes.STO
 
 /** Active [PanelStyle] provided inside [PanelViewport]. */
 val LocalPanelStyle = staticCompositionLocalOf { PanelStyle.AYN }
+
+/** The font the panel draws in, resolved for its style (never [PanelFont.STYLE]). */
+val LocalPanelFont = staticCompositionLocalOf { PanelFont.ROBOTO }
 
 /** [text] in the active panel style's letter case (see [PanelStyle.label]). */
 @Composable
@@ -72,6 +75,7 @@ fun PanelViewport(
     palette: PanelPalette,
     modifier: Modifier = Modifier,
     style: PanelStyle = PanelStyle.AYN,
+    font: PanelFont = PanelFont.DEFAULT,
     cardAlpha: Float = 1f,
     content: @Composable BoxWithConstraintsScope.() -> Unit,
 ) {
@@ -90,6 +94,7 @@ fun PanelViewport(
             ThorMetrics.THOR_BOTTOM_HEIGHT_PX
         }
         val normalizedDensity = ThorMetrics.normalizedDensity(widthPx, heightPx)
+        val shown = font.resolve(style)
         val canonicalHeightDp = heightPx / normalizedDensity
         val maxContentWidthDp = ThorMetrics.maxContentWidthCanonicalDp(canonicalHeightDp).dp
 
@@ -97,12 +102,11 @@ fun PanelViewport(
             LocalDensity provides Density(density = normalizedDensity, fontScale = 1.0f),
             LocalPanelPalette provides palette,
             LocalPanelStyle provides style,
-            // AYN Style keeps the system font (Roboto); Voima Style uses the app's Nunito.
-            LocalTextStyle provides if (style == PanelStyle.VOIMA) {
-                LocalTextStyle.current.copy(fontFamily = Nunito, fontFeatureSettings = "tnum")
-            } else {
-                LocalTextStyle.current
-            },
+            LocalPanelFont provides shown,
+            // Roboto is the system font; bundled fonts get tabular figures so changing numbers don't jitter.
+            LocalTextStyle provides (
+                shown.family?.let { LocalTextStyle.current.copy(fontFamily = it, fontFeatureSettings = "tnum") } ?: LocalTextStyle.current
+            ),
             LocalPanelCardColor provides palette.panelBackground.copy(alpha = cardAlpha),
             LocalPanelNormalizedDensity provides normalizedDensity,
         ) {

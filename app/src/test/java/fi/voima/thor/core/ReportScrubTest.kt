@@ -6,6 +6,14 @@ import org.junit.Test
 class ReportScrubTest {
     private fun scrub(s: String) = ReportScrub.scrub(s)
 
+    @Test fun masksWhatAContentUriPointsAtButKeepsItsProvider() {
+        assertEquals(
+            "Permission Denial: writing content://com.android.externalstorage.documents/<path> requires grant",
+            scrub("Permission Denial: writing content://com.android.externalstorage.documents/tree/primary%3AJane%20Doe/document/primary%3AJane%20Doe requires grant"),
+        )
+        assertEquals("open 'content://media/<path>' failed", scrub("open 'content://media/external/video/media/1234' failed"))
+    }
+
     @Test fun masksEmailAddresses() {
         assertEquals("signed in as <email> today", scrub("signed in as jane.doe+thor@example.co.uk today"))
     }

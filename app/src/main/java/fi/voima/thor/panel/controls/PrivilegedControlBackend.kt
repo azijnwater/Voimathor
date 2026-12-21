@@ -67,8 +67,8 @@ interface PrivilegedControlBackend {
     fun getImePinMode(): Int
     fun setImePinMode(mode: Int): Boolean
 
-    fun swapDisplayTasks(): Boolean
-    fun clearRecentTasks(): Boolean
+    fun swapDisplayTasks(): Int
+    fun clearRecentTasks(): Int
     fun forceStopPackage(packageName: String): Boolean
     fun lockScreen(): Boolean
 
@@ -141,9 +141,9 @@ class RootShellControlBackend(
 
     override fun setImePinMode(mode: Int): Boolean = false
 
-    override fun swapDisplayTasks(): Boolean = false
+    override fun swapDisplayTasks(): Int = -1
 
-    override fun clearRecentTasks(): Boolean = false
+    override fun clearRecentTasks(): Int = -1
 
     override fun forceStopPackage(packageName: String): Boolean {
         return root.exec("am force-stop ${RootClient.quote(packageName)}").isSuccess

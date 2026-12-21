@@ -174,7 +174,7 @@ internal fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, exis
         ) { fan = it }
         if (auto) {
             val offers = st.screenHz?.let { FrameTarget.offered(it) }.orEmpty()
-            FrameTargetRow(offers, FrameTarget.resolve(share, st.screenHz).running) { share = it }
+            FrameTargetRow(offers, FrameTarget.resolve(share, st.screenHz).running, frameGenNote(st).takeIf { st.auto?.pkg == app.packageName }) { share = it }
             if (offers.isNotEmpty()) Txt("Auto keeps this game's own target, starting from the global one.", style = VoimaType.Muted)
             // Tuning rows show with Advanced settings, or while this game has its own value for them.
             if (advanced || park != null) {

@@ -161,17 +161,35 @@ object RecordCodec {
         }
     }
 
+    /** Skips exactly [bytes] from [input], throwing [EOFException] if EOF is reached early. */
+    fun skipExact(input: DataInputStream, bytes: Int) {
+        var remaining = bytes
+        while (remaining > 0) {
+            val skipped = input.skipBytes(remaining)
+            if (skipped > 0) {
+                remaining -= skipped
+            } else {
+                if (input.read() < 0) throw EOFException("unexpected EOF skipping $remaining bytes")
+                remaining--
+            }
+        }
+    }
+
     /**
      * Streams the next record without allocating per-sample byte arrays: invokes [onSample] with [scratch]'s array
      * (valid only for the duration of the callback), [onFormat] for formats, or [onFailed] for failures.
+     * When [trackFilter] is non-null, samples for other tracks have their payload skipped without copying into
+     * [scratch] and invoke [onSkippedSample] with the skipped payload byte length.
      * Returns false at clean EOF.
      */
     inline fun readInto(
         input: DataInputStream,
         scratch: SampleScratch,
+        trackFilter: Track? = null,
         onSample: (track: Track, ptsUs: Long, key: Boolean, data: ByteArray, size: Int) -> Unit,
         onFormat: (track: Track, format: TrackFormat) -> Unit,
         onFailed: (reason: CaptureFailure) -> Unit,
+        onSkippedSample: (size: Int) -> Unit = {},
     ): Boolean {
         val tag = input.read()
         if (tag < 0) return false
@@ -182,9 +200,14 @@ object RecordCodec {
                 val pts = input.readLong()
                 val size = input.readInt()
                 require(size in 0..MAX_SAMPLE) { "sample size $size" }
-                val buf = scratch.ensure(size)
-                input.readFully(buf, 0, size)
-                onSample(track, pts, key, buf, size)
+                if (trackFilter != null && track != trackFilter) {
+                    skipExact(input, size)
+                    onSkippedSample(size)
+                } else {
+                    val buf = scratch.ensure(size)
+                    input.readFully(buf, 0, size)
+                    onSample(track, pts, key, buf, size)
+                }
             }
             FORMAT -> {
                 val track = Track.entries[input.readUnsignedByte()]

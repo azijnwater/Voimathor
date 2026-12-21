@@ -20,15 +20,19 @@ class PanelTileDismissTest {
     private val dismissed = mutableListOf<Boolean>()
     private val started = mutableListOf<Int>()
 
+    private var nextGen = 0L
+
     @Before fun hook() {
         runtime.onRequestDismissOverlay = { dismissed += it }
-        runtime.onRequestStartScreenRecord = { started += it }
+        runtime.onRequestReserveScreenRecord = { ++nextGen }
+        runtime.onRequestStartScreenRecord = { _, target, _, _ -> started += target }
         runtime.onOverlayVisibilityChanged(true)
     }
 
     @After fun unhook() {
         runtime.onOverlayVisibilityChanged(false)
         runtime.onRequestDismissOverlay = null
+        runtime.onRequestReserveScreenRecord = null
         runtime.onRequestStartScreenRecord = null
     }
 

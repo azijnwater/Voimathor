@@ -128,7 +128,7 @@ class SystemScreenUiTest {
         settle()
         click("Credits")
         settle()
-        assertTrue(shows("Nunito and JetBrains Mono"))
+        assertTrue(shows("Nunito, Fredoka and JetBrains Mono"))
     }
 
     @Test fun copyReportPutsOneTextWithEverySectionOnTheClipboard() {

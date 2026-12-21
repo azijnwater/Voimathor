@@ -22,6 +22,9 @@ object VoimaPower {
     /** Optional hook notified when foreground game presence changes (e.g. for smart stick lights). */
     @Volatile var onForegroundGameChanged: ((Context, Boolean) -> Unit)? = null
 
+    /** Optional hook notified with the foreground top-screen package (or null when neutral/off). */
+    @Volatile var onForegroundAppChanged: ((Context, String?) -> Unit)? = null
+
     private fun host(context: Context): PowerHost {
         val app = context.applicationContext
         instance?.takeIf { instanceApp === app }?.let { return it }
@@ -54,8 +57,11 @@ object VoimaPower {
 
     fun state(context: Context): StateFlow<PowerState> = of(context).state
 
-    /** Ticks once a second while collected or while an Auto session runs. */
+    /** Ticks once a second while collected or while an Auto session runs (without tachometer RPM reads). */
     fun sample(context: Context): StateFlow<PowerSample> = host(context).sample
+
+    /** Like [sample], and also demands fan tachometer RPM reads while collected (for FanPage only). */
+    fun sampleWithRpm(context: Context): StateFlow<PowerSample> = host(context).sampleWithRpm
 
     fun banners(context: Context): SharedFlow<String> = host(context).banners
 

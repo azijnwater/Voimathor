@@ -2,6 +2,12 @@ package fi.voima.thor.power.auto
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.power.device.BufferFates
+import fi.voima.thor.power.device.Bursts
+import fi.voima.thor.power.device.FrameGenSource
+import fi.voima.thor.power.device.FrameProbe
+import fi.voima.thor.power.device.FrameRead
+import fi.voima.thor.power.device.OverlayLayer
 import fi.voima.thor.power.device.FrameWindow
 import fi.voima.thor.power.device.GpuTable
 import fi.voima.thor.power.device.PowerMode
@@ -57,13 +63,19 @@ class FakeIo : AutoIo {
     var gpuBusy = "50 %"
     var ps: String? = null
     val frameCalls = mutableListOf<Triple<String, Int, Int>>()
+    /** A whole read, probe included, for a target fps and whether a probe was asked; [window] when null. */
+    var read: ((Int, Boolean) -> FrameRead?)? = null
+    val probes = mutableListOf<Boolean>()
+    val overlays = mutableListOf<String?>()
     val shells = mutableListOf<String>()
     var stops = 0
     private var reads = 0L
 
-    override fun frames(pkg: String, targetFps: Int, refreshHz: Int): FrameWindow? {
+    override fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean, overlay: String?): FrameRead? {
         frameCalls += Triple(pkg, targetFps, refreshHz)
-        return window(targetFps)
+        probes += probe
+        overlays += overlay
+        return read?.let { it(targetFps, probe) } ?: window(targetFps)?.let { FrameRead(it) }
     }
     override fun framesStop() {
         stops++
@@ -91,7 +103,7 @@ class AutoRunnerTest {
         override fun modesHz() = listOf(60f, 120f)
         override fun currentHz() = 60f
     }
-    private val runner = AutoRunner(host, io, { settings }, { rates }, display, memory, { clock }).also { it.attach() }
+    private val runner = AutoRunner(host, io, { settings }, { rates }, display, memory, { clock }, frameGenOn = true).also { it.attach() }
 
     private fun tick(n: Int = 1) = repeat(n) {
         host.tick()
@@ -302,7 +314,7 @@ class AutoRunnerTest {
         val loop = FakeLoop()
         val engine = PowerEngine(store, port, port.fs, { Readings(cpuC = 60, gpuC = 60) }, loop, FakeWakeLock())
         val io = FakeIo()
-        val runner = AutoRunner(EngineHost(engine), io, { store.value }, { rates }, display, AutoMemory(InMemoryStorage()), { loop.now })
+        val runner = AutoRunner(EngineHost(engine), io, { store.value }, { rates }, display, AutoMemory(InMemoryStorage()), { loop.now }, frameGenOn = true)
         runner.attach()
         engine.start(run = true, screenOn = true)
         loop.runReady()
@@ -319,5 +331,84 @@ class AutoRunnerTest {
         assertNull(runner.status.value)
         assertEquals(1, io.stops)
         assertEquals(emptyMap<String, Int>(), engine.desired.value!!.frameCaps)
+    }
+
+    // ---- Frame generation ----
+
+    private val pairs = FrameProbe(BufferFates(64, 0), Bursts(128, 64), null)
+    private val plain = FrameProbe(BufferFates(64, 0), Bursts(128, 128), null)
+
+    private fun reads(fps: Double, probe: () -> FrameProbe) {
+        io.read = { _, probed -> FrameRead(FrameWindow(fps.toLong(), fps, 0), if (probed) probe() else null) }
+    }
+
+    @Test fun frameGenerationAboveTheTargetLiftsTheCapUntilItGoesAway() {
+        rates = RefreshRates("60.0", "60.0")
+        settings = settings.copy(frameShare = FrameShare.QUARTER)
+        reads(60.0) { pairs }
+        host.game = pkg
+        tick()
+        assertEquals("one probe isn't enough", 30, host.last!!.frameFps)
+        tick(4)
+        assertNull("a 30 cap would drop every generated frame", host.last!!.frameFps)
+        val status = runner.status.value!!
+        assertEquals(2, status.frameGen!!.multiplier)
+        assertEquals(30.0, status.frameGen!!.realFps, 0.01)
+        assertTrue(status.frameGenPaces)
+        assertEquals(listOf(true, false, false, false, true), io.probes.take(5))
+
+        reads(30.0) { plain }
+        tick(20)
+        assertEquals("the cap comes back once frame generation is gone", 30, host.last!!.frameFps)
+        assertNull(runner.status.value!!.frameGen)
+        assertFalse(runner.status.value!!.capLifted)
+    }
+
+    @Test fun frameGenerationAtTheTargetKeepsTheCap() {
+        rates = RefreshRates("60.0", "60.0")
+        settings = settings.copy(frameShare = FrameShare.HALF)
+        reads(60.0) { pairs }
+        host.game = pkg
+        tick(5)
+        assertEquals(2, runner.status.value!!.frameGen?.multiplier)
+        assertEquals(60, host.last!!.frameFps)
+        assertFalse(runner.status.value!!.frameGenPaces)
+    }
+
+    @Test fun dropsUnderItsOwnCapAreCheckedWithoutTheCap() {
+        rates = RefreshRates("60.0", "60.0")
+        settings = settings.copy(frameShare = FrameShare.QUARTER)
+        reads(28.4) { FrameProbe(BufferFates(64, 60), Bursts(128, 128), null) }
+        host.game = pkg
+        tick()
+        assertNull("lifted to look", host.last!!.frameFps)
+        assertTrue(runner.status.value!!.capLifted)
+        assertNull(runner.status.value!!.frameGen)
+        tick(4)
+        assertEquals(2, runner.status.value!!.frameGen?.multiplier)
+        assertNull(host.last!!.frameFps)
+    }
+
+    @Test fun anOverlaysFramesAreTheShownRate() {
+        rates = RefreshRates("60.0", "60.0")
+        settings = settings.copy(frameShare = FrameShare.HALF)
+        val overlay = FrameProbe(BufferFates(30, 0), Bursts(30, 30), OverlayLayer("com.fg.overlay/Overlay#9", 60.0))
+        io.read = { _, probed -> FrameRead(FrameWindow(30, 30.0, 0), overlay.takeIf { probed }, FrameWindow(60, 60.0, 0)) }
+        host.game = pkg
+        tick(5)
+        assertEquals(FrameGenSource.OVERLAY, runner.status.value!!.frameGen?.source)
+        tick()
+        assertEquals("com.fg.overlay/Overlay#9", io.overlays.last())
+        assertEquals("the game layer is late against 60 / 2", Triple(pkg, 30, 60), io.frameCalls.last())
+        assertEquals("the cap only touches the game, not the overlay", 60, host.last!!.frameFps)
+        assertFalse(runner.status.value!!.notRendering)
+    }
+
+    @Test fun withoutFrameGenerationNothingChanges() {
+        host.game = pkg
+        tick(10)
+        assertTrue(host.outputs.all { it?.frameFps == 120 })
+        assertNull(runner.status.value!!.frameGen)
+        assertTrue(io.overlays.all { it == null })
     }
 }

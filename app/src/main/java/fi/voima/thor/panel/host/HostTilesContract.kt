@@ -36,6 +36,8 @@ data class HostTileState(
     val selected: Int? = null,
     /** A muted line under the menu's title, such as when the choice takes effect. */
     val note: String? = null,
+    /** A short status shown with the tile's reading, such as "FG 2x" on the FPS card. */
+    val badge: String? = null,
 )
 
 /** One choice in a host tile's menu. */
@@ -55,6 +57,9 @@ interface HostTilesDelegate {
     fun choose(id: HostTileId, option: Int) {}
 
     fun refresh()
+
+    /** Called when the panel overlay hides so transient confirmations or lookups can cancel. */
+    fun onPanelHidden() {}
 }
 
 /**

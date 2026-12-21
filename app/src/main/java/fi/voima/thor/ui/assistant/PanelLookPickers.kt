@@ -37,6 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
+import fi.voima.thor.panel.theme.CustomThemeColors
+import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
@@ -98,30 +100,24 @@ private fun StyleCard(style: PanelStyle, picked: Boolean, modifier: Modifier, on
     }
 }
 
-/**
- * Every panel theme as a small panel preview with its name, in [PanelThemes.THEME_GROUPS]. [compact] drops the group
- * captions, for the setup step.
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ThemeSwatchGrid(
+    group: PanelThemes.ThemeGroup,
     selected: Int,
     customAccentArgb: Int,
+    customColors: CustomThemeColors,
     onSelect: (Int) -> Unit,
-    groups: List<PanelThemes.ThemeGroup> = PanelThemes.THEME_GROUPS,
-    showGroupTitles: Boolean = true,
 ) {
     // As many swatches of at least 112 dp as fit, widened so every row spans the card.
     BoxWithConstraints {
         val perRow = ((maxWidth + 10.dp) / 122.dp).toInt().coerceAtLeast(1)
         val width = (maxWidth - 10.dp * (perRow - 1)) / perRow
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            groups.forEach { group ->
-                if (showGroupTitles) BasicText(group.title, Modifier.padding(start = 4.dp, top = 4.dp), style = VoimaType.Caption)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
-                    maxItemsInEachRow = perRow) {
-                    group.ids.forEach { id -> ThemeSwatch(id, id == selected, customAccentArgb, width) { onSelect(id) } }
-                }
+            BasicText(group.title, Modifier.padding(start = 4.dp, top = 4.dp), style = VoimaType.Caption)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                maxItemsInEachRow = perRow) {
+                group.ids.forEach { id -> ThemeSwatch(id, id == selected, customAccentArgb, customColors, width) { onSelect(id) } }
             }
         }
     }
@@ -129,15 +125,21 @@ internal fun ThemeSwatchGrid(
 
 /**
  * Every panel theme in one row that scrolls sideways, for setup: Left and Right on the D-pad walk through them all,
- * and the row starts at the picked one.
+ * and the row starts at the picked one. Custom shows only once picked: its colours are set in Appearance.
  */
 @Composable
-internal fun ThemeStrip(selected: Int, customAccentArgb: Int, onSelect: (Int) -> Unit) {
+internal fun ThemeStrip(
+    selected: Int,
+    customAccentArgb: Int,
+    customColors: CustomThemeColors = CustomThemeColors.DEFAULT,
+    onSelect: (Int) -> Unit,
+) {
     val scroll = rememberScrollState()
     val density = LocalDensity.current
+    val ids = PanelThemes.ALL_THEME_IDS.filter { it != PanelThemeId.CUSTOM || it == selected }
     // The picked theme stays in view, one swatch in from the edge, whoever picks it (a tap here or the panel).
     LaunchedEffect(selected) {
-        val index = PanelThemes.ALL_THEME_IDS.indexOf(selected).coerceAtLeast(0)
+        val index = ids.indexOf(selected).coerceAtLeast(0)
         val step = with(density) { (STRIP_SWATCH + 10.dp).roundToPx() }
         val view = snapshotFlow { scroll.viewportSize }.first { it > 0 }
         val left = step * index
@@ -149,8 +151,8 @@ internal fun ThemeStrip(selected: Int, customAccentArgb: Int, onSelect: (Int) ->
         scroll.scrollTo(target.coerceIn(0, scroll.maxValue))
     }
     Row(Modifier.fillMaxWidth().horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        PanelThemes.ALL_THEME_IDS.forEach { id ->
-            ThemeSwatch(id, id == selected, customAccentArgb, STRIP_SWATCH) { onSelect(id) }
+        ids.forEach { id ->
+            ThemeSwatch(id, id == selected, customAccentArgb, customColors, STRIP_SWATCH) { onSelect(id) }
         }
     }
 }
@@ -158,8 +160,15 @@ internal fun ThemeStrip(selected: Int, customAccentArgb: Int, onSelect: (Int) ->
 private val STRIP_SWATCH = 116.dp
 
 @Composable
-private fun ThemeSwatch(themeId: Int, picked: Boolean, customAccentArgb: Int, width: Dp, onClick: () -> Unit) {
-    val dark = PanelThemes.resolve(themeId, systemDark = true, customAccentArgb = customAccentArgb)
+private fun ThemeSwatch(
+    themeId: Int,
+    picked: Boolean,
+    customAccentArgb: Int,
+    customColors: CustomThemeColors,
+    width: Dp,
+    onClick: () -> Unit,
+) {
+    val dark = PanelThemes.resolve(themeId, systemDark = true, customAccentArgb = customAccentArgb, customColors = customColors)
     // Follow system shows its light half on the left, its dark half on the right.
     val light = if (themeId == PanelThemeId.FOLLOW_SYSTEM) PanelThemes.resolve(themeId, systemDark = false) else dark
     Column(
@@ -195,5 +204,37 @@ private fun ThemeSwatch(themeId: Int, picked: Boolean, customAccentArgb: Int, wi
             }
         }
         Txt(PanelThemes.name(themeId), style = (if (picked) VoimaType.BodyStrong else VoimaType.Body).copy(fontSize = 14.sp), maxLines = 1)
+    }
+}
+
+/** The panel fonts as cards, each lettered in its own font. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PanelFontPicker(selected: PanelFont, style: PanelStyle, onSelect: (PanelFont) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val perRow = ((maxWidth + 10.dp) / 150.dp).toInt().coerceIn(1, PanelFont.entries.size)
+        val width = (maxWidth - 10.dp * (perRow - 1)) / perRow
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = perRow) {
+            PanelFont.entries.forEach { font -> FontCard(font, style, font == selected, width) { onSelect(font) } }
+        }
+    }
+}
+
+@Composable
+private fun FontCard(font: PanelFont, style: PanelStyle, picked: Boolean, width: Dp, onClick: () -> Unit) {
+    val shown = font.resolve(style)
+    val sample = TextStyle(fontFamily = shown.family ?: FontFamily.Default, color = Voima.Text)
+    Column(
+        Modifier.width(width)
+            .semantics { this.selected = picked }
+            .focusClick(PickShape, role = Role.RadioButton, onClick = onClick)
+            .background(Voima.Raised, PickShape)
+            .pickBorder(picked)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        BasicText("Aa 60", style = sample.copy(fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+        BasicText(font.title, style = sample.copy(fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold), maxLines = 2)
+        Txt(if (font == PanelFont.STYLE) "Now ${shown.title}" else font.description, style = VoimaType.Muted, maxLines = 2)
     }
 }

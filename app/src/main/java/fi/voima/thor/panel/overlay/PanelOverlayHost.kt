@@ -20,7 +20,6 @@ import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -64,6 +63,7 @@ class PanelOverlayHost(
     private val uiState: StateFlow<ThorPanelUiState>,
     private val callbacks: ThorPanelCallbacks,
     private val onVisibilityChanged: (visible: Boolean) -> Unit = {},
+    private val onTouchLockBypassChanged: (bypassed: Boolean) -> Unit = {},
     private val ipcExecutor: Executor = defaultIpcExecutor(),
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -118,6 +118,7 @@ class PanelOverlayHost(
 
             if (dualModeTouchLocked) {
                 touchLockBypassed = true
+                onTouchLockBypassChanged(true)
                 ipcExecutor.execute {
                     bridge.setSystemProperty(
                         ThorSystemControls.PROP_TEMP_DISABLED_TOUCH,
@@ -126,6 +127,7 @@ class PanelOverlayHost(
                 }
             } else {
                 touchLockBypassed = false
+                onTouchLockBypassChanged(false)
             }
 
             val normalizedDensity = ThorMetrics.normalizedDensity(displayWidthPx, displayHeightPx)
@@ -164,17 +166,6 @@ class PanelOverlayHost(
                         sessions
                     } else null
                     val track = media?.track
-                    val takeInput = track != null && state.mediaDpad
-                    LaunchedEffect(takeInput) {
-                        if (isAttachedToWindow && isFocusable != takeInput) {
-                            isFocusable = takeInput
-                            isFocusableInTouchMode = takeInput
-                            val flag = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            lp.flags = if (takeInput) lp.flags and flag.inv() else lp.flags or flag
-                            wm.updateViewLayout(this@apply, lp)
-                            if (takeInput) requestFocus()
-                        }
-                    }
                     ThorPanelScreen(
                         media = track,
                         onMediaCommand = { media?.command(it) },
@@ -359,6 +350,7 @@ class PanelOverlayHost(
             restoreTouchLockIfBypassed(stillTouchLocked = true)
         } else {
             touchLockBypassed = false
+            onTouchLockBypassChanged(false)
         }
 
         if (wasShowing) {
@@ -370,6 +362,7 @@ class PanelOverlayHost(
     private fun restoreTouchLockIfBypassed(stillTouchLocked: Boolean) {
         if (touchLockBypassed) {
             touchLockBypassed = false
+            onTouchLockBypassChanged(false)
             if (stillTouchLocked) {
                 ipcExecutor.execute {
                     bridge.setSystemProperty(
@@ -456,9 +449,12 @@ class PanelOverlayHost(
         const val TRANSITION_DURATION_MS: Long = 200L
 
         const val EXTRA_OPEN_ASSISTANT_SETTINGS: String = "fi.voima.thor.extra.OPEN_ASSISTANT_SETTINGS"
+        const val EXTRA_OPEN_APPEARANCE: String = "fi.voima.thor.extra.OPEN_APPEARANCE"
         const val EXTRA_OPEN_LIGHTS: String = "fi.voima.thor.extra.OPEN_LIGHTS"
         const val EXTRA_OPEN_POWER: String = "fi.voima.thor.extra.OPEN_POWER"
+        const val EXTRA_OPEN_POWER_TUNE: String = "fi.voima.thor.extra.OPEN_POWER_TUNE"
         const val EXTRA_OPEN_FAN: String = "fi.voima.thor.extra.OPEN_FAN"
+        const val EXTRA_OPEN_OVERLAY: String = "fi.voima.thor.extra.OPEN_OVERLAY"
         const val EXTRA_OPEN_SLEEP: String = "fi.voima.thor.extra.OPEN_SLEEP"
 
         @Suppress("DEPRECATION")

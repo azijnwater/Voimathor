@@ -873,4 +873,17 @@ class PowerEngineTest {
         loop.runReady()
         assertTrue(port.batches.isEmpty())
     }
+
+    @Test fun changingSettingsRetriesHelperAfterGiveUp() {
+        running()
+        val startsBefore = port.startCount
+        port.status(HelperStatus.NotRunning("root helper not running"))
+        loop.runReady()
+        assertEquals("root helper not running", engine.problem.value)
+
+        store.setMode(PowerMode.BALANCED)
+        engine.settingsChanged()
+        loop.runReady()
+        assertEquals(startsBefore + 1, port.startCount)
+    }
 }

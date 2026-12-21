@@ -181,4 +181,24 @@ class HelperClientTest {
         responder.join()
         c.stop(HelperOwner.POWER)
     }
+
+    @Test fun aPermanentlySilentHelperIsClosedAndReconnected() {
+        val c = client(timeoutMs = 100)
+        c.start(HelperOwner.POWER)
+        runNext()
+        assertEquals(1, links.size)
+        assertTrue(c.status(HelperOwner.POWER).value is HelperStatus.Up)
+
+        // First timeout keeps the connection alive (allows a single late reply).
+        assertTrue(c.ping().isFailure)
+        assertTrue(c.connected())
+
+        // Second consecutive timeout invalidates the silent connection and triggers reconnect.
+        assertTrue(c.ping().isFailure)
+        assertTrue(!c.connected())
+        runNext()
+        assertEquals(2, links.size)
+        assertTrue(c.status(HelperOwner.POWER).value is HelperStatus.Up)
+        c.stop(HelperOwner.POWER)
+    }
 }

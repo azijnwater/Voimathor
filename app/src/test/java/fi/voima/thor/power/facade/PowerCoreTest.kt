@@ -248,7 +248,7 @@ class PowerCoreTest {
         panel.setFanMode(8)
         assertEquals(FanMode.BALANCED, store.value.fanMode)
         assertEquals(
-            listOf("Auto", "Performance", "Balanced", "Quiet", "Custom", "Thor's own", "Off"),
+            listOf("Auto", "Performance", "Balanced", "Quiet", "Fixed speed", "Thor's own", "Off"),
             panel.fanOptions.map { it.label },
         )
         panel.setCustomFanSpeed(65)

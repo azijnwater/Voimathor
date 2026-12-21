@@ -52,6 +52,7 @@ class BugReportTest {
                 pressOpensPanel = true,
                 holdTurnsBottomOff = false,
                 panelStyle = "Voima Style",
+                font = "Fredoka",
                 theme = "Dark OLED (3)",
                 dimWhenIdle = true,
                 pixelShift = false,
@@ -67,6 +68,7 @@ class BugReportTest {
             Press opens or closes the panel: on
             Hold turns off the bottom screen: off
             Panel style: Voima Style
+            Font: Fredoka
             Theme: Dark OLED (3)
             Dim when idle: on
             Pixel shift: off
@@ -145,11 +147,23 @@ class BugReportTest {
             BugReport.ReplayReport(
                 prefs = ReplayPrefs(enabled = true, length = ClipLength.M1, quality = ReplayQuality.P720_60, audio = ReplayAudio.GAME),
                 state = ReplayState.Recording,
-                folder = "Movies/Voimathor",
             ),
         )
-        assertTrue(text.startsWith("Instant Replay: on\nState: recording\n"))
-        assertTrue("Quality: 720p60\nAudio: Game\nSave folder: Movies/Voimathor\n" in text)
+        assertTrue(text.startsWith("Instant Replay: on\nMode: Always\nState: recording\n"))
+        assertTrue("Quality: 720p60\nAudio: Game\nClip folder: Default folder\nScreenshot folder: Default folder\n" in text)
+    }
+
+    @Test fun theReportNeverNamesAFolderThePlayerPicked() {
+        val prefs = ReplayPrefs(
+            clipTree = "content://com.android.externalstorage.documents/tree/primary%3AJane%20Doe%20Clips",
+            shotTree = "content://com.android.externalstorage.documents/tree/1234-ABCD%3AJaneDoeShots",
+        )
+        val text = BugReport.text(
+            about = listOf("App version" to "1.0.0 (100)"),
+            sections = listOf("Replay" to BugReport.replayText(BugReport.ReplayReport(prefs, ReplayState.Off))),
+        )
+        assertTrue("Clip folder: Custom folder\nScreenshot folder: Custom folder\n" in text)
+        listOf("Jane", "Doe", "1234-ABCD", "SD card", "externalstorage").forEach { assertTrue("leaks $it", it !in text) }
     }
 
     private fun soundWithZen(zen: Int) = BugReport.SoundReport(

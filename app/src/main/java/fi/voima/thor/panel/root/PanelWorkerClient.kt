@@ -33,6 +33,19 @@ class PanelWorkerClient(
     private val spawnLock = Any()
     @Volatile private var displayWakeCallbackBinder: Binder? = null
     @Volatile private var lastSpawnElapsedMs: Long = 0L
+    @Volatile private var screenOn = true
+    @Volatile private var brightnessListener: ((Int) -> Unit)? = null
+    private val brightnessCallback = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code == WorkerProtocol.TX_ON_BRIGHTNESS_CHANGED) {
+                data.enforceInterface(WorkerProtocol.BRIGHTNESS_CALLBACK_DESCRIPTOR)
+                val displayId = data.readInt()
+                brightnessListener?.invoke(displayId)
+                return true
+            }
+            return super.onTransact(code, data, reply, flags)
+        }
+    }
 
     val isConnected: Boolean
         get() = activeBinder.get()?.isBinderAlive == true
@@ -76,6 +89,7 @@ class PanelWorkerClient(
                 return null
             }
             activeBinder.set(binder)
+            if (brightnessListener != null && screenOn) sendBrightnessCallback(binder, brightnessCallback)
             return binder
         } finally {
             pendingLatch.set(null)
@@ -108,11 +122,41 @@ class PanelWorkerClient(
     }
 
     fun setInteractive(interactive: Boolean): Boolean {
-        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return false
-        return transact(binder, WorkerProtocol.TX_SET_INTERACTIVE, { data ->
+        screenOn = interactive
+        val binder = activeBinder.get()?.takeIf { it.isBinderAlive }
+        val sent = binder != null && transact(binder, WorkerProtocol.TX_SET_INTERACTIVE, { data ->
             data.writeInt(if (interactive) 1 else 0)
         }, { true }) == true
+        if (interactive && brightnessListener != null) registerBrightnessCallback()
+        return sent
     }
+
+    /**
+     * Reports brightness changes on the Thor's two screens, whoever made them, to [listener] on a binder
+     * thread; `null` stops. Only active while [listener] is set (typically while the panel overlay is visible);
+     * passing `null` unpins the worker without spawning one.
+     */
+    fun watchBrightness(listener: ((Int) -> Unit)?): Boolean {
+        brightnessListener = listener
+        if (listener == null) {
+            val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return true
+            return sendBrightnessCallback(binder, null)
+        }
+        return !screenOn || registerBrightnessCallback()
+    }
+
+    private fun registerBrightnessCallback(): Boolean {
+        val existing = activeBinder.get()?.takeIf { it.isBinderAlive }
+        if (existing != null) return sendBrightnessCallback(existing, brightnessCallback)
+        return ensureConnected() != null
+    }
+
+    private fun sendBrightnessCallback(binder: IBinder, callback: IBinder?): Boolean =
+        transact(binder, WorkerProtocol.TX_SET_BRIGHTNESS_CALLBACK, { data ->
+            data.writeStrongBinder(callback)
+        }, { reply ->
+            reply.readInt() != 0
+        }) == true
 
     fun shutdown() {
         val binder = activeBinder.getAndSet(null) ?: return
@@ -194,9 +238,15 @@ class PanelWorkerClient(
         return transact(binder, WorkerProtocol.TX_SKIP_SCREENSHOT, { it.writeTypedObject(surface, 0) }, { it.readInt() != 0 }) == true
     }
 
-    fun swapDisplayTasks(): Boolean {
-        val binder = ensureConnected() ?: return false
-        return transact(binder, WorkerProtocol.TX_SWAP_DISPLAY_TASKS, {}, { it.readInt() != 0 }) == true
+    /** Non-blocking variant for UI/relayout threads: applies immediately only when a worker binder is already live. */
+    fun skipScreenshotIfConnected(surface: SurfaceControl): Boolean? {
+        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return null
+        return transact(binder, WorkerProtocol.TX_SKIP_SCREENSHOT, { it.writeTypedObject(surface, 0) }, { it.readInt() != 0 }) == true
+    }
+
+    fun swapDisplayTasks(): Int {
+        val binder = ensureConnected() ?: return -1
+        return transact(binder, WorkerProtocol.TX_SWAP_DISPLAY_TASKS, {}, { it.readInt() }) ?: -1
     }
 
     fun clearAllRecentTasks(): Int {
@@ -335,16 +385,34 @@ class PanelWorkerClient(
         })
     }
 
-    fun stopScreenRecord(reason: String = "user"): ScreenRecordState? {
-        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return null
-        return transact(binder, WorkerProtocol.TX_STOP_SCREEN_RECORD, { data ->
+    fun stopScreenRecord(reason: String = "user"): ScreenRecordState? =
+        (stopScreenRecordResult(reason) as? ScreenRecordQueryResult.Ok)?.state
+
+    fun stopScreenRecordResult(reason: String = "user"): ScreenRecordQueryResult {
+        val binder = activeBinder.get()?.takeIf { it.isBinderAlive }
+            ?: return ScreenRecordQueryResult.WorkerDead
+        val state = transact(binder, WorkerProtocol.TX_STOP_SCREEN_RECORD, { data ->
             data.writeString(reason)
         }, ::readRecordState)
+        return when {
+            state != null -> ScreenRecordQueryResult.Ok(state)
+            !binder.isBinderAlive -> ScreenRecordQueryResult.WorkerDead
+            else -> ScreenRecordQueryResult.TransactFailed
+        }
     }
 
-    fun getScreenRecordState(): ScreenRecordState? {
-        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return null
-        return transact(binder, WorkerProtocol.TX_GET_SCREEN_RECORD_STATE, {}, ::readRecordState)
+    fun getScreenRecordState(): ScreenRecordState? =
+        (getScreenRecordStateResult() as? ScreenRecordQueryResult.Ok)?.state
+
+    fun getScreenRecordStateResult(): ScreenRecordQueryResult {
+        val binder = activeBinder.get()?.takeIf { it.isBinderAlive }
+            ?: return ScreenRecordQueryResult.WorkerDead
+        val state = transact(binder, WorkerProtocol.TX_GET_SCREEN_RECORD_STATE, {}, ::readRecordState)
+        return when {
+            state != null -> ScreenRecordQueryResult.Ok(state)
+            !binder.isBinderAlive -> ScreenRecordQueryResult.WorkerDead
+            else -> ScreenRecordQueryResult.TransactFailed
+        }
     }
 
     fun setDisplayWakeOnKey(enabled: Boolean, onWake: (() -> Unit)? = null): Boolean {
@@ -376,13 +444,24 @@ class PanelWorkerClient(
         }) == true
     }
 
-    private fun readRecordState(reply: Parcel): ScreenRecordState = ScreenRecordState(
-        recording = reply.readInt() != 0,
-        targetMode = reply.readInt(),
-        elapsedMs = reply.readLong(),
-        outputPath = reply.readString(),
-        lastStopReason = reply.readString(),
-    )
+    private fun readRecordState(reply: Parcel): ScreenRecordState {
+        val recording = reply.readInt() != 0
+        val targetMode = reply.readInt()
+        val elapsedMs = reply.readLong()
+        val outputPath = reply.readString()
+        val lastStopReason = reply.readString()
+        val internalAudioActive = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false
+        val micAudioActive = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false
+        return ScreenRecordState(
+            recording = recording,
+            targetMode = targetMode,
+            elapsedMs = elapsedMs,
+            outputPath = outputPath,
+            lastStopReason = lastStopReason,
+            internalAudioActive = internalAudioActive,
+            micAudioActive = micAudioActive,
+        )
+    }
 
     private inline fun <T> transact(
         binder: IBinder,
@@ -437,4 +516,10 @@ class PanelWorkerClient(
             return true
         }
     }
+}
+
+sealed interface ScreenRecordQueryResult {
+    data class Ok(val state: ScreenRecordState) : ScreenRecordQueryResult
+    data object WorkerDead : ScreenRecordQueryResult
+    data object TransactFailed : ScreenRecordQueryResult
 }

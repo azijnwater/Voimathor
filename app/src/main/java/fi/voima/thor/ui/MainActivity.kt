@@ -30,6 +30,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
@@ -85,11 +89,20 @@ class MainActivity : ComponentActivity() {
     /** Bumped when the panel's Edit button asks for the Bottom screen page (the panel's settings). */
     private val openAssistantSettings = mutableStateOf(0)
 
+    /** Bumped when the panel asks for Bottom screen > Appearance. */
+    private val openAppearance = mutableStateOf(0)
+
     /** Bumped when the Quick Settings tile's long press or panel asks for the Power page. */
     private val openPower = mutableStateOf(0)
 
+    /** Bumped when the panel asks for Power > Performance. */
+    private val openPowerTune = mutableStateOf(0)
+
     /** Bumped when the panel asks for the Power > Fan tab. */
     private val openFan = mutableStateOf(0)
+
+    /** Bumped when the panel asks for Power > Overlay. */
+    private val openOverlay = mutableStateOf(0)
 
     /** Bumped when the panel's Lights dialog asks for the Lights page ([EXTRA_OPEN_LIGHTS]). */
     private val openLights = mutableStateOf(0)
@@ -102,12 +115,15 @@ class MainActivity : ComponentActivity() {
 
     private fun handle(intent: android.content.Intent?) {
         if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_ASSISTANT_SETTINGS, false) == true) openAssistantSettings.value++
+        if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_APPEARANCE, false) == true) openAppearance.value++
         if (intent?.action == android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES ||
             intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_POWER, false) == true
         ) {
             openPower.value++
         }
+        if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_POWER_TUNE, false) == true) openPowerTune.value++
         if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_FAN, false) == true) openFan.value++
+        if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_OVERLAY, false) == true) openOverlay.value++
         if (intent?.getBooleanExtra(EXTRA_OPEN_LIGHTS, false) == true) openLights.value++
         if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_SLEEP, false) == true) openSleep.value++
     }
@@ -146,25 +162,43 @@ class MainActivity : ComponentActivity() {
                 var rerun by rememberSaveable { mutableStateOf(false) }
                 // Leaving a rerun, either way, lands back on System where it was started.
                 var backToSystem by rememberSaveable { mutableStateOf(false) }
+                var resetting by remember { mutableStateOf(false) }
+                val resetScope = rememberCoroutineScope()
                 val leaveRerun = { rerun = false; backToSystem = true }
                 // Setup is mandatory: until it is finished the wizard is the whole app; a rerun can be left. Off a
                 // Thor the wizard only says so, even when a restored backup marks setup finished.
-                if (!settings.onboardingDone || !Thor.supported()) SetupWizard(core) { rerun = false; backToSystem = false }
+                if (!settings.onboardingDone || !Thor.supported()) SetupWizard(core) {
+                    rerun = false
+                    backToSystem = false
+                    VoimaService.start(this@MainActivity)
+                }
                 else if (rerun) SetupWizard(core, exit = leaveRerun, finished = leaveRerun)
                 else {
                     val nav = rememberAppNav(if (backToSystem) Dest.SYSTEM else Dest.HOME)
                     AppShell(
                         core, openAssistantSettings.value,
                         nav = nav,
+                        openAppearance = openAppearance.value,
                         openPower = openPower.value,
+                        openPowerTune = openPowerTune.value,
                         openFan = openFan.value,
+                        openOverlay = openOverlay.value,
                         openLights = openLights.value,
                         openSleep = openSleep.value,
                         rerunSetup = { rerun = true },
                         onResetAll = {
-                            rerun = false
-                            backToSystem = false
-                            AppConfigResetter.resetAll(this@MainActivity)
+                            if (!resetting) {
+                                resetting = true
+                                rerun = false
+                                backToSystem = false
+                                resetScope.launch(Dispatchers.IO) {
+                                    try {
+                                        AppConfigResetter.resetAll(this@MainActivity)
+                                    } finally {
+                                        withContext(Dispatchers.Main) { resetting = false }
+                                    }
+                                }
+                            }
                         },
                     )
                     val changes = remember(since) {
@@ -192,8 +226,11 @@ fun AppShell(
     core: VoimaCore,
     openAssistantSettings: Int = 0,
     start: Dest = Dest.HOME,
+    openAppearance: Int = 0,
     openPower: Int = 0,
+    openPowerTune: Int = 0,
     openFan: Int = 0,
+    openOverlay: Int = 0,
     openLights: Int = 0,
     openSleep: Int = 0,
     onResetAll: () -> Unit = {},
@@ -205,8 +242,13 @@ fun AppShell(
     androidx.compose.runtime.LaunchedEffect(openAssistantSettings) {
         if (openAssistantSettings > 0) nav.go(AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.QUICK_TOGGLES.name))
     }
+    androidx.compose.runtime.LaunchedEffect(openAppearance) {
+        if (openAppearance > 0) nav.go(AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.APPEARANCE.name))
+    }
     androidx.compose.runtime.LaunchedEffect(openPower) { if (openPower > 0) nav.select(Dest.POWER) }
+    androidx.compose.runtime.LaunchedEffect(openPowerTune) { if (openPowerTune > 0) nav.go(AppRoute(Dest.POWER, PowerTab.TUNE.name)) }
     androidx.compose.runtime.LaunchedEffect(openFan) { if (openFan > 0) nav.go(AppRoute(Dest.POWER, PowerTab.FAN.name)) }
+    androidx.compose.runtime.LaunchedEffect(openOverlay) { if (openOverlay > 0) nav.go(AppRoute(Dest.POWER, PowerTab.OVERLAY.name)) }
     androidx.compose.runtime.LaunchedEffect(openLights) { if (openLights > 0) nav.select(Dest.LIGHTS) }
     androidx.compose.runtime.LaunchedEffect(openSleep) { if (openSleep > 0) nav.select(Dest.SLEEP) }
     androidx.activity.compose.BackHandler(enabled = nav.canGoBack) { nav.back() }

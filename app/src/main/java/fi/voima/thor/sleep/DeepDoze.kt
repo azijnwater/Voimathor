@@ -49,7 +49,9 @@ class DeepDoze(private val doze: Doze) {
         val now = KEYS.map(doze::constant)
         if (now.any { it == null }) return run { lines += "Doze windows unknown, left as they were" }
         if (now.all { it == HOLD }) return run { lines += "Doze windows already held off" }
-        if (Item.DOZE_WINDOWS !in record.changes) record.put(Item.DOZE_WINDOWS, Change(now.joinToString("/"), HOLD))
+        if (Item.DOZE_WINDOWS !in record.changes && !record.put(Item.DOZE_WINDOWS, Change(now.joinToString("/"), HOLD))) {
+            return run { lines += "Doze windows not held off, could not save recovery record" }
+        }
         val held = KEYS.all { doze.putConstant(it, HOLD) && doze.constant(it) == HOLD }
         lines += if (held) "Doze windows held off" else "Doze windows could not be held off"
     }
@@ -57,7 +59,9 @@ class DeepDoze(private val doze: Doze) {
     private fun force(record: CycleRecord, lines: MutableList<String>) {
         val s = doze.read() ?: return run { lines += "Deep Doze state unknown, left as it was" }
         if (s.forced) return run { lines += "Deep Doze already on" }
-        if (Item.DEEP_DOZE !in record.changes) record.put(Item.DEEP_DOZE, Change(Change.state(s.deepEnabled), FORCED))
+        if (Item.DEEP_DOZE !in record.changes && !record.put(Item.DEEP_DOZE, Change(Change.state(s.deepEnabled), FORCED))) {
+            return run { lines += "Deep Doze not turned on, could not save recovery record" }
+        }
         if (!s.deepEnabled) doze.enableDeep()
         doze.force()
         lines += if (doze.read()?.forced == true) "Deep Doze on" else "Deep Doze could not be turned on"

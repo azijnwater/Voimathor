@@ -189,7 +189,16 @@ class RefreshRateController(
         if (!minDiffers && !peakDiffers) {
             return false
         }
-        return io.writeRefreshRates(minHz = target, peakHz = target)
+        val ok = io.writeRefreshRates(minHz = target, peakHz = target)
+        if (!ok) {
+            val actual = readCurrentHzInternal()
+            synchronized(lock) {
+                if (pendingTargetHz == null) {
+                    _currentRefreshRateHz.value = actual
+                }
+            }
+        }
+        return ok
     }
 
     private fun readCurrentHzInternal(): Int {

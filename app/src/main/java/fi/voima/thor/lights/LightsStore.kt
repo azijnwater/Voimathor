@@ -64,6 +64,8 @@ class LightsStore(private val prefs: SharedPreferences) {
             if (keepLedger != null) {
                 putBoolean(K_LEDGER_COLOUR, keepLedger.colourRecorded)
                 putString(K_LEDGER_COLOUR_BEFORE, keepLedger.colourBefore)
+                putString(K_LEDGER_BRIGHTNESS_BEFORE, keepLedger.brightnessBeforeDim)
+                putBoolean(K_LEDGER_STICKS_OFF, keepLedger.sticksOffInGame)
             }
         }.commit()
         if (clearLedger) ledger = LightsLedger()
@@ -121,6 +123,8 @@ class LightsStore(private val prefs: SharedPreferences) {
             prefs.edit()
                 .putBoolean(K_LEDGER_COLOUR, next.colourRecorded)
                 .putString(K_LEDGER_COLOUR_BEFORE, next.colourBefore)
+                .putString(K_LEDGER_BRIGHTNESS_BEFORE, next.brightnessBeforeDim)
+                .putBoolean(K_LEDGER_STICKS_OFF, next.sticksOffInGame)
                 .commit()
             ledger = next
         }
@@ -188,6 +192,8 @@ class LightsStore(private val prefs: SharedPreferences) {
     private fun readLedger() = LightsLedger(
         colourRecorded = prefs.getBoolean(K_LEDGER_COLOUR, false),
         colourBefore = prefs.getString(K_LEDGER_COLOUR_BEFORE, null),
+        brightnessBeforeDim = prefs.getString(K_LEDGER_BRIGHTNESS_BEFORE, null),
+        sticksOffInGame = prefs.getBoolean(K_LEDGER_STICKS_OFF, false),
     )
 
     private fun readBrightnessBack() = prefs.getString(K_BRIGHTNESS_BACK, null)?.let { BrightnessBack(it, prefs.getString(K_BRIGHTNESS_OVER, null)) }
@@ -219,6 +225,8 @@ class LightsStore(private val prefs: SharedPreferences) {
         private const val SCHEMA = 2
         private const val K_LEDGER_COLOUR = "ledger_colour"
         private const val K_LEDGER_COLOUR_BEFORE = "ledger_colour_before"
+        private const val K_LEDGER_BRIGHTNESS_BEFORE = "ledger_brightness_before"
+        private const val K_LEDGER_STICKS_OFF = "ledger_sticks_off"
         private const val K_BRIGHTNESS_BACK = "brightness_back"
         private const val K_BRIGHTNESS_OVER = "brightness_back_over"
 

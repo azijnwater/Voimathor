@@ -83,6 +83,9 @@ class PanelPrivilegedBridge(
     fun setDisplayWakeOnKey(enabled: Boolean, onWake: (() -> Unit)? = null): Boolean =
         worker.setDisplayWakeOnKey(enabled, onWake)
 
+    fun watchExternalBrightness(onChanged: ((displayId: Int) -> Unit)?): Boolean =
+        worker.watchBrightness(onChanged)
+
     fun setFpsTrackingActive(active: Boolean): Boolean =
         worker.setFpsTrackingActive(active)
 
@@ -98,8 +101,14 @@ class PanelPrivilegedBridge(
     fun stopScreenRecord(reason: String = "user"): ScreenRecordState? =
         worker.stopScreenRecord(reason)
 
+    fun stopScreenRecordResult(reason: String = "user"): ScreenRecordQueryResult =
+        worker.stopScreenRecordResult(reason)
+
     fun getScreenRecordState(): ScreenRecordState? =
         worker.getScreenRecordState()
+
+    fun getScreenRecordStateResult(): ScreenRecordQueryResult =
+        worker.getScreenRecordStateResult()
 
     fun getDiagnostics(): DaemonDiagnostics? =
         daemon.getDiagnostics()
@@ -166,9 +175,9 @@ class PanelPrivilegedBridge(
 
     override fun setImePinMode(mode: Int): Boolean = worker.setPinScreenMode(mode)
 
-    override fun swapDisplayTasks(): Boolean = worker.swapDisplayTasks()
+    override fun swapDisplayTasks(): Int = worker.swapDisplayTasks()
 
-    override fun clearRecentTasks(): Boolean = worker.clearAllRecentTasks() >= 0
+    override fun clearRecentTasks(): Int = worker.clearAllRecentTasks()
 
     override fun forceStopPackage(packageName: String): Boolean {
         if (daemon.forceStopPackage(packageName)) return true
@@ -230,18 +239,32 @@ class PanelPrivilegedBridge(
             outputs.forEach { it?.abort() }
             return Result.failure(t)
         }
-        val ok = worker.captureScreenshot(mode, outputs[0]?.pfd, outputs[1]?.pfd, outputs[2]?.pfd)
-        val opened = outputs.filterNotNull()
-        if (!ok) {
-            opened.forEach { it.abort() }
-            return Result.failure(IllegalStateException("Screenshot capture failed"))
+        try {
+            val ok = worker.captureScreenshot(mode, outputs[0]?.pfd, outputs[1]?.pfd, outputs[2]?.pfd)
+            val opened = outputs.filterNotNull()
+            if (!ok) {
+                opened.forEach { it.abort() }
+                return Result.failure(IllegalStateException("Screenshot capture failed"))
+            }
+            val committed = mutableListOf<CaptureOutput>()
+            try {
+                for (out in opened) {
+                    out.commit()
+                    committed += out
+                }
+            } catch (t: Throwable) {
+                opened.filter { it !in committed }.forEach { it.abort() }
+                return Result.failure(t)
+            }
+            val first = opened.first()
+            if (first.lost) settings.update { if (it.shotTree == tree) it.copy(shotTree = null) else it }
+            return Result.success(
+                if (first.missing) "Screenshot saved to ${first.folder}. Your screenshot folder isn't available." else "Screenshot saved",
+            )
+        } catch (t: Throwable) {
+            outputs.forEach { it?.abort() }
+            return Result.failure(t)
         }
-        opened.forEach { it.commit() }
-        val first = opened.first()
-        if (first.lost) settings.update { if (it.shotTree == tree) it.copy(shotTree = null) else it }
-        return Result.success(
-            if (first.missing) "Screenshot saved to ${first.folder}. Your screenshot folder isn't available." else "Screenshot saved",
-        )
     }
 
     override fun sendInputKeyEvent(displayId: Int, keyCode: Int): Boolean =
@@ -330,8 +353,17 @@ object WindowSessionProxy {
                 // goes on before relayout returns, so before the window draws its first frame on that surface.
                 if (method.name.startsWith("relayout") && window != null && uncaptured.containsKey(window)) {
                     (args.firstOrNull { it is SurfaceControl } as? SurfaceControl)?.takeIf { it.isValid }?.let { sc ->
-                        if (!worker.skipScreenshot(sc)) {
-                            Log.w(TAG, "Notice surface not marked skip-screenshot; it can show in captures")
+                        when (worker.skipScreenshotIfConnected(sc)) {
+                            true -> Unit
+                            false -> Log.w(TAG, "Notice surface not marked skip-screenshot; it can show in captures")
+                            null -> {
+                                // Worker exited on idle: connect and mark off the UI thread so relayout never blocks.
+                                Thread({
+                                    if (sc.isValid && !worker.skipScreenshot(sc)) {
+                                        Log.w(TAG, "Notice surface not marked skip-screenshot; it can show in captures")
+                                    }
+                                }, "voima-skip-shot").apply { isDaemon = true; start() }
+                            }
                         }
                     }
                 }

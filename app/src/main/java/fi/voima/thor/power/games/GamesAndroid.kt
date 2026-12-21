@@ -83,10 +83,15 @@ class AndroidAppFacts(context: Context) : AppFacts {
         }
     }
 
+    @Suppress("DEPRECATION")
     @Synchronized override fun isGame(pkg: String): Boolean {
         checkPkgCacheExpiry()
         return isGameCache.getOrPut(pkg) {
-            runCatching { pm.getApplicationInfo(pkg, 0).category == ApplicationInfo.CATEGORY_GAME }.getOrDefault(false)
+            runCatching {
+                val info = pm.getApplicationInfo(pkg, 0)
+                info.category == ApplicationInfo.CATEGORY_GAME ||
+                    (info.flags and ApplicationInfo.FLAG_IS_GAME) != 0
+            }.getOrDefault(false)
         }
     }
 

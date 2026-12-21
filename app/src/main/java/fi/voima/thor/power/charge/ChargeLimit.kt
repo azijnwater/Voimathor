@@ -65,6 +65,8 @@ class ChargeLimiter private constructor(private val app: Context) {
 
     private var state = LimitState(prefs.getBoolean(KEY_ENGAGED, false), prefs.getBoolean(KEY_ARMED, true))
     private var registered = false
+    private var pendingReleaseAfterLid = false
+    private val writeGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val runtime get() = PanelRuntime.get(app)
 
     private val receiver = object : BroadcastReceiver() {
@@ -78,6 +80,7 @@ class ChargeLimiter private constructor(private val app: Context) {
 
     @Synchronized fun setCap(next: ChargeCap) {
         if (next == _cap.value) return
+        writeGen.incrementAndGet()
         _cap.value = next
         prefs.edit().putInt(KEY_CAP, next.percent ?: 0).apply { if (next != ChargeCap.OFF) putInt(KEY_LAST, next.percent!!) }.apply()
         val controls = runtime.controls
@@ -97,6 +100,56 @@ class ChargeLimiter private constructor(private val app: Context) {
         }
     }
 
+    /**
+     * Releases any Direct Power Supply override owned by the charge limiter and waits for the
+     * restoration write (including the saved charging power limit) to finish before panel prefs
+     * are wiped during app reset.
+     */
+    @Synchronized fun releaseForReset() {
+        val wasCap = _cap.value
+        val wasEngaged = state.engaged
+        pendingReleaseAfterLid = false
+        writeGen.incrementAndGet()
+        _cap.value = ChargeCap.OFF
+        if (registered) {
+            registered = false
+            runCatching { app.unregisterReceiver(receiver) }
+        }
+        state = LimitState()
+        prefs.edit().clear().commit()
+        if (wasCap != ChargeCap.OFF || wasEngaged) {
+            showOnTile()
+        }
+        if (wasEngaged) {
+            val controls = runtime.controls
+            val done = java.util.concurrent.CountDownLatch(1)
+            runtime.prefs.writeAsync {
+                try {
+                    controls.setChargingSeparation(false)
+                } finally {
+                    done.countDown()
+                }
+            }
+            runCatching { done.await(3, java.util.concurrent.TimeUnit.SECONDS) }
+        }
+    }
+
+    /**
+     * Called by Sleep's LidGuard after it restores Direct Power Supply so ChargeLimiter can release
+     * it if the charger was unplugged or the cap dropped while the lid held Direct Power off.
+     */
+    @Synchronized fun onLidSeparationRestored() {
+        if (pendingReleaseAfterLid) {
+            pendingReleaseAfterLid = false
+            val controls = runtime.controls
+            runtime.prefs.writeAsync { controls.setChargingSeparation(false) }
+            return
+        }
+        if (_cap.value != ChargeCap.OFF) {
+            app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::onBattery)
+        }
+    }
+
     private fun showOnTile() = runtime.controls.showChargeCap(_cap.value.percent)
 
     private fun follow() {
@@ -104,13 +157,26 @@ class ChargeLimiter private constructor(private val app: Context) {
         if (want && !registered) {
             registered = true
             app.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::onBattery)
+        } else if (want && registered) {
+            app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::onBattery)
         } else if (!want) {
             if (registered) {
                 registered = false
                 runCatching { app.unregisterReceiver(receiver) }
             }
-            // One last step with the limit off releases what was engaged.
-            if (state.engaged) app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::onBattery)
+            // One last step with the limit off releases what was engaged, serialized behind any queued engage.
+            if (state.engaged) {
+                state = LimitState()
+                prefs.edit().putBoolean(KEY_ENGAGED, false).putBoolean(KEY_ARMED, true).apply()
+                val controls = runtime.controls
+                runtime.prefs.writeAsync {
+                    if (controls.state.value.chargingSeparation ||
+                        runCatching { Settings.System.getInt(app.contentResolver, KEY_SEPARATION, 0) == 1 }.getOrDefault(false)
+                    ) {
+                        controls.setChargingSeparation(false)
+                    }
+                }
+            }
         }
     }
 
@@ -123,15 +189,35 @@ class ChargeLimiter private constructor(private val app: Context) {
             level = level * 100 / scale,
             directPower = runCatching { Settings.System.getInt(app.contentResolver, KEY_SEPARATION, 0) == 1 }.getOrDefault(false),
         )
+        val wasEngaged = state.engaged
         val (next, action) = LimitRule.step(_cap.value.percent, state, now)
+        if (wasEngaged && !next.engaged && action == LimitAction.NONE && !now.directPower) {
+            // Direct Power was already off (e.g. temporarily held off by LidGuard) when the limiter released ownership.
+            pendingReleaseAfterLid = true
+        }
         if (next != state) {
             state = next
             prefs.edit().putBoolean(KEY_ENGAGED, next.engaged).putBoolean(KEY_ARMED, next.armed).apply()
         }
         val controls = runtime.controls
         when (action) {
-            LimitAction.ENGAGE -> runtime.prefs.writeAsync { controls.setChargingSeparation(true) }
-            LimitAction.RELEASE -> runtime.prefs.writeAsync { controls.setChargingSeparation(false) }
+            LimitAction.ENGAGE -> {
+                pendingReleaseAfterLid = false
+                val gen = writeGen.incrementAndGet()
+                runtime.prefs.writeAsync {
+                    if (writeGen.get() == gen && _cap.value != ChargeCap.OFF) {
+                        controls.setChargingSeparation(true)
+                    }
+                }
+            }
+            LimitAction.RELEASE -> {
+                val gen = writeGen.incrementAndGet()
+                runtime.prefs.writeAsync {
+                    if (writeGen.get() == gen) {
+                        controls.setChargingSeparation(false)
+                    }
+                }
+            }
             LimitAction.NONE -> Unit
         }
     }
@@ -145,9 +231,17 @@ class ChargeLimiter private constructor(private val app: Context) {
         private const val KEY_SEPARATION = "is_charging_separation"
 
         @Volatile private var instance: ChargeLimiter? = null
+        @Volatile private var instanceApp: Context? = null
 
-        fun get(context: Context): ChargeLimiter = instance ?: synchronized(this) {
-            instance ?: ChargeLimiter(context.applicationContext).also { instance = it }
+        fun get(context: Context): ChargeLimiter {
+            val app = context.applicationContext
+            instance?.takeIf { instanceApp === app }?.let { return it }
+            return synchronized(this) {
+                instance?.takeIf { instanceApp === app } ?: ChargeLimiter(app).also {
+                    instance = it
+                    instanceApp = app
+                }
+            }
         }
     }
 }

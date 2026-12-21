@@ -88,6 +88,7 @@ import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.Status
 import fi.voima.thor.ui.components.StatusDot
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
@@ -101,7 +102,6 @@ internal enum class Step(val title: String) {
     ACCESS("Access"),
     MEET_PANEL("Your bottom panel"),
     PICK_LOOK("Pick a look"),
-    PANEL_TRICKS("A few quick tricks"),
     CUSTOMIZE_TILES("Your panel tiles"),
     COOLING("Fan & cooling"),
     LIGHTS("Stick lights"),
@@ -151,13 +151,13 @@ internal fun seedStarterTilesIfFresh(core: VoimaCore, runtime: PanelRuntime): Bo
 internal val REQUIRED = Grant.entries.filter { it != Grant.USAGE && it != Grant.BLUETOOTH }
 
 /** What finishing setup starts: power, lights, the bottom-screen panel and the first-run panel choices. */
-private fun startEverything(ctx: Context, core: VoimaCore) {
+private fun startEverything(ctx: Context, core: VoimaCore, replaceStock: Boolean) {
     fi.voima.thor.power.facade.VoimaPower.start(ctx)
     fi.voima.thor.lights.VoimaLights.start(ctx)
     // Persisted first: Assistant.start's bootstrap reads it and must never freeze stock against the choice.
-    PanelRuntime.get(ctx).replaceStockPreferred = PanelFirstRun.replaceStock
+    PanelRuntime.get(ctx).replaceStockPreferred = replaceStock
     Assistant.start(ctx)
-    core.io { PanelFirstRun.apply(ctx.applicationContext) }
+    core.io { PanelRuntime.get(ctx.applicationContext).applyReplaceStock(replaceStock) }
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -166,28 +166,22 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-/**
- * First-run setup and "Run setup again": a calm, unhurried, cute dual-screen guided experience.
- *
- * Display 0 shows airy, single-focus instructions & choices while Display 4 (when active in Dual mode)
- * shows either the real 1:1 bottom panel (Meet your panel, Pick a look, Handy panel tricks) or our cute
- * animated Display 4 Setup Companion with the little seal buddy. Display 4 stays unobstructed on Access
- * so system permission prompts never clash.
- *
- * Hides native Android system bars cleanly while active and restores them on exit/dispose.
- */
+/** Display 4 shows the live panel or Voima, except during permission prompts. */
 @Composable
 fun SetupWizard(core: VoimaCore, exit: (() -> Unit)? = null, finished: () -> Unit) {
     // Off a Thor setup goes no further than saying so: no panel, no access checks, no root.
     if (!Thor.supported()) NotThorStep()
-    else SetupWizard(core, Privileges::status, { startEverything(it, core) }, exit, null, finished)
+    else {
+        val ctx = LocalContext.current
+        SetupWizard(core, Privileges::status, { startEverything(ctx, core, it) }, exit, null, finished)
+    }
 }
 
 @Composable
 internal fun SetupWizard(
     core: VoimaCore,
     readAccess: (Context) -> Map<Grant, Boolean>,
-    start: (Context) -> Unit,
+    start: (replaceStock: Boolean) -> Unit,
     exit: (() -> Unit)? = null,
     dualScreenOverride: Boolean? = null,
     finished: () -> Unit,
@@ -225,6 +219,8 @@ internal fun SetupWizard(
         }
     }
 
+    var suggestReplay by rememberSaveable { mutableStateOf(exit == null) }
+    var replaceStock by rememberSaveable { mutableStateOf(runtime.replaceStockPreferred) }
     var stepName by rememberSaveable { mutableStateOf(Step.WELCOME.name) }
     var lastIndex by rememberSaveable { mutableIntStateOf(0) }
     var editingTiles by rememberSaveable { mutableStateOf(false) }
@@ -273,7 +269,7 @@ internal fun SetupWizard(
         Step.WELCOME -> SetupCompanionKind.WELCOME
         Step.ACCESS -> null // Keep Display 4 completely unobstructed for system permission prompts!
         // Fan & cooling shows the real panel too: its Fan tile and card follow the pick.
-        Step.MEET_PANEL, Step.PICK_LOOK, Step.PANEL_TRICKS, Step.CUSTOMIZE_TILES, Step.COOLING -> SetupCompanionKind.LIVE_PANEL
+        Step.MEET_PANEL, Step.PICK_LOOK, Step.CUSTOMIZE_TILES, Step.COOLING -> SetupCompanionKind.LIVE_PANEL
         Step.LIGHTS -> SetupCompanionKind.LIGHTS
         Step.REPLAY -> SetupCompanionKind.REPLAY
         Step.SLEEP -> SetupCompanionKind.SLEEP
@@ -336,6 +332,7 @@ internal fun SetupWizard(
     fun go(delta: Int) {
         val nextIdx = index + delta
         steps.getOrNull(nextIdx)?.let {
+            if (step == Step.REPLAY && delta > 0) suggestReplay = false
             lastIndex = index
             stepName = it.name
         }
@@ -357,7 +354,7 @@ internal fun SetupWizard(
             teardownDisplay4()
             core.settings.update { it.copy(onboardingDone = true) }
             DirectBootOnboarding.setDone(ctx, true)
-            start(ctx)
+            start(replaceStock)
             finished()
         } else {
             go(1)
@@ -494,19 +491,15 @@ internal fun SetupWizard(
                         AccessStep(status, firstFocus = accessFocus) { status = it }
                         StepActions("Continue", enabled = accessReady, skippable = false)
                     }
-                    Step.MEET_PANEL -> MeetPanelStep(undo, dualScreenLive)
+                    Step.MEET_PANEL -> MeetPanelStep(undo, dualScreenLive, replaceStock) { replaceStock = it }
                     Step.PICK_LOOK -> PickLookStep(undo, dualScreenLive)
-                    Step.PANEL_TRICKS -> {
-                        PanelTricksStep(dualScreenLive)
-                        StepActions("Got it", enabled = true, skippable = false)
-                    }
                     Step.CUSTOMIZE_TILES -> CustomizeTilesStep(undo, dualScreenLive) { editingTiles = true }
-                    Step.COOLING -> if (power) CoolingStep(undo, dualScreenLive) else StepActions()
+                    Step.COOLING -> if (power) CoolingStep(undo) else StepActions()
                     Step.LIGHTS -> LightsStep(undo, dualScreenLive && isCurrent, index, steps.size)
-                    Step.REPLAY -> ReplayStep(undo, dualScreenLive && isCurrent, index, steps.size)
+                    Step.REPLAY -> ReplayStep(undo, suggestReplay, dualScreenLive && isCurrent, index, steps.size)
                     Step.SLEEP -> SleepStep(exit == null, dualScreenLive && isCurrent, index, steps.size, primary)
                     Step.FINISH -> {
-                        FinishStep(dualScreenLive && isCurrent, index, steps.size)
+                        FinishStep(replaceStock, dualScreenLive && isCurrent, index, steps.size)
                         StepActions("Start using Voimathor", enabled = true, skippable = false)
                     }
                 }
@@ -516,19 +509,22 @@ internal fun SetupWizard(
             }
         }
 
-        // Calm footer: Back / Skip / step action with clear controller glyphs.
+        val compact = compactWidth()
         Row(
             Modifier
                 .fillMaxWidth()
                 .background(Voima.Sunken)
-                .padding(horizontal = 28.dp, vertical = 10.dp),
+                .padding(horizontal = if (compact) 12.dp else 28.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (index > 0) FooterButton("B", "Back", primary = false) { back() }
             Spacer(Modifier.weight(1f))
             if (step == Step.ACCESS && !accessReady) {
-                Txt("Allow the required permissions to continue", style = VoimaType.Muted)
+                Txt(
+                    if (compact) "Permissions required" else "Allow the required permissions to continue",
+                    style = VoimaType.Muted,
+                )
             }
             if (activeActions.skippable) FooterButton("Y", "Skip", primary = false) { skip() }
             FooterButton(
@@ -657,15 +653,5 @@ private fun AccessState(text: String, status: Status) {
         StatusDot(status)
         Spacer(Modifier.width(8.dp))
         Txt(text, style = VoimaType.Label)
-    }
-}
-
-/** First-run choices for the bottom-screen panel that only take effect when setup is finished. */
-internal object PanelFirstRun {
-    var replaceStock = true
-
-    /** Applies the choices; runs off the main thread (the stock-assistant switch goes through root). */
-    fun apply(context: Context) {
-        PanelRuntime.get(context).applyReplaceStock(replaceStock)
     }
 }

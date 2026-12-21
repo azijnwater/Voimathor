@@ -1,6 +1,9 @@
 package fi.voima.thor.replay
 
+import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.power.games.AndroidAppFacts
 import fi.voima.thor.ui.seconds
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.os.Handler
@@ -17,6 +20,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
@@ -27,6 +32,8 @@ sealed interface ReplayState {
     data object Starting : ReplayState
     /** On, but the top screen is off: nothing is recorded and the buffer is gone. */
     data object Paused : ReplayState
+    /** On in [ReplayMode.GAMES_ONLY], waiting for a game on the top screen: capture is stopped (0 CPU / 0 RAM). */
+    data object WaitingForGame : ReplayState
     data object Recording : ReplayState
     data class Failed(val problem: ReplayProblem) : ReplayState
 }
@@ -57,7 +64,11 @@ class Replay private constructor(private val app: Context) {
     private var session: ReplaySession? = null
     private var sessionPrefs: ReplayPrefs? = null
     @Volatile private var topScreenOn = true
+    @Volatile private var foregroundPkg: String? = null
+    @Volatile private var userGames: Set<String> = emptySet()
     @Volatile private var started = false
+    private val appFacts by lazy { AndroidAppFacts(app) }
+    private val saveInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** Starts following the settings and the top screen. Called once the app's services run; safe to call again. */
     fun start() {
@@ -77,7 +88,32 @@ class Replay private constructor(private val app: Context) {
             override fun onDisplayAdded(id: Int) = Unit
             override fun onDisplayRemoved(id: Int) = Unit
         }, Handler(Looper.getMainLooper()))
-        control.launch { settings.state.collect { reconcile() } }
+        control.launch {
+            cleanStaleDiskRings(File(app.cacheDir, "replay"))
+            settings.state.collect { reconcile() }
+        }
+        control.launch {
+            runCatching {
+                VoimaPower.state(app)
+                    .map { it.settings.games.keys }
+                    .distinctUntilChanged()
+                    .collect { games ->
+                        userGames = games
+                        if (settings.value.enabled && settings.value.mode == ReplayMode.GAMES_ONLY) {
+                            reconcile()
+                        }
+                    }
+            }
+        }
+    }
+
+    /** Updates the foreground top-screen package from [VoimaPower]'s existing detector (no extra polling). */
+    fun setForegroundApp(pkg: String?) {
+        if (foregroundPkg == pkg) return
+        foregroundPkg = pkg
+        if (settings.value.enabled && settings.value.mode == ReplayMode.GAMES_ONLY) {
+            reconcile()
+        }
     }
 
     fun setEnabled(on: Boolean) = settings.update { it.copy(enabled = on) }
@@ -91,43 +127,56 @@ class Replay private constructor(private val app: Context) {
             ReplayState.Recording -> save(settings.value.length)
             ReplayState.Starting -> say("Replay is starting; try again in a moment.")
             ReplayState.Paused -> say("Replay is paused while the top screen is off.")
+            ReplayState.WaitingForGame -> say("Replay starts when you open a game.")
         }
     }
 
-    /** A controller hold: saves while recording, and only explains otherwise (it never turns replay on). */
+    /** A controller hold: saves while recording, and only explains otherwise (it never turns replay on or restarts). */
     fun saveFromShortcut() {
-        when (_status.value.state) {
+        when (val s = _status.value.state) {
             ReplayState.Recording -> save(settings.value.length)
             ReplayState.Off -> say("Instant replay is off. Turn it on under Capture.")
+            is ReplayState.Failed -> say(s.problem.message)
             else -> press()
         }
     }
 
     /** Writes the last [length] (or all of the buffer, if less) to the clip folder. */
     fun save(length: ClipLength) {
-        if (_status.value.saving) return say("Still saving the last clip.")
-        val currentRing = ring ?: return say("Replay is off. Press it to turn it on.")
-        val plan = currentRing.plan(length.us) ?: return say("Replay just started; nothing to save yet.")
+        if (!saveInFlight.compareAndSet(false, true)) return say("Still saving the last clip.")
+        val currentRing = ring
+        if (currentRing == null) {
+            saveInFlight.set(false)
+            return say("Replay is off. Press it to turn it on.")
+        }
+        val plan = currentRing.plan(length.us, flush = false)
+        if (plan == null) {
+            saveInFlight.set(false)
+            return say("Replay just started; nothing to save yet.")
+        }
         _status.update { it.copy(saving = true) }
         // Said before the write, which takes seconds: the press is answered at once.
         say(savingMessage(plan.durationUs, length))
         saver.launch {
             try {
+                currentRing.flush()
                 val tree = settings.value.clipTree
                 val opened = System.nanoTime()
                 val output = CaptureFolders.open(app, CaptureKind.CLIP, tree, ClipWriter.fileName())
                 // Access to the picked folder is gone for good: back to the default, as the page then shows.
                 if (output.lost) settings.update { if (it.clipTree == tree) it.copy(clipTree = null) else it }
                 Log.i(TAG, "clip file opened in ${(System.nanoTime() - opened) / 1_000_000} ms")
-                ClipWriter.save(app, plan, output)
+                val result = ClipWriter.save(app, plan, output)
                 onClipSaved?.invoke(app)
-                say(savedMessage(plan.durationUs, length) + if (output.missing) ". Your clip folder isn't available, so it went to ${output.folder}" else "")
+                val base = savedMessage(plan.durationUs, length) + if (result.audioOmitted) " (without sound)" else ""
+                say(base + if (output.missing) ". Your clip folder isn't available, so it went to ${output.folder}" else "")
             } catch (t: Throwable) {
                 Log.w(TAG, "save failed", t)
                 say("Couldn't save the clip. Free up some space and try again.")
             } finally {
                 currentRing.release(plan)
                 _status.update { it.copy(saving = false) }
+                saveInFlight.set(false)
             }
         }
     }
@@ -159,6 +208,7 @@ class Replay private constructor(private val app: Context) {
         control.launch {
             val prefs = settings.value
             val prevPrefs = sessionPrefs
+            val shouldRecord = prefs.mode != ReplayMode.GAMES_ONLY || isForegroundGame(foregroundPkg)
             when {
                 !prefs.enabled -> {
                     stopSession()
@@ -172,9 +222,15 @@ class Replay private constructor(private val app: Context) {
                     sessionPrefs = null
                     setState(ReplayState.Paused)
                 }
+                !shouldRecord -> {
+                    stopSession()
+                    closeRing()
+                    sessionPrefs = null
+                    setState(ReplayState.WaitingForGame)
+                }
                 // Running with these settings, or failed with them: a failure waits for a press or a change.
                 prevPrefs == prefs && (session != null || _status.value.state is ReplayState.Failed) -> Unit
-                // Only the clip length changed and storage mode is unchanged: update the ring window in place.
+                // Only the clip length or mode changed and storage mode is unchanged: update the ring window in place.
                 session != null && prevPrefs != null && prefs.sameCaptureAs(prevPrefs) && ring?.inMemory == shouldUseInMemory(prefs) -> {
                     ring?.setWindowUs(prefs.length.us)
                     sessionPrefs = prefs
@@ -183,6 +239,13 @@ class Replay private constructor(private val app: Context) {
             }
         }
     }
+
+    private fun isForegroundGame(pkg: String?): Boolean = ReplayGameClassifier.isGame(
+        pkg = pkg,
+        selfPackage = appFacts.self,
+        homePackages = appFacts.homes(),
+        userGames = userGames,
+    )
 
     private fun startSession(prefs: ReplayPrefs) {
         stopSession()
@@ -200,7 +263,7 @@ class Replay private constructor(private val app: Context) {
             val created = if (wantInMemory) {
                 SegmentRing.inMemory(prefs.length.us)
             } else {
-                SegmentRing(File(app.cacheDir, "replay"), prefs.length.us)
+                SegmentRing(newDiskRingDir(File(app.cacheDir, "replay")), prefs.length.us, deleteDirOnClose = true)
             }
             created.also { ring = it }
         }
@@ -253,8 +316,20 @@ class Replay private constructor(private val app: Context) {
         @Volatile var onClipSaved: ((Context) -> Unit)? = null
         /** Max ring size kept in RAM slabs (256 MiB); larger buffers fall back to disk-backed segments. */
         const val MAX_IN_MEMORY_BYTES = 256L shl 20
+        private val ringSeq = java.util.concurrent.atomic.AtomicLong(0L)
         @Volatile private var instance: Replay? = null
         @Volatile private var instanceApp: Context? = null
+
+        /** Allocates an isolated directory for one disk-backed [SegmentRing] so overlapping saves never collide. */
+        internal fun newDiskRingDir(baseDir: File): File {
+            val id = ringSeq.incrementAndGet()
+            return File(baseDir, "ring-${System.nanoTime()}-$id")
+        }
+
+        /** Removes leftover replay buffer files/directories from a previous process. */
+        internal fun cleanStaleDiskRings(baseDir: File) {
+            baseDir.listFiles()?.forEach { it.deleteRecursively() }
+        }
 
         fun get(context: Context): Replay {
             val app = context.applicationContext
@@ -264,6 +339,21 @@ class Replay private constructor(private val app: Context) {
                     instance = it
                     instanceApp = app
                 }
+            }
+        }
+
+        /** Notifies Replay when the top-screen foreground package changes (from `VoimaPower`). */
+        fun onForegroundAppChanged(context: Context, pkg: String?) {
+            instance?.takeIf { instanceApp === context.applicationContext }?.setForegroundApp(pkg)
+        }
+
+        /** Releases unused pooled RAM slabs under memory pressure. */
+        fun onTrimMemory(context: Context, level: Int) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            ) {
+                instance?.takeIf { instanceApp === context.applicationContext }?.ring?.trimPool(0)
             }
         }
 

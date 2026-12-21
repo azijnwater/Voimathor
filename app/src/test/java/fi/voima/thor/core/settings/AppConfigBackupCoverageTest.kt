@@ -43,6 +43,7 @@ import fi.voima.thor.power.store.SavedSetup
 import fi.voima.thor.replay.CaptureShortcuts
 import fi.voima.thor.replay.ClipLength
 import fi.voima.thor.replay.ReplayAudio
+import fi.voima.thor.replay.ReplayMode
 import fi.voima.thor.replay.ReplayPrefs
 import fi.voima.thor.replay.ReplayQuality
 import fi.voima.thor.replay.ReplaySettings
@@ -152,6 +153,7 @@ class AppConfigBackupCoverageTest {
 
     private val replay = ReplayPrefs(
         enabled = true,
+        mode = ReplayMode.GAMES_ONLY,
         length = ClipLength.M5,
         quality = ReplayQuality.P1080_60,
         audio = ReplayAudio.GAME_AND_MIC,
@@ -187,6 +189,10 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_APP_THEME_MODE to PanelThemeId.SUNSET,
         PanelPrefs.KEY_PANEL_STYLE to PanelStyle.VOIMA.id,
         PanelPrefs.KEY_CUSTOM_ACCENT_ARGB to 0xFF123456.toInt(),
+        PanelPrefs.KEY_PANEL_FONT to fi.voima.thor.panel.theme.PanelFont.ATKINSON.id,
+        PanelPrefs.KEY_CUSTOM_BACKGROUND_ARGB to fi.voima.thor.panel.theme.PanelThemes.CUSTOM_BACKGROUNDS[5].argb,
+        PanelPrefs.KEY_CUSTOM_CARD_ARGB to fi.voima.thor.panel.theme.PanelThemes.CUSTOM_CARDS[7].argb,
+        PanelPrefs.KEY_CUSTOM_TEXT_ARGB to fi.voima.thor.panel.theme.PanelThemes.CUSTOM_TEXTS[4].argb,
         PanelPrefs.KEY_OVERLAY_TRANSPARENCY_PERCENT to 45,
         PanelPrefs.KEY_OVERLAY_CARD_TRANSPARENCY_PERCENT to 25,
         PanelPrefs.KEY_OVERLAY_BLUR_PERCENT to 65,
@@ -197,7 +203,6 @@ class AppConfigBackupCoverageTest {
         PanelRuntime.KEY_RECORD_FPS to 30,
         PanelRuntime.KEY_REPLACE_STOCK_ASSISTANT to false,
         MediaAccess.ENABLED to true,
-        MediaAccess.DPAD to true,
         PanelWallpaper.SOFTEN to false,
     )
 
@@ -267,7 +272,7 @@ class AppConfigBackupCoverageTest {
         val root = JSONObject(AppConfigBackup.exportJson(ctx))
         root.getJSONObject("core").remove("appTheme")
         VoimaSettings.get(ctx).update { it.copy(appTheme = AppTheme.LIGHT) }
-        root.getJSONObject("panel").apply { remove("mediaIsland"); remove("mediaIslandDpad"); remove("wallpaperSoften") }
+        root.getJSONObject("panel").apply { remove("mediaIsland"); remove("wallpaperSoften") }
         root.getJSONObject("power").apply { remove("chargeLimit") }
         runtime.prefs.putBoolean(MediaAccess.ENABLED, true)
         ChargeLimiter.get(ctx).setCap(ChargeCap.P80)

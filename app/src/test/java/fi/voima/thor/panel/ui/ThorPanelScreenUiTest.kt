@@ -1,6 +1,7 @@
 package fi.voima.thor.panel.ui
 
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -8,7 +9,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import fi.voima.thor.panel.controls.TelemetrySnapshot
 import fi.voima.thor.panel.host.LightDot
 import fi.voima.thor.panel.host.LightsPanelState
@@ -17,6 +20,7 @@ import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.model.Readouts
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -59,9 +63,9 @@ class ThorPanelScreenUiTest {
         }
 
         // Display mode buttons
-        rule.onNodeWithText("Top only").assertIsDisplayed().performClick()
+        rule.onNodeWithText("Top Only").assertIsDisplayed().performClick()
         assertEquals(DisplayMode.TOP_ONLY, selectedMode)
-        rule.onNodeWithText("Bottom only").assertIsDisplayed()
+        rule.onNodeWithText("Bottom Only").assertIsDisplayed()
         rule.onNodeWithText("Swap Screens").assertIsDisplayed().performClick()
         assertTrue(swapClicked)
 
@@ -304,14 +308,13 @@ class ThorPanelScreenUiTest {
                     ),
                 ),
                 callbacks = ThorPanelCallbacks(
-                    onClockClick = { clockClicked = true },
                     onStopRecordingClick = { stopRecordingClicked = true },
                 ),
             )
         }
 
-        rule.onNodeWithText("16:45").assertIsDisplayed().performClick()
-        assertTrue(clockClicked)
+        rule.onNodeWithText("16:45").assertIsDisplayed().assertHasNoClickAction()
+        assertFalse(clockClicked)
 
         rule.onNodeWithText("01:23").assertIsDisplayed().performClick()
         assertTrue(stopRecordingClicked)
@@ -323,7 +326,7 @@ class ThorPanelScreenUiTest {
     }
 
     @Test
-    fun oledIdleAutoDimEngagesAfterSixtySecondsAndWakesWithoutConsumingTap() {
+    fun oledIdleAutoDimConsumesOnlyTheWakeTap() {
         rule.mainClock.autoAdvance = false
         var selectedMode = -1
 
@@ -352,12 +355,17 @@ class ThorPanelScreenUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag(OLED_DIM_SCRIM_TAG).assertIsDisplayed()
 
-        // Tap wakes the panel and passes through without consuming the click.
-        rule.onNodeWithText("Top only").performClick()
+        // First tap wakes the panel only and does NOT activate the underlying button.
+        rule.onNodeWithText("Top Only").performTouchInput { click() }
         rule.mainClock.advanceTimeBy(300)
         rule.waitForIdle()
-        assertEquals(DisplayMode.TOP_ONLY, selectedMode)
+        assertEquals(-1, selectedMode)
         rule.onAllNodesWithTag(OLED_DIM_SCRIM_TAG).assertCountEquals(0)
+
+        // Second tap acts normally.
+        rule.onNodeWithText("Top Only").performTouchInput { click() }
+        rule.waitForIdle()
+        assertEquals(DisplayMode.TOP_ONLY, selectedMode)
 
         // Another 60 s of inactivity re-engages dim scrim.
         rule.mainClock.advanceTimeBy(61_000)

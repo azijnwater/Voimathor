@@ -1,7 +1,16 @@
 package fi.voima.thor.power.helper
 
+import fi.voima.thor.power.device.FrameGenMath
+import fi.voima.thor.power.device.FrameProbe
+import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.HwcLayers
+import fi.voima.thor.power.device.LayerList
+import fi.voima.thor.power.device.Latency
+import fi.voima.thor.power.device.Overlays
 import fi.voima.thor.power.device.TimeStats
+import fi.voima.thor.power.device.TimeStatsDump
+import fi.voima.thor.power.device.Timeline
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -52,23 +61,108 @@ class BoundedDump(private val source: SurfaceDump, private val timeoutMs: Long) 
 }
 
 /**
- * Frame windows from TimeStats. Turns it on at the first read, clears it after every read so each read covers the
- * time since the last one, and turns it off with [stop].
+ * Frame windows of the game layer. TimeStats first: turned on at the first read, cleared after every read so each read
+ * covers the time since the last one, and turned off with [stop]. TimeStats leaves out a layer whose buffers get
+ * dropped (as when frame generation hands over two buffers for one refresh), so then the window comes from the
+ * layer's `--latency` rows instead, the layer found once through `--list`.
+ *
+ * A read with `probe` also looks for frame generation (see [FrameProbe]); one with `overlay` also returns that layer's
+ * window from the same TimeStats dump.
  */
 class FrameReader(private val surface: SurfaceDump) {
     private var enabled = false
+    private var pkg: String? = null
+    private var layer: String? = null
+    private var sinceNs = 0L
+    private var listAfter = 0
+    private var staleLatency = 0
 
-    @Synchronized fun read(pkg: String, targetFps: Int, refreshHz: Int): FrameWindow? {
+    @Synchronized fun read(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean = false, overlay: String? = null): FrameRead? {
         if (!enabled) {
             surface.dump(ENABLE)
             enabled = true
         }
-        val text = surface.dump(TimeStats.DUMP_AND_CLEAR_ARGS)
-        val layer = text?.let { TimeStats.gameLayer(TimeStats.parse(it, pkg), pkg) } ?: return null
-        return TimeStats.window(layer.presents, TimeStats.lateLimitMs(targetFps, refreshHz))
+        if (pkg != this.pkg) {
+            this.pkg = pkg
+            layer = null
+            sinceNs = 0
+            listAfter = 0
+            staleLatency = 0
+        }
+        val limit = TimeStats.lateLimitMs(targetFps, refreshHz)
+        val dump = surface.dump(TimeStats.DUMP_AND_CLEAR_ARGS)?.let { TimeStats.parse(it, pkg.takeUnless { probe }, overlay) }
+        val stats = dump?.let { TimeStats.gameLayer(it, pkg) }?.takeIf { it.totalFrames > 0 }
+        var latency: String? = null
+        val window = if (stats != null) {
+            layer = stats.layerName
+            sinceNs = 0
+            staleLatency = 0
+            TimeStats.window(stats.presents, limit, refreshHz)
+        } else {
+            val found = if (layer == null) findLayer(pkg) else null
+            val name = layer ?: found?.first ?: return null
+            latency = found?.second ?: surface.dump(Latency.args(name))
+            val (w, newest) = latency?.let { Latency.window(it, sinceNs, limit, refreshHz) } ?: run {
+                layer = null
+                sinceNs = 0
+                staleLatency = 0
+                return null
+            }
+            sinceNs = newest
+            if (w.frames == 0L) {
+                if (++staleLatency >= STALE_READS) {
+                    layer = null
+                    sinceNs = 0
+                    staleLatency = 0
+                }
+            } else {
+                staleLatency = 0
+            }
+            w
+        }
+        return FrameRead(
+            window = window,
+            probe = if (probe) probe(pkg, targetFps, refreshHz, window, dump, latency) else null,
+            overlay = overlay?.let { name -> dump?.let { TimeStats.layer(it, name) } }?.let { TimeStats.window(it.presents, Double.MAX_VALUE) },
+        )
+    }
+
+    /** The candidate from `--list` whose newest present is the latest, with its `--latency` text; asks again only every [LIST_EVERY] reads. */
+    private fun findLayer(pkg: String): Pair<String, String>? {
+        if (listAfter-- > 0) return null
+        listAfter = LIST_EVERY
+        val names = surface.dump(LayerList.ARGS)?.let { LayerList.gameLayers(it, pkg) }.orEmpty().take(MAX_CANDIDATES)
+        val best = names
+            .mapNotNull { n ->
+                val text = surface.dump(Latency.args(n)) ?: return@mapNotNull null
+                val (_, newest) = Latency.window(text, 0, Double.MAX_VALUE, null) ?: return@mapNotNull null
+                Triple(n, text, newest)
+            }
+            .maxByOrNull { it.third } ?: return null
+        layer = best.first
+        listAfter = 0
+        return best.first to best.second
+    }
+
+    private fun probe(pkg: String, targetFps: Int, refreshHz: Int, window: FrameWindow, dump: TimeStatsDump?, latency: String?): FrameProbe {
+        val name = layer
+        val lat = latency ?: name?.let { surface.dump(Latency.args(it)) }
+        val bursts = lat?.let(Latency::bursts)
+        // At full refresh with no sub-refresh cap and no bursts, FrameGenMath ignores drops; skip the 110 KB timeline dump.
+        val skipTimeline = refreshHz > 0 && targetFps >= refreshHz &&
+            window.fps >= refreshHz * FrameGenMath.UNDER_LIMIT &&
+            (bursts?.average ?: 1.0) < FrameGenMath.BURSTY
+        val fates = if (skipTimeline) null else name?.let { n -> surface.dump(Timeline.ARGS)?.let { Timeline.fates(it, n) } }
+        val candidates = dump?.let { Overlays.candidates(it, pkg, window) }.orEmpty()
+        val overlay = if (candidates.isEmpty()) null else surface.dump(HwcLayers.ARGS)?.let { Overlays.pick(candidates, it, pkg, name) }
+        return FrameProbe(fates, bursts, overlay)
     }
 
     @Synchronized fun stop() {
+        pkg = null
+        layer = null
+        sinceNs = 0
+        staleLatency = 0
         if (!enabled) return
         surface.dump(DISABLE)
         enabled = false
@@ -78,6 +172,9 @@ class FrameReader(private val surface: SurfaceDump) {
         private const val PREFIX = "dumpsys SurfaceFlinger "
         private val ENABLE = args(TimeStats.ENABLE)
         private val DISABLE = args(TimeStats.DISABLE)
+        private const val LIST_EVERY = 5
+        private const val MAX_CANDIDATES = 3
+        private const val STALE_READS = 2
         private fun args(command: String): List<String> = command.removePrefix(PREFIX).split(' ').filter { it.isNotEmpty() }
     }
 }

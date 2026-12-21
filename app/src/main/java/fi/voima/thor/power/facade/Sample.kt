@@ -9,9 +9,11 @@ import fi.voima.thor.power.device.SysFs
 import fi.voima.thor.power.device.ThorLayout
 import fi.voima.thor.power.engine.Readings
 import fi.voima.thor.power.engine.Sensors
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlin.math.abs
 
 /**
@@ -303,15 +305,26 @@ class Sampler(
     private val nativeCore: ((SamplePaths) -> NativeCoreReading?)? = null,
 ) : Sensors {
     private val _sample = MutableStateFlow(PowerSample())
+    private val _sampleWithRpm = MutableStateFlow(PowerSample())
     private val _live = MutableStateFlow(PowerSample())
 
-    /** For the app's pages; its collectors keep the sample timer running. */
+    /** For UI pages and overlays that do not display fan RPM; its collectors keep the sample timer running. */
     val sample: StateFlow<PowerSample> = _sample.asStateFlow()
+
+    /** For UI pages that display fan RPM (currently FanPage); its collectors also demand tachometer reads. */
+    val sampleWithRpm: StateFlow<PowerSample> = _sampleWithRpm.asStateFlow()
 
     /** The same values for the facade's own state, without counting as a collector. */
     val live: StateFlow<PowerSample> = _live.asStateFlow()
 
-    val collectors: StateFlow<Int> get() = _sample.subscriptionCount
+    val hasCollectors: Boolean
+        get() = _sample.subscriptionCount.value > 0 || _sampleWithRpm.subscriptionCount.value > 0
+
+    val hasRpmCollectors: Boolean
+        get() = _sampleWithRpm.subscriptionCount.value > 0
+
+    val collectors: Flow<Int>
+        get() = combine(_sample.subscriptionCount, _sampleWithRpm.subscriptionCount) { ui, rpm -> ui + rpm }
 
     private var resolved: SamplePaths? = null
     private var at: Long? = null
@@ -323,10 +336,12 @@ class Sampler(
         val t = now()
         at?.let { if (t - it < freshMs) return _sample.value }
         val p = resolved ?: paths().also { resolved = it }
-        val needUi = _sample.subscriptionCount.value > 0
+        val needUi = hasCollectors
+        val needRpm = hasRpmCollectors
         // Reading /sys/class/gpio5_pwm2/speed busy-waits ~115 ms in kernel space on the Thor; never read it in the
-        // background, and while the UI is open sample it at most every RPM_POLL_MS when the fan is spinning.
-        val readRpm = needUi && (_live.value.fanPercent ?: 1) > 0 && (lastRpmAt == Long.MIN_VALUE || t - lastRpmAt >= RPM_POLL_MS)
+        // background or for non-RPM UI (Home, Performance, Device, in-game overlay), and while FanPage is visible
+        // sample it at most every RPM_POLL_MS when the fan is spinning.
+        val readRpm = needRpm && (_live.value.fanPercent ?: 1) > 0 && (lastRpmAt == Long.MIN_VALUE || t - lastRpmAt >= RPM_POLL_MS)
         val native = if (!needUi && nativeCore != null) nativeCore(p) else null
         val parsed: PowerSample
         val stat: Map<Int, CoreTimes>?
@@ -352,7 +367,7 @@ class Sampler(
         val fanRpm = when {
             parsed.fanPercent == 0 -> null.also { lastRpm = null }
             readRpm -> parsed.fanRpm.also { lastRpm = it; lastRpmAt = t }
-            needUi -> lastRpm
+            needRpm -> lastRpm
             else -> null
         }
         val s = parsed.copy(
@@ -370,6 +385,7 @@ class Sampler(
         )
         at = t
         _sample.value = s
+        _sampleWithRpm.value = s
         _live.value = s
         return s
     }

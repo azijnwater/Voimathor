@@ -29,6 +29,7 @@ class FakePort(val fs: FakeFs = FakeThor.fs()) : PowerPort {
     var onApply: (List<Step>) -> Unit = {}
     var connected = false
     var started = false
+    var startCount = 0
     private var listener: (HelperStatus) -> Unit = {}
 
     fun status(s: HelperStatus) {
@@ -44,6 +45,7 @@ class FakePort(val fs: FakeFs = FakeThor.fs()) : PowerPort {
 
     override fun start() {
         started = true
+        startCount++
     }
 
     override fun stop(): HandBackState? {

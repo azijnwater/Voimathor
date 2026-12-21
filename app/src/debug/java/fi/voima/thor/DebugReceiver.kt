@@ -31,7 +31,7 @@ class DebugReceiver : BroadcastReceiver() {
                     // Power's global mode, and the state line (mode, manage, helper, game, target, GPU level, park, fan, duty).
                     "profile", "power" -> VoimaPower.debug(context, intent.getStringExtra("op")!!, arg) ?: "unknown op"
                     // Instant replay: on, off, press (as the panel tile), save <S30|M1|M5>, quality <P1080_60|P720_60|P720_30>,
-                    // audio <OFF|GAME|GAME_AND_MIC>, length <...>; always answers with the status and buffer.
+                    // audio <OFF|GAME|GAME_AND_MIC>, length <...>, mode <ALWAYS|GAMES_ONLY>; always answers with the status and buffer.
                     "replay" -> {
                         val r = fi.voima.thor.replay.Replay.get(context)
                         val v = intent.getStringExtra("value")
@@ -43,6 +43,7 @@ class DebugReceiver : BroadcastReceiver() {
                             "quality" -> r.settings.update { it.copy(quality = fi.voima.thor.replay.ReplayQuality.valueOf(v!!)) }
                             "audio" -> r.settings.update { it.copy(audio = fi.voima.thor.replay.ReplayAudio.valueOf(v!!)) }
                             "length" -> r.settings.update { it.copy(length = fi.voima.thor.replay.ClipLength.valueOf(v!!)) }
+                            "mode" -> r.settings.update { it.copy(mode = fi.voima.thor.replay.ReplayMode.valueOf(v!!)) }
                         }
                         "${r.status.value} ${r.bufferSummary()} ${r.settings.value}"
                     }

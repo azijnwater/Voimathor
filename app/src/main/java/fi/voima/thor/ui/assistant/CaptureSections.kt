@@ -50,7 +50,13 @@ internal fun screenshotTargetLabel(t: ScreenshotTarget) = when (t) {
 internal fun ScreenshotSection(panel: PanelSettings, s: PanelSettingsSnapshot, layout: PanelLayout, locate: (String) -> Unit) {
     val target = ScreenshotTarget.fromValue(s.screenshotTargetMode)
     Section("Screenshots") {
-        ChoiceRow("Screenshot captures", null, ScreenshotTarget.entries, target, ::screenshotTargetLabel) { v ->
+        ChoiceRow(
+            "Screenshot captures",
+            if (target == ScreenshotTarget.ASK) "The controller shortcut captures the top screen." else null,
+            ScreenshotTarget.entries,
+            target,
+            ::screenshotTargetLabel,
+        ) { v ->
             panel.write { screenshotTargetMode = v.value }
         }
         // Joining only means something when both screens can be captured.

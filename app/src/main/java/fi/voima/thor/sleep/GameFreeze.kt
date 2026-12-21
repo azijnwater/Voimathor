@@ -63,7 +63,9 @@ class GameFreeze(private val freezer: Freezer, private val pause: Pause) {
             if (Item.GAME in record.changes) return run { lines += "Game not paused" }
         }
         val all = if (earlier?.pkg == pkg) (earlier.pids + pids).distinct() else pids
-        record.put(Item.GAME, FrozenGame(pkg, uid, all).change())
+        if (!record.put(Item.GAME, FrozenGame(pkg, uid, all).change())) {
+            return run { lines += "Game not paused, could not save recovery record" }
+        }
         if (!freezer.write(uid, pids, true)) return run { lines += "Game could not be paused" }
         lines += if (waitFor(uid, pids, frozen = true)) "Game paused ($pkg)" else "Game could not be paused fully ($pkg)"
     }

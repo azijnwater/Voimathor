@@ -1,28 +1,21 @@
 package fi.voima.thor.ui.setup
 
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -37,7 +30,6 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
@@ -48,8 +40,9 @@ import kotlin.math.sin
 enum class SealMood {
     /** Welcome: waving hello. */
     WAVING,
-    /** Access: sitting still while permissions are granted. */
+    /** Waiting for the player. */
     PATIENT,
+    PROUD,
     /** Panel steps: looking down at the bottom panel. */
     PEEKING,
     /** Cooling: a light breeze from the fan. */
@@ -97,18 +90,35 @@ private val RIGHT_EYE = Offset(61.2f, 48.2f)
 private const val SPAN = 60f
 private val CENTRE = Offset(54f, 56f)
 
+internal fun Modifier.speechBubble(fill: Color, belowSeal: Boolean = false): Modifier = drawBehind {
+    val tail = (if (belowSeal) 15.dp else 8.dp).toPx()
+    val radius = tail * 2
+    drawRoundRect(fill, cornerRadius = CornerRadius(radius))
+    val point = Path().apply {
+        if (belowSeal) {
+            moveTo(center.x - tail, 1f)
+            lineTo(center.x + tail * 0.4f, -tail)
+            lineTo(center.x + tail, 1f)
+        } else {
+            moveTo(1f, center.y - tail)
+            lineTo(-tail, center.y - tail * 0.4f)
+            lineTo(1f, center.y + tail)
+        }
+        close()
+    }
+    drawPath(point, fill)
+}
+
 @Composable
-private fun loop(enabled: Boolean, millis: Int, from: Float, to: Float, still: Float, reverse: Boolean): State<Float> {
-    if (!enabled) return remember { mutableStateOf(still) }
-    return rememberInfiniteTransition(label = "seal").animateFloat(
-        initialValue = from,
-        targetValue = to,
-        animationSpec = infiniteRepeatable(
-            tween(millis, easing = if (reverse) FastOutSlowInEasing else LinearEasing),
-            if (reverse) RepeatMode.Reverse else RepeatMode.Restart,
-        ),
-        label = "seal_$millis",
-    )
+internal fun SealSpeech(mood: SealMood, line: String, size: Dp = 48.dp) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        key(line) { SealCompanion(mood, size = size) }
+        Txt(
+            line,
+            Modifier.speechBubble(if (Voima.Dark) Voima.Sunken else Voima.Raised).padding(horizontal = 13.dp, vertical = 7.dp),
+            style = VoimaType.BodyStrong,
+        )
+    }
 }
 
 /** Voima, drawn from the app logo, with a slow bob, a blink and a per-mood pose. */
@@ -119,14 +129,17 @@ fun SealCompanion(
     size: Dp = 160.dp,
     glowLeft: Color = Voima.Accent,
     glowRight: Color = Voima.Accent,
-    animate: Boolean = true,
 ) {
-    val bob by loop(animate, 2600, 0f, 1f, 0.5f, reverse = true)
-    val wave by loop(animate, 1200, -1f, 1f, 0.4f, reverse = true)
-    val phase by loop(animate, 4200, 0f, 1f, 0.2f, reverse = false)
-    val blinking = phase in 0.91f..0.96f
+    val greeting = remember(mood) { Animatable(0f) }
+    LaunchedEffect(greeting) {
+        greeting.animateTo(1f, tween(1500, easing = LinearEasing))
+    }
 
     Canvas(modifier.size(size)) {
+        val phase = greeting.value
+        val bob = 0.5f + 0.5f * sin(phase * 2 * PI).toFloat()
+        val wave = sin(phase * 4 * PI).toFloat()
+        val blinking = phase in 0.72f..0.78f
         val unit = minOf(this.size.width, this.size.height)
         val k = unit / SPAN
         val bobUnits = (bob - 0.5f) * (if (mood == SealMood.SLEEPY) 0.8f else 1.8f)
@@ -139,7 +152,17 @@ fun SealCompanion(
                 drawGlow(Offset(70f, 58f), glowRight)
             }
             drawOval(SHADOW, topLeft = Offset(34f, 72.7f), size = Size(40f, 7.6f))
-            withTransform({ translate(0f, bobUnits) }) { drawSeal(mood, wave, phase, blinking) }
+            val tilt = when (mood) {
+                SealMood.PEEKING -> 9f + wave * 3f
+                SealMood.BREEZY -> -6f + wave * 3f
+                SealMood.SLEEPY -> -7f
+                SealMood.PROUD -> -5f
+                else -> 0f
+            }
+            withTransform({
+                translate(0f, bobUnits)
+                rotate(tilt, CENTRE)
+            }) { drawSeal(mood, wave, phase, blinking) }
         }
     }
 }
@@ -158,13 +181,19 @@ private fun DrawScope.drawFlipper(shape: Path, pivot: Offset, degrees: Float) {
 private fun DrawScope.drawSeal(mood: SealMood, wave: Float, phase: Float, blinking: Boolean) {
     // Positive degrees turn clockwise: the right flipper goes down, the left one goes up.
     val right = when (mood) {
-        SealMood.WAVING -> wave * 14f
+        SealMood.WAVING -> -18f + wave * 25f
+        SealMood.PROUD -> -24f + wave * 9f
         SealMood.CHEERING -> -10f + wave * 8f
         SealMood.PLAYFUL -> wave * 6f
-        SealMood.BREEZY, SealMood.GLOWING -> 12f
+        SealMood.GLOWING -> -10f + wave * 15f
+        SealMood.BREEZY -> 12f
         else -> 34f
     }
-    val left = if (mood == SealMood.CHEERING) 52f - wave * 8f else 0f
+    val left = when (mood) {
+        SealMood.CHEERING -> 52f - wave * 8f
+        SealMood.GLOWING -> 34f - wave * 15f
+        else -> 0f
+    }
 
     drawPath(TAIL, FLIPPER_FILL)
     drawPath(TAIL, OUTLINE, style = Stroke(1.4f, join = StrokeJoin.Round))
@@ -177,7 +206,8 @@ private fun DrawScope.drawSeal(mood: SealMood, wave: Float, phase: Float, blinki
 
     val closed = mood == SealMood.SLEEPY || (blinking && mood != SealMood.CHEERING)
     val look = if (mood == SealMood.PEEKING) Offset(0f, 0.7f) else Offset.Zero
-    listOf(LEFT_EYE, RIGHT_EYE).forEach { eye -> drawEye(eye + look, closed, happy = mood == SealMood.CHEERING) }
+    drawEye(LEFT_EYE + look, closed, happy = mood == SealMood.CHEERING)
+    drawEye(RIGHT_EYE + look, closed, happy = mood == SealMood.CHEERING || mood == SealMood.PROUD)
 
     drawOval(CHEEK, Offset(40.4f, 50.5f), Size(5.6f, 3.4f))
     drawOval(CHEEK, Offset(62.0f, 50.5f), Size(5.6f, 3.4f))
@@ -186,6 +216,11 @@ private fun DrawScope.drawSeal(mood: SealMood, wave: Float, phase: Float, blinki
     drawPath(WHISKERS, OUTLINE.copy(alpha = 0.8f), style = Stroke(1f, cap = StrokeCap.Round))
 
     when (mood) {
+        SealMood.PROUD, SealMood.CHEERING -> {
+            val shine = 3.2f + 0.6f * wave
+            drawSparkle(Offset(76f, 38f), shine)
+            drawSparkle(Offset(31f, 46f), shine * 0.7f)
+        }
         SealMood.SLEEPY -> {
             val drift = sin(phase * 2f * PI).toFloat() * 1.2f
             drawZ(Offset(70f, 40f - drift), 4f, SLEEP_INK)
@@ -202,6 +237,17 @@ private fun DrawScope.drawSeal(mood: SealMood, wave: Float, phase: Float, blinki
         SealMood.PLAYFUL -> drawCircle(REC_GREEN.copy(alpha = 0.6f + 0.4f * sin(phase * 2f * PI).toFloat().coerceAtLeast(0f)), 2.2f, Offset(76f, 40f))
         else -> Unit
     }
+}
+
+private fun DrawScope.drawSparkle(at: Offset, radius: Float) {
+    val star = Path().apply {
+        moveTo(at.x, at.y - radius)
+        quadraticTo(at.x, at.y, at.x + radius, at.y)
+        quadraticTo(at.x, at.y, at.x, at.y + radius)
+        quadraticTo(at.x, at.y, at.x - radius, at.y)
+        quadraticTo(at.x, at.y, at.x, at.y - radius)
+    }
+    drawPath(star, Color(0xFFFFB443))
 }
 
 private fun DrawScope.drawEye(centre: Offset, closed: Boolean, happy: Boolean) {
@@ -233,36 +279,4 @@ private fun DrawScope.drawZ(centre: Offset, size: Float, color: Color) {
         lineTo(centre.x + half, centre.y + half)
     }
     drawPath(p, color, style = Stroke(size * 0.22f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-}
-
-/** Voima in a small tile beside a line of what Voima says; the speech-bubble form used on the top screen. */
-@Composable
-fun SealBuddyBadge(
-    mood: SealMood,
-    speech: String,
-    modifier: Modifier = Modifier,
-    glowLeft: Color = Voima.Accent,
-    glowRight: Color = Voima.Accent,
-) {
-    Row(
-        modifier = modifier
-            .background(Voima.Raised, RoundedCornerShape(22.dp))
-            .border(1.dp, Voima.Border.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .background(Voima.Accent.copy(alpha = 0.12f), RoundedCornerShape(14.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            SealCompanion(mood = mood, size = 42.dp, glowLeft = glowLeft, glowRight = glowRight)
-        }
-        Txt(
-            speech,
-            style = VoimaType.Body.copy(fontSize = 14.sp, lineHeight = 19.sp, color = Voima.Muted),
-        )
-    }
 }

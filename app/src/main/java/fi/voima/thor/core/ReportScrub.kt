@@ -22,10 +22,13 @@ object ReportScrub {
         """(?:/storage/emulated/\d+|/storage/self/primary|/sdcard|/data/media/\d+|/storage/[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4})/""" +
             """[^\n'",;)\]}]*?(?=: |\s/|['",;)\]}\n]|$)""",
     )
+    // A picked folder's tree URI spells out its name; keep only the provider.
+    private val contentUri = Regex("""(content://[A-Za-z0-9._-]+)/[^\s'",;)\]}]+""")
     private val keptFolders = listOf("Movies/Voimathor", "Pictures/Screenshots")
 
     fun scrub(text: String): String {
-        var t = email.replace(text, "<email>")
+        var t = contentUri.replace(text, "$1/<path>")
+        t = email.replace(t, "<email>")
         t = storagePath.replace(t) { m ->
             val folder = folderOf(m.value)
             if (keptFolders.any { folder == it || folder.startsWith("$it/") }) m.value else "<path>"

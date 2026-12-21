@@ -79,8 +79,11 @@ object PanelWorkerMain {
     private const val SETTINGS_CALLER_TAG = "voima-panel-worker"
     private const val PORT_TOP_DISPLAY = 131
     private const val PORT_BOTTOM_DISPLAY = 132
+    /** DisplayManager.EVENT_FLAG_DISPLAY_BRIGHTNESS, hidden on Android 13. */
+    private const val EVENT_FLAG_DISPLAY_BRIGHTNESS = 8L
 
     private lateinit var mainHandler: Handler
+    private lateinit var fpsScheduler: FpsPollScheduler
     private var systemContext: Context? = null
     private var allowedAppUid: Int = -1
     @Volatile private var interactive: Boolean = true
@@ -105,6 +108,9 @@ object PanelWorkerMain {
     private val recorder = ManualScreenRecorder { getOrCreateSystemContext() }
     private val displayWakeCallback = AtomicReference<IBinder?>(null)
     private val displayWakeWatcher = DisplayWakeInputWatcher(onWake = ::notifyDisplayWakeKey)
+    private val brightnessCallback = AtomicReference<IBinder?>(null)
+    /** Registered while [brightnessCallback] is set; touched only on the main looper. */
+    private var brightnessListener: DisplayManager.DisplayListener? = null
 
     // Cached direct settings IContentProvider state (avoids /system/bin/settings JVM forks).
     private val settingsProviderLock = Any()
@@ -327,6 +333,11 @@ object PanelWorkerMain {
         exemptHiddenApis()
         Looper.prepareMainLooper()
         mainHandler = Handler(Looper.getMainLooper())
+        fpsScheduler = FpsPollScheduler(
+            handler = mainHandler,
+            onTick = ::refreshFpsTargetTask,
+            onStop = ::clearFpsListenerOnMain,
+        )
         if (args.firstOrNull() == "--media-routes") {
             Os.setgid(2000)
             Os.setuid(2000)
@@ -456,7 +467,8 @@ object PanelWorkerMain {
     private fun isPinned(): Boolean {
         val fpsPinned = fpsTrackingActive.get() && interactive
         val coverPinned = topCoverView != null || bottomCoverView != null
-        return fpsPinned || coverPinned || recorder.isRecording || displayWakeWatcher.isActive
+        val brightnessPinned = brightnessCallback.get() != null && interactive
+        return fpsPinned || coverPinned || recorder.isRecording || displayWakeWatcher.isActive || brightnessPinned
     }
 
     private fun touchActivity() {
@@ -488,8 +500,10 @@ object PanelWorkerMain {
         stopDisplayWakeWatcher()
         recorder.stop("worker_exit")
         stopFpsTracking()
+        brightnessCallback.set(null)
         releaseSettingsProvider()
         runOnMainSync {
+            syncBrightnessListenerOnMain()
             setTopScreenBlankedOnMain(blank = false, showCover = false)
             setBottomScreenBlankedOnMain(blank = false, showCover = false)
         }
@@ -554,20 +568,13 @@ object PanelWorkerMain {
                 WorkerProtocol.TX_SET_INTERACTIVE -> {
                     val nowInteractive = data.readInt() != 0
                     interactive = nowInteractive
+                    fpsScheduler.setInteractive(nowInteractive)
                     if (!nowInteractive) {
-                        if (fpsTrackingActive.get()) {
-                            unregisterActiveFpsListener()
-                            currentFpsTaskId = -1
-                            latestFps = -1f
-                            latestFpsElapsedMs = 0L
-                        }
                         if (!isPinned()) {
                             reply?.writeNoException()
-                            mainHandler.post { cleanupAndExit() }
+                            mainHandler.post { if (!interactive) cleanupAndExit() }
                             return true
                         }
-                    } else if (fpsTrackingActive.get()) {
-                        scheduleFpsPoll()
                     }
                     reply?.writeNoException()
                     return true
@@ -635,9 +642,9 @@ object PanelWorkerMain {
                     return true
                 }
                 WorkerProtocol.TX_SWAP_DISPLAY_TASKS -> {
-                    val swapped = swapDisplayTasks()
+                    val result = swapDisplayTasks()
                     reply?.writeNoException()
-                    reply?.writeInt(if (swapped) 1 else 0)
+                    reply?.writeInt(result)
                     return true
                 }
                 WorkerProtocol.TX_CLEAR_ALL_RECENT_TASKS -> {
@@ -719,6 +726,12 @@ object PanelWorkerMain {
                 WorkerProtocol.TX_SKIP_SCREENSHOT -> {
                     val surface = data.readTypedObject(SurfaceControl.CREATOR) ?: return false
                     val ok = skipScreenshot(surface)
+                    reply?.writeNoException()
+                    reply?.writeInt(if (ok) 1 else 0)
+                    return true
+                }
+                WorkerProtocol.TX_SET_BRIGHTNESS_CALLBACK -> {
+                    val ok = setBrightnessCallback(data.readStrongBinder())
                     reply?.writeNoException()
                     reply?.writeInt(if (ok) 1 else 0)
                     return true
@@ -813,6 +826,8 @@ object PanelWorkerMain {
         reply.writeLong(state.elapsedMs)
         reply.writeString(state.outputPath)
         reply.writeString(state.lastStopReason)
+        reply.writeInt(if (state.internalAudioActive) 1 else 0)
+        reply.writeInt(if (state.micAudioActive) 1 else 0)
     }
 
     // ---- System service reflection helpers (cached) ----
@@ -1099,24 +1114,34 @@ object PanelWorkerMain {
 
     // ---- Display task swap & recent task clear ----
 
-    private fun swapDisplayTasks(): Boolean = runCatching {
-        val atm = getServiceInterface("activity_task", "android.app.IActivityTaskManager") ?: return false
+    /** Returns `1` on full swap, `0` if nothing to swap, `2` on partial move (top moved, bottom failed), `-1` on failure. */
+    private fun swapDisplayTasks(): Int = runCatching {
+        val atm = getServiceInterface("activity_task", "android.app.IActivityTaskManager") ?: return -1
         val topTaskId = findTopVisibleStandardTaskId(atm, Thor.TOP_DISPLAY)
         val botTaskId = findTopVisibleStandardTaskId(atm, Thor.BOTTOM_DISPLAY)
-        if (topTaskId < 0 && botTaskId < 0) return false
+        if (topTaskId < 0 && botTaskId < 0) return 0
 
         val moveMethod = atmMoveRootTaskToDisplay.require(atm.javaClass)
-        var moved = false
-        if (topTaskId >= 0) {
-            moveMethod.invoke(atm, topTaskId, Thor.BOTTOM_DISPLAY)
-            moved = true
+        val topMoved = if (topTaskId >= 0) {
+            runCatching { moveMethod.invoke(atm, topTaskId, Thor.BOTTOM_DISPLAY); true }.getOrDefault(false)
+        } else {
+            false
         }
-        if (botTaskId >= 0) {
-            moveMethod.invoke(atm, botTaskId, Thor.TOP_DISPLAY)
-            moved = true
+        val botMoved = if (botTaskId >= 0) {
+            runCatching { moveMethod.invoke(atm, botTaskId, Thor.TOP_DISPLAY); true }.getOrDefault(false)
+        } else {
+            false
         }
-        moved
-    }.onFailure { Log.w(TAG, "swapDisplayTasks failed", it) }.getOrDefault(false)
+        when {
+            topTaskId >= 0 && botTaskId >= 0 -> when {
+                topMoved && botMoved -> 1
+                topMoved || botMoved -> 2
+                else -> -1
+            }
+            topMoved || botMoved -> 1
+            else -> -1
+        }
+    }.onFailure { Log.w(TAG, "swapDisplayTasks failed", it) }.getOrDefault(-1)
 
     private fun findTopVisibleStandardTaskId(atm: Any, displayId: Int): Int {
         val infos = atmGetAllRootTaskInfosOnDisplay.require(atm.javaClass)
@@ -1147,9 +1172,28 @@ object PanelWorkerMain {
         return -1
     }
 
+    private fun findVisibleTaskIdsOnDisplay(atm: Any, displayId: Int): Set<Int>? {
+        val infos = runCatching {
+            atmGetAllRootTaskInfosOnDisplay.require(atm.javaClass).invoke(atm, displayId) as? List<*>
+        }.getOrNull() ?: return null
+        val visibleIds = mutableSetOf<Int>()
+        for (info in infos) {
+            if (info == null) continue
+            val c = info.javaClass
+            val visible = runCatching { taskVisibleField.require(c).getBoolean(info) }.getOrDefault(false)
+            if (!visible) continue
+            val taskId = runCatching { taskIdField.require(c).getInt(info) }.getOrDefault(-1)
+            if (taskId >= 0) visibleIds += taskId
+        }
+        return visibleIds
+    }
+
     private fun clearAllRecentTasks(): Int = runCatching {
         val atm = getServiceInterface("activity_task", "android.app.IActivityTaskManager") ?: return -1
         val atmClass = atm.javaClass
+        val topVisible = findVisibleTaskIdsOnDisplay(atm, Thor.TOP_DISPLAY) ?: return -1
+        val bottomVisible = findVisibleTaskIdsOnDisplay(atm, Thor.BOTTOM_DISPLAY) ?: return -1
+        val visibleTaskIds = topVisible + bottomVisible
         val launchers = resolveLauncherPackages()
         val parceled = atmGetRecentTasks.require(atmClass)
             .invoke(atm, 256, 2 /* RECENT_IGNORE_UNAVAILABLE */, 0)
@@ -1163,6 +1207,7 @@ object PanelWorkerMain {
             val pkg = baseIntent?.component?.packageName ?: baseIntent?.`package`
             if (pkg != null && (pkg in EXCLUDED_TASK_PACKAGES || pkg in launchers)) continue
             val taskId = runCatching { recentPersistentIdField.require(c).getInt(task) }.getOrDefault(-1)
+            if (taskId in visibleTaskIds) continue
             if (taskId >= 0 && runCatching { removeMethod.invoke(atm, taskId) as? Boolean }.getOrDefault(false) == true) {
                 cleared++
             }
@@ -1189,35 +1234,28 @@ object PanelWorkerMain {
     // ---- FPS Tracking ----
 
     private fun setFpsTrackingActive(active: Boolean) {
-        val prev = fpsTrackingActive.getAndSet(active)
-        if (active && !prev) {
-            scheduleFpsPoll()
-        } else if (!active) {
-            stopFpsTracking()
-        }
+        fpsTrackingActive.set(active)
+        fpsScheduler.setActive(active)
     }
 
     private fun stopFpsTracking() {
         fpsTrackingActive.set(false)
+        if (::fpsScheduler.isInitialized) {
+            fpsScheduler.stopNow()
+        } else {
+            clearFpsListenerOnMain()
+        }
+    }
+
+    private fun clearFpsListenerOnMain() {
         unregisterActiveFpsListener()
         currentFpsTaskId = -1
         latestFps = -1f
         latestFpsElapsedMs = 0L
     }
 
-    private fun scheduleFpsPoll() {
-        mainHandler.post(
-            object : Runnable {
-                override fun run() {
-                    if (!fpsTrackingActive.get() || !interactive) return
-                    refreshFpsTargetTask()
-                    mainHandler.postDelayed(this, 1_000L)
-                }
-            },
-        )
-    }
-
     private fun refreshFpsTargetTask() {
+        if (!fpsTrackingActive.get() || !interactive) return
         val atm = getServiceInterface("activity_task", "android.app.IActivityTaskManager") ?: return
         val topBlanked = topCoverView != null
         val targetTaskId = if (!topBlanked) {
@@ -1226,6 +1264,8 @@ object PanelWorkerMain {
         } else {
             findTopVisibleStandardTaskId(atm, Thor.BOTTOM_DISPLAY)
         }
+        // Guard against a stop or screen-off arriving while the binder task lookup was in flight.
+        if (!fpsTrackingActive.get() || !interactive) return
         if (targetTaskId == currentFpsTaskId) return
         unregisterActiveFpsListener()
         currentFpsTaskId = targetTaskId
@@ -1663,9 +1703,122 @@ object PanelWorkerMain {
         }
     }
 
+    /**
+     * Sets or clears the app's brightness callback and registers the display listener only while one is set.
+     * The app can't receive brightness events itself: the listener overload that asks for them is hidden.
+     */
+    private fun setBrightnessCallback(callback: IBinder?): Boolean {
+        brightnessCallback.set(callback)
+        var registered = false
+        runOnMainSync { registered = syncBrightnessListenerOnMain() }
+        return callback == null || registered
+    }
+
+    private fun syncBrightnessListenerOnMain(): Boolean {
+        val wanted = brightnessCallback.get() != null
+        val current = brightnessListener
+        if (wanted == (current != null)) return true
+        val dm = getOrCreateSystemContext()?.getSystemService(DisplayManager::class.java) ?: return false
+        if (current != null) {
+            runCatching { dm.unregisterDisplayListener(current) }
+            brightnessListener = null
+            return true
+        }
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Thor.TOP_DISPLAY || displayId == Thor.BOTTOM_DISPLAY) notifyBrightnessChanged(displayId)
+            }
+        }
+        return runCatching {
+            DisplayManager::class.java.getMethod(
+                "registerDisplayListener",
+                DisplayManager.DisplayListener::class.java,
+                Handler::class.java,
+                Long::class.javaPrimitiveType,
+            ).invoke(dm, listener, mainHandler, EVENT_FLAG_DISPLAY_BRIGHTNESS)
+            brightnessListener = listener
+            true
+        }.onFailure {
+            Log.e(TAG, "Brightness listener registration failed", it)
+        }.getOrDefault(false)
+    }
+
+    private fun notifyBrightnessChanged(displayId: Int) {
+        val cb = brightnessCallback.get() ?: return
+        val data = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(WorkerProtocol.BRIGHTNESS_CALLBACK_DESCRIPTOR)
+            data.writeInt(displayId)
+            cb.transact(WorkerProtocol.TX_ON_BRIGHTNESS_CHANGED, data, null, IBinder.FLAG_ONEWAY)
+        } catch (_: Throwable) {
+            if (brightnessCallback.compareAndSet(cb, null)) syncBrightnessListenerOnMain()
+        } finally {
+            data.recycle()
+        }
+    }
+
     private val EXCLUDED_TASK_PACKAGES = setOf(
         APP_PACKAGE,
         Thor.STOCK_ASSISTANT,
         "com.android.systemui",
     )
+}
+
+/**
+ * Single-chain FPS task-poll scheduler on [handler].
+ *
+ * Serializes start, stop, and interactive transitions onto [handler] and reuses a single [Runnable]
+ * so rapid off/on switches or repeated wake notifications can never leave duplicate 1 Hz task-scan
+ * chains running in parallel.
+ */
+internal class FpsPollScheduler(
+    private val handler: Handler,
+    private val intervalMs: Long = 1_000L,
+    private val onTick: () -> Unit,
+    private val onStop: () -> Unit,
+) {
+    @Volatile private var active = false
+    @Volatile private var interactive = true
+
+    private val tickRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!active || !interactive) return
+            onTick()
+            if (active && interactive) {
+                handler.removeCallbacks(this)
+                handler.postDelayed(this, intervalMs)
+            }
+        }
+    }
+
+    fun setActive(want: Boolean) {
+        active = want
+        handler.post { reconcileOnMain() }
+    }
+
+    fun setInteractive(isInteractive: Boolean) {
+        interactive = isInteractive
+        handler.post { reconcileOnMain() }
+    }
+
+    fun stopNow() {
+        active = false
+        handler.removeCallbacks(tickRunnable)
+        if (Looper.myLooper() == handler.looper) {
+            onStop()
+        } else {
+            handler.post { if (!active) onStop() }
+        }
+    }
+
+    private fun reconcileOnMain() {
+        handler.removeCallbacks(tickRunnable)
+        if (active && interactive) {
+            handler.post(tickRunnable)
+        } else {
+            onStop()
+        }
+    }
 }

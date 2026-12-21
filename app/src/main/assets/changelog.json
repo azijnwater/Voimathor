@@ -1,5 +1,54 @@
 [
   {
+    "version": "1.3.4",
+    "nightly": true,
+    "New": [
+      {
+        "text": "Custom panel theme: in Bottom screen > Appearance, pick Custom and choose the background, card and text colours right below it. Custom, Dark and Dark OLED share one accent colour. If your text would be hard to read on your cards, the panel switches to white or dark text and tells you.",
+        "open": "appearance"
+      },
+      {
+        "text": "Choose the panel's font in Bottom screen > Appearance: the style's own, Roboto, Nunito, Fredoka or Atkinson Hyperlegible.",
+        "open": "appearance"
+      },
+      {
+        "text": "Instant replay can record Games only (Capture > Record). It records while an app from Your games is open and pauses everywhere else, using no CPU or memory. If Your games is empty, Open Your games takes you there.",
+        "open": "capture"
+      }
+    ],
+    "Changes": [
+      {
+        "text": "Instant replay and screen recording encode nothing while the screen is still, and Games only skips silent audio, so recording uses less CPU and memory."
+      },
+      {
+        "text": "The bottom panel is touch-only: it never takes controller input from your game. Media island's D-pad switch is gone."
+      },
+      {
+        "text": "Hold a tile to open its settings, for example Theme, Focus, Triggers, Record screen, Lights or Power. Tiles without settings do nothing when held."
+      },
+      {
+        "text": "Tapping the status bar clock no longer closes apps. Clean Memory asks first, and keeps music players and downloads running when they run as a foreground service."
+      },
+      {
+        "text": "When the panel has dimmed itself, your first touch only wakes it."
+      }
+    ],
+    "Fixes": [
+      {
+        "text": "Copy report no longer includes the name or address of a clip or screenshot folder you picked."
+      },
+      {
+        "text": "The AYN button wakes a turned-off bottom screen even when tapping it to open the panel is off."
+      },
+      {
+        "text": "Volume and stick-light sliders respond more smoothly, and the fan speed slider matches the others. If a brightness, volume, radio or display change fails, the control goes back to the real setting and tells you."
+      },
+      {
+        "text": "Screenshots and recordings wait until the Thor is unlocked, cancel when the screen turns off, warn when game audio or the microphone could not start, and keep Android settings and media players on the bottom screen."
+      }
+    ]
+  },
+  {
     "version": "1.3.3",
     "nightly": true,
     "Fixes": [

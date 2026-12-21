@@ -11,6 +11,7 @@ data class ReplayTileLook(val label: String, val lit: Boolean) {
                 ReplayState.Off -> ReplayTileLook("Instant Replay", false)
                 ReplayState.Starting -> ReplayTileLook("Replay starting", true)
                 ReplayState.Paused -> ReplayTileLook("Replay paused", false)
+                ReplayState.WaitingForGame -> ReplayTileLook("Replay ready", false)
                 is ReplayState.Recording -> ReplayTileLook("Save ${prefs.length.label}", true)
                 is ReplayState.Failed -> ReplayTileLook("Replay error", false)
             }

@@ -1,7 +1,8 @@
 package fi.voima.thor.power.auto
 
 import fi.voima.thor.power.device.CoreTimes
-import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.FrameGenSource
+import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.GameIdentity
 import fi.voima.thor.power.device.GpuTable
 import fi.voima.thor.power.device.PowerMode
@@ -44,14 +45,15 @@ class EngineHost(private val engine: PowerEngine) : AutoHost {
 
 /** The root helper as the runner uses it. Failures come back as null. */
 interface AutoIo {
-    fun frames(pkg: String, targetFps: Int, refreshHz: Int): FrameWindow?
+    fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean = false, overlay: String? = null): FrameRead?
     fun framesStop()
     fun read(paths: List<String>): List<String>?
     fun shell(command: String): String?
 }
 
 class HelperAutoIo(private val client: HelperClient) : AutoIo {
-    override fun frames(pkg: String, targetFps: Int, refreshHz: Int) = client.frames(pkg, targetFps, refreshHz).getOrNull()
+    override fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean, overlay: String?) =
+        client.frames(pkg, targetFps, refreshHz, probe, overlay).getOrNull()
     override fun framesStop() {
         client.framesStop()
     }
@@ -93,7 +95,14 @@ data class AutoStatus(
     val parked: Boolean,
     val cooling: Boolean,
     val notRendering: Boolean,
-)
+    /** Frame generation in the game, null when none is seen. */
+    val frameGen: FrameGen? = null,
+    /** Voimathor's frame cap is off for frame generation: held off while it's on, or lifted to check for it. */
+    val capLifted: Boolean = false,
+) {
+    /** The cap is off because frame generation is on and hands over more frames than the target. */
+    val frameGenPaces: Boolean get() = frameGen != null && capLifted
+}
 
 /**
  * Runs Auto's sessions on the power loop: one per game in front with Auto in effect. Each tick reads the game's
@@ -107,6 +116,7 @@ class AutoRunner(
     private val display: MainDisplay,
     private val memory: AutoMemory,
     private val now: () -> Long,
+    private val frameGenOn: Boolean = FrameGenTracker.SHIPS,
 ) {
     private class Session(
         val pkg: String,
@@ -117,9 +127,12 @@ class AutoRunner(
         val controller: AutoController,
         var refreshAt: Long,
         var identityAt: Long,
+        frameGenOn: Boolean,
     ) {
         val startFps = target.fps
         var forgot = false
+        val frameGen = FrameGenTracker(frameGenOn)
+        var cap: Int? = target.fps
     }
 
     private var session: Session? = null
@@ -175,7 +188,7 @@ class AutoRunner(
             startLevel = memory.startLevel(key, target.fps), fromMemory = remembered != null,
         )
         lastStat = null
-        return Session(pkg, key, plan, hz, target, controller, t, t).also { session = it }
+        return Session(pkg, key, plan, hz, target, controller, t, t, frameGenOn).also { session = it }
     }
 
     private fun follow(s: Session, plan: AutoPlan, t: Long) {
@@ -190,12 +203,22 @@ class AutoRunner(
             s.hz = hz
             s.target = FrameTarget.resolve(plan.share, hz)
             s.controller.retarget(s.target.fps)
+            s.frameGen.onTargetChanged()
         }
         s.plan = plan
     }
 
     private fun step(s: Session, r: Readings) {
-        val window = io.frames(s.pkg, s.target.fps, s.target.screenHz)
+        val t = now()
+        val g0 = s.frameGen.gen
+        val overlay = g0?.overlay
+        // Under an overlay the game layer presents only the real frames, so they're late against target / multiplier.
+        val lateFps = if (g0?.source == FrameGenSource.OVERLAY) (s.target.fps / g0.multiplier).coerceAtLeast(1) else s.target.fps
+        val read = io.frames(s.pkg, lateFps, s.target.screenHz, s.frameGen.probeDue(t), overlay)
+        s.frameGen.onRead(read, s.target.screenHz, s.cap, t)
+        val gen = s.frameGen.gen
+        val window = read?.window
+        val shown = if (gen?.source == FrameGenSource.OVERLAY) read?.overlay?.fps ?: window?.let { it.fps * gen.multiplier } else window?.fps
         val gpu = host.gpu()
         val (busy, core) = if (r.gpuBusy != null || r.busiestCore != null) {
             r.gpuBusy to r.busiestCore
@@ -204,7 +227,7 @@ class AutoRunner(
         }
         val out = s.controller.step(
             AutoSample(
-                fps = window?.fps ?: 0.0,
+                fps = shown ?: 0.0,
                 late = window?.late ?: 0,
                 rendering = (window?.frames ?: 0) > 0,
                 gpuBusy = busy ?: UNKNOWN_BUSY,
@@ -212,16 +235,20 @@ class AutoRunner(
                 cpuC = r.cpuC,
                 gpuC = r.gpuC,
                 thermalStatus = r.thermalStatus,
+                repeats = window?.repeats ?: 0,
+                frameGen = gen?.multiplier,
+                realFps = gen?.realFps,
             ),
         )
         if (s.controller.memoryMissed && !s.forgot) {
             memory.forget(s.key, s.startFps)
             s.forgot = true
         }
-        host.setAuto(AutoOutput(s.pkg, out.gpuLevel, out.park, s.target.fps))
+        s.cap = cap(s.target.fps, s.frameGen)
+        host.setAuto(AutoOutput(s.pkg, out.gpuLevel, out.park, s.cap))
         _status.value = AutoStatus(
             s.pkg, s.key, s.target, out.gpuLevel, gpu?.let { it.khz(out.gpuLevel.coerceIn(0, it.slowest)) / 1000 },
-            out.park, out.cooling, out.notRendering,
+            out.park, out.cooling, out.notRendering, gen, capLifted = s.cap == null,
         )
     }
 
@@ -254,6 +281,23 @@ class AutoRunner(
 
     companion object {
         const val REFRESH_MS = 3_000L
+
+        /** Frame generation handing over this much more than the target lifts the cap, so it drops none of it. */
+        const val CAP_MARGIN_FPS = 3
+
+        /**
+         * The frame cap for [targetFps]: none while [frameGen] tests without one, and none while frame generation in
+         * the game's layer hands over more than the target, since the cap would drop generated frames. An overlay's
+         * frames come from another app, which the cap doesn't touch.
+         */
+        fun cap(targetFps: Int, frameGen: FrameGenTracker): Int? {
+            val g = frameGen.gen
+            return when {
+                frameGen.testing -> null
+                g != null && g.source == FrameGenSource.GAME_LAYER && targetFps < g.outputFps - CAP_MARGIN_FPS -> null
+                else -> targetFps
+            }
+        }
         const val IDENTITY_MS = 30_000L
         private const val UNKNOWN_BUSY = 100
 

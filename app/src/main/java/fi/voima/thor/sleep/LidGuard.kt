@@ -75,6 +75,7 @@ class LidGuard(
     private val clock: Scheduler,
     private val log: SleepLog,
     private val pause: Pause,
+    private val onSeparationRestored: () -> Unit = {},
 ) {
     private var running = false
     private var closed = false
@@ -245,7 +246,10 @@ class LidGuard(
     private fun takeSeparation(lines: MutableList<String>) {
         val switch = separation ?: return
         val item = Item.CHARGING_SEPARATION
-        if (item in record.changes && switch.read() == false) return record.setSeparationHeld(true)
+        if (item in record.changes && switch.read() == false) {
+            record.setSeparationHeld(true)
+            return
+        }
         record.change(item, switch, false, lines)
         if (item in record.changes) record.setSeparationHeld(true)
     }
@@ -255,6 +259,7 @@ class LidGuard(
         val change = record.changes[Item.CHARGING_SEPARATION] ?: return
         record.setSeparationHeld(false)
         record.restore(Item.CHARGING_SEPARATION, change, switch, pause, lines)
+        onSeparationRestored()
     }
 
     private fun logLid(lines: List<String>) {

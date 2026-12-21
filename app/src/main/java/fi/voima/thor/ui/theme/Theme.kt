@@ -177,10 +177,14 @@ private fun scheme(c: VoimaColors): ColorScheme {
 private val LightScheme = scheme(VoimaColors.Light)
 private val DarkScheme = scheme(VoimaColors.Dark)
 
-/** Whether the app draws dark: the stored [AppTheme], or the system's night mode when it follows the system. */
+/** Whether the app draws dark: the stored [AppTheme], or the system's night mode when locked or following system. */
 @Composable
 private fun voimaDark(): Boolean {
     val app = LocalContext.current.applicationContext
+    val unlocked = runCatching {
+        app.getSystemService(android.os.UserManager::class.java)?.isUserUnlocked != false
+    }.getOrDefault(false)
+    if (!unlocked) return isSystemInDarkTheme()
     val theme = remember(app) { VoimaSettings.get(app).state }.collectAsState().value.appTheme
     return theme.dark(isSystemInDarkTheme())
 }

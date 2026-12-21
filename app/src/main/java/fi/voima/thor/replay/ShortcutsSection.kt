@@ -100,6 +100,7 @@ internal fun ShortcutsSection(prefs: ReplayPrefs, update: ((ReplayPrefs) -> Repl
             status = status,
             pressed = host.pressed,
             record = host::record,
+            onRetry = host::retry,
             onSave = { saved ->
                 update { p -> p.copy(shortcuts = if (p.shortcuts.any { it.id == saved.id }) p.shortcuts.map { if (it.id == saved.id) saved else it } else p.shortcuts + saved) }
                 editing = null
@@ -159,40 +160,55 @@ private fun ShortcutEditorDialog(
     status: ShortcutsStatus,
     pressed: StateFlow<List<Int>>,
     record: (Boolean) -> Unit,
+    onRetry: () -> Unit = {},
     onSave: (ControllerShortcut) -> Unit,
     onDelete: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     // A new shortcut opens straight into recording: its buttons come first.
     val draft = remember(initial.id) { ShortcutDraft(initial, recording = false).apply { if (initial.buttons.isEmpty()) startRecording() } }
+    val capturingKeys = draft.recording && status !is ShortcutsStatus.Unavailable
     // While recording every button belongs to the recording, so B can't close the dialog; touch Cancel works.
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = !draft.recording, dismissOnClickOutside = !draft.recording),
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = !capturingKeys, dismissOnClickOutside = !capturingKeys),
     ) {
-        if (draft.recording) RecordingEffect(draft, pressed, record)
-        ShortcutEditorCard(draft, isNew, list, quickMenu, status, pressed, onSave, onDelete, onDismiss)
+        if (draft.recording) RecordingEffect(draft, status, pressed, record)
+        ShortcutEditorCard(draft, isNew, list, quickMenu, status, pressed, onSave, onDelete, onDismiss, onRetry)
     }
 }
 
 /**
  * Follows the held buttons while [ShortcutDraft.recording]: the most held at once is the combination, taken when all
- * are let go. Nothing pressed within [RECORD_WAIT_MS] ends the recording with a note.
+ * are let go. Nothing pressed within [RECORD_WAIT_MS] after the reader becomes [ShortcutsStatus.Ready] ends the
+ * recording with a note.
  */
 @Composable
-private fun RecordingEffect(draft: ShortcutDraft, pressed: StateFlow<List<Int>>, record: (Boolean) -> Unit) {
+private fun RecordingEffect(
+    draft: ShortcutDraft,
+    status: ShortcutsStatus,
+    pressed: StateFlow<List<Int>>,
+    record: (Boolean) -> Unit,
+) {
     DisposableEffect(Unit) {
         record(true)
         onDispose { record(false) }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(status) {
+        if (status != ShortcutsStatus.Ready) return@LaunchedEffect
         var most = emptyList<Int>()
         val started = withTimeoutOrNull(RECORD_WAIT_MS) { pressed.first { it.isNotEmpty() } }
         if (started == null) return@LaunchedEffect draft.stopRecording(null, "Nothing was pressed. Try again when you're ready.")
-        pressed.first { codes ->
-            if (codes.size > most.size) most = codes
-            draft.buttons = most.toSet()
-            codes.isEmpty()
+        val released = withTimeoutOrNull(RECORD_WAIT_MS) {
+            pressed.first { codes ->
+                if (codes.size > most.size) most = codes
+                draft.buttons = most.toSet()
+                codes.isEmpty()
+            }
+        }
+        if (released == null) {
+            draft.stopRecording(null, "Button release was missed. Try again.")
+            return@LaunchedEffect
         }
         if (most.size > CaptureShortcuts.MAX_BUTTONS) {
             draft.stopRecording(null, "Use up to ${CaptureShortcuts.MAX_BUTTONS} buttons.")
@@ -217,15 +233,18 @@ internal fun ShortcutEditorCard(
     onSave: (ControllerShortcut) -> Unit,
     onDelete: (Int) -> Unit,
     onDismiss: () -> Unit,
+    onRetry: () -> Unit = {},
 ) {
     val first = remember { FocusRequester() }
     val recordAgain = remember { FocusRequester() }
     val recordBox = remember { FocusRequester() }
+    val retryButton = remember { FocusRequester() }
+    val capturingKeys = draft.recording && status !is ShortcutsStatus.Unavailable
     Column(
         Modifier.padding(16.dp).widthIn(max = 520.dp).fillMaxWidth()
             .background(Voima.Raised, CardShape)
             // Recording takes every key, so a button held for the combination never moves focus or presses a button.
-            .onPreviewKeyEvent { draft.recording }
+            .onPreviewKeyEvent { capturingKeys }
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -239,24 +258,35 @@ internal fun ShortcutEditorCard(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Txt("Hold the buttons you want", style = VoimaType.RowTitle)
-                val shown = draft.buttons.ifEmpty { held.toSet() }
-                if (shown.isEmpty()) {
-                    Txt(if (status == ShortcutsStatus.Ready) "Waiting for buttons…" else "Starting the button reader…", style = VoimaType.Muted)
+                if (status is ShortcutsStatus.Unavailable) {
+                    Txt("Button reader unavailable", style = VoimaType.RowTitle)
+                    Txt(status.message, style = VoimaType.Body.copy(color = Voima.Error))
                 } else {
-                    ButtonChips(shown)
+                    Txt("Hold the buttons you want", style = VoimaType.RowTitle)
+                    val shown = draft.buttons.ifEmpty { held.toSet() }
+                    if (shown.isEmpty()) {
+                        Txt(if (status == ShortcutsStatus.Ready) "Waiting for buttons…" else "Starting the button reader…", style = VoimaType.Muted)
+                    } else {
+                        ButtonChips(shown)
+                    }
+                    Txt("Let go of all of them to finish. The Home button can't be used.", style = VoimaType.Muted)
                 }
-                Txt("Let go of all of them to finish. The Home button can't be used.", style = VoimaType.Muted)
-                if (status is ShortcutsStatus.Unavailable) Txt(status.message, style = VoimaType.Muted.copy(color = Voima.Error))
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                // Touch only: every key goes to the recording.
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                if (status is ShortcutsStatus.Unavailable) {
+                    SecondaryButton("Retry", Modifier.focusRequester(retryButton)) { onRetry() }
+                }
+                // Touch only while capturing; controller-reachable when reader is unavailable.
                 SecondaryButton("Cancel") {
                     draft.stopRecording(null)
                     if (draft.buttons.isEmpty()) onDismiss()
                 }
             }
-            LaunchedEffect(Unit) { runCatching { recordBox.requestFocus() } }
+            LaunchedEffect(status) {
+                runCatching {
+                    if (status is ShortcutsStatus.Unavailable) retryButton.requestFocus() else recordBox.requestFocus()
+                }
+            }
             return@Column
         }
         SettingRow("Buttons", if (draft.buttons.isEmpty()) "None yet" else null) {

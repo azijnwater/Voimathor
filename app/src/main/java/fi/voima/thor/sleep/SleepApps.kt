@@ -91,7 +91,7 @@ class SleepApps(
         val carried = Item.SYNCTHING in record.changes
         if (!carried) {
             val earlier = if (answered) SyncthingFork.ANSWERED else SyncthingFork.UNANSWERED
-            record.put(Item.SYNCTHING, Change(earlier, SyncthingFork.STOPPED))
+            record.put(Item.SYNCTHING, Change(earlier, "${SyncthingFork.STOPPED}:$pkg"))
         }
         if (broadcaster.send(pkg, SyncthingFork.stop(pkg))) {
             syncthingAnswered = answered
@@ -162,7 +162,10 @@ class SleepApps(
 
     /** FOLLOW is safe whatever Syncthing-Fork's state, so this is idempotent. */
     private fun giveBackSyncthing(record: CycleRecord, log: MutableList<String>) {
-        val pkg = syncthingPackage(settings())
+        val recordedPkg = record.changes[Item.SYNCTHING]?.setTo
+            ?.substringAfter(':', "")
+            ?.takeIf { it.isNotEmpty() }
+        val pkg = recordedPkg ?: syncthingPackage(settings())
         when {
             pkg == null -> { record.remove(Item.SYNCTHING); log += "Syncthing-Fork not installed, dropped" }
             broadcaster.send(pkg, SyncthingFork.follow(pkg)) -> {

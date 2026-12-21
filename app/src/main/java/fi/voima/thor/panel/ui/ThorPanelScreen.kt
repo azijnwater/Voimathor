@@ -9,6 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -64,8 +67,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
-import androidx.core.content.res.ResourcesCompat
-import fi.voima.thor.R
 import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.panel.controls.TelemetryParsers
@@ -86,6 +87,8 @@ import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.model.Readouts
 import fi.voima.thor.panel.model.TileOrder
 import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.panel.theme.CustomThemeColors
+import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelPalette
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
@@ -139,9 +142,10 @@ data class ThorPanelUiState(
     val palette: PanelPalette = PanelThemes.STOCK_DARK,
     val themeId: Int = PanelThemeId.STOCK_DARK,
     val style: PanelStyle = PanelStyle.AYN,
+    val font: PanelFont = PanelFont.DEFAULT,
     val customAccentArgb: Int = PanelThemes.DEFAULT_CUSTOM_ACCENT.toArgb(),
+    val customColors: CustomThemeColors = CustomThemeColors.DEFAULT,
     val mediaEnabled: Boolean = false,
-    val mediaDpad: Boolean = false,
     val wallpaperVersion: Long = 0,
     val backgroundBlurPercent: Int = PanelRuntime.DEFAULT_BLUR_PERCENT,
     val softenWallpaper: Boolean = true,
@@ -180,13 +184,17 @@ data class ThorPanelUiState(
     val availableTileKeys: Set<String> = PanelTile.allKeys,
     val quickTiles: List<QuickToggleTileUi> = emptyList(),
     val performanceOptions: List<PerformanceOption> = emptyList(),
+    val performanceScopeNote: String? = null,
     val performanceMode: Int = 0,
     val fanMode: Int = 4,
     /** Fan modes in order; empty until the runtime reports them. */
     val fanOptions: List<PerformanceOption> = emptyList(),
+    val fanCurveActive: Boolean = false,
     val customFanSpeed: Int = 60,
     /** The FPS target tile's menu: the targets the screen holds and the one in effect; null while it offers none. */
     val fpsTarget: HostTileState? = null,
+    /** A short status over the FPS card's unit, such as "FG 2x" while the game uses frame generation. */
+    val fpsBadge: String? = null,
     val controllerStyle: ControllerStyle = ControllerStyle.ODIN,
     val triggerMode: TriggerMode = TriggerMode.BOTH,
     val screenshotDefaultTarget: Int = 2,
@@ -218,8 +226,9 @@ data class ThorPanelCallbacks(
     val remoteRoutes: suspend (String, MediaSession.Token?, String?) -> RemoteRoutes? = { _, _, _ -> null },
     /** Opens the media app [String] (a package), for what only the app itself can change. */
     val onOpenPlayer: (String) -> Unit = {},
-    val onClockClick: () -> Unit = {},
     val onStopRecordingClick: () -> Unit = {},
+    val onConfirmCleanMemory: () -> Unit = {},
+    val onConfirmDisableController: () -> Unit = {},
     val onSelectDisplayMode: (Int) -> Unit = {},
     val onSwapScreensClick: () -> Unit = {},
     val onDualBrightnessChange: (percent: Int, temporary: Boolean) -> Unit = { _, _ -> },
@@ -242,7 +251,7 @@ data class ThorPanelCallbacks(
     val onDismissDialog: () -> Unit = {},
     val onSelectPerformanceMode: (Int) -> Unit = {},
     val onSelectFanMode: (Int) -> Unit = {},
-    val onCustomFanSpeedChange: (Int) -> Unit = {},
+    val onCustomFanSpeedChange: (speed: Int, temporary: Boolean) -> Unit = { _, _ -> },
     val onSelectFocusMode: (Int) -> Unit = {},
     val onSelectControllerStyle: (ControllerStyle) -> Unit = {},
     val onSelectTheme: (Int) -> Unit = {},
@@ -259,7 +268,7 @@ data class ThorPanelCallbacks(
     val onSaveReplay: (Int) -> Unit = {},
     val onReplayEnabledChange: (Boolean) -> Unit = {},
     val onLightsSetSticks: (Boolean) -> Unit = {},
-    val onLightsSetBrightness: (Int) -> Unit = {},
+    val onLightsSetBrightness: (percent: Int, temporary: Boolean) -> Unit = { _, _ -> },
     val onLightsPickChip: (String) -> Unit = {},
     val onLightsOpenInApp: () -> Unit = {},
     val onConfirmCloseBottomScreen: (doNotShowAgain: Boolean) -> Unit = {},
@@ -282,6 +291,7 @@ fun ThorPanelScreen(
         PanelViewport(
             palette = state.palette,
             style = state.style,
+            font = state.font,
             cardAlpha = 1f,
             modifier = modifier,
         ) {
@@ -408,8 +418,18 @@ fun ThorPanelScreen(
             .pointerInput(idleAutoDimActive) {
                 if (!idleAutoDimActive) return@pointerInput
                 awaitPointerEventScope {
+                    var swallowUntilAllUp = false
                     while (true) {
-                        awaitPointerEvent(PointerEventPass.Initial)
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (isIdleDimmed && !swallowUntilAllUp) {
+                            swallowUntilAllUp = true
+                        }
+                        if (swallowUntilAllUp) {
+                            event.changes.forEach { it.consume() }
+                            if (event.changes.none { it.pressed }) {
+                                swallowUntilAllUp = false
+                            }
+                        }
                         recordPanelInteraction()
                     }
                 }
@@ -418,6 +438,7 @@ fun ThorPanelScreen(
         PanelViewport(
             palette = palette,
             style = state.style,
+            font = state.font,
             cardAlpha = cardAlpha,
             modifier = Modifier
                 .background(state.palette.primaryBackground.copy(alpha = bgAlpha))
@@ -481,14 +502,17 @@ fun ThorPanelScreen(
                             translationY = shiftYPx
                         },
                 ) {
-                    PanelStatusBar(
-                        state = state.statusBar,
-                        islandVisible = island != null,
-                        islandExpanded = island?.expanded == true,
-                        onClockClick = callbacks.onClockClick,
-                        onRecordingBadgeClick = callbacks.onStopRecordingClick,
-                        isEditingLayout = editMode,
-                    )
+                    // The status bar sits on the background, not on a card.
+                    CompositionLocalProvider(LocalPanelPalette provides LocalPanelPalette.current.onBackground()) {
+                        PanelStatusBar(
+                            state = state.statusBar,
+                            islandVisible = island != null,
+                            islandExpanded = island?.expanded == true,
+                            onRecordingBadgeClick = callbacks.onStopRecordingClick,
+                            isEditingLayout = editMode,
+                            recordingStopInteractive = !editMode && !dialogOpen && !state.setupPreviewActive,
+                        )
+                    }
 
                     Box(
                         modifier = Modifier
@@ -520,11 +544,11 @@ fun ThorPanelScreen(
                         activeTab = effectiveTab,
                         showTasksButton = state.showTasksButton,
                         showEditButton = state.showEditButton,
+                        enabled = !editMode,
                         canFocus = panelCanFocus && !editMode,
-                        onSelectTab = if (editMode) ({}) else callbacks.onSelectTab,
-                        onTasksClick = if (editMode) ({}) else callbacks.onTasksClick,
-                        onEditClick = if (editMode) ({}) else callbacks.onEditClick,
-                        modifier = if (editMode) Modifier.alpha(0.45f) else Modifier,
+                        onSelectTab = callbacks.onSelectTab,
+                        onTasksClick = callbacks.onTasksClick,
+                        onEditClick = callbacks.onEditClick,
                     )
                 }
 
@@ -625,7 +649,7 @@ private fun ModePage(
                         )
                         PanelTileButton(
                             icon = PanelIcons.displayTopOnly,
-                            label = "Top only",
+                            label = LocalPanelStyle.current.label("Top Only"),
                             selected = state.displayMode == DisplayMode.TOP_ONLY,
                             variant = PanelTileVariant.MODE,
                             labelMaxWidth = maxLabelWidth,
@@ -635,7 +659,7 @@ private fun ModePage(
                         )
                         PanelTileButton(
                             icon = PanelIcons.displayBottomOnly,
-                            label = "Bottom only",
+                            label = LocalPanelStyle.current.label("Bottom Only"),
                             selected = state.displayMode == DisplayMode.BOTTOM_ONLY,
                             variant = PanelTileVariant.MODE,
                             labelMaxWidth = maxLabelWidth,
@@ -840,15 +864,16 @@ private fun SettingsPage(
             if (state.layout.fpsCard) {
                 FpsRefreshCard(
                     fps = state.telemetry.fps,
+                    badge = state.fpsBadge,
                     frameTimesMs = state.telemetry.frameTimesMs,
                     refreshRateHz = state.refreshRateHz,
                     cardColor = cardColor,
+                    enabled = !editMode,
                     canFocus = canFocus && !editMode,
-                    onClick = if (editMode) ({}) else callbacks.onToggleRefreshRate,
+                    onClick = callbacks.onToggleRefreshRate,
                     modifier = Modifier
                         .weight(0.40f)
-                        .fillMaxHeight()
-                        .then(if (editMode) Modifier.alpha(0.55f) else Modifier),
+                        .fillMaxHeight(),
                 )
             }
 
@@ -881,13 +906,14 @@ private fun SettingsPage(
                 tempFahrenheit = state.tempFahrenheit,
                 cardColor = cardColor,
                 cardShape = cardShape,
+                enabled = !editMode,
                 canFocus = canFocus && !editMode,
-                onToggleTempUnit = if (editMode) ({}) else callbacks.onToggleTempUnit,
+                onToggleTempUnit = callbacks.onToggleTempUnit,
                 modifier = Modifier
                     .weight(bottomWeight)
                     .fillMaxWidth()
                     .padding(top = 5.tdp)
-                    .then(if (editMode) Modifier.alpha(0.55f) else Modifier),
+                    .then(if (editMode) Modifier.alpha(0.45f) else Modifier),
             )
         } else if (state.layout.readouts == Readouts.LINE) {
             OneLineTelemetryCard(
@@ -899,7 +925,7 @@ private fun SettingsPage(
                     .weight(bottomWeight)
                     .fillMaxWidth()
                     .padding(top = 5.tdp)
-                    .then(if (editMode) Modifier.alpha(0.55f) else Modifier),
+                    .then(if (editMode) Modifier.alpha(0.45f) else Modifier),
             )
         }
     }
@@ -908,9 +934,11 @@ private fun SettingsPage(
 @Composable
 private fun FpsRefreshCard(
     fps: Int,
+    badge: String?,
     frameTimesMs: List<Float>,
     refreshRateHz: Int,
     cardColor: androidx.compose.ui.graphics.Color,
+    enabled: Boolean,
     canFocus: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -929,11 +957,12 @@ private fun FpsRefreshCard(
     val fpsCardShape = RoundedCornerShape(20.tdp)
     Column(
         modifier = modifier
+            .then(if (enabled) Modifier else Modifier.alpha(0.45f))
             .clip(fpsCardShape)
             .background(if (focused) palette.panelBackgroundSelected else cardColor)
             .panelCardBorder(palette, fpsCardShape)
             .onFocusChanged { focused = it.isFocused }
-            .panelClick(canFocus = canFocus, onClick = onClick),
+            .then(if (enabled) Modifier.panelClick(canFocus = canFocus, onClick = onClick) else Modifier),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // Top 30%: Refresh-rate pill badge
@@ -963,11 +992,11 @@ private fun FpsRefreshCard(
         val primaryArgb = palette.primary.toArgb()
         val unitArgb = (if (voima) palette.secondary else palette.primary).toArgb()
         val context = LocalContext.current
-        val nunito = remember(voima) {
-            if (voima) runCatching { ResourcesCompat.getFont(context, R.font.nunito) }.getOrNull() else null
-        }
-        val numberTypeface = nunito?.let { Typeface.create(it, 800, false) } ?: Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        val unitTypeface = nunito?.let { Typeface.create(it, 700, false) } ?: Typeface.DEFAULT
+        val font = LocalPanelFont.current
+        // Roboto keeps AYN's bold number over a regular unit; the bundled fonts go a step heavier.
+        val roboto = font == PanelFont.ROBOTO
+        val numberTypeface = remember(font) { font.typeface(context, if (roboto) 700 else 800) }
+        val unitTypeface = remember(font) { font.typeface(context, if (roboto) 400 else 700) }
         val gapPx = with(LocalDensity.current) { 10.tdp.toPx() }
         val marginPx = with(LocalDensity.current) { 10.tdp.toPx() }
 
@@ -995,7 +1024,8 @@ private fun FpsRefreshCard(
             numberPaint.textSize = size.height * 0.75f
             unitPaint.textSize = size.height * 0.20f
 
-            val rawWidth = numberPaint.measureText(numberText) + gapPx + unitPaint.measureText(unitText)
+            val rawWidth = numberPaint.measureText(numberText) + gapPx +
+                maxOf(unitPaint.measureText(unitText), badge?.let { unitPaint.measureText(it) } ?: 0f)
             val availableWidth = (size.width - marginPx).coerceAtLeast(1f)
             val scale = if (rawWidth > availableWidth) {
                 (availableWidth / rawWidth).coerceIn(0.5f, 1.0f)
@@ -1008,7 +1038,7 @@ private fun FpsRefreshCard(
             }
 
             val numW = numberPaint.measureText(numberText)
-            val unitW = unitPaint.measureText(unitText)
+            val unitW = maxOf(unitPaint.measureText(unitText), badge?.let { unitPaint.measureText(it) } ?: 0f)
             val scaledGap = gapPx * scale
             val totalW = numW + scaledGap + unitW
             val startX = (size.width - totalW) / 2f
@@ -1017,6 +1047,10 @@ private fun FpsRefreshCard(
 
             drawContext.canvas.nativeCanvas.drawText(numberText, startX, baseline, numberPaint)
             drawContext.canvas.nativeCanvas.drawText(unitText, startX + numW + scaledGap, baseline, unitPaint)
+            // Stacked over the unit, inside the number's height, so the card keeps its layout.
+            if (badge != null) {
+                drawContext.canvas.nativeCanvas.drawText(badge, startX + numW + scaledGap, baseline - unitPaint.textSize * 1.15f, unitPaint)
+            }
         }
 
         // Keep the caption until there are enough samples to draw a line.
@@ -1219,15 +1253,17 @@ private fun QuickTogglesCard(
                                         }
                                     } else if (editMode) {
                                         val hasPick = tileEdit.selectedKey != null
+                                        val isNextInsertionSlot = globalIndex == tiles.size
+                                        val highlightSlot = hasPick && isNextInsertionSlot
                                         val circleSize = 50.5f.tdp * tileScale
                                         val topGap = 8f.tdp * tileScale
                                         val labelHeight = 29f.tdp * tileScale
-                                        val strokeColor = if (hasPick) {
+                                        val strokeColor = if (highlightSlot) {
                                             palette.accent
                                         } else {
                                             palette.secondary.copy(alpha = 0.55f)
                                         }
-                                        val fillColor = if (hasPick) {
+                                        val fillColor = if (highlightSlot) {
                                             palette.accent.copy(alpha = 0.14f)
                                         } else {
                                             palette.fifth.copy(alpha = 0.55f)
@@ -1235,7 +1271,7 @@ private fun QuickTogglesCard(
                                         Column(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(10.tdp))
-                                                .panelClick {
+                                                .panelClick(canFocus = false) {
                                                     onEditSlotClick(globalIndex, null)
                                                 },
                                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1246,7 +1282,7 @@ private fun QuickTogglesCard(
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Canvas(modifier = Modifier.fillMaxSize()) {
-                                                    val strokePx = (if (hasPick) 2.dp else 1.5.dp).toPx()
+                                                    val strokePx = (if (highlightSlot) 2.dp else 1.5.dp).toPx()
                                                     val dashPx = 5.dp.toPx()
                                                     val gapPx = 4.dp.toPx()
                                                     val radius = (size.minDimension - strokePx) / 2f
@@ -1264,7 +1300,7 @@ private fun QuickTogglesCard(
                                                 }
                                                 Text(
                                                     text = "+",
-                                                    color = if (hasPick) palette.accent else palette.secondary,
+                                                    color = if (highlightSlot) palette.accent else palette.secondary,
                                                     fontSize = 22f.tsp * tileScale,
                                                     fontWeight = FontWeight.Medium,
                                                 )
@@ -1278,7 +1314,7 @@ private fun QuickTogglesCard(
                                                 ) {
                                                     Text(
                                                         text = "Add",
-                                                        color = if (hasPick) palette.accent else palette.secondary.copy(alpha = 0.8f),
+                                                        color = if (highlightSlot) palette.accent else palette.secondary.copy(alpha = 0.8f),
                                                         fontSize = 11f.tsp * textScale,
                                                         lineHeight = 12.5f.tsp * textScale,
                                                         maxLines = 1,
@@ -1304,7 +1340,9 @@ private fun QuickTogglesCard(
             contentAlignment = Alignment.Center,
         ) {
             if (pageCount > 1 || editMode) {
+                val pillScrollState = rememberScrollState()
                 Row(
+                    modifier = if (editMode) Modifier.horizontalScroll(pillScrollState) else Modifier,
                     horizontalArrangement = Arrangement.spacedBy(if (editMode) 12.tdp else 8.tdp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1317,7 +1355,7 @@ private fun QuickTogglesCard(
                                     .background(
                                         if (isCurrent) palette.accent else palette.secondary.copy(alpha = 0.25f),
                                     )
-                                    .panelClick {
+                                    .panelClick(canFocus = false) {
                                         pagerScope.launch { pagerState.animateScrollToPage(i) }
                                     }
                                     .padding(horizontal = 10.tdp, vertical = 2.tdp),
@@ -1340,26 +1378,29 @@ private fun QuickTogglesCard(
                         }
                     }
                     if (editMode) {
-                        // One empty page at a time: "+" adds it and turns to it, "−" drops it again.
+                        // One empty page at a time: "+" is offered when the last page is full, "−" drops it again.
                         val adding = !tileEdit.extraEmptyPage
-                        Box(
-                            modifier = Modifier
-                                .testTag(if (adding) EDIT_ADD_PAGE_TAG else EDIT_DROP_PAGE_TAG)
-                                .clip(RoundedCornerShape(10.tdp))
-                                .border(1.dp, palette.secondary.copy(alpha = 0.45f), RoundedCornerShape(10.tdp))
-                                .semantics { contentDescription = if (adding) "Add an empty page" else "Remove the empty page" }
-                                .panelClick(canFocus = canFocus) {
-                                    onEditEmptyPage(adding)
-                                }
-                                .padding(horizontal = 10.tdp, vertical = 2.tdp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (adding) "+" else "\u2212",
-                                color = palette.primary,
-                                fontSize = 11.tsp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                        val lastPageFull = tiles.isNotEmpty() && tiles.size % perPage == 0
+                        if (!adding || lastPageFull) {
+                            Box(
+                                modifier = Modifier
+                                    .testTag(if (adding) EDIT_ADD_PAGE_TAG else EDIT_DROP_PAGE_TAG)
+                                    .clip(RoundedCornerShape(10.tdp))
+                                    .border(1.dp, palette.secondary.copy(alpha = 0.45f), RoundedCornerShape(10.tdp))
+                                    .semantics { contentDescription = if (adding) "Add an empty page" else "Remove the empty page" }
+                                    .panelClick(canFocus = false) {
+                                        onEditEmptyPage(adding)
+                                    }
+                                    .padding(horizontal = 10.tdp, vertical = 2.tdp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (adding) "+" else "\u2212",
+                                    color = palette.primary,
+                                    fontSize = 11.tsp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
                 }
@@ -1374,6 +1415,7 @@ private fun FullTelemetryRow(
     tempFahrenheit: Boolean,
     cardColor: androidx.compose.ui.graphics.Color,
     cardShape: RoundedCornerShape,
+    enabled: Boolean,
     canFocus: Boolean,
     onToggleTempUnit: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1400,7 +1442,7 @@ private fun FullTelemetryRow(
                 valueText = tempDisplay,
                 cardColor = cardColor,
                 cardShape = cardShape,
-                clickable = true,
+                clickable = enabled,
                 canFocus = canFocus,
                 onClick = onToggleTempUnit,
                 modifier = Modifier
@@ -1634,6 +1676,7 @@ private fun PanelNavBar(
     activeTab: Int,
     showTasksButton: Boolean,
     showEditButton: Boolean,
+    enabled: Boolean = true,
     canFocus: Boolean,
     onSelectTab: (Int) -> Unit,
     onTasksClick: () -> Unit,
@@ -1641,6 +1684,7 @@ private fun PanelNavBar(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
+    val style = LocalPanelStyle.current
     val cardColor = LocalPanelCardColor.current
     val navShape = RoundedCornerShape(20.tdp)
 
@@ -1649,11 +1693,11 @@ private fun PanelNavBar(
             add(NavItem("Mode", PanelIcons.navMode, activeTab == 0) { onSelectTab(0) })
         }
         if (showTasksButton) {
-            add(NavItem("Tasks", PanelIcons.navTasks, false, onTasksClick))
+            add(NavItem(style.pick("Tasks", "Recent apps"), PanelIcons.navTasks, false, onTasksClick))
         }
         add(NavItem("Settings", PanelIcons.navSettings, activeTab == 1) { onSelectTab(1) })
         if (showEditButton) {
-            add(NavItem("Edit", PanelIcons.navEdit, false, onEditClick))
+            add(NavItem(style.pick("Edit", "Edit tiles"), PanelIcons.navEdit, false, onEditClick))
         }
     }
 
@@ -1688,6 +1732,7 @@ private fun PanelNavBar(
                     icon = item.icon,
                     label = item.label,
                     selected = item.selected,
+                    enabled = enabled,
                     variant = PanelTileVariant.NAV_BAR,
                     labelMaxWidth = maxLabelWidth,
                     canFocus = canFocus,

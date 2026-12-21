@@ -48,8 +48,6 @@ fun PowerPage() {
     val ctx = LocalContext.current
     val core = remember { VoimaPower.of(ctx) }
     val st by core.state.collectAsStateWithLifecycle()
-    // Collected only while the page is started, so the sampler idles with Voimathor in the background.
-    val sample by remember { VoimaPower.sample(ctx) }.collectAsStateWithLifecycle()
     // Tabs switch in place; Home's Fan and Games links open on theirs. Saved profiles is a child with a Back.
     var child by fi.voima.thor.ui.rememberChild(tabs = true)
     val nav = fi.voima.thor.ui.LocalNav.current
@@ -63,8 +61,8 @@ fun PowerPage() {
     blockedLine(st.blocked)?.let { Section("") { Notice(it, Status.ERROR) } }
     ChoiceChips(PowerTab.entries, tab, { it.label }, Modifier.padding(top = 10.dp)) { child = it.name }
     when (tab) {
-        PowerTab.TUNE -> PerformancePage(core, st, sample) { if (nav != null) nav.open(PROFILES) else child = PROFILES }
-        PowerTab.FAN -> FanPage(core, st, sample)
+        PowerTab.TUNE -> PerformancePage(core, st) { if (nav != null) nav.open(PROFILES) else child = PROFILES }
+        PowerTab.FAN -> FanPage(core, st)
         PowerTab.GAMES -> GamesPage(core, st)
         PowerTab.OVERLAY -> OverlayPage(core, st)
     }

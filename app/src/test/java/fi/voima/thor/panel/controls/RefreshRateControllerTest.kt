@@ -12,6 +12,7 @@ class RefreshRateControllerTest {
         var peakHz: Float? = 60f,
         var activeDisplayHz: Float = 60f,
         var maxSupportedHz: Float = 120f,
+        var writeResult: Boolean = true,
     ) : RefreshRateSettingsIo {
         val writes = mutableListOf<Pair<Float, Float>>()
 
@@ -19,6 +20,7 @@ class RefreshRateControllerTest {
         override fun readMinRefreshRate(): Float? = minHz
         override fun writeRefreshRates(minHz: Float, peakHz: Float): Boolean {
             writes += minHz to peakHz
+            if (!writeResult) return false
             this.minHz = minHz
             this.peakHz = peakHz
             return true
@@ -161,6 +163,19 @@ class RefreshRateControllerTest {
         controller.requestRefreshRate(90f)
         scheduler.advanceBy(220L)
         assertEquals(60f, controller.toggleRefreshRate())
+    }
+
+    @Test
+    fun `failed refresh-rate write restores actual rate without overwriting newer tap`() {
+        val io = FakeRefreshRateIo(minHz = 60f, peakHz = 60f, writeResult = false)
+        val scheduler = FakeMainLooperScheduler()
+        val controller = RefreshRateController(io, scheduler)
+
+        controller.requestRefreshRate(120f)
+        assertEquals(120, controller.currentRefreshRateHz.value)
+
+        scheduler.advanceBy(220L)
+        assertEquals(60, controller.currentRefreshRateHz.value)
     }
 
     @Test

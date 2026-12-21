@@ -24,6 +24,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -58,7 +60,7 @@ import java.io.File
 
 /**
  * Renders EVERY setup wizard step as a stacked Dual-Screen Thor Clamshell PNG:
- * Display 0 (`832×420dp`) on top + Display 4 (`468×408dp` scaled 1240×1080 aspect) below,
+ * Display 0 (`832×420dp`) on top + Display 4 (`500×436dp` scaled 1240×1080 aspect) below,
  * in one image per step into `$VOIMA_SHOTS/`.
  *
  * Skipped unless `VOIMA_SHOTS` is set in the environment.
@@ -114,6 +116,10 @@ class SetupDualScreenShotTest {
     }
 
     private fun snap(name: String, dir: File) {
+        val scroll = SemanticsProperties.VerticalScrollAxisRange
+        rule.onAllNodes(SemanticsMatcher.keyIsDefined(scroll)).fetchSemanticsNodes().forEach { node ->
+            check(node.config[scroll].maxValue() == 0f) { "$name needs vertical scrolling" }
+        }
         val root = rule.activity.window.decorView
         val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         root.draw(Canvas(bmp))
@@ -124,15 +130,39 @@ class SetupDualScreenShotTest {
         val label = listOf(
             "Let's go",
             "Continue",
-            "Got it",
             "Turn on instant replay",
             "Turn on sleep",
             "Start using Voimathor",
         ).first { t ->
             rule.onAllNodesWithText(t).fetchSemanticsNodes().isNotEmpty()
         }
+        choose(label)
+    }
+
+    private fun choose(label: String) {
         rule.onAllNodesWithText(label).onFirst().performSemanticsAction(SemanticsActions.OnClick)
         settle()
+    }
+
+    @Test
+    @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
+    fun permissionsWithOnlyRootGranted() {
+        val dir = outDir()
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            VoimaTheme {
+                SetupWizard(
+                    core = VoimaCore.get(LocalContext.current),
+                    readAccess = { mapOf(Grant.PSERVER to true) },
+                    start = {},
+                    dualScreenOverride = true,
+                    finished = {},
+                )
+            }
+        }
+        settle()
+        choose("Let's go")
+        snap("02_access_grant_all", dir)
     }
 
     @Test fun renderAllTenDualScreenSteps() {
@@ -210,13 +240,12 @@ class SetupDualScreenShotTest {
             "02_access",
             "03_meet_panel",
             "04_pick_look",
-            "05_panel_tricks",
-            "06_customize_tiles",
-            "07_cooling",
-            "08_lights",
-            "09_replay",
-            "10_sleep",
-            "11_finish",
+            "05_customize_tiles",
+            "06_cooling",
+            "07_lights",
+            "08_replay",
+            "09_sleep",
+            "10_finish",
         )
         names.forEachIndexed { i, name ->
             if (name == "04_pick_look") {
@@ -225,10 +254,15 @@ class SetupDualScreenShotTest {
                 rule.onAllNodesWithText("Voimathor").onLast().performSemanticsAction(SemanticsActions.OnClick)
                 settle()
                 snap(name, dir)
-            } else if (name == "08_lights") {
-                // Pick Ember so we verify live glowing dual sticks + seal bathed in warm ember colors!
-                rule.onAllNodesWithText("Ember").onFirst().performSemanticsAction(SemanticsActions.OnClick)
-                settle()
+            } else if (name == "07_lights") {
+                snap("${name}_stock", dir)
+                choose("Ember")
+                snap(name, dir)
+            } else if (name == "08_replay" || name == "09_sleep") {
+                val toggle = if (name == "08_replay") "Instant replay" else "Manage sleep"
+                choose(toggle)
+                snap("${name}_off", dir)
+                choose(toggle)
                 snap(name, dir)
             } else {
                 snap(name, dir)

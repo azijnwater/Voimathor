@@ -13,7 +13,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
-import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -45,6 +44,7 @@ import fi.voima.thor.panel.overlay.attachPreferringPrivilegedType
 import fi.voima.thor.power.overlay.Notices
 import fi.voima.thor.power.overlay.PrivilegedAttach
 import fi.voima.thor.panel.overlay.ScreenBlankingHost
+import fi.voima.thor.panel.root.ScreenRecordQueryResult
 import fi.voima.thor.panel.root.ScreenRecordState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -113,12 +113,14 @@ class ThorPanelService : Service() {
     private var buttonState: AynButtonState = AynButtonState()
     private var wokeDisplaysOnButtonDown: Boolean = false
     private var recordingPollJob: Job? = null
+    private lateinit var screenRecordCoordinator: ScreenRecordCoordinator
+    @Volatile private var pendingRecordRestoreTab: Int? = null
+    @Volatile private var pendingRecordRestorePage: Int? = null
     private var postWakeStockCheckJob: Job? = null
 
     /** Set at create when the overlay was up as the process died; the first START shows it again. */
     private var restoreOverlay = false
     private var receiversRegistered: Boolean = false
-    private var displayListenerRegistered: Boolean = false
     private var settingsObserverRegistered: Boolean = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -133,31 +135,20 @@ class ThorPanelService : Service() {
         Settings.System.getUriFor(ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE)
     }
 
-    private val brightnessDisplayListener = object : DisplayManager.DisplayListener {
-        override fun onDisplayAdded(displayId: Int) = Unit
-        override fun onDisplayRemoved(displayId: Int) = Unit
-        override fun onDisplayChanged(displayId: Int) {
-            if (displayId == Thor.TOP_DISPLAY || displayId == Thor.BOTTOM_DISPLAY) {
-                runtime.prefs.writeAsync {
-                    runtime.controls.onExternalDisplayBrightnessChanged(displayId)
-                }
-            }
-        }
-    }
-
     private val systemSettingsObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             when (uri) {
                 chargingPowerLimitUri -> runtime.prefs.writeAsync {
                     runtime.controls.onExternalChargingPowerLimitChanged()
                 }
-                secondaryVolumeUri -> runtime.prefs.writeAsync {
-                    runtime.controls.onExternalVolumeChanged()
+                secondaryVolumeUri -> if (::overlayHost.isInitialized && overlayHost.isShowing) {
+                    runtime.prefs.writeAsync {
+                        runtime.controls.onExternalVolumeChanged()
+                    }
                 }
                 displayModeUri -> runtime.prefs.writeAsync {
                     val before = runtime.controls.state.value.displayMode
-                    runtime.controls.refreshAll()
-                    val after = runtime.controls.state.value.displayMode
+                    val after = runtime.controls.onExternalDisplayModeChanged()
                     if (after != before) {
                         PanelEvents.record("Display mode", "${ThorSystemControls.displayModeName(after)}, changed outside the panel")
                     }
@@ -168,6 +159,8 @@ class ThorPanelService : Service() {
 
     private val externalControlsReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            // Skip panel-only reads while the overlay is hidden; opening refreshes once.
+            if (!::overlayHost.isInitialized || !overlayHost.isShowing) return
             when (intent?.action) {
                 ACTION_VOLUME_CHANGED -> {
                     val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
@@ -185,7 +178,7 @@ class ThorPanelService : Service() {
                 NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED,
                 Intent.ACTION_AIRPLANE_MODE_CHANGED,
                 -> runtime.prefs.writeAsync {
-                    runtime.controls.refreshAll()
+                    runtime.controls.onExternalConnectivityChanged()
                 }
             }
         }
@@ -235,6 +228,9 @@ class ThorPanelService : Service() {
                 runtime.onOverlayVisibilityChanged(visible)
                 OverlayMemory.set(applicationContext, visible)
             },
+            onTouchLockBypassChanged = { bypassed ->
+                runtime.controls.touchLockBypassActive = bypassed
+            },
         )
 
         runtime.onRequestDismissOverlay = { immediate ->
@@ -243,16 +239,114 @@ class ThorPanelService : Service() {
         runtime.onRequestReshowOverlay = { tab ->
             showOverlay(forcedTab = tab, immediate = true)
         }
-        runtime.onRequestStartScreenRecord = { targetMode ->
-            startScreenRecord(targetMode)
+        screenRecordCoordinator = ScreenRecordCoordinator(
+            enqueueWorker = { block -> runtime.prefs.writeAsync(block) },
+            postMain = { block -> serviceScope.launch { block() } },
+            startOnWorker = { targetMode ->
+                val wantMic = runtime.recordMicrophone
+                if (wantMic && runtime.controls.readMicrophoneMuted()) {
+                    runtime.emitToast("Microphone is muted — unmute it to record voice")
+                }
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                val moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+                if (!moviesDir.exists()) moviesDir.mkdirs()
+                val outPath = File(moviesDir, "Voimathor_${stamp}.mp4").absolutePath
+                runtime.bridge.startScreenRecord(
+                    targetMode = targetMode,
+                    internalAudio = runtime.recordInternalAudio,
+                    micAudio = wantMic,
+                    fps = runtime.recordFps,
+                    outputPath = outPath,
+                )
+            },
+            stopOnWorker = { reason -> runtime.bridge.stopScreenRecordResult(reason) },
+            currentOutputPath = { runtime.recordingState.value.outputPath },
+            scanOutputFile = { path ->
+                if (File(path).exists()) {
+                    runCatching {
+                        MediaScannerConnection.scanFile(
+                            applicationContext,
+                            arrayOf(path),
+                            arrayOf("video/mp4"),
+                            null,
+                        )
+                    }
+                }
+            },
+            onCancelPoll = {
+                recordingPollJob?.cancel()
+                recordingPollJob = null
+            },
+            onResumePoll = {
+                startRecordingPollLoop()
+            },
+            onStarted = { state ->
+                pendingRecordRestoreTab = null
+                pendingRecordRestorePage = null
+                runtime.updateRecordingState(state)
+                updateNotification(buildRecordingNotification(this@ThorPanelService, state))
+                startRecordingPollLoop()
+                val missingInternal = runtime.recordInternalAudio && !state.internalAudioActive
+                val missingMic = runtime.recordMicrophone && !state.micAudioActive
+                when {
+                    missingInternal && missingMic -> runtime.emitToast("Recording without sound")
+                    missingInternal && !runtime.recordMicrophone -> runtime.emitToast("Recording without sound")
+                    missingInternal -> runtime.emitToast("Recording without game audio")
+                    missingMic -> runtime.emitToast("Recording without microphone")
+                }
+            },
+            onStartFailed = { state ->
+                val message = if (state?.lastStopReason == STOP_REASON_LOW_STORAGE) {
+                    "Free up space to record"
+                } else {
+                    "Could not start screen recording"
+                }
+                runtime.emitToast(message)
+                val tab = pendingRecordRestoreTab
+                val page = pendingRecordRestorePage
+                pendingRecordRestoreTab = null
+                pendingRecordRestorePage = null
+                val awake = getSystemService(PowerManager::class.java)?.isInteractive != false
+                if (awake && tab != null && page != null) {
+                    serviceScope.launch(Dispatchers.Main.immediate) {
+                        runtime.restorePanelPageAfterFailedStart(tab, page)
+                    }
+                }
+            },
+            onStopped = {
+                runtime.updateRecordingState(ScreenRecordState(recording = false))
+                updateNotification(buildIdleNotification(this@ThorPanelService))
+            },
+            onStopFailed = {
+                runtime.emitToast("Could not stop recording — tap Stop to retry")
+            },
+            onWorkerLost = {
+                notice("Screen recording stopped unexpectedly")
+            },
+            onStartingChanged = { starting ->
+                runtime.setRecordingStarting(starting)
+            },
+        )
+        runtime.onRequestReserveScreenRecord = {
+            screenRecordCoordinator.reserveStart()
+        }
+        runtime.onRequestStartScreenRecord = { gen, targetMode, restoreTab, restorePage ->
+            pendingRecordRestoreTab = restoreTab
+            pendingRecordRestorePage = restorePage
+            screenRecordCoordinator.startReserved(gen, targetMode)
         }
         runtime.onRequestStopScreenRecord = {
             stopScreenRecord("user")
         }
         runtime.onRequestDisplaysOff = { off ->
-            blankingHost.setDisplaysOff(off)
-            if (off) {
-                hideOverlay(immediate = true)
+            blankingHost.setDisplaysOff(off) { ok ->
+                if (off) {
+                    if (ok) {
+                        hideOverlay(immediate = true)
+                    } else {
+                        runtime.emitToast("Couldn't turn off displays")
+                    }
+                }
             }
         }
         runtime.onRequestShowForTileEdit = {
@@ -295,6 +389,7 @@ class ThorPanelService : Service() {
         restoreOverlay = false
         when (PanelServiceAction.fromIntent(intent)) {
             PanelServiceAction.START, null -> {
+                onForegroundStarted?.invoke(applicationContext)
                 runtime.prefs.writeAsync {
                     runtime.bridge.initialize(runtime.replaceStockPreferred)
                 }
@@ -342,8 +437,10 @@ class ThorPanelService : Service() {
         postWakeStockCheckJob?.cancel()
 
         if (::runtime.isInitialized) {
+            runtime.prefs.writeAsync { runtime.bridge.watchExternalBrightness(null) }
             runtime.onRequestDismissOverlay = null
             runtime.onRequestReshowOverlay = null
+            runtime.onRequestReserveScreenRecord = null
             runtime.onRequestStartScreenRecord = null
             runtime.onRequestStopScreenRecord = null
             runtime.onRequestDisplaysOff = null
@@ -460,8 +557,10 @@ class ThorPanelService : Service() {
             }
             return
         }
-        if (!keyActionDown && wokeDisplaysOnButtonDown) {
-            wokeDisplaysOnButtonDown = false
+        if (wokeDisplaysOnButtonDown) {
+            if (!keyActionDown) {
+                wokeDisplaysOnButtonDown = false
+            }
             return
         }
         val bottomBlanked = runtime.controls.state.value.displayMode == DisplayMode.TOP_ONLY
@@ -485,13 +584,17 @@ class ThorPanelService : Service() {
                 PanelEvents.record("AYN button", "$gesture: turn the bottom screen off")
                 hideOverlay(immediate = true)
                 runtime.prefs.writeAsync {
-                    runtime.controls.setDisplayMode(DisplayMode.TOP_ONLY)
+                    if (!runtime.controls.setDisplayMode(DisplayMode.TOP_ONLY)) {
+                        runtime.emitToast("Couldn't turn off bottom screen")
+                    }
                 }
             }
             AynButtonAction.WAKE_BOTTOM_SCREEN -> {
                 PanelEvents.record("AYN button", "$gesture: turn the bottom screen on")
                 runtime.prefs.writeAsync {
-                    runtime.controls.setDisplayMode(DisplayMode.DUAL)
+                    if (!runtime.controls.setDisplayMode(DisplayMode.DUAL)) {
+                        runtime.emitToast("Couldn't turn on bottom screen")
+                    }
                 }
             }
             AynButtonAction.TOGGLE_PANEL -> {
@@ -509,53 +612,11 @@ class ThorPanelService : Service() {
     // -------------------------------------------------------------------------
 
     private fun startScreenRecord(targetMode: Int) {
-        runtime.prefs.writeAsync {
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-            if (!moviesDir.exists()) moviesDir.mkdirs()
-            val outPath = File(moviesDir, "Voimathor_${stamp}.mp4").absolutePath
-
-            val started = runtime.bridge.startScreenRecord(
-                targetMode = targetMode,
-                internalAudio = runtime.recordInternalAudio,
-                micAudio = runtime.recordMicrophone,
-                fps = runtime.recordFps,
-                outputPath = outPath,
-            )
-            if (started != null && started.first) {
-                val state = started.second
-                serviceScope.launch {
-                    runtime.updateRecordingState(state)
-                    updateNotification(buildRecordingNotification(this@ThorPanelService, state))
-                    startRecordingPollLoop()
-                }
-            } else {
-                runtime.emitToast("Could not start screen recording")
-            }
-        }
+        screenRecordCoordinator.start(targetMode)
     }
 
     private fun stopScreenRecord(reason: String) {
-        recordingPollJob?.cancel()
-        recordingPollJob = null
-        runtime.prefs.writeAsync {
-            val state = runtime.bridge.stopScreenRecord(reason)
-            val completedPath = state?.outputPath ?: runtime.recordingState.value.outputPath
-            if (!completedPath.isNullOrBlank() && File(completedPath).exists()) {
-                runCatching {
-                    MediaScannerConnection.scanFile(
-                        applicationContext,
-                        arrayOf(completedPath),
-                        arrayOf("video/mp4"),
-                        null,
-                    )
-                }
-            }
-            serviceScope.launch {
-                runtime.updateRecordingState(ScreenRecordState(recording = false))
-                updateNotification(buildIdleNotification(this@ThorPanelService))
-            }
-        }
+        screenRecordCoordinator.stop(reason)
     }
 
     private fun startRecordingPollLoop() {
@@ -563,31 +624,59 @@ class ThorPanelService : Service() {
         recordingPollJob = serviceScope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(RECORDING_POLL_INTERVAL_MS)
-                val state = runtime.bridge.getScreenRecordState() ?: continue
-                if (!state.recording) {
-                    val outPath = state.outputPath
-                    if (!outPath.isNullOrBlank() && File(outPath).exists()) {
-                        runCatching {
-                            MediaScannerConnection.scanFile(
-                                applicationContext,
-                                arrayOf(outPath),
-                                arrayOf("video/mp4"),
-                                null,
-                            )
+                val query = runtime.bridge.getScreenRecordStateResult()
+                when (query) {
+                    ScreenRecordQueryResult.TransactFailed -> continue
+                    ScreenRecordQueryResult.WorkerDead -> {
+                        val outPath = runtime.recordingState.value.outputPath
+                        if (!outPath.isNullOrBlank() && File(outPath).exists()) {
+                            runCatching {
+                                MediaScannerConnection.scanFile(
+                                    applicationContext,
+                                    arrayOf(outPath),
+                                    arrayOf("video/mp4"),
+                                    null,
+                                )
+                            }
                         }
-                    }
-                    launch(Dispatchers.Main.immediate) {
-                        runtime.updateRecordingState(state)
-                        updateNotification(buildIdleNotification(this@ThorPanelService))
-                        if (state.lastStopReason == STOP_REASON_LOW_STORAGE) {
-                            notice("Recording stopped: low storage")
+                        launch(Dispatchers.Main.immediate) {
+                            screenRecordCoordinator.onExternalStop()
+                            runtime.updateRecordingState(ScreenRecordState(recording = false))
+                            updateNotification(buildIdleNotification(this@ThorPanelService))
+                            notice("Screen recording stopped unexpectedly")
                         }
+                        break
                     }
-                    break
-                } else {
-                    launch(Dispatchers.Main.immediate) {
-                        runtime.updateRecordingState(state)
-                        updateNotification(buildRecordingNotification(this@ThorPanelService, state))
+                    is ScreenRecordQueryResult.Ok -> {
+                        val state = query.state
+                        if (!state.recording) {
+                            val outPath = state.outputPath
+                            if (!outPath.isNullOrBlank() && File(outPath).exists()) {
+                                runCatching {
+                                    MediaScannerConnection.scanFile(
+                                        applicationContext,
+                                        arrayOf(outPath),
+                                        arrayOf("video/mp4"),
+                                        null,
+                                    )
+                                }
+                            }
+                            launch(Dispatchers.Main.immediate) {
+                                screenRecordCoordinator.onExternalStop()
+                                runtime.updateRecordingState(state)
+                                updateNotification(buildIdleNotification(this@ThorPanelService))
+                                when (state.lastStopReason) {
+                                    STOP_REASON_LOW_STORAGE -> notice("Recording stopped: low storage")
+                                    STOP_REASON_ERROR -> notice("Recording stopped: encoder error")
+                                }
+                            }
+                            break
+                        } else {
+                            launch(Dispatchers.Main.immediate) {
+                                runtime.updateRecordingState(state)
+                                updateNotification(buildRecordingNotification(this@ThorPanelService, state))
+                            }
+                        }
                     }
                 }
             }
@@ -617,7 +706,7 @@ class ThorPanelService : Service() {
                 }
                 runtime.controls.restoreImePinOnUnlock()
             }
-            runtime.controls.refreshAll()
+            runtime.controls.refreshAll(includePrivilegedCast = false)
             runtime.refreshRate.refresh()
         }
     }
@@ -625,13 +714,23 @@ class ThorPanelService : Service() {
     private fun notice(text: String) = Notices.show(applicationContext, text)
 
     private fun startCollectors() {
-        // Display mode -> apply top/bottom blanking overlays.
+        // Display mode -> apply top/bottom blanking overlays and detach overlay on Top only.
         serviceScope.launch {
             runtime.controls.state
                 .map { it.displayMode }
                 .distinctUntilChanged()
                 .collect { mode ->
-                    blankingHost.applyDisplayMode(mode)
+                    if (mode == DisplayMode.TOP_ONLY && overlayHost.isShowing) {
+                        hideOverlay(immediate = true)
+                    }
+                    blankingHost.applyDisplayMode(mode) { failedMode ->
+                        if (failedMode != DisplayMode.DUAL) {
+                            runtime.prefs.writeAsync {
+                                runtime.controls.setDisplayMode(DisplayMode.DUAL)
+                                runtime.emitToast("Couldn't switch display mode")
+                            }
+                        }
+                    }
                 }
         }
 
@@ -684,15 +783,11 @@ class ThorPanelService : Service() {
                     runtime.prefs.writeAsync {
                         runtime.controls.saveAndClearImePinForLockOrShutdown()
                     }
-                    if (runtime.recordingState.value.recording) {
-                        stopScreenRecord("screen_off")
-                    }
+                    screenRecordCoordinator.stopIfActiveOrPending("screen_off")
                 }
                 Intent.ACTION_SHUTDOWN, ACTION_REBOOT -> {
                     runtime.controls.saveAndClearImePinForLockOrShutdown()
-                    if (runtime.recordingState.value.recording) {
-                        stopScreenRecord("shutdown")
-                    }
+                    screenRecordCoordinator.stopIfActiveOrPending("shutdown")
                 }
             }
         }
@@ -716,6 +811,7 @@ class ThorPanelService : Service() {
                     handleHardwareKeyEvent(actionDown, isLongPress)
                 }
                 Intent.ACTION_SCREEN_OFF -> {
+                    runtime.cancelPendingScreenshotReshow()
                     overlayHost.onScreenOff(shouldRestoreTouchLock = { isDualModeTouchLocked() })
                     blankingHost.onScreenOff()
                     runtime.prefs.writeAsync {
@@ -818,11 +914,6 @@ class ThorPanelService : Service() {
         }
         registerReceiver(externalControlsReceiver, externalControlsFilter, Context.RECEIVER_NOT_EXPORTED)
 
-        getSystemService(DisplayManager::class.java)?.let { dm ->
-            ThorSystemControls.registerBrightnessDisplayListener(dm, brightnessDisplayListener, mainHandler)
-            displayListenerRegistered = true
-        }
-
         runCatching {
             val cr = contentResolver
             cr.registerContentObserver(chargingPowerLimitUri, false, systemSettingsObserver)
@@ -842,12 +933,6 @@ class ThorPanelService : Service() {
         runCatching { unregisterReceiver(systemEventsReceiver) }
         runCatching { unregisterReceiver(userUnlockedReceiver) }
         runCatching { unregisterReceiver(externalControlsReceiver) }
-        if (displayListenerRegistered) {
-            displayListenerRegistered = false
-            runCatching {
-                getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(brightnessDisplayListener)
-            }
-        }
         if (settingsObserverRegistered) {
             settingsObserverRegistered = false
             runCatching { contentResolver.unregisterContentObserver(systemSettingsObserver) }
@@ -883,6 +968,7 @@ class ThorPanelService : Service() {
         const val REASON_HOME_KEY: String = "homekey"
 
         const val STOP_REASON_LOW_STORAGE: String = "low_storage"
+        const val STOP_REASON_ERROR: String = "error"
         const val RECORDING_POLL_INTERVAL_MS: Long = 2_000L
         const val POST_WAKE_STOCK_CHECK_DELAY_MS: Long = 500L
 

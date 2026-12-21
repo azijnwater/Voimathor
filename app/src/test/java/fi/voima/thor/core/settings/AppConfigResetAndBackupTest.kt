@@ -46,7 +46,6 @@ import fi.voima.thor.replay.ReplaySettings
 import fi.voima.thor.sleep.SleepHost
 import fi.voima.thor.sleep.SleepSettings
 import fi.voima.thor.sleep.VoimaSleep
-import fi.voima.thor.ui.setup.PanelFirstRun
 import fi.voima.thor.ui.setup.seedStarterTilesIfFresh
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.update.UpdateChannel
@@ -58,7 +57,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import fi.voima.thor.panel.theme.CustomThemeColors
+import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelStyle
+import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.theme.PanelThemeId
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -85,7 +87,6 @@ class AppConfigResetAndBackupTest {
         // Core & Direct Boot onboarding
         assertEquals(Settings(), VoimaSettings.get(ctx).value)
         assertFalse(DirectBootOnboarding.isDone(ctx))
-        assertTrue(PanelFirstRun.replaceStock)
         assertTrue(ctx.getSharedPreferences(Assistant.PREFS_NAME, Context.MODE_PRIVATE).all.isEmpty())
 
         // Panel prefs (both CE and DE) + layout (both DE and legacy CE)
@@ -130,6 +131,47 @@ class AppConfigResetAndBackupTest {
         // Updater
         assertTrue(Updater.get(ctx).autoUpdate.value)
         assertEquals(UpdateChannel.STABLE, Updater.get(ctx).channel.value)
+
+        // Charge limit (voima_charge)
+        assertTrue(ctx.getSharedPreferences(fi.voima.thor.power.charge.ChargeLimiter.FILE, Context.MODE_PRIVATE).all.isEmpty())
+    }
+
+    @Test
+    fun resetAllRestoresSavedChargingPowerLimitBeforeClearingPanelPrefs() {
+        val runtime = PanelRuntime.get(ctx)
+        android.provider.Settings.System.putInt(ctx.contentResolver, "charging_limit_power_limit", 18)
+        android.provider.Settings.System.putInt(ctx.contentResolver, "is_charging_separation", 0)
+
+        // Simulate ChargeLimiter engaging Direct Power Supply at the 80% cap.
+        runtime.controls.setChargingSeparation(true)
+        assertEquals(1, android.provider.Settings.System.getInt(ctx.contentResolver, "is_charging_separation", -1))
+        assertEquals(0, android.provider.Settings.System.getInt(ctx.contentResolver, "charging_limit_power_limit", -1))
+        assertTrue(runtime.prefs.chargingSeparation9vOverrideActive)
+        assertEquals(18, runtime.prefs.savedChargingPowerLimit)
+
+        // Mark ChargeLimiter as engaged (via prefs + fresh/active state) and set cap to 80%.
+        val sticky = android.content.Intent(android.content.Intent.ACTION_BATTERY_CHANGED).apply {
+            putExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
+            putExtra(android.os.BatteryManager.EXTRA_LEVEL, 80)
+            putExtra(android.os.BatteryManager.EXTRA_PLUGGED, android.os.BatteryManager.BATTERY_PLUGGED_AC)
+        }
+        ctx.sendStickyBroadcast(sticky)
+        android.provider.Settings.System.putInt(ctx.contentResolver, "is_charging_separation", 0)
+        runtime.controls.setChargingSeparation(false)
+        android.provider.Settings.System.putInt(ctx.contentResolver, "charging_limit_power_limit", 18)
+        val limiter = fi.voima.thor.power.charge.ChargeLimiter.get(ctx)
+        limiter.setCap(fi.voima.thor.power.charge.ChargeCap.P80)
+        // Wait for the async engage write to finish before resetting.
+        val engageDone = java.util.concurrent.CountDownLatch(1)
+        runtime.prefs.writeAsync { engageDone.countDown() }
+        assertTrue(engageDone.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(1, android.provider.Settings.System.getInt(ctx.contentResolver, "is_charging_separation", -1))
+        assertEquals(0, android.provider.Settings.System.getInt(ctx.contentResolver, "charging_limit_power_limit", -1))
+
+        AppConfigResetter.resetAll(ctx)
+
+        assertEquals(0, android.provider.Settings.System.getInt(ctx.contentResolver, "is_charging_separation", -1))
+        assertEquals(18, android.provider.Settings.System.getInt(ctx.contentResolver, "charging_limit_power_limit", -1))
     }
 
     @Test
@@ -172,6 +214,8 @@ class AppConfigResetAndBackupTest {
         assertEquals(SleepSettings(), VoimaSleep.settings(ctx).value)
         assertEquals(ReplayPrefs(), ReplaySettings.get(ctx).value)
         assertFalse(runtime.oledIdleAutoDim)
+        assertEquals(PanelFont.DEFAULT, runtime.panelFont)
+        assertEquals(CustomThemeColors.DEFAULT, runtime.customThemeColors)
 
         // Simulate user already completed onboarding before importing
         VoimaSettings.get(ctx).update { it.copy(onboardingDone = true) }
@@ -198,6 +242,8 @@ class AppConfigResetAndBackupTest {
         assertEquals(30, runtime.recordFps)
         assertEquals(false, runtime.replaceStockPreferred)
         assertEquals(PanelStyle.VOIMA, runtime.panelStyle)
+        assertEquals(PanelFont.FREDOKA, runtime.panelFont)
+        assertEquals(CUSTOM_COLORS, runtime.customThemeColors)
         // The retired id 2 was migrated to Stock Dark on write.
         assertEquals(PanelThemeId.STOCK_DARK, runtime.themeId)
 
@@ -220,6 +266,12 @@ class AppConfigResetAndBackupTest {
         // Replay
         assertEquals(expectedReplay, ReplaySettings.get(ctx).value)
     }
+
+    private val CUSTOM_COLORS = CustomThemeColors(
+        background = PanelThemes.CUSTOM_BACKGROUNDS[3].argb,
+        card = PanelThemes.CUSTOM_CARDS[6].argb,
+        text = PanelThemes.CUSTOM_TEXTS[5].argb,
+    )
 
     @Test
     fun anOldBackupKeepsTheCurrentStyleAndMigratesARetiredTheme() {
@@ -266,7 +318,6 @@ class AppConfigResetAndBackupTest {
         DirectBootOnboarding.setDone(ctx, true)
         ctx.getSharedPreferences(Assistant.PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean("replayTilePlaced", true).commit()
-        PanelFirstRun.replaceStock = false
 
         val runtime = PanelRuntime.get(ctx)
         runtime.setLayout(
@@ -292,6 +343,8 @@ class AppConfigResetAndBackupTest {
         runtime.themeId = 2
         runtime.panelStyle = PanelStyle.VOIMA
         runtime.customAccentArgb = 0xFF123456.toInt()
+        runtime.panelFont = PanelFont.FREDOKA
+        runtime.customThemeColors = CUSTOM_COLORS
         runtime.overlayTransparencyPercent = 45
         runtime.overlayCardTransparencyPercent = 25
         runtime.overlayBlurPercent = 65

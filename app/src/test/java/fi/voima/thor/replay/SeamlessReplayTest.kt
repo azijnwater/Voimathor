@@ -210,6 +210,40 @@ class SeamlessReplayTest {
     }
 
     @Test
+    fun `second disk ring does not overwrite or delete files of an in-progress save`() {
+        val baseDir = tmp.newFolder("replay-base")
+        val ring1Dir = Replay.newDiskRingDir(baseDir)
+        val ring1 = SegmentRing(ring1Dir, windowUs = 20 * sec, segmentUs = 5 * sec, deleteDirOnClose = true)
+        ring1.setFormat(Track.VIDEO, fmt720)
+        ring1.feed(fromUs = 0L, durationUs = 12 * sec, withAudio = false)
+
+        val activeSave = ring1.plan(10 * sec)!!
+        val expectedSamples = buildList { activeSave.forEachSample { add(it) } }.size
+
+        // Top screen turns off while save is in progress, then back on -> new disk ring.
+        ring1.close()
+        val ring2Dir = Replay.newDiskRingDir(baseDir)
+        val ring2 = SegmentRing(ring2Dir, windowUs = 20 * sec, segmentUs = 5 * sec, deleteDirOnClose = true)
+        ring2.setFormat(Track.VIDEO, fmt1080)
+        ring2.feed(fromUs = 0L, durationUs = 12 * sec, withAudio = false)
+
+        // Old save still reads all its original samples untouched.
+        assertTrue(activeSave.pieces.all { it.file!!.exists() })
+        val actualSamples = buildList { activeSave.forEachSample { add(it) } }.size
+        assertEquals(expectedSamples, actualSamples)
+
+        // Releasing the old save removes only ring1's directory, leaving ring2 intact.
+        ring1.release(activeSave)
+        assertFalse(ring1Dir.exists())
+        val plan2 = ring2.plan(10 * sec)!!
+        assertTrue(plan2.pieces.all { it.file!!.exists() })
+        assertTrue(buildList { plan2.forEachSample { add(it) } }.isNotEmpty())
+        ring2.release(plan2)
+        ring2.close()
+        assertFalse(ring2Dir.exists())
+    }
+
+    @Test
     fun `computeSessionOffset bridges non-monotonic and large gaps while preserving small gaps`() {
         assertEquals(0L, SegmentRing.computeSessionOffset(Long.MIN_VALUE, 500_000L))
         // Small natural gap (100 ms) -> preserved verbatim (offset 0).

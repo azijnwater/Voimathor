@@ -58,6 +58,23 @@ class ReplayFeedbackTest {
         assertTrue("ends in the result: ${lines[2]}", lines[2] == "Saved last 30 s" || lines[2].startsWith("Couldn't save the clip"))
     }
 
+    @Test fun flushFailureDuringSaveIsHandledOffMainThreadAndClearsSaving() = runBlocking {
+        val replay = Replay.get(ctx)
+        val ring = bufferedRing(40).apply {
+            onFlushForTest = { throw java.io.IOException("ENOSPC") }
+        }
+        replay.recordIntoForTest(ring)
+        val heard = async(start = CoroutineStart.UNDISPATCHED) { withTimeout(30_000) { replay.messages.take(2).toList() } }
+
+        // Must not throw synchronously on the caller/panel thread.
+        replay.save(ClipLength.S30)
+
+        val lines = heard.await()
+        assertEquals("Saving last 30 s…", lines[0])
+        assertEquals("Couldn't save the clip. Free up some space and try again.", lines[1])
+        assertFalse(replay.status.value.saving)
+    }
+
     @Test fun theSavingLineSaysHowMuchThereIsWhenLessWasBuffered() {
         assertEquals("Saving last 1 min…", Replay.savingMessage(60 * sec, ClipLength.M1))
         assertEquals("Saving last 12 s…", Replay.savingMessage(12 * sec, ClipLength.M1))

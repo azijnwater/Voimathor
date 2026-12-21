@@ -114,4 +114,20 @@ class ThorPanelServiceTest {
         assertNull(PanelServiceAction.fromIntent(Intent("fi.voima.thor.UNKNOWN")))
         assertNull(PanelServiceAction.fromIntent(null))
     }
+
+    @Test
+    fun startCommandOnRunningServiceReinvokesOnForegroundStartedHook() {
+        var calls = 0
+        ThorPanelService.onForegroundStarted = { calls++ }
+
+        val controller = Robolectric.buildService(ThorPanelService::class.java)
+        val service = controller.create().get()
+        try {
+            assertEquals(1, calls)
+            service.onStartCommand(Intent(ThorPanelService.ACTION_START), 0, 1)
+            assertEquals(2, calls)
+        } finally {
+            controller.destroy()
+        }
+    }
 }

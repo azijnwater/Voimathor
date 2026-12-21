@@ -113,4 +113,39 @@ class AynButtonMachineTest {
         assertEquals(AynButtonAction.IGNORE, res.action)
         assertEquals(initial, res.nextState)
     }
+
+    @Test
+    fun wakeBottomScreenStillWorksWhenShortPressDisabled() {
+        val wake = AynButtonMachine.onKeyEvent(
+            AynButtonState(),
+            keyActionDown = false,
+            isLongPress = false,
+            nowElapsedMs = 6000L,
+            shortPressEnabled = false,
+            bottomScreenBlanked = true,
+        )
+        assertEquals(AynButtonAction.WAKE_BOTTOM_SCREEN, wake.action)
+    }
+
+    @Test
+    fun repeatedLongPressDownIgnoredUntilRelease() {
+        val first = AynButtonMachine.onKeyEvent(
+            AynButtonState(),
+            keyActionDown = true,
+            isLongPress = true,
+            nowElapsedMs = 7000L,
+        )
+        assertEquals(AynButtonAction.BLANK_BOTTOM_SCREEN, first.action)
+        assertTrue(first.nextState.longPressConsumed)
+
+        val repeat = AynButtonMachine.onKeyEvent(
+            first.nextState,
+            keyActionDown = true,
+            isLongPress = true,
+            nowElapsedMs = 7500L,
+            bottomScreenBlanked = false,
+        )
+        assertEquals(AynButtonAction.NO_OP, repeat.action)
+        assertTrue(repeat.nextState.longPressConsumed)
+    }
 }

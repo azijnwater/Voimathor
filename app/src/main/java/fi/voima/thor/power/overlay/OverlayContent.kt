@@ -1,6 +1,7 @@
 package fi.voima.thor.power.overlay
 
 import fi.voima.thor.power.auto.AutoStatus
+import fi.voima.thor.power.auto.FrameGenText
 import fi.voima.thor.power.device.CpuPolicy
 import fi.voima.thor.power.engine.Tables
 import fi.voima.thor.power.facade.PowerSample
@@ -121,7 +122,10 @@ object OverlayContent {
     private fun cell(e: OverlayElement, i: OverlayInput): OverlayCell? {
         val s = i.sample
         return when (e) {
-            OverlayElement.FPS -> OverlayCell(e, "FPS", s.fps.whole(), OverlayMath.fpsTone(s.fps, i.auto?.target?.fps))
+            OverlayElement.FPS -> OverlayCell(
+                e, "FPS", s.fps.whole() + i.auto?.frameGen?.let { " · " + FrameGenText.detail(it) }.orEmpty(),
+                OverlayMath.fpsTone(s.fps, i.auto?.target?.fps),
+            )
             OverlayElement.FPS_TREND -> OverlayCell(
                 e, "Avg", OverlayMath.average(i.fps).whole(),
                 trend = TrendParts(OverlayMath.onePercentLow(i.fps).whole(), OverlayMath.line(i.fps)),

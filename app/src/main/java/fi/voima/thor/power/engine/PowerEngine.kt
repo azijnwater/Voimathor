@@ -46,6 +46,7 @@ class PowerEngine(
     private var auto: AutoOutput? = null
     private var asleep = false
     private var connection: Int? = null
+    private var helperNotRunning = false
     private var firstConnection = true
     private var tables: Tables? = null
     private var cancelTick: (() -> Unit)? = null
@@ -89,7 +90,7 @@ class PowerEngine(
         update()
     }
 
-    fun settingsChanged() = loop.post { update() }
+    fun settingsChanged() = loop.post { update(retryHelper = true) }
 
     /** Temporarily auditions [percent] % fan speed (null clears preview and resumes active profile). */
     fun previewFan(percent: Int?) = loop.post {
@@ -162,7 +163,7 @@ class PowerEngine(
 
     private fun inputs() = PowerInputs(store.value, run, game, auto, asleep)
 
-    private fun update() {
+    private fun update(retryHelper: Boolean = false) {
         if (!run) {
             if (active) handBackAndStop()
             _desired.value = null
@@ -171,6 +172,10 @@ class PowerEngine(
         if (!active) {
             active = true
             firstConnection = true
+            helperNotRunning = false
+            port.start()
+        } else if (retryHelper && helperNotRunning) {
+            helperNotRunning = false
             port.start()
         }
         if (connection != null) sync(fromTick = false)
@@ -179,15 +184,20 @@ class PowerEngine(
     private fun onStatus(s: HelperStatus) {
         if (!active) return
         when (s) {
-            is HelperStatus.Up -> if (s.connection != connection) connected(s.connection)
+            is HelperStatus.Up -> {
+                helperNotRunning = false
+                if (s.connection != connection) connected(s.connection)
+            }
             is HelperStatus.NotRunning -> {
                 connection = null
+                helperNotRunning = true
                 stopTicks()
                 fan.cancelScreenOffRamp()
                 problems.set(HELPER, s.message)
             }
             else -> {
                 connection = null
+                helperNotRunning = false
                 stopTicks()
                 fan.cancelScreenOffRamp()
             }
@@ -285,6 +295,7 @@ class PowerEngine(
         port.stop()?.let { restored -> store.editLedger { it.handedBack(restored) } }
         active = false
         connection = null
+        helperNotRunning = false
         forgetApplied()
         problems.set(HELPER, null)
     }

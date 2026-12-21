@@ -20,10 +20,14 @@ private class FakeSwitch(var on: Boolean?, private val store: MemoryStore, priva
     }
 }
 
-class MemoryStore : CycleStore {
+class MemoryStore(var allowSave: Boolean = true) : CycleStore {
     var state = CycleState()
     override fun load() = state
-    override fun save(state: CycleState) { this.state = state }
+    override fun save(state: CycleState): Boolean {
+        if (!allowSave) return false
+        this.state = state
+        return true
+    }
 }
 
 private class FakeTimer : DelayTimer {
@@ -388,6 +392,16 @@ class SleepCycleTest {
         assertTrue(r.wifi.sets.isEmpty())
         assertFalse(Item.WIFI in r.store.state.changes)
         assertNull(r.wifi.on)
+    }
+
+    @Test fun failedDurableSaveSkipsSystemChangesAndKeepsRecordConsistent() {
+        val store = MemoryStore(allowSave = false)
+        val r = Rig(store = store, wifiOn = true, bluetoothOn = true)
+        r.cycle.start()
+        r.sleep()
+        assertTrue("Wi-Fi must not be changed when recovery record cannot be saved", r.wifi.sets.isEmpty())
+        assertTrue("Bluetooth must not be changed when recovery record cannot be saved", r.bluetooth.sets.isEmpty())
+        assertEquals(CycleState(), r.store.state)
     }
 }
 

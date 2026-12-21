@@ -244,6 +244,7 @@ internal object BugReport {
         val pressOpensPanel: Boolean,
         val holdTurnsBottomOff: Boolean,
         val panelStyle: String,
+        val font: String,
         val theme: String,
         val dimWhenIdle: Boolean,
         val pixelShift: Boolean,
@@ -258,6 +259,7 @@ internal object BugReport {
         "Press opens or closes the panel" to onOff(s.pressOpensPanel),
         "Hold turns off the bottom screen" to onOff(s.holdTurnsBottomOff),
         "Panel style" to s.panelStyle,
+        "Font" to s.font,
         "Theme" to s.theme,
         "Dim when idle" to onOff(s.dimWhenIdle),
         "Pixel shift" to onOff(s.pixelShift),
@@ -336,28 +338,35 @@ internal object BugReport {
         },
     )
 
-    data class ReplayReport(val prefs: ReplayPrefs, val state: ReplayState, val folder: String)
+    data class ReplayReport(val prefs: ReplayPrefs, val state: ReplayState)
 
     fun replayText(r: ReplayReport): String = rows(
         "Instant Replay" to onOff(r.prefs.enabled),
+        "Mode" to r.prefs.mode.label,
         "State" to when (val state = r.state) {
             is ReplayState.Failed -> "failed (${state.problem})"
+            ReplayState.WaitingForGame -> "waiting for game"
             else -> state.toString().lowercase()
         },
         "Length" to r.prefs.length.label,
         "Quality" to r.prefs.quality.label,
         "Audio" to r.prefs.audio.label,
-        "Save folder" to r.folder,
+        "Clip folder" to folder(r.prefs.clipTree),
+        "Screenshot folder" to folder(r.prefs.shotTree),
         "Controller shortcuts" to r.prefs.shortcuts.joinToString("; ") {
             "${it.action.name} ${fi.voima.thor.replay.CaptureShortcuts.label(it.buttons)} ${it.holdMs} ms"
         }.ifEmpty { "none" },
     )
+
+    /** Only whether a folder was picked: its name or path could name the player. */
+    private fun folder(tree: String?) = if (tree == null) "Default folder" else "Custom folder"
 
     private fun readPanelSettings(runtime: PanelRuntime) = PanelSettingsReport(
         replaceStock = runtime.replaceStockPreferred,
         pressOpensPanel = runtime.hwShortPressEnabled,
         holdTurnsBottomOff = runtime.hwLongPressEnabled,
         panelStyle = runtime.panelStyle.title,
+        font = runtime.panelFont.title,
         theme = PanelThemes.name(runtime.themeId) + " (${runtime.themeId})",
         dimWhenIdle = runtime.oledIdleAutoDim,
         pixelShift = runtime.oledPixelShift,
@@ -469,8 +478,7 @@ internal object BugReport {
     private fun readReplay(context: Context): ReplayReport {
         val replay = Replay.get(context)
         val p = replay.settings.value
-        val folder = fi.voima.thor.replay.CaptureFolders.label(context, fi.voima.thor.replay.CaptureKind.CLIP, p.clipTree)
-        return ReplayReport(p, replay.status.value.state, folder)
+        return ReplayReport(p, replay.status.value.state)
     }
 
     private fun AndroidThorPlatformGateway.intSettingOrNull(namespace: SettingsNamespace, key: String): Int? =

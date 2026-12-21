@@ -8,7 +8,6 @@ import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.replay.Replay
 import fi.voima.thor.sleep.VoimaSleep
-import fi.voima.thor.ui.setup.PanelFirstRun
 import fi.voima.thor.update.Updater
 
 /**
@@ -32,16 +31,16 @@ object AppConfigResetter {
         // 1. Stop Instant Replay if running and clear voima_replay.
         Replay.reset(app)
 
+        // 1b. Release any Direct Power Supply override owned by the charge limiter before panel prefs
+        // are cleared, so the saved charging power limit is restored first.
+        fi.voima.thor.power.charge.ChargeLimiter.get(app).releaseForReset()
+
         // 2. Dismiss any active panel overlay / preview / edit mode and clear CE + DE panel prefs & layout.
-        PanelFirstRun.replaceStock = true
         PanelRuntime.reset(app)
         Assistant.clearMigrationFlags(app)
 
         // 3. Stop active power management / overlays and clear voima_power + voima_power_auto.
         VoimaPower.reset(app)
-
-        // 3b. Turn the charge limit off (releasing Direct Power Supply if it engaged it).
-        fi.voima.thor.power.charge.ChargeLimiter.get(app).setCap(fi.voima.thor.power.charge.ChargeCap.OFF)
 
         // 4. Hand back stick lights if managed and clear voima_lights.
         VoimaLights.reset(app)

@@ -7,9 +7,16 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryStd
@@ -47,8 +54,10 @@ import androidx.compose.ui.Modifier
 import fi.voima.thor.ui.getValue
 import fi.voima.thor.ui.setValue
 import fi.voima.thor.ui.components.ChoiceRow
+import fi.voima.thor.ui.components.DangerButton
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.PrimaryButton
+import fi.voima.thor.ui.components.RowShape
 import fi.voima.thor.ui.components.SecondaryButton
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
@@ -115,6 +124,7 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
     val power = remember { VoimaPower.of(ctx) }
     val powerState by power.state.collectAsState()
     val saveOn = powerState.settings.lowerClocksAsleep && !otherPowerApp
+    var confirmForget by rememberSaveable { mutableStateOf(false) }
 
     if (standalone) {
         Section("") {
@@ -127,10 +137,42 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
         }
         status?.pendingRestore?.let { pending ->
             SettingRow("Some settings were not restored after wake", pending) { StatusDot(Status.WARN) }
-            SettingRow("Dismiss", onClick = {
-                VoimaSleep.forgetPendingRestore(ctx)
-                dismissed()
+            SettingRow("Forget pending changes", "Stops retrying automatic restore for these settings", onClick = {
+                confirmForget = true
             })
+        }
+    }
+    if (confirmForget) {
+        val cancelFocus = remember { FocusRequester() }
+        Dialog(
+            onDismissRequest = { confirmForget = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Column(
+                Modifier
+                    .padding(horizontal = 24.dp)
+                    .background(fi.voima.thor.ui.theme.Voima.Raised, RowShape)
+                    .padding(24.dp)
+                    .widthIn(max = 480.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Txt("Forget pending changes?", style = fi.voima.thor.ui.theme.VoimaType.Heading)
+                Txt(
+                    "Voimathor will stop trying to restore these settings automatically. You'll need to put them back yourself.",
+                    style = fi.voima.thor.ui.theme.VoimaType.Body,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton("Cancel", Modifier.focusRequester(cancelFocus)) {
+                        confirmForget = false
+                    }
+                    DangerButton("Forget") {
+                        confirmForget = false
+                        VoimaSleep.forgetPendingRestore(ctx)
+                        dismissed()
+                    }
+                }
+            }
+            LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
         }
     }
 

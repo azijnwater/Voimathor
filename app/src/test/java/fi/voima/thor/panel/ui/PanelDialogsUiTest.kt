@@ -81,8 +81,8 @@ class PanelDialogsUiTest {
         assertEquals("preset_2", pickedChip)
         assertFalse(dismissed)
 
-        // Tap "More in Voimathor" — dismisses and opens app
-        rule.onNodeWithText("More in Voimathor").assertIsDisplayed().performClick()
+        // Tap "Open Lights on top screen" — dismisses and opens app
+        rule.onNodeWithText("Open Lights on top screen").assertIsDisplayed().performClick()
         assertTrue(dismissed)
         assertTrue(openInAppCalled)
     }
@@ -113,7 +113,7 @@ class PanelDialogsUiTest {
             )
         }
 
-        rule.onNodeWithText("Instant replay").assertIsDisplayed()
+        rule.onNodeWithText("Instant Replay").assertIsDisplayed()
         rule.onNodeWithText("Keep recording").assertIsDisplayed().performClick()
         assertEquals(false, keepRecording)
 
@@ -158,7 +158,7 @@ class PanelDialogsUiTest {
         rule.onNodeWithText("30 FPS").assertIsDisplayed().performClick()
         assertEquals(30, fps)
 
-        rule.onNodeWithText("Both Screens").assertIsDisplayed().performClick()
+        rule.onNodeWithText("Record Both Screens").assertIsDisplayed().performClick()
         assertEquals(2, startedTarget)
         assertTrue(dismissed)
     }
@@ -300,9 +300,9 @@ class PanelDialogsUiTest {
             )
         }
 
-        rule.onNodeWithText("Tip").assertIsDisplayed()
+        rule.onNodeWithText("Turn Off Bottom Screen").assertIsDisplayed()
         rule.onNodeWithText("Do not show again").assertIsDisplayed().performClick()
-        rule.onNodeWithText("Turn Off Screen").assertIsDisplayed().performClick()
+        rule.onNodeWithText("Turn Off").assertIsDisplayed().performClick()
 
         assertEquals(true, confirmedFlag)
         assertTrue(dismissed)

@@ -65,9 +65,9 @@ data class PanelStatusBarState(
 @Composable
 fun PanelStatusBar(
     state: PanelStatusBarState,
-    onClockClick: () -> Unit,
     onRecordingBadgeClick: () -> Unit,
     isEditingLayout: Boolean = false,
+    recordingStopInteractive: Boolean = !isEditingLayout,
     islandVisible: Boolean = false,
     islandExpanded: Boolean = false,
     modifier: Modifier = Modifier,
@@ -91,27 +91,31 @@ fun PanelStatusBar(
                 color = palette.primary,
                 fontSize = 15.tsp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .panelClick(onClick = onClockClick)
-                    .padding(horizontal = 6.tdp),
+                modifier = Modifier.padding(horizontal = 6.tdp),
             )
 
-            if (state.isRecording) {
+            if (state.isRecording && !islandExpanded) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.tdp))
-                        .alpha(if (islandExpanded) 0f else 1f)
                         .background(palette.recordingBadgeFill)
-                        .panelClick(onClick = onRecordingBadgeClick)
-                        .padding(horizontal = 8.tdp, vertical = 3.tdp)
-                        .semantics { contentDescription = "Stop recording ${state.recordingElapsedText}" },
+                        .then(
+                            if (recordingStopInteractive) {
+                                Modifier
+                                    .panelClick(onClick = onRecordingBadgeClick)
+                                    .semantics { contentDescription = "Stop recording ${state.recordingElapsedText}" }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(horizontal = 8.tdp, vertical = 3.tdp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.tdp),
                 ) {
                     Box(
                         modifier = Modifier
                             .size(7.tdp)
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(1.5f.tdp))
                             .background(palette.recordingBadgeContent),
                     )
                     Text(

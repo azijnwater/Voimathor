@@ -22,19 +22,22 @@ object ClipWriter {
 
     fun fileName(now: Date = Date()): String = "Replay_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(now)}.mp4"
 
-    /** Muxes [plan] into [output] and commits it; aborts it (deleting the file) on failure. Returns the folder's name. */
-    fun save(context: Context, plan: ClipPlan, output: CaptureOutput): String {
+    data class SaveResult(val folder: String, val audioOmitted: Boolean = false)
+
+    /** Muxes [plan] into [output] and commits it; aborts it (deleting the file) on failure. */
+    fun save(context: Context, plan: ClipPlan, output: CaptureOutput): SaveResult {
         try {
             val start = System.nanoTime()
             val fd = output.pfd.fileDescriptor
-            if (seekable(fd)) {
+            val audioOmitted = if (seekable(fd)) {
                 mux(plan, fd)
             } else {
                 // MediaMuxer seeks back to write the index; a provider that hands out a pipe gets a finished copy.
                 val temp = File.createTempFile("clip", ".mp4", context.cacheDir)
                 try {
-                    RandomAccessFile(temp, "rw").use { mux(plan, it.fd) }
+                    val omitted = RandomAccessFile(temp, "rw").use { mux(plan, it.fd) }
                     temp.inputStream().use { input -> FileOutputStream(fd).use { input.copyTo(it, 1 shl 20) } }
+                    omitted
                 } finally {
                     temp.delete()
                 }
@@ -42,7 +45,7 @@ object ClipWriter {
             val muxed = System.nanoTime()
             output.commit()
             Log.i(TAG, "clip ${plan.durationUs / 1000} ms: mux ${(muxed - start) / 1_000_000} ms, commit ${(System.nanoTime() - muxed) / 1_000_000} ms")
-            return output.folder
+            return SaveResult(output.folder, audioOmitted = audioOmitted)
         } catch (t: Throwable) {
             output.abort()
             throw t
@@ -52,13 +55,12 @@ object ClipWriter {
     private fun seekable(fd: FileDescriptor): Boolean =
         runCatching { Os.lseek(fd, 0, OsConstants.SEEK_CUR) }.isSuccess
 
-    private fun mux(plan: ClipPlan, fd: FileDescriptor) {
-        when {
-            plan.needsVideoTranscode -> muxTranscodedVideo(plan, fd)
-            plan.needsAudioEncode -> muxFastVideoWithDeferredAac(plan, fd)
-            plan.isFastPath -> muxFastPath(plan, fd)
-            else -> muxWithAudioSilenceFill(plan, fd)
-        }
+    /** Returns true if audio encoding failed and the clip was saved video-only. */
+    private fun mux(plan: ClipPlan, fd: FileDescriptor): Boolean = when {
+        plan.needsVideoTranscode -> muxTranscodedVideo(plan, fd)
+        plan.needsAudioEncode -> muxFastVideoWithDeferredAac(plan, fd)
+        plan.isFastPath -> { muxFastPath(plan, fd); false }
+        else -> { muxWithAudioSilenceFill(plan, fd); false }
     }
 
     /** Zero-re-encode direct remux when every segment shares the same video and (optional pre-encoded) audio formats. */
@@ -86,11 +88,17 @@ object ClipWriter {
     }
 
     /** Zero-re-encode video remux paired with deferred PCM -> AAC-LC audio encoding (including gap silence fill). */
-    private fun muxFastVideoWithDeferredAac(plan: ClipPlan, fd: FileDescriptor) {
+    private fun muxFastVideoWithDeferredAac(plan: ClipPlan, fd: FileDescriptor): Boolean {
         val targetVideo = plan.formats[Track.VIDEO] ?: error("ClipPlan has no video format")
-        val targetAudio = plan.formats[Track.AUDIO] ?: return muxFastPath(plan, fd)
+        val targetAudio = plan.formats[Track.AUDIO] ?: run { muxFastPath(plan, fd); return false }
         val encodeStart = System.nanoTime()
-        val encodedAudio = PcmToAacEncoder.encode(plan, targetAudio)
+        var audioOmitted = false
+        val encodedAudio = runCatching { PcmToAacEncoder.encode(plan, targetAudio) }
+            .onFailure {
+                Log.w(TAG, "AAC encode failed; saving clip without sound", it)
+                audioOmitted = true
+            }
+            .getOrNull()
         Log.i(TAG, "audio encode ${(System.nanoTime() - encodeStart) / 1_000_000} ms")
         val muxer = MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         try {
@@ -103,7 +111,7 @@ object ClipWriter {
             val audioBuf = encodedAudio?.let { ByteBuffer.wrap(it.data) }
             var audioIdx = 0
 
-            plan.forEachSampleRaw(scratch) { track, ptsUs, key, data, size ->
+            plan.forEachSampleRaw(scratch, trackFilter = Track.VIDEO) { track, ptsUs, key, data, size ->
                 if (track != Track.VIDEO) return@forEachSampleRaw
                 val relPts = ptsUs - plan.startUs
                 if (encodedAudio != null && audioBuf != null && audioTrack >= 0) {
@@ -129,6 +137,7 @@ object ClipWriter {
         } finally {
             muxer.release()
         }
+        return audioOmitted
     }
 
     /** Zero-re-encode video remux with synthesized silent AAC frames across audio-off portions (pre-encoded AAC). */
@@ -176,11 +185,17 @@ object ClipWriter {
     }
 
     /** Mixed-resolution/codec video stitcher (hardware decode -> EGL scale -> single H.264 encode) + audio. */
-    private fun muxTranscodedVideo(plan: ClipPlan, fd: FileDescriptor) {
+    private fun muxTranscodedVideo(plan: ClipPlan, fd: FileDescriptor): Boolean {
         val targetVideo = plan.formats[Track.VIDEO] ?: error("ClipPlan has no video format")
         val targetAudio = plan.formats[Track.AUDIO]
+        var audioOmitted = false
         val encodedAudio = if (targetAudio != null && targetAudio.isRawPcm) {
-            PcmToAacEncoder.encode(plan, targetAudio)
+            runCatching { PcmToAacEncoder.encode(plan, targetAudio) }
+                .onFailure {
+                    Log.w(TAG, "AAC encode failed during transcode; saving clip without sound", it)
+                    audioOmitted = true
+                }
+                .getOrNull()
         } else {
             null
         }
@@ -221,6 +236,7 @@ object ClipWriter {
         } finally {
             muxer.release()
         }
+        return audioOmitted
     }
 
     private fun writeAacAudioTrack(plan: ClipPlan, targetAudio: TrackFormat, muxer: MediaMuxer, audioTrack: Int) {
@@ -236,7 +252,7 @@ object ClipWriter {
                 info.set(0, data.size, ptsUs, MediaCodec.BUFFER_FLAG_KEY_FRAME)
                 muxer.writeSampleData(audioTrack, ByteBuffer.wrap(data), info)
             }
-            plan.forEachSampleRaw(scratch) { track, ptsUs, _, data, size ->
+            plan.forEachSampleRaw(scratch, trackFilter = Track.AUDIO) { track, ptsUs, _, data, size ->
                 if (track == Track.AUDIO) {
                     filler.onRealSample(ptsUs - plan.startUs, data.copyOf(size))
                 }
@@ -245,7 +261,7 @@ object ClipWriter {
         } else {
             var lastPts = -1L
             var wrapped = ByteBuffer.wrap(scratch.data)
-            plan.forEachSampleRaw(scratch) { track, ptsUs, _, data, size ->
+            plan.forEachSampleRaw(scratch, trackFilter = Track.AUDIO) { track, ptsUs, _, data, size ->
                 if (track == Track.AUDIO) {
                     val relPts = ptsUs - plan.startUs
                     if (relPts > lastPts) {

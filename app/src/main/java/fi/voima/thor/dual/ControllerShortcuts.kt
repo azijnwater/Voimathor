@@ -73,11 +73,20 @@ class ControllerShortcuts private constructor(private val app: Context, private 
 
     init {
         scope.launch {
+            val latestWanted = java.util.concurrent.atomic.AtomicBoolean(false)
             var holding = false
             wanted.collect { want ->
-                if (want && !holding) client.start(HelperOwner.INPUT)
-                if (!want && holding) loop.execute { client.stop(HelperOwner.INPUT) }
-                holding = want
+                latestWanted.set(want)
+                loop.execute {
+                    val currentWant = latestWanted.get()
+                    if (currentWant && !holding) {
+                        client.start(HelperOwner.INPUT)
+                        holding = true
+                    } else if (!currentWant && holding) {
+                        client.stop(HelperOwner.INPUT)
+                        holding = false
+                    }
+                }
             }
         }
         scope.launch {
@@ -88,12 +97,22 @@ class ControllerShortcuts private constructor(private val app: Context, private 
                 Triple(if (r) emptyList() else c, r, (s as? HelperStatus.Up)?.connection)
             }.distinctUntilChanged().collect { (c, r, conn) ->
                 if (conn == null) return@collect
-                val known = if (conn == sentTo) sent else emptyList<HoldCombo>() to false
-                sentTo = conn
-                sent = c to r
                 loop.execute {
-                    if (c != known.first) client.holds(c).onFailure { Log.w(TAG, "holds", it) }
-                    if (r != known.second) client.live(r).onFailure { Log.w(TAG, "live", it) }
+                    val known = if (conn == sentTo) sent else emptyList<HoldCombo>() to false
+                    var nextCombos = known.first
+                    var nextLive = known.second
+                    if (c != known.first) {
+                        client.holds(c)
+                            .onSuccess { nextCombos = c }
+                            .onFailure { Log.w(TAG, "holds", it) }
+                    }
+                    if (r != known.second) {
+                        client.live(r)
+                            .onSuccess { nextLive = r }
+                            .onFailure { Log.w(TAG, "live", it) }
+                    }
+                    sentTo = conn
+                    sent = nextCombos to nextLive
                 }
             }
         }
@@ -120,6 +139,7 @@ class ControllerShortcuts private constructor(private val app: Context, private 
     }
 
     private fun fire(id: Int) {
+        if (recording.value) return
         val shortcut = settings.value.shortcuts.firstOrNull { it.id == id } ?: return
         run(shortcut.action)
     }

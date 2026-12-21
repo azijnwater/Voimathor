@@ -41,8 +41,9 @@ internal fun SaveFolderRows(prefs: ReplayPrefs, update: ((ReplayPrefs) -> Replay
         val picked = uri.toString()
         update { p ->
             val old = p.tree(kind)
-            if (old != picked) CaptureFolders.release(ctx, old)
-            p.withTree(kind, picked)
+            val next = p.withTree(kind, picked)
+            if (old != null && old != picked && old != next.tree(kind.other())) CaptureFolders.release(ctx, old)
+            next
         }
     }
     Section("Save folders") {
@@ -56,8 +57,12 @@ internal fun SaveFolderRows(prefs: ReplayPrefs, update: ((ReplayPrefs) -> Replay
                     picker.launch(tree?.let(::treeStart) ?: defaultStart(kind))
                 },
                 reset = {
-                    CaptureFolders.release(ctx, tree)
-                    update { it.withTree(kind, null) }
+                    update { p ->
+                        val old = p.tree(kind)
+                        val next = p.withTree(kind, null)
+                        if (old != null && old != next.tree(kind.other())) CaptureFolders.release(ctx, old)
+                        next
+                    }
                 },
             )
         }
@@ -83,6 +88,8 @@ private fun FolderRow(kind: CaptureKind, tree: String?, pick: () -> Unit, reset:
         }
     }
 }
+
+private fun CaptureKind.other(): CaptureKind = if (this == CaptureKind.CLIP) CaptureKind.SHOT else CaptureKind.CLIP
 
 private fun ReplayPrefs.tree(kind: CaptureKind): String? = if (kind == CaptureKind.CLIP) clipTree else shotTree
 

@@ -62,10 +62,9 @@ import fi.voima.thor.lights.StickPair
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.controls.ScreenshotTarget
 import fi.voima.thor.panel.media.MediaAccess
+import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
-import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
-import fi.voima.thor.panel.ui.PanelWallpaper
 import fi.voima.thor.panel.ui.SetupCompanionKind
 import fi.voima.thor.panel.ui.SetupCompanionState
 import fi.voima.thor.power.device.FanMode
@@ -84,7 +83,6 @@ import fi.voima.thor.ui.assistant.PanelSettings
 import fi.voima.thor.ui.assistant.PanelStylePicker
 import fi.voima.thor.ui.assistant.QuickToggleModel
 import fi.voima.thor.ui.assistant.ThemeStrip
-import fi.voima.thor.ui.assistant.WallpaperRows
 import fi.voima.thor.ui.assistant.openMediaAccess
 import fi.voima.thor.ui.assistant.screenshotTargetLabel
 import fi.voima.thor.ui.components.Card
@@ -100,8 +98,6 @@ import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.khzAsMhz
 import fi.voima.thor.ui.lights.BrightnessSlider
 import fi.voima.thor.ui.lights.PresetChip
-import fi.voima.thor.ui.theme.LocalVoimaColors
-import fi.voima.thor.ui.theme.VoimaColors
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlin.coroutines.resume
@@ -146,7 +142,8 @@ private fun AiryStep(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 36.dp, vertical = 14.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 36.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -174,7 +171,7 @@ internal fun WelcomeStep(settings: VoimaSettings, undo: StepUndo, dualScreenLive
             style = VoimaType.Title.copy(fontSize = 32.sp, lineHeight = 38.sp, textAlign = TextAlign.Center),
         )
         Txt(
-            "Setting up your Thor takes about a minute. You can change any of this later.",
+            "Set up both screens now. You can change your choices later.",
             style = VoimaType.Body.copy(
                 fontSize = 16.sp,
                 lineHeight = 23.sp,
@@ -193,7 +190,7 @@ internal fun WelcomeStep(settings: VoimaSettings, undo: StepUndo, dualScreenLive
             }
         }
         Txt(
-            "Turn off or uninstall Voimathor at any time and the stock setup comes back.",
+            "Use the D-pad to move and A to choose, or tap the screen.",
             style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
         )
     }
@@ -233,65 +230,73 @@ internal fun AccessStep(
     onStatus: (Map<Grant, Boolean>) -> Unit,
 ) {
     val rootReady = status[Grant.PSERVER] == true
-    val allRequiredReady = REQUIRED.all { status[it] == true }
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(24.dp),
+    val remaining = REQUIRED.count { status[it] != true }
+    val allRequiredReady = remaining == 0
+    val intro: @Composable () -> Unit = {
+        Txt("Permissions", style = VoimaType.Title.copy(fontSize = 24.sp, lineHeight = 30.sp))
+        SealSpeech(
+            if (allRequiredReady) SealMood.CHEERING else SealMood.PATIENT,
+            when {
+                allRequiredReady -> "All good! Ready when you are."
+                !rootReady -> "I'm waiting for root. If it's stuck, restart your Thor."
+                remaining == 1 -> "Almost there! Grant all includes usage access and nearby devices."
+                remaining < REQUIRED.size - 1 -> "Thanks! Grant all includes usage access and nearby devices."
+                else -> "Need a hand? Grant all includes usage access and nearby devices."
+            },
+            size = 52.dp,
+        )
+    }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
     ) {
-        Column(
-            modifier = Modifier.weight(0.40f),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Txt("Permissions", style = VoimaType.Title.copy(fontSize = 24.sp, lineHeight = 30.sp))
-            SealBuddyBadge(
-                mood = SealMood.PATIENT,
-                speech = when {
-                    allRequiredReady -> "All good! Hit Continue whenever you're ready."
-                    rootReady -> "Hit Grant all and I'll sort these out for you."
-                    else -> "The Thor's built-in root isn't answering yet. Allow what you can here, or restart the Thor and check again."
-                },
-            )
-        }
-        Column(
-            modifier = Modifier
-                .weight(0.60f)
-                .fillMaxHeight()
-                .focusGroup()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Card {
-                AccessRows(
-                    status = status,
-                    grants = REQUIRED,
-                    summary = !allRequiredReady,
-                    firstFocus = firstFocus,
-                    onStatus = onStatus,
-                )
+        if (compactWidth()) {
+            intro()
+            Card { AccessRows(status, REQUIRED, !allRequiredReady, firstFocus, onStatus) }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    intro()
+                    Card { AccessRows(status, REQUIRED.take(2), !allRequiredReady, firstFocus, onStatus) }
+                }
+                Card(Modifier.weight(1f)) {
+                    AccessRows(status, REQUIRED.drop(2), summary = false, onStatus = onStatus)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun PanelStepHeading(title: String, mood: SealMood, line: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        Txt(title, style = VoimaType.Title.copy(fontSize = 25.sp, lineHeight = 30.sp))
+        if (!compactWidth()) SealSpeech(mood, line)
     }
 }
 
 // ---- Step 3: Meet Your Panel (Real 1:1 panel live on Display 4!) -----------------------------------------------
 
 @Composable
-internal fun MeetPanelStep(undo: StepUndo, dualScreenLive: Boolean): StepActions {
+internal fun MeetPanelStep(
+    undo: StepUndo,
+    dualScreenLive: Boolean,
+    replaceStock: Boolean,
+    onReplaceStock: (Boolean) -> Unit,
+): StepActions {
     val ctx = LocalContext.current
     val prefs = remember(ctx) { PanelRuntime.get(ctx).prefs }
-    var replaceStock by remember { mutableStateOf(PanelFirstRun.replaceStock) }
     var island by remember { mutableStateOf(prefs.getBoolean(MediaAccess.ENABLED, false)) }
 
     // Skip puts back both rows: StepUndo keeps the first capture of a step only.
     fun captureUndo() {
         undo.before {
-            val wasStock = PanelFirstRun.replaceStock
             val wasIsland = prefs.getBoolean(MediaAccess.ENABLED, false)
             val restore: () -> Unit = {
-                PanelFirstRun.replaceStock = wasStock
+                onReplaceStock(replaceStock)
                 prefs.putBoolean(MediaAccess.ENABLED, wasIsland)
             }
             restore
@@ -300,8 +305,7 @@ internal fun MeetPanelStep(undo: StepUndo, dualScreenLive: Boolean): StepActions
 
     fun setReplaceStock(v: Boolean) {
         captureUndo()
-        PanelFirstRun.replaceStock = v
-        replaceStock = v
+        onReplaceStock(v)
     }
 
     // The media island is off until asked for and needs notification access, so setup offers it once, here.
@@ -313,16 +317,14 @@ internal fun MeetPanelStep(undo: StepUndo, dualScreenLive: Boolean): StepActions
     }
 
     AiryStep(maxWidthDp = 760) {
-        Txt(
+        PanelStepHeading(
             "Your bottom panel",
-            style = VoimaType.Title.copy(fontSize = 28.sp, lineHeight = 34.sp, textAlign = TextAlign.Center),
-        )
-        SealBuddyBadge(
-            mood = SealMood.PEEKING,
-            speech = if (dualScreenLive) {
-                "Look down! That's the real panel. Tap the AYN button anytime to pull it up."
-            } else {
-                "Tap the AYN button to open the panel. Hold it to turn the bottom screen off."
+            if (island) SealMood.PROUD else SealMood.PEEKING,
+            when {
+                island -> "What are we listening to?"
+                !replaceStock -> "Keeping the stock panel? Got it!"
+                dualScreenLive -> "Psst! Try the panel down below."
+                else -> "Want music controls up top?"
             },
         )
         val rows: @Composable (Modifier) -> Unit = { m ->
@@ -330,7 +332,8 @@ internal fun MeetPanelStep(undo: StepUndo, dualScreenLive: Boolean): StepActions
                 ToggleRow(
                     "Use Voimathor for the AYN button",
                     replaceStock,
-                    "Tap to open the panel. Hold to turn the bottom screen off.",
+                    if (replaceStock) "Change tap and hold actions later in Bottom screen."
+                    else "The AYN button opens the stock panel.",
                 ) { setReplaceStock(it) }
                 ToggleRow(
                     "Music controls on the panel",
@@ -356,12 +359,12 @@ internal fun MeetPanelStep(undo: StepUndo, dualScreenLive: Boolean): StepActions
 @Composable
 private fun IslandPreview() {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        PanelPreview(width = 300.dp, island = true, height = 226.dp)
+        PanelPreview(width = 260.dp, island = true, height = 174.dp)
         Txt("While music plays", style = VoimaType.Muted)
     }
 }
 
-// ---- Step 4: Pick a look (panel style, every theme, a wallpaper; Display 4 shows the live panel) ----------------
+// ---- Step 4: Pick a look (panel style and theme; Display 4 shows the live panel) ----------------
 
 @Composable
 internal fun PickLookStep(undo: StepUndo, dualScreenLive: Boolean): StepActions {
@@ -371,152 +374,60 @@ internal fun PickLookStep(undo: StepUndo, dualScreenLive: Boolean): StepActions 
     val themeId = remember(rev) { runtime.themeId }
     val style = remember(rev) { runtime.panelStyle }
     val accent = remember(rev) { runtime.customAccentArgb }
-    val idleAutoDim = remember(rev) { runtime.oledIdleAutoDim }
+
+    var pick by remember { mutableStateOf<String?>(null) }
 
     fun captureUndo() {
         undo.before {
             val wasTheme = runtime.themeId
             val wasStyle = runtime.panelStyle
-            val wasAutoDim = runtime.oledIdleAutoDim
-            val wasWallpaper = PanelWallpaper.snapshot(ctx, runtime.prefs)
             val restore: () -> Unit = {
                 runtime.themeId = wasTheme
                 runtime.panelStyle = wasStyle
-                runtime.oledIdleAutoDim = wasAutoDim
-                wasWallpaper()
             }
             restore
         }
     }
 
-    val stylePicker: @Composable () -> Unit = {
+    val choices: @Composable () -> Unit = {
         PanelStylePicker(style) {
             captureUndo()
             runtime.panelStyle = it
+            pick = it.title
+        }
+        ThemeStrip(themeId, accent, runtime.customThemeColors) {
+            captureUndo()
+            runtime.themeId = it
+            pick = PanelThemes.name(it)
         }
     }
-    val themeAndPhoto: @Composable ColumnScope.() -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Txt("Theme: ${PanelThemes.name(themeId)}", style = VoimaType.Caption, modifier = Modifier.padding(start = 4.dp))
-            ThemeStrip(themeId, accent) {
-                captureUndo()
-                runtime.themeId = it
-            }
-        }
-        Card(modifier = Modifier.fillMaxWidth()) {
-            WallpaperRows(runtime.prefs, beforeChange = ::captureUndo)
-            ToggleRow("Dim when idle", idleAutoDim, "After 60 s without a touch") {
-                captureUndo()
-                runtime.oledIdleAutoDim = it
-            }
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 36.dp, vertical = 10.dp),
-        contentAlignment = Alignment.TopCenter,
-    ) {
+    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
         Column(
-            modifier = Modifier
-                .widthIn(max = 760.dp)
-                .fillMaxWidth()
-                .focusGroup(),
+            Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Txt(
-                    "Pick a look",
-                    style = VoimaType.Title.copy(fontSize = 25.sp, lineHeight = 30.sp, textAlign = TextAlign.Center),
-                )
-                Txt(
-                    if (dualScreenLive) "The bottom panel changes as you pick. All of it is in Bottom screen > Appearance later."
-                    else "All of it is in Bottom screen > Appearance later.",
-                    style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
-                )
-            }
-            when {
-                compactWidth() -> {
-                    stylePicker()
-                    themeAndPhoto()
-                }
-                // The styles stack on the left so the themes and the photo fit beside them without scrolling.
-                dualScreenLive -> Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Column(Modifier.width(250.dp)) { stylePicker() }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), content = themeAndPhoto)
-                }
-                // Without the bottom screen to look at, the real panel shows here instead.
-                else -> Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            PanelStepHeading(
+                "Pick a look",
+                if (pick == null) SealMood.PEEKING else SealMood.PROUD,
+                pick?.let { "$it! How do I look?" } ?: "Which one suits me?",
+            )
+            if (dualScreenLive || compactWidth()) {
+                choices()
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     PanelPreview(width = 230.dp)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        stylePicker()
-                        themeAndPhoto()
-                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) { choices() }
                 }
             }
+            Txt(
+                "Change fonts, colours, wallpaper and idle dimming in Bottom screen > Appearance.",
+                style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
+            )
         }
     }
     return StepActions()
 }
-
-// ---- Step 5: Handy Panel Tricks (Calm 3-pill guide, Display 4 shows live panel) --------------------------------
-
-private data class PanelTrick(val badge: String, val title: String, val detail: String, val tint: (VoimaColors) -> Color)
-
-private val PANEL_TRICKS = listOf(
-    PanelTrick("Tap", "Refresh rate", "Tap the FPS card to switch between 60 and 120 Hz.", { it.accent }),
-    PanelTrick("Hold", "Tile settings", "Hold any tile to open its settings.", { it.hold }),
-    PanelTrick("Tap", "Displays off", "Turns both screens off while the game keeps running. Tap or press anything to wake.", { it.ok }),
-)
-
-@Composable
-internal fun PanelTricksStep(dualScreenLive: Boolean) {
-    AiryStep(maxWidthDp = 740) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Txt(
-                "A few quick tricks",
-                style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp, textAlign = TextAlign.Center),
-            )
-            Txt(
-                if (dualScreenLive) "Try these on the panel below at any time."
-                else "Three shortcuts for while you play.",
-                style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            PANEL_TRICKS.forEach { trick ->
-                val tint = trick.tint(LocalVoimaColors.current)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(152.dp)
-                        .background(Voima.Raised, RoundedCornerShape(20.dp))
-                        .border(1.dp, Voima.Border.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .background(tint.copy(alpha = 0.14f), ChipShape)
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                    ) {
-                        Txt(trick.badge, style = VoimaType.Label.copy(color = tint))
-                    }
-                    Txt(trick.title, style = VoimaType.RowTitle)
-                    Txt(trick.detail, style = VoimaType.Muted)
-                }
-            }
-        }
-    }
-}
-
-// ---- Step 6: Make It Yours (Optional dual-screen tile customization) -------------------------------------------
 
 @Composable
 internal fun CustomizeTilesStep(
@@ -528,7 +439,8 @@ internal fun CustomizeTilesStep(
     val runtime = remember(ctx) { PanelRuntime.get(ctx) }
     val panel = remember(ctx) { PanelSettings(ctx) }
     val snap by panel.snapshot.collectAsState()
-    val onPanel = remember(snap) { QuickToggleModel(snap).activeKeys.size }
+    val tiles = remember(snap) { QuickToggleModel(snap).activeKeys }
+    val layout by runtime.layout.collectAsState()
 
     fun openEditor() {
         undo.before {
@@ -543,24 +455,27 @@ internal fun CustomizeTilesStep(
     }
 
     AiryStep(maxWidthDp = 640) {
-        Txt(
+        PanelStepHeading(
             "Your panel tiles",
-            style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp, textAlign = TextAlign.Center),
+            if (undo.changed) SealMood.PROUD else SealMood.PEEKING,
+            if (undo.changed) "Back from the editor! Love the layout." else "Which tiles do you reach for first?",
         )
-        SealBuddyBadge(
-            mood = SealMood.CHEERING,
-            speech = "I put $onPanel everyday tiles down there to start. Swap them around now, or leave them as-is.",
-        )
+        val tips = buildList {
+            if (layout.fpsCard) add("Tap the FPS card to switch between 60 and 120 Hz.")
+            if (PanelTile.entries.any { it.key in tiles && it.supportsLongPress }) add("Hold a tile to open its settings, if it has any.")
+            if (PanelTile.DISPLAYS_OFF.key in tiles) add("Tap “Turn off displays” to leave your game running. Touch a screen to wake both.")
+        }
+        tips.forEach { Txt(it, style = VoimaType.Body.copy(textAlign = TextAlign.Center)) }
         Card(modifier = Modifier.fillMaxWidth()) {
             NavRow(
                 "Add or remove tiles",
                 if (dualScreenLive) "Edit the bottom panel live on both screens"
                 else "Choose which quick toggles show up",
-                value = "$onPanel on",
+                value = "${tiles.size} on",
             ) { openEditor() }
         }
         Txt(
-            "You can always rearrange tiles later in Bottom screen > Edit tiles.",
+            "Rearrange tiles later in Bottom screen > Edit tiles.",
             style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
         )
     }
@@ -568,7 +483,7 @@ internal fun CustomizeTilesStep(
     return StepActions()
 }
 
-// ---- Step 7: Fan & cooling (four profile cards; Display 4 shows the real panel, whose Fan tile follows) --------
+// ---- Fan & cooling (four profile cards; Display 4 shows the real panel, whose Fan tile follows) --------
 
 private data class CoolingOption(
     val mode: FanMode,
@@ -584,7 +499,7 @@ private val COOLING_OPTIONS = listOf(
 )
 
 @Composable
-internal fun CoolingStep(undo: StepUndo, dualScreenLive: Boolean = false): StepActions {
+internal fun CoolingStep(undo: StepUndo): StepActions {
     val ctx = LocalContext.current
     val core = remember { VoimaPower.of(ctx) }
     val st by core.state.collectAsStateWithLifecycle()
@@ -606,17 +521,17 @@ internal fun CoolingStep(undo: StepUndo, dualScreenLive: Boolean = false): StepA
 
     val activeFan = st.settings.fanMode ?: FanMode.AUTO
     AiryStep(maxWidthDp = 700) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Txt(
-                "Fan & cooling",
-                style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp, textAlign = TextAlign.Center),
-            )
-            Txt(
-                if (dualScreenLive) "Pick how the fan runs. The panel's Fan tile follows."
-                else "Pick how the fan runs.",
-                style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
-            )
-        }
+        PanelStepHeading(
+            "Fan & cooling",
+            SealMood.BREEZY,
+            when (activeFan) {
+                FanMode.QUIET -> "Shh... I can hear my whiskers."
+                FanMode.PERFORMANCE -> "Whoosh! There go my whiskers!"
+                FanMode.BALANCED -> "A steady breeze. Just right!"
+                FanMode.AUTO -> "I'll take a breeze when it gets warm."
+                else -> "How does the breeze feel?"
+            },
+        )
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             COOLING_OPTIONS.chunked(if (compactWidth()) 1 else 2).forEach { pair ->
                 // Cards in a row share their height, so the grid stays even whatever the text wraps to.
@@ -677,7 +592,7 @@ internal fun modeLimits(mode: PowerMode, custom: Limits, tables: Tables?): Pair<
     return bigText to gpuText
 }
 
-// ---- Step 7: Stick Lights (conditional: Thor only; Display 4 shows glowing sticks + glowing seal) --------------
+// ---- Stick Lights (conditional: Thor only; Display 4 shows glowing sticks + glowing seal) --------------
 
 private const val THORS_OWN = "Thor's own"
 
@@ -793,14 +708,15 @@ internal fun LightsStep(
     return StepActions()
 }
 
-// ---- Step 8: Replay & screenshots (instant replay on/off and the Screenshot tile target) ----------------------
+// ---- Replay & screenshots (instant replay on/off and the Screenshot tile target) ----------------------
 
 @Composable
 internal fun ReplayStep(
     undo: StepUndo,
-    dualScreenLive: Boolean = false,
-    stepIndex: Int = 0,
-    stepCount: Int = 10,
+    suggestReplay: Boolean,
+    dualScreenLive: Boolean,
+    stepIndex: Int,
+    stepCount: Int,
 ): StepActions {
     val ctx = LocalContext.current
     val settings = ReplaySettings.get(ctx)
@@ -817,15 +733,8 @@ internal fun ReplayStep(
         runtime.screenshotTargetMode = t.value
     }
 
-    fun change(edit: (fi.voima.thor.replay.ReplayPrefs) -> fi.voima.thor.replay.ReplayPrefs) {
-        undo.before {
-            val old = settings.value
-            { settings.update { old } }
-        }
-        settings.update(edit)
-    }
-
-    LaunchedEffect(dualScreenLive, prefs.enabled, prefs.length) {
+    var enabled by remember { mutableStateOf(suggestReplay || prefs.enabled) }
+    LaunchedEffect(dualScreenLive, enabled, prefs.length) {
         if (dualScreenLive) {
             runtime.setSetupCompanion(
                 SetupCompanionState(
@@ -833,7 +742,7 @@ internal fun ReplayStep(
                     kind = SetupCompanionKind.REPLAY,
                     stepIndex = stepIndex,
                     stepCount = stepCount,
-                    replayEnabled = prefs.enabled,
+                    replayEnabled = enabled,
                     replayLengthLabel = prefs.length.label,
                 ),
             )
@@ -849,7 +758,7 @@ internal fun ReplayStep(
                     style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp, textAlign = TextAlign.Center),
                 )
                 Txt(
-                    "Keep the last ${prefs.length.label} ready to save, and choose what a screenshot takes.",
+                    "Choose what to save while you play.",
                     style = VoimaType.Body.copy(fontSize = 16.sp, color = Voima.Muted, textAlign = TextAlign.Center),
                 )
             }
@@ -857,24 +766,25 @@ internal fun ReplayStep(
         Card(modifier = Modifier.fillMaxWidth()) {
             ToggleRow(
                 "Instant replay",
-                prefs.enabled,
-                "Buffers in RAM and only writes a video when you press Save",
-            ) { v -> change { it.copy(enabled = v) } }
+                enabled,
+                "Save the last ${prefs.length.label} to your gallery. Replay may use temporary storage.",
+            ) { enabled = it }
             ChoiceRow(
                 "Screenshot captures",
-                "What the panel's Screenshot tile takes",
+                if (shotTarget == ScreenshotTarget.ASK) "The controller shortcut captures the top screen."
+                else "Which screen to save with the Screenshot tile",
                 ScreenshotTarget.entries,
                 shotTarget,
                 ::screenshotTargetLabel,
             ) { pickShotTarget(it) }
         }
         Txt(
-            "Set clip length, quality, audio, shortcuts, vibration and joined screenshots in Capture.",
+            "Choose Always or Games only, clip length, audio and shortcuts later in Capture.",
             style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
         )
     }
-    return if (prefs.enabled) StepActions() else StepActions("Turn on instant replay") {
-        change { it.copy(enabled = true) }
+    return StepActions(if (enabled && !prefs.enabled) "Turn on instant replay" else "Continue") {
+        settings.update { it.copy(enabled = enabled) }
     }
 }
 
@@ -965,26 +875,29 @@ internal fun SleepStep(
     }
 }
 
-// ---- Step 10: You're All Set! (Warm send-off, Display 4 shows cheering seal) -----------------------------------
+// ---- You're All Set! (Warm send-off, Display 4 shows cheering seal) -----------------------------------
 
 private data class ShortcutHint(val badge: String, val label: String)
 
-private val SHORTCUTS = listOf(
-    ShortcutHint("Tap AYN", "Open or close the bottom panel"),
-    ShortcutHint("Hold AYN", "Turn the bottom screen off"),
-    ShortcutHint("Tap FPS card", "Switch 60 / 120 Hz"),
-    ShortcutHint("Tap the screen", "Wake the displays"),
-)
-
 @Composable
 internal fun FinishStep(
+    replaceStock: Boolean,
     dualScreenLive: Boolean,
-    stepIndex: Int = 9,
-    stepCount: Int = 10,
+    stepIndex: Int,
+    stepCount: Int,
 ) {
     val ctx = LocalContext.current
     val runtime = remember(ctx) { PanelRuntime.get(ctx) }
     val conflicts = remember { Conflict.installed(ctx) }
+    val shortcuts = remember(replaceStock) {
+        buildList {
+            if (!replaceStock) add(ShortcutHint("Tap AYN", "Open the stock panel"))
+            if (replaceStock && runtime.hwShortPressEnabled) add(ShortcutHint("Tap AYN", "Open or close the bottom panel"))
+            if (replaceStock && runtime.hwLongPressEnabled) add(ShortcutHint("Hold AYN", "Turn the bottom screen off"))
+            if (runtime.layout.value.fpsCard) add(ShortcutHint("Tap FPS card", "Switch 60 / 120 Hz"))
+            add(ShortcutHint("Bottom screen", "Edit tiles and themes"))
+        }
+    }
 
     LaunchedEffect(dualScreenLive) {
         if (dualScreenLive) {
@@ -1000,17 +913,11 @@ internal fun FinishStep(
     }
 
     AiryStep(maxWidthDp = 700) {
-        if (!dualScreenLive) {
-            SealCompanion(mood = SealMood.CHEERING, size = 80.dp)
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (!dualScreenLive) SealCompanion(mood = SealMood.CHEERING, size = 68.dp)
             Txt(
                 "You're all set!",
                 style = VoimaType.Title.copy(fontSize = 28.sp, lineHeight = 34.sp, textAlign = TextAlign.Center),
-            )
-            Txt(
-                "A few shortcuts to remember.",
-                style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
             )
         }
         Column(
@@ -1018,7 +925,7 @@ internal fun FinishStep(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // One column on the narrow bottom screen so no hint gets cut off.
-            SHORTCUTS.chunked(if (compactWidth()) 1 else 2).forEach { pair ->
+            shortcuts.chunked(if (compactWidth()) 1 else 2).forEach { pair ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),

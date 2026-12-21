@@ -9,6 +9,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.EnumMap
+import java.util.IdentityHashMap
 
 /**
  * The replay buffer: encoded video and audio samples stored as rolling segments, each starting on a video keyframe.
@@ -31,6 +32,7 @@ class SegmentRing(
     private val dir: File?,
     windowUs: Long,
     private val segmentUs: Long = DEFAULT_SEGMENT_US,
+    private val deleteDirOnClose: Boolean = false,
 ) {
     private class KeyPoint(val ptsUs: Long, val offset: Long)
 
@@ -44,6 +46,8 @@ class SegmentRing(
         val keyframes = ArrayList<KeyPoint>()
         var bytes = 0L
         var hasAudio = false
+        var pins = 0
+        var doomed = false
     }
 
     /** True when buffered segments live in RAM slabs instead of segment files on disk. */
@@ -57,10 +61,10 @@ class SegmentRing(
     private var newestUs = Long.MIN_VALUE
     private var lastAudioUs = Long.MIN_VALUE
     private var nextIndex = 0
-    private var pins = 0
-    private val doomedFiles = ArrayList<File>()
-    private val doomedSlabs = ArrayList<SlabBuffer>()
+    private var activePlans = 0
+    private val planSegments = IdentityHashMap<ClipPlan, List<Segment>>()
     private val slabPool = ArrayDeque<ByteArray>()
+    private var allocatedSlabs = 0
     private var closed = false
 
     private var awaitingSessionKeyframe = true
@@ -164,18 +168,40 @@ class SegmentRing(
     /** Total bytes currently stored in segment files on disk (always 0 when [inMemory]). */
     @get:Synchronized val bytesOnDisk: Long get() = if (inMemory) 0L else segments.sumOf { it.bytes }
 
+    /** Number of unused recycled slabs currently held in the pool (for tests and diagnostics). */
+    @get:Synchronized internal val pooledSlabCount: Int get() = slabPool.size
+
+    /** Total number of 256 KiB slabs allocated from the heap over this ring's lifetime (for tests). */
+    @get:Synchronized internal val allocatedSlabCount: Int get() = allocatedSlabs
+
+    /** Drops unused recycled slabs down to [maxKeep] (called on `onTrimMemory`). */
+    @Synchronized fun trimPool(maxKeep: Int = 0) {
+        val keep = maxKeep.coerceAtLeast(0)
+        while (slabPool.size > keep) slabPool.removeLast()
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal var onFlushForTest: (() -> Unit)? = null
+
+    /** Flushes any buffered disk writes so pinned segments can be read off the caller thread. */
+    @Synchronized fun flush() {
+        onFlushForTest?.invoke()
+        if (!closed) out?.flush()
+    }
+
     /**
      * The last [clipUs] of the buffer, starting on a keyframe: the latest one at or before (newest - [clipUs]), so the
      * clip is at least that long when enough is buffered, or the oldest one when less is. Null before any keyframe.
      * Release the plan with [release] when done reading.
      */
-    @Synchronized fun plan(clipUs: Long): ClipPlan? {
+    @Synchronized fun plan(clipUs: Long, flush: Boolean = true): ClipPlan? {
         if (closed || segments.isEmpty()) return null
-        out?.flush()
+        if (flush) flush()
         val keys = segments.flatMap { seg -> seg.keyframes.map { seg to it } }
         val startUs = cutStart(keys.map { it.second.ptsUs }, newestUs, clipUs) ?: return null
         val (first, key) = keys.first { it.second.ptsUs == startUs }
-        val pieces = segments.dropWhile { it !== first }.map { seg ->
+        val selected = segments.dropWhile { it !== first }
+        val pieces = selected.map { seg ->
             ClipPlan.Piece(
                 file = seg.file,
                 from = if (seg === first) key.offset else 0L,
@@ -188,7 +214,8 @@ class SegmentRing(
             )
         }
         if (pieces.isEmpty()) return null
-        pins++
+        selected.forEach { it.pins++ }
+        activePlans++
         val targetVideo = pieces.last().videoFormat
         // MediaMuxer can't finish a file with an empty track, so audio goes in only if the clip has some.
         val hasAnyAudioInClip = lastAudioUs >= startUs && pieces.any { it.hasAudio && it.audioFormat != null }
@@ -197,17 +224,24 @@ class SegmentRing(
             put(Track.VIDEO, targetVideo)
             if (targetAudio != null) put(Track.AUDIO, targetAudio)
         }
-        return ClipPlan(clipFormats, pieces, startUs, newestUs)
+        return ClipPlan(clipFormats, pieces, startUs, newestUs).also { plan ->
+            planSegments[plan] = selected
+        }
     }
 
-    @Synchronized fun release(@Suppress("UNUSED_PARAMETER") plan: ClipPlan) {
-        pins = (pins - 1).coerceAtLeast(0)
-        if (pins == 0) {
-            reclaimDoomed()
-            if (closed) {
-                slabPool.clear()
-                dir?.listFiles()?.forEach { it.delete() }
+    @Synchronized fun release(plan: ClipPlan) {
+        val selected = planSegments.remove(plan) ?: return
+        activePlans = (activePlans - 1).coerceAtLeast(0)
+        for (seg in selected) {
+            seg.pins = (seg.pins - 1).coerceAtLeast(0)
+            if (seg.doomed && seg.pins == 0) {
+                reclaimSegment(seg)
             }
+        }
+        if (closed && activePlans == 0) {
+            slabPool.clear()
+            dir?.listFiles()?.forEach { it.delete() }
+            if (deleteDirOnClose) dir?.delete()
         }
     }
 
@@ -218,14 +252,14 @@ class SegmentRing(
         runCatching { out?.close() }
         out = null
         segments.forEach { seg ->
-            seg.file?.let { doomedFiles += it }
-            seg.slabs?.let { doomedSlabs += it }
+            seg.doomed = true
+            if (seg.pins == 0) reclaimSegment(seg)
         }
         segments.clear()
         slabPool.clear()
-        if (pins == 0) {
-            reclaimDoomed()
+        if (activePlans == 0) {
             dir?.listFiles()?.forEach { it.delete() }
+            if (deleteDirOnClose) dir?.delete()
         }
     }
 
@@ -244,27 +278,27 @@ class SegmentRing(
     private fun prune() {
         while (segments.size >= 2 && segments[1].startUs <= newestUs - windowUs) {
             val old = segments.removeFirst()
-            old.file?.let { doomedFiles += it }
-            old.slabs?.let { doomedSlabs += it }
+            old.doomed = true
+            if (old.pins == 0) reclaimSegment(old)
         }
-        if (pins == 0) reclaimDoomed()
     }
 
-    private fun acquireSlab(): ByteArray = slabPool.removeLastOrNull() ?: ByteArray(SlabBuffer.SLAB_SIZE)
+    private fun acquireSlab(): ByteArray = slabPool.removeLastOrNull() ?: run {
+        allocatedSlabs++
+        ByteArray(SlabBuffer.SLAB_SIZE)
+    }
 
-    private fun reclaimDoomed() {
-        doomedFiles.forEach { it.delete() }
-        doomedFiles.clear()
-        if (closed) {
-            doomedSlabs.forEach { it.clear() }
-        } else {
-            doomedSlabs.forEach { buf ->
+    private fun reclaimSegment(seg: Segment) {
+        seg.file?.delete()
+        seg.slabs?.let { buf ->
+            if (closed) {
+                buf.clear()
+            } else {
                 buf.drainSlabs { slab ->
                     if (slabPool.size < MAX_POOLED_SLABS) slabPool.addLast(slab)
                 }
             }
         }
-        doomedSlabs.clear()
     }
 
     companion object {
@@ -398,6 +432,15 @@ internal class SlabInputStream(
         }
         return totalRead
     }
+
+    override fun skip(n: Long): Long {
+        if (n <= 0L) return 0L
+        val remaining = end - pos
+        if (remaining <= 0L) return 0L
+        val advance = minOf(n, remaining)
+        pos += advance
+        return advance
+    }
 }
 
 /** What a save reads: byte ranges of segments (in-memory slabs or files), in order, and the clip's time span. */
@@ -422,6 +465,7 @@ class ClipPlan(
             startUs: Long,
             endUs: Long,
             scratch: RecordCodec.SampleScratch,
+            trackFilter: Track? = null,
             block: (track: Track, ptsUs: Long, key: Boolean, data: ByteArray, size: Int) -> Unit,
         ) {
             if (from >= to) return
@@ -445,6 +489,7 @@ class ClipPlan(
                     val more = RecordCodec.readInto(
                         input = input,
                         scratch = scratch,
+                        trackFilter = trackFilter,
                         onSample = { track, ptsUs, key, data, size ->
                             sampleBytes = RecordCodec.sampleSize(size)
                             if (ptsUs in startUs..endUs) {
@@ -453,6 +498,9 @@ class ClipPlan(
                         },
                         onFormat = { _, _ -> },
                         onFailed = { _ -> },
+                        onSkippedSample = { size ->
+                            sampleBytes = RecordCodec.sampleSize(size)
+                        },
                     )
                     if (!more || sampleBytes == 0L) break
                     at += sampleBytes
@@ -495,10 +543,11 @@ class ClipPlan(
     /** Zero-allocation stream-order sample iteration across all pieces. */
     fun forEachSampleRaw(
         scratch: RecordCodec.SampleScratch = RecordCodec.SampleScratch(),
+        trackFilter: Track? = null,
         block: (track: Track, ptsUs: Long, key: Boolean, data: ByteArray, size: Int) -> Unit,
     ) {
         for (p in pieces) {
-            p.forEachSampleRaw(startUs, endUs, scratch, block)
+            p.forEachSampleRaw(startUs, endUs, scratch, trackFilter, block)
         }
     }
 

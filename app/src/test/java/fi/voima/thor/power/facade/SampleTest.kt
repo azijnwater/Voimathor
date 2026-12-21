@@ -3,6 +3,7 @@ package fi.voima.thor.power.facade
 import fi.voima.thor.power.device.CoreTimes
 import fi.voima.thor.power.device.FakeFs
 import fi.voima.thor.power.device.FakeThor
+import fi.voima.thor.power.device.FanNodes
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -27,6 +28,7 @@ class SampleTest {
         files["/sys/class/kgsl/kgsl-3d0/gpuclk"] = "492000000"
         files["/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"] = "43 %"
         files["/sys/class/gpio5_pwm2/duty"] = "25000"
+        files[FanNodes.SPEED] = "3200"
     }
     private val paths = SamplePaths.resolve(fs)
 
@@ -199,6 +201,66 @@ class SampleTest {
             assertEquals(492, s.gpuMhz)
         } finally {
             job.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun samplerReadsFanTachometerOnlyWhileRpmCollectorIsActive() = runTest {
+        var now = 0L
+        val requestedBatches = mutableListOf<List<String>>()
+        val sampler = Sampler(
+            paths = { paths },
+            helper = { p ->
+                requestedBatches += p
+                p.map { fs.read(it).orEmpty() }
+            },
+            direct = { p -> p.map { "" } },
+            battery = { BatteryNow(80, -1_000_000, 4_000, false) },
+            thermal = { 0 },
+            fps = { null },
+            now = { now },
+        )
+
+        // Non-RPM UI collector (Home, Performance, Device, in-game overlay): never requests FanNodes.SPEED.
+        val uiJob = launch(UnconfinedTestDispatcher(testScheduler)) { sampler.sample.collect {} }
+        try {
+            val s1 = sampler.take()
+            assertEquals(paths.uiPathsNoRpm, requestedBatches.last())
+            assertFalse(FanNodes.SPEED in requestedBatches.last())
+            assertNull(s1.fanRpm)
+
+            // Entering FanPage (collecting sampleWithRpm) requests FanNodes.SPEED immediately.
+            now += 1_000
+            val rpmJob = launch(UnconfinedTestDispatcher(testScheduler)) { sampler.sampleWithRpm.collect {} }
+            try {
+                val s2 = sampler.take()
+                assertEquals(paths.paths, requestedBatches.last())
+                assertTrue(FanNodes.SPEED in requestedBatches.last())
+                assertEquals(3200, s2.fanRpm)
+
+                // Within RPM_POLL_MS (5 s), tachometer is NOT re-read and cached RPM is preserved.
+                now += 1_000
+                val s3 = sampler.take()
+                assertEquals(paths.uiPathsNoRpm, requestedBatches.last())
+                assertEquals(3200, s3.fanRpm)
+
+                // After RPM_POLL_MS, tachometer is read again.
+                now += Sampler.RPM_POLL_MS
+                val s4 = sampler.take()
+                assertTrue(FanNodes.SPEED in requestedBatches.last())
+                assertEquals(3200, s4.fanRpm)
+            } finally {
+                rpmJob.cancel()
+            }
+
+            // Leaving FanPage while another UI collector remains stops tachometer reads again.
+            now += Sampler.RPM_POLL_MS + 1_000
+            val s5 = sampler.take()
+            assertEquals(paths.uiPathsNoRpm, requestedBatches.last())
+            assertFalse(FanNodes.SPEED in requestedBatches.last())
+            assertNull(s5.fanRpm)
+        } finally {
+            uiJob.cancel()
         }
     }
 }

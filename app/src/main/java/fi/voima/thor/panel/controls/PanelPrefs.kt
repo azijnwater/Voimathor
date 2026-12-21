@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.UserManager
 import fi.voima.thor.panel.model.TileOrder
+import fi.voima.thor.panel.theme.CustomThemeColors
+import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.model.TileOrderState
 import kotlinx.coroutines.CoroutineDispatcher
@@ -188,6 +190,25 @@ class PanelPrefs(
         get() = PanelStyle.fromId(getInt(KEY_PANEL_STYLE, PanelStyle.AYN.id))
         set(value) = putInt(KEY_PANEL_STYLE, value.id)
 
+    var panelFont: PanelFont
+        get() = PanelFont.fromId(getInt(KEY_PANEL_FONT, PanelFont.DEFAULT.id))
+        set(value) = putInt(KEY_PANEL_FONT, value.id)
+
+    /** The Custom theme's background, card and text colours. */
+    var customThemeColors: CustomThemeColors
+        get() = CustomThemeColors.DEFAULT.let { d ->
+            CustomThemeColors(
+                background = getInt(KEY_CUSTOM_BACKGROUND_ARGB, d.background),
+                card = getInt(KEY_CUSTOM_CARD_ARGB, d.card),
+                text = getInt(KEY_CUSTOM_TEXT_ARGB, d.text),
+            )
+        }
+        set(value) {
+            putInt(KEY_CUSTOM_BACKGROUND_ARGB, value.background)
+            putInt(KEY_CUSTOM_CARD_ARGB, value.card)
+            putInt(KEY_CUSTOM_TEXT_ARGB, value.text)
+        }
+
     /** Stores [PanelStyle.initial] once, on the first start after install or upgrade. */
     fun seedPanelStyle(onboardingDone: Boolean) {
         if (!contains(KEY_PANEL_STYLE)) panelStyle = PanelStyle.initial(onboardingDone)
@@ -350,6 +371,10 @@ class PanelPrefs(
         const val KEY_APP_THEME_MODE = "app_theme_mode"
         const val KEY_PANEL_STYLE = "panel_style"
         const val KEY_CUSTOM_ACCENT_ARGB = "custom_accent_argb"
+        const val KEY_PANEL_FONT = "panel_font"
+        const val KEY_CUSTOM_BACKGROUND_ARGB = "custom_background_argb"
+        const val KEY_CUSTOM_CARD_ARGB = "custom_card_argb"
+        const val KEY_CUSTOM_TEXT_ARGB = "custom_text_argb"
         const val KEY_OVERLAY_TRANSPARENCY_PERCENT = "overlay_transparency_percent"
         const val KEY_OVERLAY_CARD_TRANSPARENCY_PERCENT = "overlay_card_transparency_percent"
         const val KEY_OVERLAY_BLUR_PERCENT = "overlay_blur_percent"

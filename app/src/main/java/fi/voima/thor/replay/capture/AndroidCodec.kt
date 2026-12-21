@@ -79,9 +79,9 @@ internal fun openAvc(width: Int, height: Int, fps: Int, bitRate: Int): VideoEnco
     val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+        setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
         setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-        setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
         setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
         setInteger(MediaFormat.KEY_PRIORITY, 1)
     }

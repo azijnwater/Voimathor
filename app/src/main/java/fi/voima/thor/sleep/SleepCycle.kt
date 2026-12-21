@@ -109,7 +109,10 @@ class SleepCycle(
         when {
             device.screenOn() && s.exists -> {
                 if (s.active) fire(onRealWake)
-                if (s.changes.isEmpty()) return record.clear()
+                if (s.changes.isEmpty()) {
+                    record.clear()
+                    return
+                }
                 val lines = mutableListOf("Restored after a restart")
                 giveBackAll(lines)
                 log.write(LogKind.RECOVERY, lines)
@@ -126,7 +129,10 @@ class SleepCycle(
         cancelDelay()
         if (record.state.active) fire(onRealWake)
         if (!record.state.exists) return
-        if (record.changes.isEmpty()) return record.clear()
+        if (record.changes.isEmpty()) {
+            record.clear()
+            return
+        }
         val lines = mutableListOf("Manage sleep turned off")
         giveBackAll(lines)
         log.write(LogKind.RECOVERY, lines)

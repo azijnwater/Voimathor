@@ -139,7 +139,7 @@ class LightsDialogUiTest {
         repeat(2) { key(Key.DirectionDown) }
         focusedShows("Battery")
         key(Key.DirectionDown)
-        focusedShows("More in Voimathor")
+        focusedShows("Open Lights on top screen")
         key(Key.ButtonA)
         assertEquals(1, panel.opened)
         rule.onNodeWithText("Sticks").assertDoesNotExist()

@@ -7,6 +7,8 @@ import androidx.compose.runtime.setValue
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.panel.model.TileOrderState
 import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.panel.theme.CustomThemeColors
+import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
@@ -22,6 +24,8 @@ data class PanelSettingsSnapshot(
     val themeId: Int,
     val panelStyle: PanelStyle,
     val customAccentArgb: Int,
+    val customThemeColors: CustomThemeColors = CustomThemeColors.DEFAULT,
+    val panelFont: PanelFont = PanelFont.DEFAULT,
     val overlayTransparencyPercent: Int,
     val overlayCardTransparencyPercent: Int,
     val overlayBlurPercent: Int,
@@ -77,6 +81,8 @@ class PanelSettings(context: Context) {
         themeId = runtime.themeId,
         panelStyle = runtime.panelStyle,
         customAccentArgb = runtime.customAccentArgb,
+        customThemeColors = runtime.customThemeColors,
+        panelFont = runtime.panelFont,
         overlayTransparencyPercent = runtime.overlayTransparencyPercent,
         overlayCardTransparencyPercent = runtime.overlayCardTransparencyPercent,
         overlayBlurPercent = runtime.overlayBlurPercent,
@@ -112,7 +118,7 @@ class PanelSettings(context: Context) {
     /** Refreshes hardware controls, refresh rate, and root/helper status on resume. */
     suspend fun refreshOnResume() {
         withContext(Dispatchers.IO) {
-            runtime.controls.refreshAll()
+            runtime.controls.refreshAll(includePrivilegedCast = false)
             runtime.refreshRate.refresh()
         }
         refreshStatus()
@@ -127,7 +133,7 @@ class PanelSettings(context: Context) {
                 runtime.bridge.setStockSuppressionActive(true)
                 runtime.bridge.suppressStockAssistant()
             }
-            runtime.controls.refreshAll()
+            runtime.controls.refreshAll(includePrivilegedCast = false)
             runtime.refreshRate.refresh()
         }
         refreshStatus()

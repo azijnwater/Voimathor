@@ -6,6 +6,8 @@ import fi.voima.thor.core.About
 import fi.voima.thor.core.Problem
 import fi.voima.thor.core.ProblemLog
 import fi.voima.thor.power.auto.AutoStatus
+import fi.voima.thor.power.auto.FrameGen
+import fi.voima.thor.power.device.FrameGenSource
 import fi.voima.thor.power.auto.ResolvedTarget
 import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.device.Limits
@@ -133,5 +135,18 @@ class PowerDiagnosticsTest {
         val log = ProblemLog(limit = 3)
         (1..5).forEach { log.add(Problem(it.toLong(), "p$it")) }
         assertEquals(listOf("p3", "p4", "p5"), log.all().map { it.text })
+    }
+
+    @Test fun frameGenerationInPlainWords() {
+        val a = AutoStatus("com.game", "com.game", ResolvedTarget(FrameShare.QUARTER, 30, 60), 4, 492, parked = false, cooling = false, notRendering = false)
+        assertEquals("not seen", PowerDiagnostics.frameGen(a))
+        assertEquals("checking without the cap", PowerDiagnostics.frameGen(a.copy(capLifted = true)))
+        val inGame = a.copy(frameGen = FrameGen(2, 29.4, 58.8, FrameGenSource.GAME_LAYER), capLifted = true)
+        assertEquals("2x, 29 rendered, 59 handed over, in the game's layer", PowerDiagnostics.frameGen(inGame))
+        val dropping = a.copy(frameGen = FrameGen(3, 40.0, 120.0, FrameGenSource.GAME_LAYER, shownFps = 80.0), capLifted = true)
+        assertEquals("3x, 40 rendered, 120 handed over (33% dropped), in the game's layer", PowerDiagnostics.frameGen(dropping))
+        val overlay = a.copy(frameGen = FrameGen(2, 30.0, 60.0, FrameGenSource.OVERLAY, "com.fg.overlay/Overlay#9"))
+        assertEquals("2x, 30 rendered, 60 handed over, from overlay com.fg.overlay/Overlay#9", PowerDiagnostics.frameGen(overlay))
+        assertEquals("2x, 30 rendered, 60 handed over, from another app's overlay", PowerDiagnostics.frameGen(overlay, hideOverlay = true))
     }
 }

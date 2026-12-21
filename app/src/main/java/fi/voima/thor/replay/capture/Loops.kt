@@ -4,13 +4,15 @@ import android.os.Process
 import android.util.Log
 import fi.voima.thor.replay.Track
 import fi.voima.thor.replay.TrackFormat
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 internal const val SAMPLE_RATE = 48_000
 internal const val CHANNELS = 2
 internal const val TICK_FRAMES = SAMPLE_RATE / 10
 internal const val TICK_SAMPLES = TICK_FRAMES * CHANNELS
 internal const val TICK_NS = 100_000_000L
-private const val OUTPUT_WAIT_US = 100_000L
+private const val OUTPUT_WAIT_US = 200_000L
 private const val INPUT_WAIT_US = 50_000L
 
 /** A blocking read that returns sooner was served from sound already buffered. */
@@ -55,7 +57,9 @@ class DrainLoop(
         if (keyframes == null && stall == null) return
         val now = nowNs()
         if (sent) stall?.output(now)
-        if (out is EncoderOutput.Buffer && out.key && !out.config) keyframes?.keyframeOut(now)
+        if (out is EncoderOutput.Buffer && !out.config && out.size > 0) {
+            if (out.key) keyframes?.keyframeOut(now) else keyframes?.nonKeyframeOut(now)
+        }
         check(stall?.stalled(now) != true) { "no $track output for a while" }
         if (keyframes?.shouldRequest(now) == true) encoder.requestKeyframe()
     }
@@ -92,8 +96,9 @@ private class PcmChunkReader(
     var lastPtsUs: Long = 0L
         private set
 
-    fun readNext(): Int {
+    fun readNext(emitSilence: Boolean = true): Int {
         val readSamples = if (mic != null) readWithMic(mic) else readGame()
+        if (readSamples <= 0 && !emitSilence) return 0
         val samples = if (readSamples > 0) readSamples else TICK_SAMPLES.also { chunk.fill(0, 0, it) }
         // Stamped before any encoder/sink handoff, so a dropped chunk still moves the count on.
         lastPtsUs = clock.stamp(samples / CHANNELS, nowNs() / 1_000, readDrained)
@@ -166,6 +171,7 @@ class RawAudioFeed(
     @Volatile private var running = true
     private val reader = PcmChunkReader(loopback, mic, nowNs, sleepNs)
     private val pcmBytes = ByteArray(TickPacer.MAX_TAKE * TICK_SAMPLES * 2)
+    private val pcmShorts = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
     private var formatSent = false
 
     fun stop() {
@@ -175,8 +181,14 @@ class RawAudioFeed(
     fun run(): Throwable? = runUntilStopped({ running }, ::step)
 
     fun step() {
-        val samples = reader.readNext()
-        val byteLen = Pcm.packLittleEndian(reader.chunk, samples, pcmBytes)
+        // Skip silent ticks when nothing is playing (either 0 samples or all-zero digital silence from REMOTE_SUBMIX);
+        // PcmGapFiller synthesizes exact silence across gaps >100 ms on clip save.
+        val samples = reader.readNext(emitSilence = false)
+        if (samples <= 0) return
+        if (Pcm.isAllZero(reader.chunk, samples)) return
+        pcmShorts.clear()
+        pcmShorts.put(reader.chunk, 0, samples)
+        val byteLen = samples * 2
         if (!formatSent) {
             sink.format(Track.AUDIO, RAW_PCM_FORMAT)
             formatSent = true

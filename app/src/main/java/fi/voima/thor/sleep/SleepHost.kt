@@ -59,7 +59,10 @@ class SleepHost(
     private val settings = { store.value }
     private val switches = SleepSwitches.android(app, shell)
     private val separation = chargingSeparationSwitch(app, shell)
-    private val lid = LidGuard(settings, record, separation, SleepKey.root(shell), HandlerScheduler(lidHandler), log, Pause.REAL)
+    private val lid = LidGuard(
+        settings, record, separation, SleepKey.root(shell), HandlerScheduler(lidHandler), log, Pause.REAL,
+        onSeparationRestored = { fi.voima.thor.power.charge.ChargeLimiter.get(app).onLidSeparationRestored() },
+    )
     private val lidMemory = LidMemory.open(app)
     private val basicSyncStates = BasicSyncStates()
     private val keyMapperStates = KeyMapperStates()
@@ -141,10 +144,21 @@ class SleepHost(
         val before = store.value
         store.reset()
         settingsChanged(before, store.value)
+        // Wait for any queued lid/cycle stop handback to run before clearing stored records.
+        val handbackDone = java.util.concurrent.CountDownLatch(1)
+        onLid {
+            onCycle {
+                try {
+                    cycle.forgetPendingRestore()
+                } finally {
+                    handbackDone.countDown()
+                }
+            }
+        }
+        runCatching { handbackDone.await(3, java.util.concurrent.TimeUnit.SECONDS) }
         log.clear()
         sessions.clear()
         lidMemory.closed = null
-        forgetPendingRestore()
         for (file in SLEEP_PREFS_FILES) {
             if (file != SleepSettingsStore.FILE) {
                 app.getSharedPreferences(file, Context.MODE_PRIVATE).edit().clear().commit()
@@ -197,7 +211,7 @@ class SleepHost(
         val wantPower = wantLid && s.lidStayAsleep
         onLid { powerReader(wantPower) }
 
-        val wantBasicSync = (run && s.basicSync) || pageOpen
+        val wantBasicSync = (run && s.basicSync) || pageOpen || Item.BASICSYNC in record.changes
         if (wantBasicSync && basicSyncReceiver == null) basicSyncReceiver = BasicSyncReceiver.register(app, basicSyncStates)
         if (!wantBasicSync) basicSyncReceiver = basicSyncReceiver?.let { it.cancel(); null }
 

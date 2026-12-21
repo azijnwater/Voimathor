@@ -47,7 +47,8 @@ interface LightsPanelDelegate {
     fun setSticks(on: Boolean)
     fun setBrightness(percent: Int)
     fun pick(chipId: String)
-    fun openApp()
+    /** Optional host override for opening Lights in the app; returns false to use PanelRuntime's top-screen launcher. */
+    fun openApp(): Boolean = false
     fun refresh()
 }
 

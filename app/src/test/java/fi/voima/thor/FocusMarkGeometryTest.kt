@@ -1,23 +1,30 @@
 package fi.voima.thor
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.activity.ComponentActivity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.getBoundsInRoot
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import fi.voima.thor.ui.components.Card
+import fi.voima.thor.ui.components.FocusMarkPreview
 import fi.voima.thor.ui.components.RowFocusOutset
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.theme.VoimaTheme
+import java.io.File
+import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Where a row's focus mark lands. On 2026-12-11 the mark was drawn on the row's own bounds, and rows have no side
@@ -25,12 +32,17 @@ import org.robolectric.annotation.Config
  * room around the row's text and still fits inside the card.
  */
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
 class FocusMarkGeometryTest {
-    @get:Rule val rule = createComposeRule()
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+    @After fun resetMarks() { FocusMarkPreview.showAll = false }
 
     @Test fun rowMarkClearsTheTextAndStaysInTheCard() {
         ShotTheme.apply()
+        val shots = System.getenv("VOIMA_SHOTS")
+        FocusMarkPreview.showAll = shots != null
         rule.setContent {
             VoimaTheme {
                 Card(Modifier.testTag("card")) {
@@ -39,6 +51,16 @@ class FocusMarkGeometryTest {
                     }
                     ToggleRow("Wi-Fi", true) {}
                 }
+            }
+        }
+        if (shots != null) {
+            rule.waitForIdle()
+            val root = rule.activity.window.decorView
+            val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+            root.draw(Canvas(bitmap))
+            val dir = File(shots).apply { mkdirs() }
+            File(dir, "focus_geometry.png").outputStream().use {
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
         }
         val card = rule.onNodeWithTag("card").getBoundsInRoot()

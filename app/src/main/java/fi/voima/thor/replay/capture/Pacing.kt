@@ -71,19 +71,32 @@ class StallWatch(private val limitNs: Long) {
     }
 }
 
-/** Asks for a keyframe when none has come out of the encoder for [intervalNs], as on a still screen. */
-class KeyframePacer(private val intervalNs: Long = 1_000_000_000) {
+/**
+ * Asks for a keyframe when at least one non-keyframe has been produced since the last keyframe and [intervalNs] has
+ * elapsed (e.g. a 30 fps game on a 60 fps preset). On a static screen with no new frames, stays silent so the
+ * hardware encoder is never woken up by periodic sync-frame IPCs.
+ */
+class KeyframePacer(private val intervalNs: Long = 2_000_000_000) {
     private var lastNs: Long? = null
+    private var pendingNonKeyFrames = false
 
     fun keyframeOut(nowNs: Long) {
         lastNs = nowNs
+        pendingNonKeyFrames = false
+    }
+
+    fun nonKeyframeOut(nowNs: Long) {
+        if (lastNs == null) lastNs = nowNs
+        pendingNonKeyFrames = true
     }
 
     /** Whether to ask now. An ask restarts the interval, so a slow answer isn't asked for again at once. */
     fun shouldRequest(nowNs: Long): Boolean {
+        if (!pendingNonKeyFrames) return false
         val last = lastNs ?: run { lastNs = nowNs; return false }
         if (nowNs - last < intervalNs) return false
         lastNs = nowNs
+        pendingNonKeyFrames = false
         return true
     }
 }
@@ -123,6 +136,14 @@ object Pcm {
             stereo[2 * i] = mono[i]
             stereo[2 * i + 1] = mono[i]
         }
+    }
+
+    /** Returns true when every sample in `src[0 until samples]` is zero (digital silence). */
+    fun isAllZero(src: ShortArray, samples: Int): Boolean {
+        for (i in 0 until samples) {
+            if (src[i] != 0.toShort()) return false
+        }
+        return true
     }
 
     /** Packs [samples] signed 16-bit PCM values into [dst] in little-endian byte order. Returns bytes written. */

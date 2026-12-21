@@ -51,9 +51,15 @@ object WorkerProtocol {
 
     /** A window's SurfaceControl, to be left out of screenshots and virtual displays (skip-screenshot flag). */
     const val TX_SKIP_SCREENSHOT: Int = IBinder.FIRST_CALL_TRANSACTION + 35
+    /** Sets (a callback binder) or clears (null) the receiver of brightness changes on the Thor's two screens. */
+    const val TX_SET_BRIGHTNESS_CALLBACK: Int = IBinder.FIRST_CALL_TRANSACTION + 36
 
     const val DISPLAY_WAKE_CALLBACK_DESCRIPTOR: String = "fi.voima.thor.panel.root.IDisplayWakeCallback"
     const val TX_ON_DISPLAY_WAKE_KEY: Int = IBinder.FIRST_CALL_TRANSACTION + 1
+
+    /** Oneway call on the brightness callback binder; carries the display id as an int. */
+    const val BRIGHTNESS_CALLBACK_DESCRIPTOR: String = "fi.voima.thor.panel.root.IBrightnessCallback"
+    const val TX_ON_BRIGHTNESS_CHANGED: Int = IBinder.FIRST_CALL_TRANSACTION + 2
 }
 
 data class ScreenRecordState(
@@ -62,6 +68,8 @@ data class ScreenRecordState(
     val elapsedMs: Long = 0L,
     val outputPath: String? = null,
     val lastStopReason: String? = null,
+    val internalAudioActive: Boolean = false,
+    val micAudioActive: Boolean = false,
 ) {
     companion object {
         const val RECORD_TARGET_TOP: Int = 0

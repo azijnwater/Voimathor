@@ -28,8 +28,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import fi.voima.thor.panel.controls.PanelPrefs
+import fi.voima.thor.panel.theme.AccentPreset
+import fi.voima.thor.panel.theme.CustomThemeColors
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.ui.PanelWallpaper
@@ -62,13 +66,25 @@ internal fun AppearancePage(panel: PanelSettings, s: PanelSettingsSnapshot) {
             PanelStylePicker(s.panelStyle) { style -> panel.write { panelStyle = style } }
         }
     }
-    Section("Theme") {
+    Section("Font") {
         Column(Modifier.padding(vertical = 10.dp)) {
-            ThemeSwatchGrid(selected, s.customAccentArgb, onSelect = { id -> panel.write { themeId = id } })
+            PanelFontPicker(s.panelFont, s.panelStyle) { font -> panel.write { panelFont = font } }
         }
     }
-    if (PanelThemeId.supportsCustomAccent(selected)) {
-        Section("Accent colour") { AccentSettings(panel, s) }
+    Section("Theme") {
+        Column(Modifier.padding(vertical = 10.dp)) {
+            PanelThemes.THEME_GROUPS.forEach { group ->
+                ThemeSwatchGrid(group, selected, s.customAccentArgb, s.customThemeColors) { id ->
+                    panel.write { themeId = id }
+                }
+                if (selected in group.ids && PanelThemeId.supportsCustomAccent(selected)) {
+                    if (selected == PanelThemeId.CUSTOM) CustomColorSettings(panel, s)
+                    Txt("Accent colour", Modifier.padding(top = 10.dp), style = VoimaType.BodyStrong)
+                    Txt("Shared by Custom, Dark and Dark OLED.", style = VoimaType.Muted)
+                    AccentSettings(panel, s)
+                }
+            }
+        }
     }
     val prefs = panel.runtime.prefs
     val wallpaper = prefs.getLong(PanelWallpaper.VERSION, 0) != 0L
@@ -97,7 +113,7 @@ internal fun AppearancePage(panel: PanelSettings, s: PanelSettingsSnapshot) {
         ToggleRow("Pixel shift", s.oledPixelShift, "Moves the panel a few pixels while open") { v ->
             panel.write { oledPixelShift = v }
         }
-        ToggleRow("Dim when idle", s.oledIdleAutoDim, "After 60 s without a touch") { v ->
+        ToggleRow("Dim when idle", s.oledIdleAutoDim, "Dims after 60 seconds. The first touch only wakes the panel.") { v ->
             panel.write { oledIdleAutoDim = v }
         }
     }
@@ -108,12 +124,8 @@ private fun WallpaperSettings(panel: PanelSettings) {
     Section("Wallpaper", Modifier.changeTarget("wallpaper")) { WallpaperRows(panel.runtime.prefs) }
 }
 
-/**
- * The panel photo's rows, shared by Bottom screen > Appearance and setup: pick one with the system photo picker, and
- * once there is one, Dim and blur and Remove. [beforeChange] runs before every change.
- */
 @Composable
-internal fun WallpaperRows(prefs: PanelPrefs, beforeChange: () -> Unit = {}) {
+private fun WallpaperRows(prefs: PanelPrefs) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val rev by prefs.revision.collectAsState()
@@ -121,7 +133,6 @@ internal fun WallpaperRows(prefs: PanelPrefs, beforeChange: () -> Unit = {}) {
     val soften = remember(rev) { prefs.getBoolean(PanelWallpaper.SOFTEN, true) }
     var saving by remember { mutableStateOf(false) }
     fun replace(uri: Uri?) {
-        beforeChange()
         saving = true
         scope.launch {
             try {
@@ -141,7 +152,6 @@ internal fun WallpaperRows(prefs: PanelPrefs, beforeChange: () -> Unit = {}) {
     ) { ActionPill(if (selected) "Change" else "Choose") }
     if (selected) {
         ToggleRow("Dim and blur", soften, "Keep text clear over busy photos.") {
-            beforeChange()
             prefs.putBoolean(PanelWallpaper.SOFTEN, it)
         }
         SettingRow("Remove wallpaper", onClick = if (saving) null else ({ replace(null) }))
@@ -163,6 +173,51 @@ private fun PercentStepper(
     )
 }
 
+/**
+ * The Custom theme's background, card and text swatches, with a note in place when a pick won't read: text the panel
+ * swaps for white or ink, or an accent that is faint on the cards.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CustomColorSettings(panel: PanelSettings, s: PanelSettingsSnapshot) {
+    val colors = s.customThemeColors
+    SwatchRow("Background", PanelThemes.CUSTOM_BACKGROUNDS, colors.background) { argb ->
+        panel.write { customThemeColors = colors.copy(background = argb) }
+    }
+    SwatchRow("Cards", PanelThemes.CUSTOM_CARDS, colors.card) { argb ->
+        panel.write { customThemeColors = colors.copy(card = argb) }
+    }
+    SwatchRow("Text", PanelThemes.CUSTOM_TEXTS, colors.text) { argb ->
+        panel.write { customThemeColors = colors.copy(text = argb) }
+    }
+    customColorNotes(colors, s.customAccentArgb).forEach { Txt(it, Modifier.padding(vertical = 6.dp), style = VoimaType.Muted) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SwatchRow(label: String, swatches: List<AccentPreset>, picked: Int, onPick: (Int) -> Unit) {
+    Txt(label, Modifier.padding(top = 10.dp), style = VoimaType.BodyStrong)
+    FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        swatches.forEach { swatch ->
+            ColorSwatch(swatch.color, selected = swatch.argb == picked, modifier = Modifier.semantics { contentDescription = "$label ${swatch.name}" }) {
+                onPick(swatch.argb)
+            }
+        }
+    }
+}
+
+/** What the Custom theme changes or can't help: the notes under its swatches. */
+internal fun customColorNotes(colors: CustomThemeColors, accentArgb: Int): List<String> {
+    val card = Color(colors.card)
+    val palette = PanelThemes.resolve(PanelThemeId.CUSTOM, customAccentArgb = accentArgb, customColors = colors)
+    return listOfNotNull(
+        "This text is hard to read on these cards, so the panel uses ${if (palette.primary == Color.White) "white" else "dark"} text."
+            .takeIf { palette.primary.toArgb() != colors.text },
+        "The accent is faint on these cards. Pick a ${if (palette.isDark) "lighter" else "darker"} one below."
+            .takeIf { PanelThemes.contrast(palette.accent, card) < PanelThemes.MIN_ACCENT_CONTRAST },
+    )
+}
+
 /** Accent presets plus the custom colour editor (hue, saturation, brightness). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -174,10 +229,11 @@ private fun AccentSettings(panel: PanelSettings, s: PanelSettingsSnapshot) {
     var editing by rememberSaveable { mutableStateOf(false) }
 
     FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        presetColors.forEach { c ->
-            ColorSwatch(c, selected = c.toArgb() == accent) {
+        PanelThemes.ACCENT_PRESETS.forEach { preset ->
+            ColorSwatch(preset.color, selected = preset.argb == accent,
+                modifier = Modifier.semantics { contentDescription = "Accent ${preset.name}" }) {
                 editing = false
-                panel.write { customAccentArgb = c.toArgb() }
+                panel.write { customAccentArgb = preset.argb }
             }
         }
     }

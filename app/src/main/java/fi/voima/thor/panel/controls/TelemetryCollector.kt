@@ -286,8 +286,19 @@ class TelemetryCollector(
     private var metricsJob: Job? = null
     private var thermalZoneVerified: Boolean? = null
 
+    @Volatile private var accurateFpsProvider: () -> Boolean = { true }
+    @Volatile private var cpuFreqScalingProvider: () -> Boolean = { false }
+    @Volatile private var peakRefreshRateProvider: () -> Int = { 60 }
+    @Volatile private var showFrameTimesProvider: () -> Boolean = { true }
+
+    val isFpsRunning: Boolean
+        get() = fpsJob?.isActive == true
+
+    val isHardwareRunning: Boolean
+        get() = metricsJob?.isActive == true
+
     val isRunning: Boolean
-        get() = fpsJob?.isActive == true || metricsJob?.isActive == true
+        get() = isFpsRunning || isHardwareRunning
 
     /**
      * Starts live FPS and hardware metrics polling. Calling [start] while already running restarts
@@ -300,62 +311,111 @@ class TelemetryCollector(
         showFrameTimes: () -> Boolean = { true },
     ) {
         stopInternal(resetValues = false)
+        update(
+            pollFps = true,
+            pollHardware = true,
+            accurateGameFps = accurateGameFps,
+            cpuFreqScalingMode = cpuFreqScalingMode,
+            peakRefreshRate = peakRefreshRate,
+            showFrameTimes = showFrameTimes,
+        )
+    }
 
-        fpsJob = scope.launch(ioDispatcher) {
-            var lastFlips: Long? = null
-            var lastFlipTimeMs: Long? = null
-            var initializedLegacyDelay = false
+    /**
+     * Reconciles independent FPS and hardware polling jobs against what is currently visible.
+     * Turning off one job cancels and zeroes only that job's fields without disturbing the other.
+     */
+    fun update(
+        pollFps: Boolean,
+        pollHardware: Boolean,
+        accurateGameFps: () -> Boolean,
+        cpuFreqScalingMode: () -> Boolean,
+        peakRefreshRate: () -> Int,
+        showFrameTimes: () -> Boolean = { true },
+    ) {
+        accurateFpsProvider = accurateGameFps
+        cpuFreqScalingProvider = cpuFreqScalingMode
+        peakRefreshRateProvider = peakRefreshRate
+        showFrameTimesProvider = showFrameTimes
 
-            while (isActive) {
-                val accurate = accurateGameFps()
-                val peakHz = peakRefreshRate().takeIf { it > 0 } ?: 60
+        if (pollFps) {
+            if (fpsJob?.isActive != true) {
+                fpsJob = scope.launch(ioDispatcher) {
+                    var lastFlips: Long? = null
+                    var lastFlipTimeMs: Long? = null
+                    var initializedLegacyDelay = false
 
-                if (accurate) {
-                    val gameFps = dataSource.readPerGameFps()
-                    val computedFps = if (gameFps != null && gameFps >= 0f) {
-                        lastFlips = null
-                        lastFlipTimeMs = null
-                        TelemetryParsers.normalizeTeFps(gameFps, peakHz.toFloat())
-                    } else {
-                        val nowMs = dataSource.elapsedRealtimeMs()
-                        val curFlips = dataSource.readSurfaceFlingerFlips()
-                        val fps = computeFlipFallback(curFlips, nowMs, lastFlips, lastFlipTimeMs, peakHz)
-                        if (curFlips != null) {
-                            lastFlips = curFlips
-                            lastFlipTimeMs = nowMs
+                    while (isActive) {
+                        val accurate = accurateFpsProvider()
+                        val peakHz = peakRefreshRateProvider().takeIf { it > 0 } ?: 60
+
+                        if (accurate) {
+                            val gameFps = dataSource.readPerGameFps()
+                            val computedFps = if (gameFps != null && gameFps >= 0f) {
+                                lastFlips = null
+                                lastFlipTimeMs = null
+                                TelemetryParsers.normalizeTeFps(gameFps, peakHz.toFloat())
+                            } else {
+                                val nowMs = dataSource.elapsedRealtimeMs()
+                                val curFlips = dataSource.readSurfaceFlingerFlips()
+                                val fps = computeFlipFallback(curFlips, nowMs, lastFlips, lastFlipTimeMs, peakHz)
+                                if (curFlips != null) {
+                                    lastFlips = curFlips
+                                    lastFlipTimeMs = nowMs
+                                }
+                                fps
+                            }
+                            if (computedFps != null) {
+                                recordFps(computedFps, showFrameTimesProvider())
+                            }
+                            delay(ACCURATE_FPS_POLL_MS)
+                        } else {
+                            if (!initializedLegacyDelay) {
+                                initializedLegacyDelay = true
+                                delay(INITIAL_DELAY_MS)
+                                if (!isActive) break
+                            }
+                            val nowMs = dataSource.elapsedRealtimeMs()
+                            val curFlips = dataSource.readSurfaceFlingerFlips()
+                            val fps = computeFlipFallback(curFlips, nowMs, lastFlips, lastFlipTimeMs, peakHz)
+                            if (curFlips != null) {
+                                lastFlips = curFlips
+                                lastFlipTimeMs = nowMs
+                            }
+                            if (fps != null) {
+                                recordFps(fps, showFrameTimesProvider())
+                            }
+                            delay(LEGACY_FPS_POLL_MS)
                         }
-                        fps
                     }
-                    if (computedFps != null) {
-                        recordFps(computedFps, showFrameTimes())
-                    }
-                    delay(ACCURATE_FPS_POLL_MS)
-                } else {
-                    if (!initializedLegacyDelay) {
-                        initializedLegacyDelay = true
-                        delay(INITIAL_DELAY_MS)
-                        if (!isActive) break
-                    }
-                    val nowMs = dataSource.elapsedRealtimeMs()
-                    val curFlips = dataSource.readSurfaceFlingerFlips()
-                    val fps = computeFlipFallback(curFlips, nowMs, lastFlips, lastFlipTimeMs, peakHz)
-                    if (curFlips != null) {
-                        lastFlips = curFlips
-                        lastFlipTimeMs = nowMs
-                    }
-                    if (fps != null) {
-                        recordFps(fps, showFrameTimes())
-                    }
-                    delay(LEGACY_FPS_POLL_MS)
                 }
             }
+        } else if (fpsJob != null) {
+            fpsJob?.cancel()
+            fpsJob = null
+            _snapshot.update { it.copy(fps = 0, frameTimesMs = emptyList()) }
         }
 
-        metricsJob = scope.launch(ioDispatcher) {
-            delay(INITIAL_DELAY_MS)
-            while (isActive) {
-                pollHardwareMetricsOnce(cpuFreqScalingMode())
-                delay(METRICS_POLL_MS)
+        if (pollHardware) {
+            if (metricsJob?.isActive != true) {
+                metricsJob = scope.launch(ioDispatcher) {
+                    delay(INITIAL_DELAY_MS)
+                    while (isActive) {
+                        pollHardwareMetricsOnce(cpuFreqScalingProvider())
+                        delay(METRICS_POLL_MS)
+                    }
+                }
+            }
+        } else if (metricsJob != null) {
+            metricsJob?.cancel()
+            metricsJob = null
+            _snapshot.update {
+                it.copy(
+                    cpuCurFreqMhz = 0f,
+                    gpuCurFreqMhz = 0f,
+                    powerWatts = 0f,
+                    ramUsedGb = 0f,
+                )
             }
         }
     }

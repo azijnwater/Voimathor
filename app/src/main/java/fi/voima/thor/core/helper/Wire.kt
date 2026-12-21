@@ -7,7 +7,12 @@ import fi.voima.thor.lights.PlayerStats
 import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.Rgb
 import fi.voima.thor.lights.Speed
+import fi.voima.thor.power.device.BufferFates
+import fi.voima.thor.power.device.Bursts
+import fi.voima.thor.power.device.FrameProbe
+import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.OverlayLayer
 import fi.voima.thor.power.device.HandBackState
 import fi.voima.thor.power.device.Step
 import fi.voima.thor.power.helper.HoldCombo
@@ -198,8 +203,11 @@ sealed interface Request {
     /** Start or cancel capture of the next chord; the chord comes back as a push. */
     data class Capture(val on: Boolean) : Request
 
-    /** Reply: the game layer's [FrameWindow] since the last read, or nothing when the layer isn't there. */
-    data class Frames(val pkg: String, val targetFps: Int, val refreshHz: Int) : Request
+    /**
+     * Reply: the game layer's [FrameRead] since the last read, or nothing when the layer isn't there. With [probe] it
+     * also looks for frame generation; with [overlay] it also returns that layer's window.
+     */
+    data class Frames(val pkg: String, val targetFps: Int, val refreshHz: Int, val probe: Boolean = false, val overlay: String? = null) : Request
 
     /** Turn TimeStats off and clear it. */
     data object FramesStop : Request
@@ -223,7 +231,7 @@ sealed interface Request {
             is Holds -> listOf("holds") + combos.map { c -> "${c.id}:${c.holdMs}:" + c.codes.sorted().joinToString(",") }
             is Live -> listOf("live", flag(on))
             is Capture -> listOf("capture", if (on) "on" else "off")
-            is Frames -> listOf("frames", pkg, "$targetFps", "$refreshHz")
+            is Frames -> listOf("frames", pkg, "$targetFps", "$refreshHz", flag(probe), overlay)
             FramesStop -> listOf("frames-stop")
         },
     )
@@ -272,7 +280,7 @@ sealed interface Request {
                 "holds" -> Holds(args.map { combo(it) })
                 "live" -> Live(flag(0))
                 "capture" -> Capture(arg(0) == "on")
-                "frames" -> Frames(arg(0), int(1), int(2))
+                "frames" -> Frames(arg(0), int(1), int(2), args.getOrNull(3) == "1", args.getOrNull(4))
                 "frames-stop" -> FramesStop
                 else -> throw ProtocolException("unknown request ${f.firstOrNull()}")
             }
@@ -447,15 +455,47 @@ internal object LightsCodec {
 }
 
 internal object FrameCodec {
-    fun fields(w: FrameWindow?): List<String> = if (w == null) emptyList() else listOf("${w.frames}", "${w.fps}", "${w.late}")
+    private const val WINDOW = 4
+    private const val FIELDS = WINDOW + 9
 
-    fun parse(fields: List<String?>): FrameWindow? {
+    /** The window, then the probe (a flag and six fields) and the overlay's frames and fps; nothing for no read. */
+    fun fields(r: FrameRead?): List<String?> {
+        if (r == null) return emptyList()
+        val w = r.window
+        val p = r.probe
+        return listOf("${w.frames}", "${w.fps}", "${w.late}", "${w.repeats}") +
+            listOf(
+                if (p != null) "1" else "0",
+                p?.fates?.presented?.toString(), p?.fates?.dropped?.toString(),
+                p?.bursts?.frames?.toString(), p?.bursts?.bursts?.toString(),
+                p?.overlay?.name, p?.overlay?.fps?.toString(),
+            ) +
+            listOf(r.overlay?.frames?.toString(), r.overlay?.fps?.toString())
+    }
+
+    /** Also reads the three-field window of a helper started by an older build. */
+    fun parse(fields: List<String?>): FrameRead? {
         if (fields.isEmpty()) return null
-        if (fields.size != 3) throw ProtocolException("bad frames reply")
-        return FrameWindow(
-            fields[0]?.toLongOrNull() ?: throw ProtocolException("bad frames"),
+        if (fields.size != 3 && fields.size != FIELDS) throw ProtocolException("bad frames reply")
+        fun long(i: Int) = fields[i]?.toLongOrNull() ?: throw ProtocolException("bad frames")
+        val window = FrameWindow(
+            long(0),
             fields[1]?.toDoubleOrNull() ?: throw ProtocolException("bad fps"),
-            fields[2]?.toLongOrNull() ?: throw ProtocolException("bad late"),
+            long(2),
+            if (fields.size > 3) long(3) else 0,
         )
+        if (fields.size == 3) return FrameRead(window)
+        fun int(i: Int) = fields[i]?.toIntOrNull()
+        val probe = if (fields[4] == "1") {
+            FrameProbe(
+                fates = int(5)?.let { p -> int(6)?.let { d -> BufferFates(p, d) } },
+                bursts = int(7)?.let { f -> int(8)?.let { b -> Bursts(f, b) } },
+                overlay = fields[9]?.let { n -> fields[10]?.toDoubleOrNull()?.let { OverlayLayer(n, it) } },
+            )
+        } else {
+            null
+        }
+        val overlay = fields[11]?.toLongOrNull()?.let { f -> fields[12]?.toDoubleOrNull()?.let { FrameWindow(f, it, 0) } }
+        return FrameRead(window, probe, overlay)
     }
 }

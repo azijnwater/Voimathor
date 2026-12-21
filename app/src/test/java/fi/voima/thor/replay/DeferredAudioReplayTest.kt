@@ -293,4 +293,118 @@ class DeferredAudioReplayTest {
         assertFalse(Replay.shouldUseInMemory(m5Med, maxHeapBytes = largeHeap))
         assertFalse(Replay.shouldUseInMemory(m5High, maxHeapBytes = largeHeap))
     }
+
+    @Test
+    fun `track-filtered forEachSampleRaw skips unwanted payloads across slab boundaries and disk`() {
+        fun verifyRing(ring: SegmentRing) {
+            ring.setFormat(Track.VIDEO, fmt720)
+            ring.setFormat(Track.AUDIO, fmtRawPcm)
+            // 16 KB video payloads cross multiple 256 KiB slabs; audio payloads are 3840 bytes.
+            ring.feedRaw(fromUs = 0L, durationUs = 12 * sec, videoPayloadSize = 16_384)
+
+            val plan = ring.plan(10 * sec)!!
+            val all = buildList { plan.forEachSample { add(it) } }
+            val expectedVideo = all.filter { it.track == Track.VIDEO }
+            val expectedAudio = all.filter { it.track == Track.AUDIO }
+            assertTrue(expectedVideo.isNotEmpty())
+            assertTrue(expectedAudio.isNotEmpty())
+
+            // Filtering AUDIO skips 16 KB video payloads without growing a 4 KB scratch buffer.
+            val audioScratch = RecordCodec.SampleScratch(initialSize = 4096)
+            val gotAudio = mutableListOf<Pair<Long, ByteArray>>()
+            plan.forEachSampleRaw(audioScratch, trackFilter = Track.AUDIO) { track, ptsUs, _, data, size ->
+                assertEquals(Track.AUDIO, track)
+                gotAudio += ptsUs to data.copyOf(size)
+            }
+            assertEquals("video payloads must be skipped without resizing scratch", 4096, audioScratch.data.size)
+            assertEquals(expectedAudio.size, gotAudio.size)
+            for (i in expectedAudio.indices) {
+                assertEquals(expectedAudio[i].ptsUs, gotAudio[i].first)
+                assertArrayEquals(expectedAudio[i].data, gotAudio[i].second)
+            }
+
+            // Filtering VIDEO returns identical video samples while skipping all audio payloads.
+            val videoScratch = RecordCodec.SampleScratch(initialSize = 4096)
+            val gotVideo = mutableListOf<Pair<Long, ByteArray>>()
+            plan.forEachSampleRaw(videoScratch, trackFilter = Track.VIDEO) { track, ptsUs, _, data, size ->
+                assertEquals(Track.VIDEO, track)
+                gotVideo += ptsUs to data.copyOf(size)
+            }
+            assertEquals(expectedVideo.size, gotVideo.size)
+            for (i in expectedVideo.indices) {
+                assertEquals(expectedVideo[i].ptsUs, gotVideo[i].first)
+                assertArrayEquals(expectedVideo[i].data, gotVideo[i].second)
+            }
+
+            ring.release(plan)
+            ring.close()
+        }
+
+        verifyRing(SegmentRing.inMemory(windowUs = 15 * sec, segmentUs = 5 * sec))
+        verifyRing(SegmentRing(tmp.newFolder(), windowUs = 15 * sec, segmentUs = 5 * sec))
+    }
+
+    @Test
+    fun `holding a short plan recycles unrelated expired segments immediately on both RAM and disk`() {
+        // RAM backend: 20 s window, 5 s segments. Fill 20 s (4 segments), pin only the last 4 s (1 segment).
+        val ramRing = SegmentRing.inMemory(windowUs = 20 * sec, segmentUs = 5 * sec)
+        ramRing.setFormat(Track.VIDEO, fmt720)
+        ramRing.setFormat(Track.AUDIO, fmtRawPcm)
+        ramRing.feedRaw(fromUs = 0L, durationUs = 20 * sec, videoPayloadSize = 4096)
+
+        val shortPlan = ramRing.plan(4 * sec)!!
+        assertTrue("short suffix should span at most 2 segments, got ${shortPlan.pieces.size}", shortPlan.pieces.size <= 2)
+        val expectedRam = buildList { shortPlan.forEachSample { add(it) } }
+        val slabsBeforeMoreRecording = ramRing.allocatedSlabCount
+
+        // Record 15 s more (3 rotations): the 3 older unpinned segments expire and recycle slabs immediately!
+        ramRing.feedRaw(fromUs = 20 * sec, durationUs = 15 * sec, videoPayloadSize = 4096)
+        // With global pinning, 3 expired segments would have stayed pinned and forced ~3 segments' worth of new slabs.
+        // With per-segment refcounting, their slabs returned to the pool and were reused!
+        assertTrue(
+            "expected recycled slabs to bound allocations (before=$slabsBeforeMoreRecording, after=${ramRing.allocatedSlabCount})",
+            ramRing.allocatedSlabCount <= slabsBeforeMoreRecording + 6,
+        )
+
+        // Short plan still reads byte-identically.
+        val afterMore = buildList { shortPlan.forEachSample { add(it) } }
+        assertEquals(expectedRam.size, afterMore.size)
+        for (i in expectedRam.indices) {
+            assertEquals(expectedRam[i].ptsUs, afterMore[i].ptsUs)
+            assertArrayEquals(expectedRam[i].data, afterMore[i].data)
+        }
+
+        // Release and verify trimPool drops pooled slabs to 0.
+        ramRing.release(shortPlan)
+        ramRing.setWindowUs(5 * sec)
+        assertTrue("shrinking window should pool recycled slabs", ramRing.pooledSlabCount > 0)
+        ramRing.trimPool(0)
+        assertEquals(0, ramRing.pooledSlabCount)
+        ramRing.close()
+
+        // Disk backend: expired unpinned files are deleted immediately while short plan is held.
+        val dir = tmp.newFolder()
+        val diskRing = SegmentRing(dir, windowUs = 15 * sec, segmentUs = 5 * sec)
+        diskRing.setFormat(Track.VIDEO, fmt720)
+        diskRing.setFormat(Track.AUDIO, fmtRawPcm)
+        diskRing.feedRaw(fromUs = 0L, durationUs = 15 * sec, videoPayloadSize = 2048)
+
+        val oldestFile = dir.listFiles()!!.minBy { it.name }
+        val diskPlan = diskRing.plan(4 * sec)!!
+        assertFalse(diskPlan.pieces.any { it.file == oldestFile })
+        val expectedDisk = buildList { diskPlan.forEachSample { add(it) } }
+
+        // Advance 10 s so oldestFile expires while diskPlan is still held.
+        diskRing.feedRaw(fromUs = 15 * sec, durationUs = 10 * sec, videoPayloadSize = 2048)
+        assertFalse("unrelated expired segment file should be deleted immediately", oldestFile.exists())
+
+        // Pinned disk plan still reads identically.
+        val afterDiskPrune = buildList { diskPlan.forEachSample { add(it) } }
+        assertEquals(expectedDisk.size, afterDiskPrune.size)
+        for (i in expectedDisk.indices) {
+            assertArrayEquals(expectedDisk[i].data, afterDiskPrune[i].data)
+        }
+        diskRing.release(diskPlan)
+        diskRing.close()
+    }
 }

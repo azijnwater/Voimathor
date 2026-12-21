@@ -66,6 +66,9 @@ object AynButtonMachine {
             if (!isLongPress) {
                 return AynButtonResult(state, AynButtonAction.NO_OP)
             }
+            if (state.longPressConsumed) {
+                return AynButtonResult(state, AynButtonAction.NO_OP)
+            }
             val nextState = state.copy(longPressConsumed = true)
             val action = if (longPressEnabled && !bottomScreenBlanked) {
                 AynButtonAction.BLANK_BOTTOM_SCREEN
@@ -79,11 +82,11 @@ object AynButtonMachine {
         if (state.longPressConsumed) {
             return AynButtonResult(state.copy(longPressConsumed = false), AynButtonAction.NO_OP)
         }
-        if (!shortPressEnabled) {
-            return AynButtonResult(state, AynButtonAction.NO_OP)
-        }
         if (bottomScreenBlanked) {
             return AynButtonResult(state, AynButtonAction.WAKE_BOTTOM_SCREEN)
+        }
+        if (!shortPressEnabled) {
+            return AynButtonResult(state, AynButtonAction.NO_OP)
         }
 
         val lastMs = state.lastShortPressAtMs

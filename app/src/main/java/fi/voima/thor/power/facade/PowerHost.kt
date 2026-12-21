@@ -35,7 +35,7 @@ import fi.voima.thor.power.auto.RefreshReader
 import fi.voima.thor.power.device.CoreTimes
 import fi.voima.thor.power.device.FanNodes
 import fi.voima.thor.power.device.FanPlans
-import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.PowerPlans
 import fi.voima.thor.power.device.RealSysFs
 import fi.voima.thor.power.device.RefreshRates
@@ -79,13 +79,13 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-/** Auto's helper reads, keeping the last frame window so the sample can show the game's fps. */
+/** Auto's helper reads, keeping the last shown rate (an overlay's when one was read) so the sample can show it. */
 class RecordingAutoIo(private val io: AutoIo) : AutoIo by io {
     @Volatile var lastFps: Double? = null
         private set
 
-    override fun frames(pkg: String, targetFps: Int, refreshHz: Int): FrameWindow? =
-        io.frames(pkg, targetFps, refreshHz).also { lastFps = it?.fps }
+    override fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean, overlay: String?): FrameRead? =
+        io.frames(pkg, targetFps, refreshHz, probe, overlay).also { lastFps = it?.let { r -> r.overlay?.fps ?: r.window.fps } }
 
     override fun framesStop() {
         lastFps = null
@@ -191,6 +191,7 @@ class PowerHost(context: Context) {
     val banners: SharedFlow<String> = _banners.asSharedFlow()
 
     val sample = sampler.sample
+    val sampleWithRpm = sampler.sampleWithRpm
 
     private val _capturing = MutableStateFlow(false)
 
@@ -423,6 +424,7 @@ class PowerHost(context: Context) {
         // Never the package: the report must not say which app is open.
         PanelEvents.record("Game", if (after != null) "a game started" else "game ended")
         VoimaPower.onForegroundGameChanged?.invoke(app, after != null)
+        VoimaPower.onForegroundAppChanged?.invoke(app, after)
         Banner.text(before, after, store.value, screenHz(), facts::label)?.let { _banners.tryEmit(it) }
     }
 
@@ -433,6 +435,7 @@ class PowerHost(context: Context) {
         engine.setGame(null)
         PanelEvents.record("Game", "game ended")
         VoimaPower.onForegroundGameChanged?.invoke(app, false)
+        VoimaPower.onForegroundAppChanged?.invoke(app, null)
     }
 
     private fun saveWritesBaseline() {
@@ -530,7 +533,7 @@ class PowerHost(context: Context) {
     private fun battery(): BatteryNow? {
         val info = cachedBattery ?: app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             ?.let(::parseBatteryIntent)?.also { cachedBattery = it } ?: return null
-        val needUi = sampler.collectors.value > 0
+        val needUi = sampler.hasCollectors
         val current = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)?.takeIf { it != Int.MIN_VALUE }
         // CHARGE_COUNTER is only shown in UI/overlay; skip the extra health HAL Binder IPC during background gameplay.
         val charge = if (needUi) bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)?.takeIf { it > 0 } else null

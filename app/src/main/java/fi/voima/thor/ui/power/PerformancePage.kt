@@ -72,7 +72,9 @@ import fi.voima.thor.ui.watts
  * own rows, what runs now and the clocks.
  */
 @Composable
-internal fun PerformancePage(core: PowerCore, st: PowerState, sample: PowerSample, openProfiles: () -> Unit) {
+internal fun PerformancePage(core: PowerCore, st: PowerState, openProfiles: () -> Unit) {
+    val ctx = LocalContext.current
+    val sample by remember { VoimaPower.sample(ctx) }.collectAsStateWithLifecycle()
     val s = st.settings
     val tables = rememberTables(st)
     val advanced = advanced()
@@ -163,7 +165,7 @@ private fun AutoSection(core: PowerCore, st: PowerState, advanced: Boolean) {
     Section("Auto") {
         // The rate decides which targets the screen can hold, so it sits right above them; switching it keeps the target.
         ThorRefreshRow()
-        FrameTargetRow(st.offers, FrameTarget.resolve(s.frameShare, st.screenHz).running) { core.setFrameShare(it) }
+        FrameTargetRow(st.offers, FrameTarget.resolve(s.frameShare, st.screenHz).running, frameGenNote(st)) { core.setFrameShare(it) }
         if (advanced) {
             ChoiceRow("Priority", null, Priority.entries, s.priority, ::priorityName) { core.setPriority(it) }
             ToggleRow("Park big cores", s.park, PARK_DETAIL) { core.setPark(it) }
@@ -171,16 +173,21 @@ private fun AutoSection(core: PowerCore, st: PowerState, advanced: Boolean) {
     }
 }
 
-/** "Target fps": the targets the screen can hold at its rate now; the running one is selected. */
+/** "Target fps": the targets the screen can hold at its rate now; the running one is selected. [note] goes under it. */
 @Composable
 internal fun FrameTargetRow(
     offers: List<fi.voima.thor.power.auto.FrameOffer>,
     running: fi.voima.thor.power.store.FrameShare,
+    note: String? = null,
     onPick: (fi.voima.thor.power.store.FrameShare) -> Unit,
 ) {
     if (offers.isEmpty()) return
-    ChoiceRow("Target fps", null, offers, offers.firstOrNull { it.share == running }, { it.label }) { onPick(it.share) }
+    ChoiceRow("Target fps", note, offers, offers.firstOrNull { it.share == running }, { it.label }) { onPick(it.share) }
 }
+
+/** Why the target isn't capping the game now, when frame generation is the reason. */
+internal fun frameGenNote(st: PowerState): String? =
+    fi.voima.thor.power.auto.FrameGenText.PACES.takeIf { st.auto?.frameGenPaces == true }
 
 /** What parking does, in plain words. */
 internal const val PARK_DETAIL = "Turns the big core off while the game doesn't need it, to save battery."
@@ -314,7 +321,7 @@ private fun ChargingSection() {
             detail = when {
                 cap != fi.voima.thor.power.charge.ChargeCap.OFF ->
                     "At ${cap.label} the Thor stops charging and runs from the charger. Charging starts again " +
-                        "below ${(cap.percent ?: 0) - fi.voima.thor.power.charge.ChargeCap.RESUME_BELOW}% or after you unplug."
+                        "at ${(cap.percent ?: 0) - fi.voima.thor.power.charge.ChargeCap.RESUME_BELOW}% or lower, or after you unplug."
                 ctrl.chargeLimit80 -> "The Thor's own 80% limit is on. Choosing a limit here replaces it."
                 else -> null
             },

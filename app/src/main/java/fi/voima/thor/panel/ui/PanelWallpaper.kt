@@ -70,31 +70,6 @@ internal object PanelWallpaper {
         prefs.putLong(VERSION, prefs.getLong(VERSION, 0) + 1)
     }
 
-    /**
-     * Records the wallpaper as it is now, photo included, and returns what puts it back. Setup's Skip uses it, so a
-     * photo picked on a skipped step leaves the one before in place.
-     */
-    fun snapshot(context: Context, prefs: PanelPrefs): () -> Unit {
-        val photo = runCatching { file(context).takeIf { it.exists() }?.readBytes() }.getOrNull()
-        val version = prefs.getLong(VERSION, 0)
-        val soften = prefs.getBoolean(SOFTEN, true)
-        return {
-            prefs.writeAsync {
-                val target = AtomicFile(file(context))
-                if (photo == null || version == 0L) {
-                    target.delete()
-                    prefs.putLong(VERSION, 0)
-                } else {
-                    val stream = target.startWrite()
-                    runCatching { stream.write(photo); target.finishWrite(stream) }.onFailure { target.failWrite(stream) }
-                    // A new version makes the panel load the photo again.
-                    prefs.putLong(VERSION, prefs.getLong(VERSION, 0) + 1)
-                }
-                prefs.putBoolean(SOFTEN, soften)
-            }
-        }
-    }
-
     @Composable
     fun Background(version: Long, soften: Boolean, surface: Color, opacity: Float, blurPercent: Int) {
         val context = LocalContext.current

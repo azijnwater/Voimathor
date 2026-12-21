@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
 class LightsPanel(
     private val core: LightsCore,
     scope: CoroutineScope,
-    private val onOpenApp: () -> Unit,
+    private val onOpenApp: (() -> Unit)? = null,
     private val now: () -> Long = SystemClock::uptimeMillis,
 ) : LightsPanelDelegate {
     override val state = core.state.map(::panelOf).stateIn(scope, SharingStarted.Eagerly, panelOf(core.state.value))
@@ -54,7 +54,11 @@ class LightsPanel(
     /** Picking a preset turns Manage lights on (section 4); the Custom chip is the look already playing. */
     override fun pick(chipId: String) = acted { if (chipId != CUSTOM_ID) core.pick(chipId) }
 
-    override fun openApp() = onOpenApp()
+    override fun openApp(): Boolean {
+        val cb = onOpenApp ?: return false
+        cb()
+        return true
+    }
     override fun refresh() = core.refresh()
 
     private inline fun acted(change: () -> Unit) {
@@ -73,7 +77,7 @@ class LightsPanel(
             val app = context.applicationContext
             val core = VoimaLights.of(app)
             if (!core.state.value.supported) return
-            LightsPanelContract.install(LightsPanel(core, CoroutineScope(SupervisorJob() + Dispatchers.Default), onOpenApp = { openLightsPage(app) }))
+            LightsPanelContract.install(LightsPanel(core, CoroutineScope(SupervisorJob() + Dispatchers.Default)))
         }
 
         /** "More in Voimathor": the Lights page on the top screen, as the panel's Edit button opens the Bottom screen page. */

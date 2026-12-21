@@ -31,6 +31,8 @@ object PanelThemeId {
     const val ARCADE: Int = 113
     const val PAPER: Int = 114
     const val SAND: Int = 115
+    /** The player's own colours: [CustomThemeColors] plus the custom accent. */
+    const val CUSTOM: Int = 116
 
     const val DEFAULT: Int = STOCK_DARK
 
@@ -43,7 +45,7 @@ object PanelThemeId {
     /** Rewrites a stored theme id to one the picker offers: retired ids to their replacement, unknown ids to [DEFAULT]. */
     fun migrate(stored: Int): Int = RETIRED[stored] ?: stored.takeIf { it in PanelThemes.ALL_THEME_IDS } ?: DEFAULT
 
-    fun supportsCustomAccent(themeId: Int): Boolean = themeId == DARK || themeId == DARK_OLED
+    fun supportsCustomAccent(themeId: Int): Boolean = themeId == DARK || themeId == DARK_OLED || themeId == CUSTOM
 
     fun isStock(themeId: Int): Boolean =
         themeId == FOLLOW_SYSTEM || themeId == LEGACY_DARK || themeId == STOCK_LIGHT || themeId == STOCK_DARK
@@ -55,12 +57,23 @@ object PanelThemeId {
     }
 }
 
-/** Named accent preset swatch offered for custom-accent themes (`101`, `102`). */
+/** A named colour swatch: an accent preset, or one of the Custom theme's colours. */
 data class AccentPreset(
     val name: String,
     val color: Color,
 ) {
     val argb: Int get() = color.toArgb()
+}
+
+/** The Custom theme's colours as ARGB, each picked from [PanelThemes.CUSTOM_BACKGROUNDS], `_CARDS` and `_TEXTS`. */
+data class CustomThemeColors(val background: Int, val card: Int, val text: Int) {
+    companion object {
+        val DEFAULT = CustomThemeColors(
+            background = PanelThemes.CUSTOM_BACKGROUNDS[1].argb,
+            card = PanelThemes.CUSTOM_CARDS[1].argb,
+            text = PanelThemes.CUSTOM_TEXTS[0].argb,
+        )
+    }
 }
 
 /** Vertical gradient colour stop (`fraction` in `0f..1f`). */
@@ -136,6 +149,17 @@ data class PanelPalette(
         // The toast can outlive the panel. Keep a legible backing even with invisible cards.
         val opacity = 0.65f + 0.15f * ThorMetrics.surfaceAlpha(cardTransparencyPercent)
         return lerp(dialogBackground, accent, 0.12f).copy(alpha = opacity)
+    }
+
+    /**
+     * This palette for words drawn straight on [primaryBackground], such as the status bar. Only a Custom theme whose
+     * cards and background differ in lightness needs other text there; every other theme returns itself.
+     */
+    fun onBackground(): PanelPalette {
+        if (PanelThemes.contrast(primary, primaryBackground) >= PanelThemes.MIN_TEXT_CONTRAST) return this
+        val text = PanelThemes.readableText(primary, primaryBackground)
+        val muted = PanelThemes.mutedText(text, primaryBackground)
+        return copy(primary = text, secondary = muted, tertiary = muted, isDark = primaryBackground.luminance() < 0.2f)
     }
 
     val recordingBadgeFill: Color get() = PanelThemes.RECORDING_BADGE_FILL
@@ -253,6 +277,56 @@ object PanelThemes {
         AccentPreset("Pink", Color(0xFFEC407A)),
     )
 
+    /** Backgrounds for the Custom theme, dark ones first. */
+    val CUSTOM_BACKGROUNDS: List<AccentPreset> = listOf(
+        AccentPreset("Black", Color(0xFF000000)),
+        AccentPreset("Graphite", Color(0xFF121214)),
+        AccentPreset("Navy", Color(0xFF0A1628)),
+        AccentPreset("Pine", Color(0xFF0E2419)),
+        AccentPreset("Plum", Color(0xFF1C0F2B)),
+        AccentPreset("Wine", Color(0xFF2B1222)),
+        AccentPreset("Stone", Color(0xFFE6E6E3)),
+        AccentPreset("Sand", Color(0xFFEAE0CC)),
+    )
+
+    /** Card colours for the Custom theme, dark ones first. */
+    val CUSTOM_CARDS: List<AccentPreset> = listOf(
+        AccentPreset("Black", Color(0xFF000000)),
+        AccentPreset("Charcoal", Color(0xFF1E1E21)),
+        AccentPreset("Slate", Color(0xFF2E3640)),
+        AccentPreset("Moss", Color(0xFF163526)),
+        AccentPreset("Violet", Color(0xFF2A1748)),
+        AccentPreset("Berry", Color(0xFF3E1B30)),
+        AccentPreset("White", Color(0xFFFAFAF8)),
+        AccentPreset("Cream", Color(0xFFFAF3E3)),
+    )
+
+    /** Text colours for the Custom theme: light ones for dark cards, dark ones for light cards. */
+    val CUSTOM_TEXTS: List<AccentPreset> = listOf(
+        AccentPreset("White", Color(0xFFFFFFFF)),
+        AccentPreset("Soft white", Color(0xFFE2E4EA)),
+        AccentPreset("Mint", Color(0xFFD6F5E3)),
+        AccentPreset("Peach", Color(0xFFFFE3D6)),
+        AccentPreset("Ink", Color(0xFF141414)),
+        AccentPreset("Brown", Color(0xFF2B2416)),
+    )
+
+    /** WCAG AA for body text, which every theme's primary and secondary text meets on its cards. */
+    const val MIN_TEXT_CONTRAST: Float = 4.5f
+
+    /** WCAG's floor for shapes such as the accent's slider fills and gauge arcs against the cards. */
+    const val MIN_ACCENT_CONTRAST: Float = 3f
+
+    /** [text] when it reads on [card], else white or ink, whichever reads better. */
+    fun readableText(text: Color, card: Color): Color =
+        if (contrast(text, card) >= MIN_TEXT_CONTRAST) text else listOf(Color.White, INK).maxBy { contrast(it, card) }
+
+    /** [text] eased toward [surface] as far as it still reads there, for secondary words. */
+    fun mutedText(text: Color, surface: Color): Color =
+        listOf(0.4f, 0.3f, 0.2f, 0.1f).map { lerp(text, surface, it) }.firstOrNull { contrast(it, surface) >= MIN_TEXT_CONTRAST } ?: text
+
+    private val INK = Color(0xFF141414)
+
     /** Stock Dark (ID 4). */
     val STOCK_DARK: PanelPalette = PanelPalette(
         id = PanelThemeId.STOCK_DARK,
@@ -353,6 +427,7 @@ object PanelThemes {
         themeId: Int,
         systemDark: Boolean = true,
         customAccentArgb: Int? = null,
+        customColors: CustomThemeColors = CustomThemeColors.DEFAULT,
     ): PanelPalette {
         val customAccent = customAccentArgb?.let { Color(it or 0xFF000000.toInt()) } ?: DEFAULT_CUSTOM_ACCENT
         return when (PanelThemeId.RETIRED[themeId] ?: themeId) {
@@ -360,6 +435,7 @@ object PanelThemes {
             PanelThemeId.STOCK_DARK -> STOCK_DARK
             PanelThemeId.STOCK_LIGHT -> STOCK_LIGHT
             PanelThemeId.VOIMATHOR -> VOIMATHOR_PALETTE
+            PanelThemeId.CUSTOM -> customTheme(customColors, customAccent)
             PanelThemeId.DARK -> customPalette(
                 id = PanelThemeId.DARK,
                 name = "Dark",
@@ -570,7 +646,7 @@ object PanelThemes {
 
     /** Every theme the pickers offer, grouped, in display order. Both panel styles offer the same list. */
     val THEME_GROUPS: List<ThemeGroup> = listOf(
-        ThemeGroup("Voimathor", listOf(PanelThemeId.VOIMATHOR, PanelThemeId.DARK, PanelThemeId.DARK_OLED)),
+        ThemeGroup("Voimathor", listOf(PanelThemeId.VOIMATHOR, PanelThemeId.DARK, PanelThemeId.DARK_OLED, PanelThemeId.CUSTOM)),
         ThemeGroup(
             "Palettes",
             listOf(
@@ -600,6 +676,36 @@ object PanelThemes {
         else -> resolve(themeId).name
     }
 
+    /**
+     * The Custom theme from the player's swatches. Text that would not read on the cards becomes white or ink
+     * ([readableText]); the muted text is the text eased toward the card as far as it still reads; a card as dark as
+     * the background gets a hairline border so it still shows.
+     */
+    private fun customTheme(colors: CustomThemeColors, accent: Color): PanelPalette {
+        val background = Color(colors.background)
+        val card = Color(colors.card)
+        val text = readableText(Color(colors.text), card)
+        val muted = mutedText(text, card)
+        // The cards carry the text, so they decide whether the theme counts as dark.
+        val dark = card.luminance() < 0.2f
+        return customPalette(
+            id = PanelThemeId.CUSTOM,
+            name = "Custom",
+            supportsCustomAccent = true,
+            primaryBackground = background,
+            panelBackground = card,
+            fourth = lerp(card, text, 0.1f),
+            panelBackgroundSelected = lerp(card, text, 0.18f),
+            primary = text,
+            secondary = muted,
+            accent = accent,
+            error = if (dark) Color(0xFFFF6B7A) else Color(0xFFB3261E),
+            cardBorder = lerp(card, text, 0.15f).takeIf { contrast(card, background) < 1.2f },
+            isDark = dark,
+            onAccentDark = INK,
+        )
+    }
+
     private fun customPalette(
         id: Int,
         name: String,
@@ -614,9 +720,11 @@ object PanelThemes {
         supportsCustomAccent: Boolean = false,
         dialogBackground: Color = fourth,
         cardBorder: Color? = null,
+        isDark: Boolean = primaryBackground.luminance() < 0.2f,
+        /** The dark choice for text on the accent; white is the other. */
+        onAccentDark: Color = if (isDark) primaryBackground else primary,
     ): PanelPalette {
-        val isDark = primaryBackground.luminance() < 0.2f
-        val onAccent = onAccentFor(accent, if (isDark) primaryBackground else primary)
+        val onAccent = onAccentFor(accent, onAccentDark)
         val solidAccent = VerticalFillSpec(baseColor = accent)
         return PanelPalette(
             id = id,
@@ -638,7 +746,7 @@ object PanelThemes {
             sliderFill = accent,
             lightning = accent,
             error = error,
-            onError = onAccentFor(error, if (isDark) primaryBackground else primary),
+            onError = onAccentFor(error, onAccentDark),
             activeTileFill = solidAccent,
             activeTileIconTint = onAccent,
             inactiveTileIconTint = secondary,

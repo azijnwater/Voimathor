@@ -123,9 +123,22 @@ class CapturePacingTest {
         assertTrue(watch.stalled(4_000_000_001L))
     }
 
-    @Test fun aStillStreamGetsAKeyframeRequestEachSecond() {
+    @Test fun aStaticStreamWithNoNewFramesMakesZeroKeyframeRequests() {
         val pacer = KeyframePacer()
-        val asks = (0..300).count { pacer.shouldRequest(it * 10_000_000L) } // 3 s in 10 ms steps
+        pacer.keyframeOut(0L)
+        val asks = (1..500).count { pacer.shouldRequest(it * 10_000_000L) } // 5 s static
+        assertEquals(0, asks)
+    }
+
+    @Test fun aMovingStreamWithoutKeyframesGetsARequestEveryTwoSeconds() {
+        val pacer = KeyframePacer()
+        pacer.keyframeOut(0L)
+        var asks = 0
+        for (i in 1..600) { // 6 s in 10 ms steps
+            val now = i * 10_000_000L
+            if (i % 10 == 0) pacer.nonKeyframeOut(now) // 10 fps P-frames
+            if (pacer.shouldRequest(now)) asks++
+        }
         assertEquals(3, asks)
     }
 
@@ -134,7 +147,7 @@ class CapturePacingTest {
         var asks = 0
         for (i in 0..300) {
             val now = i * 10_000_000L
-            if (i % 50 == 0) pacer.keyframeOut(now) // every 500 ms
+            if (i % 50 == 0) pacer.keyframeOut(now) else pacer.nonKeyframeOut(now)
             if (pacer.shouldRequest(now)) asks++
         }
         assertEquals(0, asks)

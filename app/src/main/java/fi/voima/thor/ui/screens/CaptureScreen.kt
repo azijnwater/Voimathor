@@ -6,6 +6,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.panel.model.PanelTile
+import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.replay.SaveFolderRows
 import fi.voima.thor.replay.ShortcutsSection
 import fi.voima.thor.replay.Replay
@@ -17,6 +18,7 @@ import fi.voima.thor.ui.assistant.AssistantTab
 import fi.voima.thor.ui.assistant.PanelSettings
 import fi.voima.thor.ui.assistant.ScreenshotSection
 import fi.voima.thor.ui.assistant.TileLocatorRow
+import fi.voima.thor.ui.power.PowerTab
 
 /** Capture: instant replay and screenshots, each with where its panel tile is. */
 @Composable
@@ -26,6 +28,7 @@ fun CaptureScreen() {
     val replay = remember { Replay.get(ctx) }
     val prefs by replay.settings.state.collectAsStateWithLifecycle()
     val status by replay.status.collectAsStateWithLifecycle()
+    val power by remember { VoimaPower.state(ctx) }.collectAsStateWithLifecycle()
     val panel = remember { PanelSettings(ctx) }
     val snap by panel.snapshot.collectAsStateWithLifecycle()
     val layout by panel.runtime.layout.collectAsStateWithLifecycle()
@@ -36,6 +39,8 @@ fun CaptureScreen() {
         prefs,
         status.state,
         openAccess = nav?.let { n -> { n.go(AppRoute(Dest.SYSTEM)) } },
+        yourGamesCount = power.settings.games.size,
+        openYourGames = nav?.let { n -> { n.go(AppRoute(Dest.POWER, PowerTab.GAMES.name)) } },
         tile = { TileLocatorRow(PanelTile.INSTANT_REPLAY.key, snap, layout, locate) },
         update = replay.settings::update,
     )

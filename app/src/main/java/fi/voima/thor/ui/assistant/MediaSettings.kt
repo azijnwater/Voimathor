@@ -57,10 +57,6 @@ internal fun MediaSettings(panel: PanelSettings, revision: Long) {
         }
         if (enabled) {
             SettingRow("Notification access", onClick = ::openAccess) { ActionPill(if (granted) "Granted" else "Grant access") }
-            ToggleRow(
-                "D-pad control", prefs.getBoolean(MediaAccess.DPAD, false),
-                "Takes input from the game. Press Up from the top tile row.",
-            ) { prefs.putBoolean(MediaAccess.DPAD, it) }
         }
     }
 }

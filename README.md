@@ -28,6 +28,9 @@ Voimathor replaces the Thor's stock bottom panel and takes care of everything ar
 loud the fan gets, what happens while the screen is off, and how the stick lights glow. One app, one setup, and Voima to
 walk you through it.
 
+**One app instead of three:** it does the jobs of a bottom-panel app, a power and fan app, and a sleep app, so you can
+uninstall those. The apps it took ideas from are under [Inspiration](#inspiration).
+
 ## Why bother
 
 - **More frames, same battery.** Auto aims for your frame target instead of guessing, and in our tests it held

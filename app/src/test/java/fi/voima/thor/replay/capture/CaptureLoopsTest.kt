@@ -43,11 +43,22 @@ class CaptureLoopsTest {
         assertEquals(listOf(0, 1, 2, 3, 4), encoder.released)
     }
 
-    @Test fun aStillStreamGetsAKeyframeRequestEachSecond() {
+    @Test fun aStaticStreamMakesZeroKeyframeRequestsWhileActiveNonKeyframesRequestEveryTwoSeconds() {
         val clock = FakeClock()
         val encoder = FakeEncoder(clock)
         val loop = DrainLoop(Track.VIDEO, encoder, RecordingSink(), clock.now, KeyframePacer())
-        repeat(31) { loop.step() } // 100 ms per empty wait: 3 s
+        // Initial keyframe, then 4 s of complete silence -> 0 keyframe requests.
+        encoder.outputs += buffer(0, 1_000L, key = true)
+        loop.step()
+        repeat(20) { loop.step() } // 200 ms per empty wait: 4 s
+        assertEquals(0, encoder.keyframeRequests)
+
+        // Now P-frames flow without a keyframe for 4 s -> 1 immediate request on resume after the 4 s pause + 2 more at 2 s and 4 s.
+        for (i in 1..20) {
+            encoder.outputs += buffer(i, (i + 1) * 200_000L, key = false)
+            loop.step()
+            loop.step() // 200 ms empty wait advances clock
+        }
         assertEquals(3, encoder.keyframeRequests)
     }
 
@@ -75,7 +86,7 @@ class CaptureLoopsTest {
         assertTrue("fake clock should have advanced past 12 s", clock.ns >= 12_000_000_000L)
         assertFalse(stopped.await(50, TimeUnit.MILLISECONDS))
         assertTrue(sink.failures.isEmpty())
-        assertTrue(encoder.keyframeRequests >= 10)
+        assertEquals("static/off screen must not wake codec with keyframe IPCs", 0, encoder.keyframeRequests)
         // Screen moves / wakes up again: a new keyframe flows to the sink.
         synchronized(encoder.outputs) { encoder.outputs += buffer(1, 13_000_000L, key = true) }
         val resumeDeadline = System.currentTimeMillis() + 2_000
@@ -85,13 +96,14 @@ class CaptureLoopsTest {
         capture.stop()
     }
 
-    @Test fun aKeyframeRequestErrorWhileIdleStillStopsCapture() {
+    @Test fun aKeyframeRequestErrorDuringActiveStreamStillStopsCapture() {
         val clock = FakeClock()
         val encoder = FakeEncoder(clock)
         val sink = RecordingSink()
         val stopped = CountDownLatch(1)
         val capture = VideoCapture(FakeVideoPlatform(encoder), args, sink, onStop = { stopped.countDown() }, nowNs = clock.now)
         encoder.throwOnKeyframe = IllegalStateException("codec died on setParameters")
+        encoder.outputs += buffer(1, 100_000L, key = false)
         assertNull(capture.start())
         assertTrue(stopped.await(2, TimeUnit.SECONDS))
         assertEquals(listOf(CaptureFailure.ENCODER), synchronized(sink) { sink.failures.toList() })
@@ -319,7 +331,7 @@ class CaptureLoopsTest {
 
     // Raw PCM audio feed & capture (deferred AAC encoding)
 
-    @Test fun rawAudioFeedEmitsFormatOnceAndPacksLittleEndianPcm() {
+    @Test fun rawAudioFeedEmitsFormatOncePacksLittleEndianAndSkipsSilentTicks() {
         val clock = FakeClock()
         val sink = RecordingSink()
         val game = FakeSource().apply {
@@ -327,7 +339,14 @@ class CaptureLoopsTest {
         }
         val feed = RawAudioFeed(game, null, sink, clock.now, clock.sleep)
         feed.step()
-        feed.step() // silence tick
+        // Empty reads AND all-zero digital silence chunks from REMOTE_SUBMIX emit 0 samples and 0 bytes.
+        game.chunks += ShortArray(TICK_SAMPLES) // all zeros
+        repeat(5) { feed.step() }
+        assertEquals(1, sink.samples.size)
+
+        // When audio resumes after 500 ms of silence, AudioClock re-anchors forward cleanly.
+        game.chunks += shortArrayOf(42, -42)
+        feed.step()
 
         assertEquals(
             listOf(Track.AUDIO to TrackFormat(TrackFormat.MIME_AUDIO_RAW, sampleRate = SAMPLE_RATE, channels = CHANNELS)),
@@ -342,9 +361,8 @@ class CaptureLoopsTest {
             first.bytes,
         )
         val second = sink.samples[1]
-        assertEquals(TICK_SAMPLES * 2, second.bytes.size)
-        assertTrue(second.bytes.all { it == 0.toByte() })
-        assertTrue(second.ptsUs > first.ptsUs)
+        assertEquals(4, second.bytes.size)
+        assertTrue("resumed audio PTS must jump past the 500 ms silent gap", second.ptsUs - first.ptsUs >= 500_000L)
     }
 
     @Test fun rawAudioFeedMixesGameAndMonoMic() {
@@ -368,7 +386,7 @@ class CaptureLoopsTest {
 
     @Test fun rawPcmAudioCaptureNeverOpensEncoderAndStopsCleanlyOnSourceError() {
         val events = Collections.synchronizedList(mutableListOf<String>())
-        val loopback = FakeSource(events = events, name = "loopback")
+        val loopback = FakeSource(events = events, name = "loopback").apply { fill = 1 }
         val platform = FakeAudioPlatform(loopback, mic = null, encoder = null)
         val sink = RecordingSink()
         val capture = AudioCapture(platform, withMic = false, sink, sleepNs = { Thread.sleep(1) }, rawPcm = true)

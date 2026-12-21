@@ -30,6 +30,7 @@ enum class PanelTile(
         defaultOn = true,
         category = TileCategory.DISPLAY,
         dualScreenOnly = true,
+        supportsLongPress = true,
     ),
     PERFORMANCE_MODE(
         key = "performance_mode",
@@ -56,18 +57,21 @@ enum class PanelTile(
         defaultLabel = "Controller Layout",
         defaultOn = true,
         category = TileCategory.CONTROLS,
+        supportsLongPress = true,
     ),
     CHARGING_SEPARATION(
         key = "charging_separation",
         defaultLabel = "Direct Power Supply",
         defaultOn = true,
         category = TileCategory.POWER,
+        supportsLongPress = true,
     ),
     VIBRATION(
         key = "vibration",
-        defaultLabel = "Vibration",
+        defaultLabel = "System Vibration",
         defaultOn = true,
         category = TileCategory.CONTROLS,
+        supportsLongPress = true,
     ),
     AMBIENT_LIGHT(
         key = "ambient_light",
@@ -87,6 +91,7 @@ enum class PanelTile(
         defaultLabel = "Theme Mode",
         defaultOn = true,
         category = TileCategory.DISPLAY,
+        supportsLongPress = true,
     ),
     REFRESH_RATE(
         key = "refresh_rate",
@@ -114,12 +119,14 @@ enum class PanelTile(
         defaultLabel = "Do Not Disturb",
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
+        supportsLongPress = true,
     ),
     AIRPLANE_MODE(
         key = "airplane_mode",
         defaultLabel = "Airplane Mode",
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
+        supportsLongPress = true,
     ),
     SCREEN_CAST(
         key = "screen_cast",
@@ -130,10 +137,11 @@ enum class PanelTile(
     ),
     MUTE(
         key = "mute",
-        defaultLabel = "Mute",
+        defaultLabel = "Media Mute",
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
         isHostTile = true,
+        supportsLongPress = true,
     ),
     NIGHT_LIGHT(
         key = "night_light",
@@ -141,12 +149,14 @@ enum class PanelTile(
         defaultOn = false,
         category = TileCategory.DISPLAY,
         isHostTile = true,
+        supportsLongPress = true,
     ),
     TOUCH_LOCK(
         key = "touch_lock",
         defaultLabel = "Touch Lock",
         defaultOn = false,
         category = TileCategory.DISPLAY,
+        dualScreenOnly = true,
     ),
     SCREENSHOT(
         key = "screenshot",
@@ -157,9 +167,10 @@ enum class PanelTile(
     ),
     SCREEN_RECORD(
         key = "screen_record",
-        defaultLabel = "Screen Record",
+        defaultLabel = "Record Screen",
         defaultOn = false,
         category = TileCategory.CAPTURE,
+        supportsLongPress = true,
     ),
     INSTANT_REPLAY(
         key = "instant_replay",
@@ -175,6 +186,7 @@ enum class PanelTile(
         defaultOn = false,
         category = TileCategory.PERFORMANCE,
         isHostTile = true,
+        supportsLongPress = true,
     ),
     CLOSE_GAME(
         key = "close_game",
@@ -197,6 +209,7 @@ enum class PanelTile(
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
         isHostTile = true,
+        supportsLongPress = true,
     ),
     SWAP_SCREENS(
         key = "swap_screens",
@@ -209,10 +222,11 @@ enum class PanelTile(
         defaultLabel = "Trigger Mode",
         defaultOn = false,
         category = TileCategory.CONTROLS,
+        supportsLongPress = true,
     ),
     CHARGE_LIMIT_80(
         key = "charge_limit_80",
-        defaultLabel = "80% Charge Limit",
+        defaultLabel = "Charge Limit",
         defaultOn = false,
         category = TileCategory.POWER,
         supportsLongPress = true,
@@ -234,6 +248,7 @@ enum class PanelTile(
         defaultLabel = "Keep Screen On",
         defaultOn = false,
         category = TileCategory.DISPLAY,
+        supportsLongPress = true,
     ),
     PREVENT_ACCIDENTAL_HOME(
         key = "prevent_accidental_home",
@@ -263,9 +278,10 @@ enum class PanelTile(
     ),
     MIC_MUTE(
         key = "mic_mute",
-        defaultLabel = "Mic Mute",
+        defaultLabel = "Mute Mic",
         defaultOn = true,
         category = TileCategory.CONNECTIVITY,
+        supportsLongPress = true,
     ),
     ;
 

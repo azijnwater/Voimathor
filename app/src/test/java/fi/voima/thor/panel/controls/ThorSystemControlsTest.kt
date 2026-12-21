@@ -2,6 +2,7 @@ package fi.voima.thor.panel.controls
 
 import android.app.ActivityManager
 import android.content.SharedPreferences
+import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.host.HostTileId
 import fi.voima.thor.panel.host.HostTileState
@@ -118,9 +119,10 @@ class ThorSystemControlsTest {
         override fun isInteractive(): Boolean = interactive
         override fun isKeyguardLocked(): Boolean = keyguardLocked
         override fun getDisplayBrightnessInfoReflection(displayId: Int): DisplayBrightnessInfo? = brightnessInfo[displayId]
+        var reflectionBrightnessSucceeds = true
         override fun setDisplayBrightnessReflection(displayId: Int, linear: Float, temporary: Boolean): Boolean {
             reflectionBrightnessWrites += Triple(displayId, linear, temporary)
-            return true
+            return reflectionBrightnessSucceeds
         }
         override fun getMusicVolumeRange(): Pair<Int, Int> = musicMin to musicMax
         override fun getMusicVolume(): Int = currentMusicVolume
@@ -179,25 +181,31 @@ class ThorSystemControlsTest {
             brightnessInfoReads++
             return null
         }
+        var brightnessWritesSucceed = true
         override fun setTemporaryDisplayBrightness(displayId: Int, linear: Float): Boolean {
             brightnessWrites += Triple(displayId, linear, true)
-            return true
+            return brightnessWritesSucceed
         }
         override fun setDisplayBrightness(displayId: Int, linear: Float): Boolean {
             brightnessWrites += Triple(displayId, linear, false)
-            return true
+            return brightnessWritesSucceed
         }
         override fun getImePinMode(): Int = currentImePinMode
         override fun setImePinMode(mode: Int): Boolean { currentImePinMode = mode; return true }
-        override fun swapDisplayTasks(): Boolean { swapCalled = true; return true }
-        override fun clearRecentTasks(): Boolean { clearRecentCalled = true; return true }
+        override fun swapDisplayTasks(): Int { swapCalled = true; return 1 }
+        override fun clearRecentTasks(): Int { clearRecentCalled = true; return 3 }
         override fun forceStopPackage(packageName: String): Boolean { forceStopped += packageName; return true }
         override fun lockScreen(): Boolean = true
         override fun setWifiEnabled(enabled: Boolean): Boolean { wifiBackendValue = enabled; return true }
         override fun setBluetoothEnabled(enabled: Boolean): Boolean { btBackendValue = enabled; return true }
         override fun setDoNotDisturb(enabled: Boolean): Boolean { dndBackendValue = enabled; return true }
         override fun setAirplaneMode(enabled: Boolean): Boolean { airplaneBackendValue = enabled; return true }
-        override fun isMicrophoneMuted(): Boolean? = if (micBackendAvailable) micBackendMuted else null
+        var castInfoReads = 0
+        var micMuteReads = 0
+        override fun isMicrophoneMuted(): Boolean? {
+            micMuteReads++
+            return if (micBackendAvailable) micBackendMuted else null
+        }
         override fun setMicrophoneMuted(muted: Boolean): Boolean {
             if (!micBackendAvailable) return false
             micBackendMuted = muted
@@ -206,7 +214,10 @@ class ThorSystemControlsTest {
         }
         override fun getSurfaceFlingerFlips(): Long? = null
         override fun getPerGameFps(): Float? = null
-        override fun getScreenCastInfo(): ScreenCastInfo? = castInfo
+        override fun getScreenCastInfo(): ScreenCastInfo? {
+            castInfoReads++
+            return castInfo
+        }
         override fun disconnectScreenCast(): Boolean { castDisconnected = true; return true }
         override fun captureScreenshot(target: ScreenshotTarget, combineBoth: Boolean): Result<String> = Result.success("/tmp/shot.png")
         override fun sendInputKeyEvent(displayId: Int, keyCode: Int): Boolean = true
@@ -224,7 +235,7 @@ class ThorSystemControlsTest {
         val backend = FakeBackend()
         val prefs = newPrefs()
         var now = 1_000L
-        val controls = ThorSystemControls(platform, backend, prefs, clockMs = { now })
+        val controls = ThorSystemControls(platform, backend, prefs, clockMs = { now }, brightnessExecutor = Executor { it.run() })
         return Triple(controls, platform, backend)
     }
 
@@ -371,12 +382,60 @@ class ThorSystemControlsTest {
         platform.brightnessInfo[Thor.TOP_DISPLAY] =
             DisplayBrightnessInfo(brightness = 0.5f, min = 0f, max = 1f, adjustedBrightness = 0.5f)
         val controls = ThorSystemControls(platform, backend, newPrefs(), clockMs = { 1000L }, brightnessExecutor = { it.run() })
-        val readsAfterInit = backend.brightnessInfoReads
+        assertEquals(0, backend.brightnessInfoReads)
 
         for (pct in 1..20) controls.setTopBrightness(pct, temporary = true)
 
-        assertEquals(readsAfterInit, backend.brightnessInfoReads)
+        // Cached after the first write; 19 subsequent writes do not re-read the range.
+        assertEquals(1, backend.brightnessInfoReads)
         assertEquals(20, backend.brightnessWrites.size)
+    }
+
+    @Test
+    fun `startup init and external broadcasts avoid privileged cast and mic queries`() {
+        val platform = FakePlatform()
+        platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE] =
+            ThorSystemControls.DISPLAY_MODE_DUAL.toString()
+        platform.props[ThorSystemControls.PROP_TEMP_DISABLED_TOUCH] = ThorSystemControls.TOUCH_DISABLE_BOTTOM
+        val backend = FakeBackend().apply {
+            castInfo = ScreenCastInfo(active = true, deviceName = "TV")
+            micBackendMuted = true
+        }
+
+        val controls = ThorSystemControls(platform, backend, newPrefs(), clockMs = { 1000L })
+        // Display mode and touch lock are seeded synchronously for blanking without privileged IPC.
+        assertEquals(ThorSystemControls.DISPLAY_MODE_DUAL, controls.state.value.displayMode)
+        assertTrue(controls.state.value.touchLock)
+        assertEquals(0, backend.castInfoReads)
+        assertEquals(0, backend.micMuteReads)
+
+        // Background bootstrap refresh without privileged cast/mic does not wake the worker.
+        controls.refreshAll(includePrivilegedCast = false)
+        assertEquals(0, backend.castInfoReads)
+        assertEquals(0, backend.micMuteReads)
+
+        // Connectivity and display-mode broadcasts update only their fields without privileged IPC.
+        platform.settings[SettingsNamespace.GLOBAL to android.provider.Settings.Global.WIFI_ON] = "1"
+        platform.settings[SettingsNamespace.GLOBAL to android.provider.Settings.Global.BLUETOOTH_ON] = "1"
+        controls.onExternalConnectivityChanged()
+        assertTrue(controls.state.value.wifiEnabled)
+        assertTrue(controls.state.value.bluetoothEnabled)
+        assertEquals(0, backend.castInfoReads)
+        assertEquals(0, backend.micMuteReads)
+
+        platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE] =
+            ThorSystemControls.DISPLAY_MODE_TOP_ONLY.toString()
+        assertEquals(ThorSystemControls.DISPLAY_MODE_TOP_ONLY, controls.onExternalDisplayModeChanged())
+        assertFalse(controls.state.value.touchLock)
+        assertEquals(0, backend.castInfoReads)
+        assertEquals(0, backend.micMuteReads)
+
+        // Full panel-open refresh with privileged cast & mic queries both once.
+        controls.refreshAll(includePrivilegedCast = true)
+        assertEquals(1, backend.castInfoReads)
+        assertEquals(1, backend.micMuteReads)
+        assertTrue(controls.state.value.screenCast.active)
+        assertTrue(controls.state.value.micMuted)
     }
 
     @Test
@@ -424,15 +483,35 @@ class ThorSystemControlsTest {
             adjustedBrightness = 0.75f,
         )
 
+        fun outsideChanges() = PanelEvents.all().count { it.kind == "Top brightness" && it.detail.endsWith("changed outside the panel") }
+        val outsideBefore = outsideChanges()
+
         // Within 250 ms grace -> ignored.
         now = 1200L
         controls.onExternalDisplayBrightnessChanged(Thor.TOP_DISPLAY)
         assertEquals(40, controls.state.value.topBrightness)
+        assertEquals(outsideBefore, outsideChanges())
 
-        // Past 250 ms grace -> live adjustedBrightness (75%) is reflected.
+        // Past 250 ms grace -> live adjustedBrightness (75%) is reflected and recorded.
         now = 1260L
         controls.onExternalDisplayBrightnessChanged(Thor.TOP_DISPLAY)
         assertEquals(75, controls.state.value.topBrightness)
+        assertEquals(outsideBefore + 1, outsideChanges())
+
+        // Brightness changed while panel was closed is detected and logged on refreshAll (panel open).
+        now = 2000L
+        platform.brightnessInfo[Thor.TOP_DISPLAY] = DisplayBrightnessInfo(
+            brightness = 0.25f,
+            min = 0f,
+            max = 1f,
+            adjustedBrightness = 0.25f,
+        )
+        controls.refreshAll(includePrivilegedCast = false)
+        assertEquals(25, controls.state.value.topBrightness)
+        assertEquals(
+            "25 %, changed outside the panel",
+            PanelEvents.all().last { it.kind == "Top brightness" }.detail,
+        )
     }
 
     @Test
@@ -577,8 +656,8 @@ class ThorSystemControlsTest {
         controls.setKeyMapperEnabled(false)
         controls.setKeepScreenOn(true)
         controls.setPreventAccidentalHome(false)
-        assertTrue(controls.swapScreens())
-        assertTrue(controls.clearAllTasks())
+        assertEquals(1, controls.swapScreens())
+        assertEquals(3, controls.clearAllTasks())
 
         assertFalse(controls.state.value.vibrationEnabled)
         assertFalse(controls.state.value.forceLandscape)
@@ -629,7 +708,7 @@ class ThorSystemControlsTest {
             override fun setSticks(on: Boolean) = Unit
             override fun setBrightness(percent: Int) = Unit
             override fun pick(chipId: String) = Unit
-            override fun openApp() = Unit
+            override fun openApp() = false
             override fun refresh() = Unit
         }
         LightsPanelContract.install(lights)
@@ -729,5 +808,56 @@ class ThorSystemControlsTest {
 
         assertNull(RootShellControlBackend.parseSensorPrivacyMicMuted(""))
         assertNull(RootShellControlBackend.parseSensorPrivacyMicMuted("service not found"))
+    }
+
+    @Test
+    fun `volume drag coalesces intermediate steps and single output overrides dual`() {
+        val queued = ArrayDeque<Runnable>()
+        val platform = FakePlatform()
+        val backend = FakeBackend()
+        val prefs = newPrefs()
+        val controls = ThorSystemControls(
+            platform = platform,
+            backend = backend,
+            prefs = prefs,
+            clockMs = { 1_000L },
+            brightnessExecutor = Executor { queued.add(it) },
+        )
+
+        // Rapid dual drag while executor is stalled: intermediate steps must coalesce.
+        controls.setDualVolume(20, temporary = true)
+        controls.setDualVolume(40, temporary = true)
+        controls.setDualVolume(60, temporary = true)
+        // Before draining, a single-output gesture on Top overrides the pending Dual write for Top.
+        controls.setPrimaryVolume(80, temporary = false)
+
+        while (queued.isNotEmpty()) queued.removeFirst().run()
+
+        // Top received the final 80% step (12/15), Bottom received the coalesced 60% step (9/15).
+        assertEquals(ThorSystemControls.percentToStep(80, 0, 15), platform.currentMusicVolume)
+        assertEquals(80, controls.state.value.primaryVolume)
+        assertFalse(controls.state.value.isDualVolumeActive)
+    }
+
+    @Test
+    fun `bottom brightness failure restores measured level and emits notice`() {
+        val platform = FakePlatform().apply { reflectionBrightnessSucceeds = false }
+        val backend = FakeBackend().apply { brightnessWritesSucceed = false }
+        platform.brightnessInfo[Thor.BOTTOM_DISPLAY] = DisplayBrightnessInfo(0.4f, 0f, 1f, 0.4f)
+        val prefs = newPrefs()
+        val notices = mutableListOf<String>()
+        val controls = ThorSystemControls(
+            platform = platform,
+            backend = backend,
+            prefs = prefs,
+            clockMs = { 1_000L },
+            brightnessExecutor = Executor { it.run() },
+        ).apply { onNotice = { notices += it } }
+
+        controls.setBottomBrightness(90, temporary = false)
+
+        assertEquals(40, controls.state.value.bottomBrightness)
+        assertFalse(controls.state.value.isDualBrightnessActive)
+        assertTrue(notices.contains("Couldn't set bottom brightness"))
     }
 }

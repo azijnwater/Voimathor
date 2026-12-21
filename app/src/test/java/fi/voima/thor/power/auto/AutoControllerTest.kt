@@ -232,4 +232,37 @@ class AutoControllerTest {
         fresh.step(sample(late = 4, busy = 86))
         assertFalse(fresh.memoryMissed)
     }
+
+    // ---- Frame generation ----
+
+    private fun fg(fps: Double = 60.0, late: Long = 0, repeats: Long = 0, real: Double = 30.0, busy: Int = 50) =
+        AutoSample(fps, late, true, busy, 50, 60, 60, repeats = repeats, frameGen = 2, realFps = real)
+
+    @Test fun withFrameGenerationAFewOneRefreshRepeatsDoNotHoldTheGpuUp() {
+        assertEquals("its pacing jitter isn't a miss", 1, controller().run(5, fg(late = 1, repeats = 1)).gpuLevel)
+        assertEquals(1, controller().run(5, fg(late = 2, repeats = 2)).gpuLevel)
+        val plain = AutoSample(60.0, 1, true, 50, 50, 60, 60, repeats = 1)
+        assertEquals("the same repeats without it still count", 0, controller().run(30, plain).gpuLevel)
+    }
+
+    @Test fun withFrameGenerationRunsOfRepeatsAndLongGapsStillCount() {
+        val runs = controller(start = 3)
+        runs.step(fg(late = 3, repeats = 3, busy = 95))
+        assertEquals("three repeats a second are more than jitter", 2, runs.step(fg(late = 3, repeats = 3, busy = 95)).gpuLevel)
+        val long = controller(start = 3)
+        repeat(3) { long.step(fg(late = 2, repeats = 1, busy = 95)) }
+        assertEquals("a gap longer than one refresh counts", 2, long.step(fg(late = 2, repeats = 1, busy = 95)).gpuLevel)
+    }
+
+    @Test fun withFrameGenerationTheRealRateFallingShortIsAMiss() {
+        val c = controller(start = 3)
+        c.step(fg(real = 25.0, busy = 95))
+        assertEquals("25 rendered times 2 is under 60", 2, c.step(fg(real = 25.0, busy = 95)).gpuLevel)
+        assertEquals("29.5 rendered times 2 is on target", 1, controller().run(5, fg(real = 29.5)).gpuLevel)
+        // A short rendered rate must not also count as on-target (which would lower GPU / park big core when idle).
+        val idleGpu = controller(park = true)
+        val after = idleGpu.run(25, fg(fps = 60.0, real = 25.0, busy = 50))
+        assertEquals("short real rate never lowers GPU", 0, after.gpuLevel)
+        assertFalse("short real rate never parks big core", after.park)
+    }
 }

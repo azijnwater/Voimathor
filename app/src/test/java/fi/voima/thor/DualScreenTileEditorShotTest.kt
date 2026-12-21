@@ -43,7 +43,7 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * Renders offline before/after verification PNGs of the Dual-Screen Tile Editor:
- * - `top.png`: Display 0 (`w832dp-h420dp-land-xxhdpi`) opened from SetupWizard's "Make it yours" step.
+ * - `top.png`: Display 0 (`w832dp-h420dp-land-xxhdpi`) opened from SetupWizard's "Your panel tiles" step.
  * - `bottom.png`: Display 4 (`1240×1080`) in `VOIMATHOR` light theme, Page 3 of 3 with 7 tiles + circular `+` slot.
  *
  * Skipped unless `VOIMA_SHOTS` is set in the environment.
@@ -103,7 +103,7 @@ class DualScreenTileEditorShotTest {
             rule.mainClock.advanceTimeBy(400)
         }
         settle()
-        listOf("Let's go", "Continue", "Continue", "Continue", "Got it").forEach { btn ->
+        listOf("Let's go", "Continue", "Continue", "Continue").forEach { btn ->
             rule.onAllNodesWithText(btn).onFirst().performSemanticsAction(SemanticsActions.OnClick)
             settle()
         }

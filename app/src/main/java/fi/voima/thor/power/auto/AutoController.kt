@@ -17,6 +17,12 @@ data class AutoSample(
     val gpuC: Int? = null,
     /** `PowerManager.THERMAL_STATUS_*`. */
     val thermalStatus: Int = 0,
+    /** Late frames this second that came exactly one refresh late. */
+    val repeats: Long = 0,
+    /** Frame generation's multiplier while it's on, else null. */
+    val frameGen: Int? = null,
+    /** Frames the game rendered itself this second while frame generation is on. */
+    val realFps: Double? = null,
 )
 
 /** The controller's output after a step. */
@@ -103,7 +109,7 @@ class AutoController(
 
     fun step(s: AutoSample): AutoStep {
         tick++
-        lateWindow.addLast(if (s.rendering) s.late else 0)
+        lateWindow.addLast(if (s.rendering) countedLate(s) else 0)
         if (lateWindow.size > WINDOW) lateWindow.removeFirst()
         idleTicks = if (s.rendering) 0 else idleTicks + 1
         val hot = s.thermalStatus >= THERMAL_CRITICAL || (s.cpuC ?: 0) >= HOT_C || (s.gpuC ?: 0) >= HOT_C
@@ -131,11 +137,19 @@ class AutoController(
         watchLeft = 0
     }
 
+    /**
+     * Late frames that count. With frame generation, a few frames a second shown one refresh late are its pacing
+     * jitter, which no GPU level fixes; more than [ISOLATED_REPEATS], or longer gaps, still count.
+     */
+    private fun countedLate(s: AutoSample): Long =
+        if (s.frameGen != null && s.repeats <= ISOLATED_REPEATS) (s.late - s.repeats).coerceAtLeast(0) else s.late
+
     private fun rendering(s: AutoSample) {
         val lateOver = lateWindow.sum() > rule.lateAllowed
-        val under = s.fps < targetFps - MISS_FPS
+        val realShort = s.frameGen != null && s.realFps != null && s.realFps * s.frameGen < targetFps - MISS_FPS
+        val under = s.fps < targetFps - MISS_FPS || realShort
         underRun = if (under) underRun + 1 else 0
-        val onTarget = s.fps >= targetFps - ON_TARGET_FPS && !lateOver
+        val onTarget = s.fps >= targetFps - ON_TARGET_FPS && !realShort && !lateOver
         val miss = underRun >= 2 || lateOver
 
         if (miss) {
@@ -214,5 +228,6 @@ class AutoController(
         const val CORE_BUSY = 90
         const val HOT_C = 90
         const val THERMAL_CRITICAL = 4
+        const val ISOLATED_REPEATS = 2L
     }
 }

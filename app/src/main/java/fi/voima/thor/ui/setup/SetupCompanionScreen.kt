@@ -3,10 +3,6 @@ package fi.voima.thor.ui.setup
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,10 +23,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -38,16 +33,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import fi.voima.thor.panel.ui.SetupCompanionKind
 import fi.voima.thor.panel.ui.SetupCompanionState
-import fi.voima.thor.ui.celsius
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
@@ -110,27 +101,47 @@ fun SetupCompanionScreen(
 }
 
 @Composable
+private fun CompanionBubble(title: String, line: String, night: Boolean = false) {
+    val fill = when {
+        night -> Color(0xFF273149)
+        Voima.Dark -> Voima.Sunken
+        else -> Voima.Raised
+    }
+    Column(
+        Modifier.speechBubble(fill, belowSeal = true).padding(horizontal = 32.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Txt(
+            title,
+            style = VoimaType.Title.copy(
+                fontSize = 30.sp, lineHeight = 36.sp,
+                color = if (night) Color.White else Voima.Text, textAlign = TextAlign.Center,
+            ),
+            maxLines = 2,
+        )
+        Txt(
+            line,
+            style = VoimaType.Body.copy(
+                fontSize = 21.sp, lineHeight = 28.sp,
+                color = if (night) Color(0xFFD4DFF5) else Voima.Muted, textAlign = TextAlign.Center,
+            ),
+        )
+    }
+}
+
+@Composable
 private fun WelcomeCompanion() {
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            SealCompanion(mood = SealMood.WAVING, size = 280.dp)
-        }
-        Spacer(Modifier.height(16.dp))
-        Txt(
-            "Hi, I'm Voima!",
-            style = VoimaType.Title.copy(fontSize = 34.sp, lineHeight = 40.sp, textAlign = TextAlign.Center),
-        )
-        Spacer(Modifier.height(10.dp))
-        Txt(
-            "I'll hang out down here while we set up your Thor.",
-            style = VoimaType.Body.copy(fontSize = 20.sp, lineHeight = 28.sp, color = Voima.Muted, textAlign = TextAlign.Center),
-        )
+        SealCompanion(mood = SealMood.WAVING, size = 280.dp)
+        Spacer(Modifier.height(18.dp))
+        CompanionBubble("Hi, I'm Voima!", "I'll take the bottom bunk. You take the top!")
         Spacer(Modifier.height(28.dp))
-        MiniClamshellBadge(label = "Both screens active")
+        MiniClamshellBadge(label = "Choose above, preview below")
     }
 }
 
@@ -139,12 +150,6 @@ private fun LightsCompanion(state: SetupCompanionState) {
     val leftColor = Color(state.stickLeftArgb)
     val rightColor = Color(state.stickRightArgb)
     val brightness = state.stickBrightness.coerceIn(0.15f, 1f)
-    val glowScale = rememberInfiniteTransition(label = "lights_glow").animateFloat(
-        initialValue = 0.90f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "glow",
-    )
 
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 44.dp, vertical = 36.dp),
@@ -156,31 +161,28 @@ private fun LightsCompanion(state: SetupCompanionState) {
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GlowingStickRing("L", leftColor, brightness * glowScale.value)
-            SealCompanion(
-                mood = SealMood.GLOWING,
-                size = 220.dp,
-                glowLeft = leftColor.copy(alpha = brightness),
-                glowRight = rightColor.copy(alpha = brightness),
-            )
-            GlowingStickRing("R", rightColor, brightness * glowScale.value)
+            GlowingStickRing("L", leftColor, brightness)
+            key(state.stickLabel) {
+                SealCompanion(
+                    mood = SealMood.GLOWING,
+                    size = 220.dp,
+                    glowLeft = leftColor.copy(alpha = brightness),
+                    glowRight = rightColor.copy(alpha = brightness),
+                )
+            }
+            GlowingStickRing("R", rightColor, brightness)
         }
-        Spacer(Modifier.height(28.dp))
-        Box(
-            modifier = Modifier
-                .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
-                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
-                .padding(horizontal = 24.dp, vertical = 10.dp),
-        ) {
-            Txt(
-                state.stickLabel,
-                style = VoimaType.Heading.copy(fontSize = 22.sp, color = Color.White),
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        Txt(
-            "Your real sticks update as you pick.",
-            style = VoimaType.Body.copy(fontSize = 18.sp, color = Color(0xFFB5C0D6)),
+        Spacer(Modifier.height(22.dp))
+        CompanionBubble(
+            state.stickLabel,
+            when (state.stickLabel) {
+                "Thor's own" -> "Pick a colour for my flippers!"
+                "Ember" -> "Toasty flippers! Just how I like them."
+                "Ice" -> "Brrr! Feels like home."
+                "Rainbow" -> "Why pick just one colour?"
+                else -> "Look! My flippers match your sticks."
+            },
+            night = true,
         )
     }
 }
@@ -223,51 +225,23 @@ private fun GlowingStickRing(label: String, color: Color, intensity: Float) {
 
 @Composable
 private fun ReplayCompanion(state: SetupCompanionState) {
-    val activeColor = if (state.replayEnabled) Color(0xFF10B981) else Voima.Accent
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 36.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(32.dp),
-        ) {
-            SealCompanion(mood = SealMood.PLAYFUL, size = 230.dp)
-            Column(
-                modifier = Modifier
-                    .width(340.dp)
-                    .background(Voima.Raised, RoundedCornerShape(28.dp))
-                    .border(1.5.dp, activeColor.copy(alpha = 0.45f), RoundedCornerShape(28.dp))
-                    .padding(26.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(18.dp)
-                            .background(activeColor.copy(alpha = 0.22f), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(Modifier.size(10.dp).background(activeColor, CircleShape))
-                    }
-                    Txt(
-                        if (state.replayEnabled) "Buffering" else "Off for now",
-                        style = VoimaType.Heading.copy(fontSize = 22.sp, color = activeColor),
-                    )
-                }
-                Txt(
-                    "Last ${state.replayLengthLabel}",
-                    style = VoimaType.Title.copy(fontSize = 36.sp, lineHeight = 42.sp),
-                )
-                Txt(
-                    "Tap Instant Replay on the panel to save a clip. Your sticks flash green when it's saved.",
-                    style = VoimaType.Body.copy(fontSize = 17.sp, lineHeight = 24.sp, color = Voima.Muted),
-                )
-            }
+        SealCompanion(if (state.replayEnabled) SealMood.PLAYFUL else SealMood.PEEKING, size = 260.dp)
+        Spacer(Modifier.height(18.dp))
+        if (state.replayEnabled) {
+            CompanionBubble(
+                "Replay on",
+                "While recording, tap Instant replay to save the last ${state.replayLengthLabel}. A notice confirms the save. With Manage lights on, the sticks flash green.",
+            )
+        } else {
+            CompanionBubble(
+                "Replay off",
+                "Tap Instant replay to turn it on. Tap again while recording to save a clip. You can also turn it on in Capture.",
+            )
         }
     }
 }
@@ -290,17 +264,13 @@ private fun SleepCompanion(state: SetupCompanionState) {
             drawCircle(Color(0xFFE0E7FF).copy(alpha = 0.55f), radius = 2.dp.toPx(), center = Offset(size.width * 0.34f, size.height * 0.22f))
             drawCircle(Color(0xFFE0E7FF).copy(alpha = 0.7f), radius = 2.5.dp.toPx(), center = Offset(size.width * 0.56f, size.height * 0.30f))
         }
-        SealCompanion(mood = SealMood.SLEEPY, size = 250.dp)
-        Spacer(Modifier.height(14.dp))
-        Txt(
+        SealCompanion(if (state.sleepEnabled) SealMood.SLEEPY else SealMood.PATIENT, size = 250.dp)
+        Spacer(Modifier.height(18.dp))
+        CompanionBubble(
             if (state.sleepEnabled) "Sleep mode on" else "Sleep mode off",
-            style = VoimaType.Title.copy(fontSize = 30.sp, color = Color(0xFFF1F5F9)),
-        )
-        Spacer(Modifier.height(8.dp))
-        Txt(
-            if (state.sleepEnabled) "I'll put things back when you wake your Thor."
-            else "Your Thor will use its usual sleep settings.",
-            style = VoimaType.Body.copy(fontSize = 18.sp, lineHeight = 26.sp, color = Color(0xFFA5B4CE), textAlign = TextAlign.Center),
+            if (state.sleepEnabled) "One little nap... I'll put things back when you wake up."
+            else "Still awake! Your Thor will sleep as usual.",
+            night = true,
         )
     }
 }
@@ -313,16 +283,8 @@ private fun FinishCompanion() {
         verticalArrangement = Arrangement.Center,
     ) {
         SealCompanion(mood = SealMood.CHEERING, size = 280.dp)
-        Spacer(Modifier.height(16.dp))
-        Txt(
-            "All set! Go play.",
-            style = VoimaType.Title.copy(fontSize = 36.sp, lineHeight = 42.sp, textAlign = TextAlign.Center),
-        )
-        Spacer(Modifier.height(10.dp))
-        Txt(
-            "You can change any of this in Voimathor at any time.",
-            style = VoimaType.Body.copy(fontSize = 19.sp, lineHeight = 27.sp, color = Voima.Muted, textAlign = TextAlign.Center),
-        )
+        Spacer(Modifier.height(18.dp))
+        CompanionBubble("High flipper!", "We did it. What are we playing first?")
     }
 }
 

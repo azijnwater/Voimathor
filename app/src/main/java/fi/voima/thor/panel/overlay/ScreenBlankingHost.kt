@@ -125,10 +125,13 @@ class ScreenBlankingHost(
     val isDisplaysOff: Boolean get() = state.displaysOff
 
     /** Applies blanking overlays to match [displayMode] (`0`=Dual, `1`=Top only, `2`=Bottom only). */
-    fun applyDisplayMode(displayMode: Int) {
+    fun applyDisplayMode(displayMode: Int, onAttachFailed: ((Int) -> Unit)? = null) {
         runOnMain {
             updateState(state.withDisplayMode(displayMode))
-            syncBlankingWindows()
+            val ok = syncBlankingWindows()
+            if (!ok) {
+                onAttachFailed?.invoke(displayMode)
+            }
         }
     }
 
@@ -136,10 +139,28 @@ class ScreenBlankingHost(
      * Turns both OLED displays off (`off = true`) while keeping Android awake, or restores the
      * previous [DisplayBlankingState.displayMode] (`off = false`).
      */
-    fun setDisplaysOff(off: Boolean) {
+    fun setDisplaysOff(off: Boolean, onResult: ((Boolean) -> Unit)? = null) {
         runOnMain {
-            updateState(state.withDisplaysOff(off, nowElapsedMs()))
-            syncBlankingWindows()
+            if (!off) {
+                updateState(state.withDisplaysOff(false, nowElapsedMs()))
+                syncBlankingWindows()
+                onResult?.invoke(true)
+                return@runOnMain
+            }
+            val prevState = state
+            val hadTop = topEntry != null
+            val hadBottom = bottomEntry != null
+            updateState(state.withDisplaysOff(true, nowElapsedMs()))
+            val topOk = blankDisplay(Thor.TOP_DISPLAY)
+            val bottomOk = if (topOk) blankDisplay(Thor.BOTTOM_DISPLAY) else false
+            if (!topOk || !bottomOk) {
+                if (!hadTop) removeEntryImmediate(Thor.TOP_DISPLAY)
+                if (!hadBottom) removeEntryImmediate(Thor.BOTTOM_DISPLAY)
+                updateState(prevState)
+                onResult?.invoke(false)
+            } else {
+                onResult?.invoke(true)
+            }
         }
     }
 
@@ -212,26 +233,28 @@ class ScreenBlankingHost(
         }
     }
 
-    private fun syncBlankingWindows() {
+    private fun syncBlankingWindows(): Boolean {
+        var ok = true
         if (state.shouldBlankTop) {
-            blankDisplay(Thor.TOP_DISPLAY)
+            if (!blankDisplay(Thor.TOP_DISPLAY)) ok = false
         } else {
             unblankDisplay(Thor.TOP_DISPLAY)
         }
         if (state.shouldBlankBottom) {
-            blankDisplay(Thor.BOTTOM_DISPLAY)
+            if (!blankDisplay(Thor.BOTTOM_DISPLAY)) ok = false
         } else {
             unblankDisplay(Thor.BOTTOM_DISPLAY)
         }
+        return ok
     }
 
-    private fun blankDisplay(displayId: Int) {
+    private fun blankDisplay(displayId: Int): Boolean {
         val existing = if (displayId == Thor.TOP_DISPLAY) topEntry else bottomEntry
-        if (existing != null) return
+        if (existing != null) return true
 
-        val display = displayManager?.getDisplay(displayId) ?: return
+        val display = displayManager?.getDisplay(displayId) ?: return false
         val displayContext = context.applicationContext.createDisplayContext(display)
-        val wm = displayContext.getSystemService(WindowManager::class.java) ?: return
+        val wm = displayContext.getSystemService(WindowManager::class.java) ?: return false
 
         bridge.installWindowSessionProxy()
 
@@ -247,7 +270,7 @@ class ScreenBlankingHost(
         }
 
         val attached = attachPreferringPrivilegedType(wm, view, lp, TAG, "Blanking cover (${lp.title})")
-        if (!attached) return
+        if (!attached) return false
 
         applyImmersiveSystemBars(view)
         val entry = BlankWindowEntry(wm = wm, view = view)
@@ -275,6 +298,7 @@ class ScreenBlankingHost(
                 }
             })
             .start()
+        return true
     }
 
     private fun unblankDisplay(displayId: Int) {
@@ -327,24 +351,13 @@ class ScreenBlankingHost(
     private fun createBlankingView(displayContext: Context, widthPx: Int, heightPx: Int): View {
         return View(displayContext).apply {
             setBackgroundColor(Color.BLACK)
-            isFocusable = true
-            isFocusableInTouchMode = true
+            isFocusable = false
+            isFocusableInTouchMode = false
             setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_UP && state.shouldWakeOnInput(nowElapsedMs())) {
                     setDisplaysOff(false)
                 }
                 true
-            }
-            setOnKeyListener { _, keyCode, event ->
-                if (event.action == KeyEvent.ACTION_DOWN &&
-                    keyCode != KeyEvent.KEYCODE_POWER &&
-                    state.shouldWakeOnInput(nowElapsedMs())
-                ) {
-                    setDisplaysOff(false)
-                    true
-                } else {
-                    false
-                }
             }
             systemUiVisibility =
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
@@ -424,7 +437,8 @@ class ScreenBlankingHost(
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_FULLSCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
+                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.CENTER
@@ -448,7 +462,8 @@ class ScreenBlankingHost(
                 windowType,
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_FULLSCREEN or
-                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
+                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.CENTER

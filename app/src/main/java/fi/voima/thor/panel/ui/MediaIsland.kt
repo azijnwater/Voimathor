@@ -63,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -199,17 +200,21 @@ internal fun BoxScope.MediaIsland(
         .clip(shape).background(Color.Black)
         .border(1.dp, ink.panelBackgroundSelected.copy(alpha = fraction.coerceIn(0f, 1f)), shape)
     Box(
-        if (expanded) frame.pointerInput(state) {
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    touching = event.changes.any { it.pressed }
+        when {
+            expanded -> frame.pointerInput(state) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        touching = event.changes.any { it.pressed }
+                    }
                 }
             }
-        } else frame.semantics { contentDescription = "Media controls, ${track.title}" }.panelClick(
-            color = ink.primary,
-            role = Role.Button, onClickLabel = "Open media controls", onClick = state::open,
-        ),
+            state.pinned -> frame
+            else -> frame.semantics { contentDescription = "Media controls, ${track.title}" }.panelClick(
+                color = ink.primary,
+                role = Role.Button, onClickLabel = "Open media controls", onClick = state::open,
+            )
+        },
     ) {
         val art = Modifier.offset((8 + 19 * fraction).dp, (5.5f + 16.5f * fraction).dp)
             .size(cover).clip(RoundedCornerShape(19))
@@ -247,14 +252,14 @@ internal fun BoxScope.MediaIsland(
                 val list = Modifier.padding(top = 108.dp, bottom = 17.dp, start = 22.dp, end = 22.dp)
                 if (remote == null) {
                     OutputList(outputs, { rows = it }, list)
-                } else key(player) {
+                } else key(player, track.sessionToken) {
                     RemoteOutputs(remote, player, routes, command, { remoteRoutes(player, track.sessionToken, it) },
                         { state.close(); openPlayer(player) }, { rows = it }, list)
                 }
             } else {
                 Progress(track, Modifier.offset(27.dp, 106.dp).width(394.dp).height(28.dp))
                 Controls(
-                    track.playing,
+                    track = track,
                     command = {
                         state.interaction++
                         command(it)
@@ -264,7 +269,6 @@ internal fun BoxScope.MediaIsland(
                         state.outputs()
                     },
                     modifier = Modifier.offset(y = 140.dp),
-                    // A picture of the island never takes the D-pad from the page it sits on.
                     focusable = !state.pinned,
                 )
             }
@@ -326,7 +330,6 @@ private fun Progress(track: MediaTrack, modifier: Modifier) {
             if (track.durationMs > 0) {
                 val point = Offset(size.width * position / track.durationMs, center.y)
                 drawLine(accent, start, point, 6.dp.toPx(), StrokeCap.Round)
-                drawCircle(accent, 5.5.dp.toPx(), point)
             }
         }
         Text(if (track.durationMs > 0) "−" + clock(track.durationMs - position) else "LIVE",
@@ -336,38 +339,46 @@ private fun Progress(track: MediaTrack, modifier: Modifier) {
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-private fun Controls(playing: Boolean, command: (MediaCommand) -> Unit, output: () -> Unit, modifier: Modifier, focusable: Boolean = true) {
+private fun Controls(track: MediaTrack, command: (MediaCommand) -> Unit, output: () -> Unit, modifier: Modifier, focusable: Boolean = true) {
     val play = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (focusable) play.requestFocus() }
     val buttons = Modifier.focusProperties { canFocus = focusable }
     Box(modifier.width(448.dp).height(60.dp).focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()) {
-        Control("Previous", Icons.Rounded.SkipPrevious, Modifier.offset(x = 103.dp).then(buttons)) { command(MediaCommand.PREVIOUS) }
-        Control(if (playing) "Pause" else "Play", if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            Modifier.offset(x = 194.dp).focusRequester(play).then(buttons)) { command(MediaCommand.PLAY_PAUSE) }
-        Control("Next", Icons.Rounded.SkipNext, Modifier.offset(x = 285.dp).then(buttons)) { command(MediaCommand.NEXT) }
+        Control("Previous", Icons.Rounded.SkipPrevious, Modifier.offset(x = 103.dp).then(buttons), enabled = track.canPrevious) {
+            command(MediaCommand.PREVIOUS)
+        }
+        Control(
+            if (track.playing) "Pause" else "Play",
+            if (track.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            Modifier.offset(x = 194.dp).focusRequester(play).then(buttons),
+            enabled = track.canPlayPause,
+        ) { command(MediaCommand.PLAY_PAUSE) }
+        Control("Next", Icons.Rounded.SkipNext, Modifier.offset(x = 285.dp).then(buttons), enabled = track.canNext) {
+            command(MediaCommand.NEXT)
+        }
         Control("Audio output", Icons.Rounded.Headphones, Modifier.offset(x = 364.dp).then(buttons), small = true, onClick = output)
     }
 }
 
 @Composable
-private fun Control(label: String, icon: ImageVector, modifier: Modifier, small: Boolean = false, onClick: () -> Unit) {
+private fun Control(
+    label: String,
+    icon: ImageVector,
+    modifier: Modifier,
+    small: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
-    var taps by remember { mutableIntStateOf(0) }
-    var flash by remember { mutableStateOf(false) }
-    LaunchedEffect(taps) {
-        if (taps == 0) return@LaunchedEffect
-        flash = true
-        delay(180)
-        flash = false
-    }
-    val border = if (focused) Modifier.border(2.5.dp, ink.ringGaugeColors.cpuBase, CircleShape) else Modifier
+    val border = if (focused && enabled) Modifier.border(2.5.dp, ink.ringGaugeColors.cpuBase, CircleShape) else Modifier
     Box(
-        modifier.size(60.dp).then(border).onFocusChanged { focused = it.hasFocus }
-            .clip(CircleShape).background(if (flash) ink.primary.copy(alpha = 0.24f) else Color.Transparent)
-            .panelClick(color = ink.primary) {
-                taps++
-                onClick()
-            },
+        modifier
+            .size(60.dp)
+            .then(if (enabled) Modifier else Modifier.alpha(0.45f))
+            .then(border)
+            .onFocusChanged { focused = it.hasFocus }
+            .clip(CircleShape)
+            .then(if (enabled) Modifier.panelClick(color = ink.primary, onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         val background = if (small) Modifier.size(52.dp, 42.dp).background(ink.fourth, CircleShape) else Modifier
@@ -429,21 +440,49 @@ private fun OutputList(
                 MediaOutput.Kind.USB -> Icons.Rounded.Usb
             }
             val active = pending?.let { it == device.id } ?: device.active
-            OutputRow(device.name, icon, if (device == first) Modifier.focusRequester(focus) else Modifier,
-                active, device.battery?.let { "$it%" }) {
-                if (!active && result?.available == true) {
-                    pending = device.id
-                    requests.trySend(device.id)
-                }
-            }
+            val interactive = result?.available == true
+            OutputRow(
+                name = device.name,
+                icon = icon,
+                modifier = if (device == first) Modifier.focusRequester(focus) else Modifier,
+                active = active,
+                battery = device.battery?.let { "$it%" },
+                onClick = if (interactive) {
+                    {
+                        if (!active && pending == null) {
+                            pending = device.id
+                            requests.trySend(device.id)
+                        }
+                    }
+                } else {
+                    null
+                },
+            )
         }
         if (manual) {
-            OutputRow("Automatic", Icons.Rounded.Refresh, Modifier) {
-                pending = MediaOutputs.AUTOMATIC
-                requests.trySend(MediaOutputs.AUTOMATIC)
-            }
+            val autoEnabled = pending == null && result?.available == true
+            OutputRow(
+                name = "Automatic",
+                icon = Icons.Rounded.Refresh,
+                modifier = if (autoEnabled) Modifier else Modifier.alpha(0.45f),
+                onClick = if (autoEnabled) {
+                    {
+                        pending = MediaOutputs.AUTOMATIC
+                        requests.trySend(MediaOutputs.AUTOMATIC)
+                    }
+                } else {
+                    null
+                },
+            )
         }
-        if (unavailable) OutputMessage("Couldn’t switch audio. Check the connection and try again.")
+        if (unavailable) {
+            val msg = if (!failed && result?.available == false) {
+                "Switching needs system access"
+            } else {
+                "Couldn’t switch audio. Check the connection and try again."
+            }
+            OutputMessage(msg)
+        }
     }
 }
 
@@ -501,19 +540,32 @@ private fun RemoteOutputs(
             }
         }
         targets.entries.forEachIndexed { index, (id, name) ->
-            OutputRow(if (pending == id) "Switching to $name…" else name, Icons.Rounded.Speaker,
-                if (!adjustable && index == 0) Modifier.focusRequester(focus) else Modifier) {
-                if (pending == null) {
-                    failed = false
-                    pending = id
-                }
-            }
+            val enabled = pending == null
+            OutputRow(
+                name = if (pending == id) "Switching to $name…" else name,
+                icon = Icons.Rounded.Speaker,
+                modifier = (if (!adjustable && index == 0) Modifier.focusRequester(focus) else Modifier)
+                    .then(if (enabled || pending == id) Modifier else Modifier.alpha(0.45f)),
+                onClick = if (enabled) {
+                    {
+                        failed = false
+                        pending = id
+                    }
+                } else {
+                    null
+                },
+            )
         }
         if (routes == null) OutputMessage("Finding audio outputs…")
         else if (stuck) {
             val spotify = player == SPOTIFY
-            OutputMessage(if (spotify) "Spotify can’t move playback from here. Switch it in Spotify."
-                else "This app can’t move playback from here. Switch it in the app.")
+            OutputMessage(
+                when {
+                    failed && targets.isNotEmpty() -> "Couldn’t switch. Try again"
+                    spotify -> "Spotify can’t move playback from here. Switch it in Spotify."
+                    else -> "This app can’t move playback from here. Switch it in the app."
+                },
+            )
             OutputRow(if (spotify) "Open Spotify" else "Open the app", Icons.AutoMirrored.Rounded.OpenInNew,
                 Modifier, onClick = openPlayer)
         }

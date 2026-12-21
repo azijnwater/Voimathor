@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -53,8 +54,10 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -238,7 +241,8 @@ fun PanelHorizontalSlider(
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
 
     val displayedValue = if (isDragging) dragPercent else value.coerceIn(minValue, maxValue)
-    val fraction = ((displayedValue - minValue).toFloat() / (maxValue - minValue).coerceAtLeast(1)).coerceIn(0f, 1f)
+    val fraction = (displayedValue.toFloat() / maxValue.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val minFraction = (minValue.toFloat() / maxValue.coerceAtLeast(1)).coerceIn(0f, 1f)
     val dimmed = isFillDimmed && !isDragging
     val fillColor = if (dimmed) palette.dimmedSliderFill else palette.sliderFill
     val iconTint = if (!palette.isStock && displayedValue >= 12 && !dimmed) {
@@ -249,7 +253,7 @@ fun PanelHorizontalSlider(
 
     fun xToPercent(x: Float): Int {
         val rawFraction = (x / trackWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        return (minValue + rawFraction * (maxValue - minValue)).roundToInt().coerceIn(minValue, maxValue)
+        return (rawFraction * maxValue).roundToInt().coerceIn(minValue, maxValue)
     }
 
     Row(
@@ -314,6 +318,9 @@ fun PanelHorizontalSlider(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(trackHeight)
+                    .semantics {
+                        progressBarRangeInfo = ProgressBarRangeInfo(displayedValue.toFloat(), 0f..maxValue.toFloat())
+                    }
                     .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                     .clip(RoundedCornerShape(15.tdp))
                     .background(palette.fifth)
@@ -358,6 +365,14 @@ fun PanelHorizontalSlider(
                             .fillMaxHeight()
                             .fillMaxWidth(fraction)
                             .background(fillColor),
+                    )
+                }
+                if (minValue > 1 && minFraction > 0f && minFraction < 1f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(minFraction)
+                            .background(palette.primary.copy(alpha = 0.08f)),
                     )
                 }
                 if (icon != null) {
@@ -582,6 +597,57 @@ fun PanelRadioCheck(
                             radius = ringRadius,
                             center = center,
                             style = ringStroke,
+                        )
+                    }
+                }
+            },
+    )
+}
+
+/** Square checkbox indicator (`18` raw dp, rounded corners) for boolean checkboxes in dialogs. */
+@Composable
+fun PanelCheckbox(
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalPanelPalette.current
+    Box(
+        modifier = modifier
+            .size(18.tdp)
+            .drawWithCache {
+                val side = size.minDimension
+                val radius = CornerRadius(side * 0.22f, side * 0.22f)
+                val checkPath = Path().apply {
+                    moveTo(size.width * 0.24f, size.height * 0.51f)
+                    lineTo(size.width * 0.42f, size.height * 0.69f)
+                    lineTo(size.width * 0.76f, size.height * 0.33f)
+                }
+                val checkStroke = Stroke(
+                    width = side * 0.12f,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                )
+                val borderWidth = side * 0.09f
+                val borderStroke = Stroke(width = borderWidth)
+                val inset = borderWidth / 2f
+                onDrawBehind {
+                    if (checked) {
+                        drawRoundRect(
+                            color = palette.accent,
+                            cornerRadius = radius,
+                        )
+                        drawPath(
+                            path = checkPath,
+                            color = palette.onAccent,
+                            style = checkStroke,
+                        )
+                    } else {
+                        drawRoundRect(
+                            color = palette.primary,
+                            topLeft = Offset(inset, inset),
+                            size = Size(size.width - borderWidth, size.height - borderWidth),
+                            cornerRadius = radius,
+                            style = borderStroke,
                         )
                     }
                 }

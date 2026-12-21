@@ -80,7 +80,8 @@ class DualScreenTileEditorUiTest {
     fun panelPageNumbersOfferAnEmptyPageOnceAndTakeItBack() {
         val asks = mutableListOf<Boolean>()
         var extra by mutableStateOf(false)
-        val tiles = listOf(QuickToggleTileUi(tile = PanelTile.WIFI, label = "Wi-Fi"))
+        // Offer '+' only when the last page is full (8 tiles on a 4x2 grid).
+        val tiles = PanelTile.entries.take(8).map { QuickToggleTileUi(tile = it, label = it.defaultLabel) }
         rule.setContent {
             ThorPanelScreen(
                 state = ThorPanelUiState(

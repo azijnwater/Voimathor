@@ -76,6 +76,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.text.TextStyle
@@ -676,7 +677,9 @@ fun ActionPill(text: String, accent: Boolean = false) {
 @Composable
 fun ColorSwatch(color: Color, selected: Boolean, modifier: Modifier = Modifier, size: Dp = 44.dp, onClick: (() -> Unit)? = null) {
     val base = modifier.size(size)
-    val clickable = if (onClick != null) base.focusClick(ChipShape, role = Role.RadioButton, onClick = onClick) else base
+    val clickable = if (onClick != null) {
+        base.semantics { this.selected = selected }.focusClick(ChipShape, role = Role.RadioButton, onClick = onClick)
+    } else base
     Box(
         clickable.background(color, CircleShape).border(3.dp, Color.White.copy(alpha = 0.7f), CircleShape),
         contentAlignment = Alignment.Center,

@@ -88,23 +88,29 @@ internal object VideoStitcher {
         var formatDelivered = false
         var lastRenderedPtsUs = -1L
 
+        val deadline = NoProgressDeadline()
+
         fun drainEncoder(endOfStream: Boolean) {
             if (endOfStream) {
                 encoder.signalEndOfInputStream()
+                deadline.noteProgress()
             }
             while (true) {
                 val outIdx = encoder.dequeueOutputBuffer(encInfo, if (endOfStream) TIMEOUT_US else 0L)
                 when {
                     outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                         if (!endOfStream) break
+                        deadline.check("video-encoder-eos")
                     }
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        deadline.noteProgress()
                         if (!formatDelivered) {
                             formatDelivered = true
                             onOutputFormat(encoder.outputFormat)
                         }
                     }
                     outIdx >= 0 -> {
+                        deadline.noteProgress()
                         val isConfig = (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                         val outBuf = encoder.getOutputBuffer(outIdx)
                         if (!isConfig && encInfo.size > 0 && outBuf != null) {
@@ -162,6 +168,7 @@ internal object VideoStitcher {
     ) {
         val decoder = MediaCodec.createDecoderByType(piece.videoFormat.mime)
         val decInfo = MediaCodec.BufferInfo()
+        val deadline = NoProgressDeadline()
 
         fun drainDecoderUntil(waitForEos: Boolean): Boolean {
             while (true) {
@@ -170,9 +177,11 @@ internal object VideoStitcher {
                     outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                         if (!waitForEos) return false
                         onPollEncoder()
+                        deadline.check("video-decoder-eos")
                     }
-                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> deadline.noteProgress()
                     outIdx >= 0 -> {
+                        deadline.noteProgress()
                         val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val render = decInfo.size > 0 && decInfo.presentationTimeUs >= startUs
                         if (render) {
@@ -199,30 +208,41 @@ internal object VideoStitcher {
             decoder.start()
 
             val scratch = RecordCodec.SampleScratch()
-            piece.forEachSampleRaw(startUs, endUs, scratch) { track, ptsUs, key, data, size ->
+            piece.forEachSampleRaw(startUs, endUs, scratch, trackFilter = Track.VIDEO) { track, ptsUs, key, data, size ->
                 if (track != Track.VIDEO) return@forEachSampleRaw
                 var queued = false
+                deadline.noteProgress()
                 while (!queued) {
-                    val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
+                    var inIdx = decoder.dequeueInputBuffer(0L)
+                    if (inIdx < 0) {
+                        drainDecoderUntil(waitForEos = false)
+                        inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
+                    }
                     if (inIdx >= 0) {
+                        deadline.noteProgress()
                         val inBuf = decoder.getInputBuffer(inIdx)!!
                         inBuf.clear()
                         inBuf.put(data, 0, size)
                         val flags = if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                         decoder.queueInputBuffer(inIdx, 0, size, ptsUs, flags)
                         queued = true
+                    } else {
+                        deadline.check("video-decoder-in")
                     }
                     drainDecoderUntil(waitForEos = false)
                 }
             }
 
             // Signal EOS to decoder and flush remaining frames for this piece.
+            deadline.noteProgress()
             while (true) {
                 val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
                 if (inIdx >= 0) {
+                    deadline.noteProgress()
                     decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                     break
                 }
+                deadline.check("video-decoder-eos-in")
                 drainDecoderUntil(waitForEos = false)
             }
             drainDecoderUntil(waitForEos = true)

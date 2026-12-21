@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import fi.voima.thor.replay.ClipLength
 import fi.voima.thor.replay.ReplayAudio
+import fi.voima.thor.replay.ReplayMode
 import fi.voima.thor.replay.ReplayPrefs
 import fi.voima.thor.replay.ReplayProblem
 import fi.voima.thor.replay.ReplayQuality
@@ -56,8 +57,18 @@ class ReplaySettingsUiTest {
         rule.onNodeWithText("Instant replay").performKeyInput { pressKey(Key.DirectionCenter) }
         rule.runOnIdle { assertTrue(prefs.enabled) }
 
-        // Down leaves the switch for the Length row; Right walks its chips; A picks.
+        // Down leaves the switch for the Record row; Right walks its chips; A picks.
         rule.onNodeWithText("Instant replay").performKeyInput { pressKey(Key.DirectionDown) }
+        rule.waitForIdle()
+        assertTrue("Down reaches Record, got ${focusedText()}", focusedText() in ReplayMode.entries.map { it.label })
+        rule.onNodeWithText("Always").requestFocus()
+        rule.onNodeWithText("Always").performKeyInput { pressKey(Key.DirectionRight) }
+        rule.onNodeWithText("Games only").assertIsFocused()
+        rule.onNodeWithText("Games only").performKeyInput { pressKey(Key.DirectionCenter) }
+        rule.runOnIdle { assertEquals(ReplayMode.GAMES_ONLY, prefs.mode) }
+
+        // Down reaches Length; Right walks its chips; A picks.
+        rule.onNodeWithText("Games only").performKeyInput { pressKey(Key.DirectionDown) }
         rule.waitForIdle()
         assertTrue("Down reaches Length, got ${focusedText()}", focusedText() in ClipLength.entries.map { it.label })
         rule.onNodeWithText("1 min").requestFocus()
@@ -81,12 +92,42 @@ class ReplaySettingsUiTest {
         rule.runOnIdle { assertEquals(ReplayAudio.GAME_AND_MIC, prefs.audio) }
     }
 
-    @Test fun defaultsAreOffOneMinute720p60AndGameAudioWithoutMic() {
+    @Test fun defaultsAreOffAlwaysOneMinute720p60AndGameAudioWithoutMic() {
         val d = ReplayPrefs()
         assertEquals(false, d.enabled)
+        assertEquals(ReplayMode.ALWAYS, d.mode)
         assertEquals(ClipLength.M1, d.length)
         assertEquals(ReplayQuality.P720_60, d.quality)
         assertEquals(ReplayAudio.GAME, d.audio)
+    }
+
+    @Test fun waitingForGameStatusAndGamesOnlyDetailAreClear() {
+        prefs = ReplayPrefs(enabled = true, mode = ReplayMode.GAMES_ONLY)
+        show(ReplayState.WaitingForGame)
+        rule.onNodeWithText("Ready. Open an app from Your games to start recording.").assertExists()
+        rule.onNodeWithText("Records while an app from Your games is on the top screen.").assertExists()
+    }
+
+    @Test fun gamesOnlyWithEmptyYourGamesNudgesToPowerGames() {
+        prefs = ReplayPrefs(enabled = true, mode = ReplayMode.GAMES_ONLY)
+        var opened = 0
+        rule.setContent {
+            VoimaTheme {
+                ReplaySettingsRows(prefs, ReplayState.WaitingForGame, yourGamesCount = 0, openYourGames = { opened++ }) { prefs = it(prefs) }
+            }
+        }
+        rule.onNodeWithText(fi.voima.thor.replay.YOUR_GAMES_EMPTY).assertExists()
+        rule.onNodeWithText("Ready.", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Open Your games").performClick()
+        rule.runOnIdle { assertEquals(1, opened) }
+    }
+
+    @Test fun noNudgeWhenYourGamesHasAppsOrModeIsAlways() {
+        prefs = ReplayPrefs(enabled = true, mode = ReplayMode.ALWAYS)
+        rule.setContent {
+            VoimaTheme { ReplaySettingsRows(prefs, ReplayState.Recording, yourGamesCount = 0, openYourGames = {}) { prefs = it(prefs) } }
+        }
+        rule.onNodeWithText(fi.voima.thor.replay.YOUR_GAMES_EMPTY).assertDoesNotExist()
     }
 
     @Test fun aFailureSaysHowToFixIt() {
@@ -112,12 +153,14 @@ class ReplaySettingsUiTest {
         rule.onAllNodesWithText("Open Permissions").assertCountEquals(0)
     }
 
-    /** Audio says in words whether the microphone is in the clip. */
+    /** Audio says in words whether the microphone is in the clip and how to clear earlier buffered audio. */
     @Test fun audioSaysWhetherTheMicIsRecorded() {
         show()
-        rule.onNodeWithText("Game sound only. Your microphone is not recorded.").assertExists()
+        rule.onNodeWithText("Game sound only for new footage. Turn Instant replay off to clear earlier mic audio.").assertExists()
         rule.onNodeWithText("Game + mic").performClick()
         rule.onNodeWithText("Game sound and your microphone.").assertExists()
         rule.runOnIdle { assertEquals(ReplayAudio.GAME_AND_MIC, prefs.audio) }
+        rule.onNodeWithText("Off").performClick()
+        rule.onNodeWithText("No sound for new footage. Turn Instant replay off to clear buffered clips.").assertExists()
     }
 }

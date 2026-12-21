@@ -57,7 +57,7 @@ data class CycleState(
 /** Where [CycleState] lives between process starts. [save] must be durable when it returns. */
 interface CycleStore {
     fun load(): CycleState
-    fun save(state: CycleState)
+    fun save(state: CycleState): Boolean
 }
 
 /**
@@ -70,22 +70,25 @@ class CycleRecord(private val store: CycleStore) {
 
     val changes: Map<Item, Change> get() = state.changes
 
-    @Synchronized fun put(item: Item, change: Change) = save(state.copy(changes = state.changes + (item to change)))
-    @Synchronized fun remove(item: Item) {
-        if (item !in state.changes) return
-        save(state.copy(changes = state.changes - item, separationHeld = state.separationHeld && item != Item.CHARGING_SEPARATION))
+    @Synchronized fun put(item: Item, change: Change): Boolean = save(state.copy(changes = state.changes + (item to change)))
+    @Synchronized fun remove(item: Item): Boolean {
+        if (item !in state.changes) return true
+        return save(state.copy(changes = state.changes - item, separationHeld = state.separationHeld && item != Item.CHARGING_SEPARATION))
     }
-    @Synchronized fun setActive(active: Boolean) { if (state.active != active) save(state.copy(active = active)) }
-    @Synchronized fun setSeparationHeld(held: Boolean) { if (state.separationHeld != held) save(state.copy(separationHeld = held)) }
+    @Synchronized fun setActive(active: Boolean): Boolean =
+        if (state.active != active) save(state.copy(active = active)) else true
+    @Synchronized fun setSeparationHeld(held: Boolean): Boolean =
+        if (state.separationHeld != held) save(state.copy(separationHeld = held)) else true
     /** Ends the cycle's part. A separation entry the lid holds belongs to the lid thread and stays. */
-    @Synchronized fun clear() = save(
+    @Synchronized fun clear(): Boolean = save(
         if (state.separationHeld) CycleState(changes = state.changes.filterKeys { it == Item.CHARGING_SEPARATION }, separationHeld = true)
         else CycleState(),
     )
 
-    private fun save(next: CycleState) {
-        store.save(next)
+    private fun save(next: CycleState): Boolean {
+        if (!store.save(next)) return false
         state = next
+        return true
     }
 }
 
@@ -93,9 +96,8 @@ class CycleRecord(private val store: CycleStore) {
 class PrefsCycleStore(private val prefs: SharedPreferences) : CycleStore {
     override fun load(): CycleState = decode(prefs.getString(KEY, null))
 
-    override fun save(state: CycleState) {
+    override fun save(state: CycleState): Boolean =
         prefs.edit().putString(KEY, encode(state)).commit()
-    }
 
     companion object {
         private const val KEY = "record"

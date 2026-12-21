@@ -187,21 +187,29 @@ internal object PcmToAacEncoder {
             lastOutPtsUs = ptsUs
         }
 
-        fun drainEncoder(waitForEos: Boolean) {
+        val deadline = NoProgressDeadline()
+
+        fun drainEncoder(waitForEos: Boolean): Boolean {
             var emptyPolls = 0
+            var progressed = false
             while (true) {
                 val outIdx = codec.dequeueOutputBuffer(outInfo, if (waitForEos) TIMEOUT_US else 0L)
                 when {
                     outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                         if (!waitForEos) break
+                        deadline.check("aac-eos-drain")
                         if (++emptyPolls >= MAX_EOS_POLLS) break
                     }
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         emptyPolls = 0
+                        progressed = true
+                        deadline.noteProgress()
                         outputFormat = codec.outputFormat
                     }
                     outIdx >= 0 -> {
                         emptyPolls = 0
+                        progressed = true
+                        deadline.noteProgress()
                         val isConfig = (outInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                         val eos = (outInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         if (!isConfig && outInfo.size > 0) {
@@ -215,13 +223,20 @@ internal object PcmToAacEncoder {
                     }
                 }
             }
+            return progressed
         }
 
         fun feedPcm(ptsUs: Long, data: ByteArray, offset: Int, length: Int) {
             var pos = 0
             while (pos < length) {
-                val inIdx = codec.dequeueInputBuffer(TIMEOUT_US)
+                var inIdx = codec.dequeueInputBuffer(0L)
+                var drained = false
+                if (inIdx < 0) {
+                    drained = drainEncoder(waitForEos = false)
+                    inIdx = codec.dequeueInputBuffer(if (drained) 0L else TIMEOUT_US)
+                }
                 if (inIdx >= 0) {
+                    deadline.noteProgress()
                     val inBuf = codec.getInputBuffer(inIdx)!!
                     inBuf.clear()
                     val maxBytes = (inBuf.remaining() / bytesPerFrame) * bytesPerFrame
@@ -231,8 +246,10 @@ internal object PcmToAacEncoder {
                     inBuf.put(data, offset + pos, take)
                     codec.queueInputBuffer(inIdx, 0, take, chunkPtsUs, 0)
                     pos += take
+                    drainEncoder(waitForEos = false)
+                } else if (!drained && !drainEncoder(waitForEos = false)) {
+                    deadline.check("aac-feed")
                 }
-                drainEncoder(waitForEos = false)
             }
         }
 
@@ -251,7 +268,7 @@ internal object PcmToAacEncoder {
             val scratch = RecordCodec.SampleScratch()
             for (piece in plan.pieces) {
                 if (!piece.hasAudio || piece.audioFormat?.isRawPcm != true) continue
-                piece.forEachSampleRaw(plan.startUs, plan.endUs, scratch) { track, ptsUs, _, data, size ->
+                piece.forEachSampleRaw(plan.startUs, plan.endUs, scratch, trackFilter = Track.AUDIO) { track, ptsUs, _, data, size ->
                     if (track == Track.AUDIO) {
                         filler.onRealSample(ptsUs - plan.startUs, data, size)
                     }
@@ -260,13 +277,17 @@ internal object PcmToAacEncoder {
             filler.finish()
 
             // Signal EOS and drain remaining AAC frames.
+            deadline.noteProgress()
             while (true) {
                 val inIdx = codec.dequeueInputBuffer(TIMEOUT_US)
                 if (inIdx >= 0) {
+                    deadline.noteProgress()
                     codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                     break
                 }
-                drainEncoder(waitForEos = false)
+                if (!drainEncoder(waitForEos = false)) {
+                    deadline.check("aac-eos-in")
+                }
             }
             drainEncoder(waitForEos = true)
         } finally {

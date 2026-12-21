@@ -28,9 +28,16 @@ enum class ReplayAudio(val label: String) {
     GAME_AND_MIC("Game + mic"),
 }
 
+enum class ReplayMode(val label: String) {
+    ALWAYS("Always"),
+    GAMES_ONLY("Games only"),
+}
+
 data class ReplayPrefs(
     /** Keep recording the top screen while it is on. */
     val enabled: Boolean = false,
+    /** Whether to record whenever the top screen is on, or only while a game is in front. */
+    val mode: ReplayMode = ReplayMode.ALWAYS,
     val length: ClipLength = ClipLength.M1,
     val quality: ReplayQuality = ReplayQuality.P720_60,
     val audio: ReplayAudio = ReplayAudio.GAME,
@@ -69,6 +76,7 @@ class ReplaySettings private constructor(private val prefs: SharedPreferences) {
         if (next == _state.value) return
         val edit = prefs.edit()
             .putBoolean("enabled", next.enabled)
+            .putString("mode", next.mode.name)
             .putString("length", next.length.name)
             .putString("quality", next.quality.name)
             .putString("audio", next.audio.name)
@@ -92,6 +100,7 @@ class ReplaySettings private constructor(private val prefs: SharedPreferences) {
         val d = ReplayPrefs()
         return ReplayPrefs(
             enabled = prefs.getBoolean("enabled", d.enabled),
+            mode = enumOr(prefs.getString("mode", null), d.mode),
             length = enumOr(prefs.getString("length", null), d.length),
             quality = enumOr(prefs.getString("quality", null), d.quality),
             audio = enumOr(prefs.getString("audio", null), d.audio),

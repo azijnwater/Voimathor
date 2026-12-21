@@ -8,7 +8,7 @@ import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.lights.LightsLedger
 import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.PlayerStats
-import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.HandBackState
 import fi.voima.thor.power.device.Step
 import fi.voima.thor.power.helper.HoldCombo
@@ -146,8 +146,8 @@ class HelperClient(
     fun holds(combos: List<HoldCombo>): Result<Unit> = call(Request.Holds(combos)).map { }
     fun live(on: Boolean): Result<Unit> = call(Request.Live(on)).map { }
     fun capture(on: Boolean): Result<Unit> = call(Request.Capture(on)).map { }
-    fun frames(pkg: String, targetFps: Int, refreshHz: Int): Result<FrameWindow?> =
-        call(Request.Frames(pkg, targetFps, refreshHz)).mapCatching(FrameCodec::parse)
+    fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean = false, overlay: String? = null): Result<FrameRead?> =
+        call(Request.Frames(pkg, targetFps, refreshHz, probe, overlay)).mapCatching(FrameCodec::parse)
     fun framesStop(): Result<Unit> = call(Request.FramesStop).map { }
 
     fun lightsLook(look: Look, startMs: Long, beat: Boolean): Result<Unit> = call(Request.LightsLook(look, startMs, beat)).map { }
@@ -228,6 +228,7 @@ class HelperClient(
         private val replies = LinkedBlockingQueue<String>()
         private val writer = link.output.bufferedWriter()
         private var abandoned = 0
+        private var consecutiveTimeouts = 0
         @Volatile private var open = true
 
         fun readLoop() {
@@ -260,7 +261,16 @@ class HelperClient(
             val r = replies.poll(timeoutMs, TimeUnit.MILLISECONDS)
                 ?: synchronized(this) { replies.poll().also { if (it == null) abandoned++ } }
             if (r == CLOSED) replies.offer(CLOSED)
-            return r?.takeIf { it != CLOSED }
+            if (r == null) {
+                if (++consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS) {
+                    open = false
+                    close()
+                    closed(this)
+                }
+                return null
+            }
+            if (r != CLOSED) consecutiveTimeouts = 0
+            return r.takeIf { it != CLOSED }
         }
 
         fun close() = runCatching { link.close() }
@@ -269,6 +279,7 @@ class HelperClient(
     companion object {
         const val NOT_RUNNING = "Root helper is not running"
         const val REPLY_TIMEOUT_MS = 15_000L
+        private const val MAX_CONSECUTIVE_TIMEOUTS = 2
 
         @Volatile private var instance: HelperClient? = null
 

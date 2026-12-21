@@ -77,6 +77,18 @@ class PanelDelegate(
     override val fanSpeed: StateFlow<Int> = core.state.map { it.settings.fanSlider }
         .stateIn(scope, SharingStarted.Eagerly, core.state.value.settings.fanSlider)
 
+    override val performanceScopeNote: StateFlow<String?> = core.state.map { st ->
+        when {
+            st.game == null -> null
+            st.settings.perGame && st.settings.quickMenuScope == fi.voima.thor.power.store.QuickMenuScope.THIS_GAME -> "This game"
+            else -> "All games"
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
+    override val fanCurveActive: StateFlow<Boolean> = core.state.map { st ->
+        st.settings.fanMode == FanMode.CUSTOM && !st.settings.fanSliderOn
+    }.stateIn(scope, SharingStarted.Eagerly, false)
+
     override val performanceOptions: List<PerformanceOption> = OPTIONS
 
     override val fanOptions: List<PerformanceOption> = FAN_OPTIONS
@@ -121,7 +133,10 @@ class PanelDelegate(
         )
 
         /** The five profiles in the owner's order, then the Thor's own fan and Off. */
-        val FAN_OPTIONS = FanMode.PROFILES.map { PerformanceOption(it.value, Banner.fanName(it), fanIcon(it)) } + listOf(
+        val FAN_OPTIONS = FanMode.PROFILES.map {
+            val label = if (it == FanMode.CUSTOM) "Fixed speed" else Banner.fanName(it)
+            PerformanceOption(it.value, label, fanIcon(it))
+        } + listOf(
             PerformanceOption(FanMode.STOCK.value, Banner.fanName(FanMode.STOCK), fanIcon(FanMode.STOCK)),
             PerformanceOption(FanMode.OFF.value, Banner.fanName(FanMode.OFF), fanIcon(FanMode.OFF)),
         )

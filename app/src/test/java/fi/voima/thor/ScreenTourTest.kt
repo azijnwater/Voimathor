@@ -147,6 +147,15 @@ open class ScreenTourTest {
         snap("bottom_screen_advanced", dir)
     }
     @Test fun bottomLook() = tour(Dest.BOTTOM_SCREEN, "look" to listOf("Appearance"))
+    @Test fun panelFonts() {
+        val dir = out()
+        shell(Dest.BOTTOM_SCREEN)
+        tap("Appearance")
+        rule.mainClock.autoAdvance = true
+        rule.onAllNodesWithText("Atkinson Hyperlegible").onFirst().performScrollTo()
+        settle()
+        snap("panel_fonts", dir)
+    }
     @Test fun wallpaper() {
         val dir = out()
         shell(Dest.BOTTOM_SCREEN)
@@ -155,6 +164,30 @@ open class ScreenTourTest {
         rule.onAllNodesWithText("Transparency and blur").onFirst().performScrollTo()
         settle()
         snap("wallpaper", dir)
+    }
+    /** Custom theme picked, with white text on white cards so the readability note shows. */
+    @Test fun customTheme() {
+        val runtime = fi.voima.thor.panel.service.PanelRuntime.get(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+        val themes = fi.voima.thor.panel.theme.PanelThemes
+        runtime.themeId = fi.voima.thor.panel.theme.PanelThemeId.CUSTOM
+        runtime.customThemeColors = fi.voima.thor.panel.theme.CustomThemeColors(
+            themes.CUSTOM_BACKGROUNDS[0].argb, themes.CUSTOM_CARDS[6].argb, themes.CUSTOM_TEXTS[0].argb,
+        )
+        try {
+            val dir = out()
+            shell(Dest.BOTTOM_SCREEN)
+            tap("Appearance")
+            rule.mainClock.autoAdvance = true
+            rule.onAllNodesWithText("hard to read", substring = true).onFirst().performScrollTo()
+            settle()
+            snap("custom_theme", dir)
+            rule.onAllNodesWithText("Custom colour").onFirst().performScrollTo()
+            settle()
+            snap("custom_accent", dir)
+        } finally {
+            runtime.themeId = fi.voima.thor.panel.theme.PanelThemeId.DEFAULT
+            runtime.customThemeColors = fi.voima.thor.panel.theme.CustomThemeColors.DEFAULT
+        }
     }
     @Test fun mediaSettings() {
         val dir = out()
@@ -166,7 +199,8 @@ open class ScreenTourTest {
             android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
         ))
         rule.mainClock.autoAdvance = true
-        rule.onAllNodesWithText("D-pad control").onFirst().performScrollTo()
+        rule.onAllNodesWithText("Notification access").onFirst().performScrollTo()
+        org.junit.Assert.assertTrue(rule.onAllNodesWithText("D-pad control").fetchSemanticsNodes().isEmpty())
         settle()
         snap("media_settings", dir)
     }
@@ -174,6 +208,17 @@ open class ScreenTourTest {
 
     @Test fun capture() = tour(Dest.CAPTURE)
 
+    @Test fun gamesOnly() {
+        fi.voima.thor.replay.ReplaySettings.get(androidx.test.core.app.ApplicationProvider.getApplicationContext()).update {
+            it.copy(mode = fi.voima.thor.replay.ReplayMode.GAMES_ONLY)
+        }
+        val dir = out()
+        shell(Dest.CAPTURE)
+        rule.mainClock.autoAdvance = true
+        rule.onAllNodesWithText("Open Your games").onFirst().performScrollTo()
+        settle()
+        snap("games_only", dir)
+    }
     @Test fun captureShortcuts() {
         seedShortcuts()
         val dir = out()
@@ -252,7 +297,6 @@ open class ScreenTourTest {
             "access",
             "meet_panel",
             "pick_look",
-            "panel_tricks",
             "customize_tiles",
             "cooling",
             "lights",
@@ -263,7 +307,7 @@ open class ScreenTourTest {
             snap("wizard_${i + 1}_$name", dir)
             // A semantics click on the footer's A button, as the tour does elsewhere.
             rule.onAllNodesWithText(
-                listOf("Let's go", "Continue", "Got it", "Turn on instant replay", "Turn on sleep", "Start using Voimathor").first { t ->
+                listOf("Let's go", "Continue", "Turn on instant replay", "Turn on sleep", "Start using Voimathor").first { t ->
                     rule.onAllNodesWithText(t).fetchSemanticsNodes().isNotEmpty()
                 },
             ).onFirst().performSemanticsAction(SemanticsActions.OnClick)
@@ -297,7 +341,8 @@ open class ScreenTourTest {
         rule.mainClock.autoAdvance = false
         rule.setContent { VoimaTheme { SetupWizard(VoimaCore.get(LocalContext.current)) {} } }
         settle()
-        snap("wizard_1_access_missing", dir)
+        tap("Let's go")
+        snap("wizard_2_access_missing", dir)
     }
 
     /** Setup on a device that is not a Thor (Robolectric's own model): the message, and nothing else. */

@@ -34,7 +34,7 @@ internal fun Notification.spotifyDevice(token: MediaSession.Token): String? {
 class MediaAccess : NotificationListenerService() {
     companion object {
         const val ENABLED = "media_island"
-        const val DPAD = "media_island_dpad"
+        // Legacy "media_island_dpad" pref key is intentionally left unread; the panel is touch-only.
 
         fun granted(context: Context): Boolean =
             context.getSystemService(NotificationManager::class.java)
@@ -55,6 +55,9 @@ data class MediaTrack(
     val playerPackage: String = "",
     val remote: RemotePlayback? = null,
     val sessionToken: MediaSession.Token? = null,
+    val canPrevious: Boolean = true,
+    val canPlayPause: Boolean = true,
+    val canNext: Boolean = true,
 ) {
     fun positionAt(now: Long): Long {
         val elapsed = if (playing && updatedAtMs > 0) (now - updatedAtMs).coerceAtLeast(0) else 0
@@ -139,12 +142,12 @@ internal class PanelMedia(context: Context) : MediaSessionManager.OnActiveSessio
     }
 
     private fun refresh(metadataChanged: Boolean = false) {
-        // A skip passes through skipping, connecting and buffering states; keep the island on the same session.
-        val active = controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-            ?: controllers.firstOrNull { it.sessionToken == current?.sessionToken && it.playbackState?.state in TRANSITIONS }
-        // A paused player stays, like Android's own media controls, so it can be resumed from the island.
-        val paused = controllers.filter { it.playbackState?.state == PlaybackState.STATE_PAUSED }
-        val controller = active ?: paused.firstOrNull { it.sessionToken == current?.sessionToken } ?: paused.firstOrNull()
+        val controller = selectSession(
+            items = controllers,
+            current = current,
+            stateOf = { it.playbackState?.state },
+            sameSession = { a, b -> a.sessionToken == b.sessionToken },
+        )
         current = controller
         val playback = controller?.playbackState
         if (controller == null || playback == null) {
@@ -159,6 +162,12 @@ internal class PanelMedia(context: Context) : MediaSessionManager.OnActiveSessio
         val artist = description?.subtitle?.toString().orEmpty()
         val playerPackage = controller.packageName.orEmpty()
         val previous = track?.takeIf { it.playerPackage == playerPackage }
+        val playing = playback.state == PlaybackState.STATE_PLAYING || playback.state in TRANSITIONS
+        val actions = playback.actions
+        val canPrev = (actions and PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0L
+        val canToggle = (actions and (PlaybackState.ACTION_PLAY_PAUSE or
+            if (playing) PlaybackState.ACTION_PAUSE else PlaybackState.ACTION_PLAY)) != 0L
+        val canNxt = (actions and PlaybackState.ACTION_SKIP_TO_NEXT) != 0L
         track = MediaTrack(
             title = title.ifBlank { previous?.title ?: "Media" },
             artist = if (title.isBlank()) previous?.artist.orEmpty() else artist,
@@ -171,7 +180,10 @@ internal class PanelMedia(context: Context) : MediaSessionManager.OnActiveSessio
             positionMs = playback.position.coerceAtLeast(0),
             updatedAtMs = playback.lastPositionUpdateTime,
             speed = playback.playbackSpeed,
-            playing = playback.state == PlaybackState.STATE_PLAYING || playback.state in TRANSITIONS,
+            playing = playing,
+            canPrevious = canPrev,
+            canPlayPause = canToggle,
+            canNext = canNxt,
         )
         // An empty callback during a skip does not identify a different track.
         val last = artwork.key?.takeIf { it.session == controller.sessionToken }
@@ -187,7 +199,7 @@ internal class PanelMedia(context: Context) : MediaSessionManager.OnActiveSessio
         }
     }
 
-    private companion object {
+    internal companion object {
         const val HIDE_DELAY_MS = 2_000L
         val TRANSITIONS = setOf(
             PlaybackState.STATE_BUFFERING,
@@ -198,6 +210,24 @@ internal class PanelMedia(context: Context) : MediaSessionManager.OnActiveSessio
             PlaybackState.STATE_FAST_FORWARDING,
             PlaybackState.STATE_REWINDING,
         )
+
+        /**
+         * Picks the active media session: playing first, then current transitioning session, then any
+         * transitioning session (e.g. initial buffering), then current paused, then any paused.
+         */
+        fun <T> selectSession(
+            items: List<T>,
+            current: T?,
+            stateOf: (T) -> Int?,
+            sameSession: (T, T) -> Boolean,
+        ): T? {
+            val active = items.firstOrNull { stateOf(it) == PlaybackState.STATE_PLAYING }
+                ?: current?.let { cur -> items.firstOrNull { sameSession(it, cur) && stateOf(it) in TRANSITIONS } }
+                ?: items.firstOrNull { stateOf(it) in TRANSITIONS }
+            if (active != null) return active
+            val paused = items.filter { stateOf(it) == PlaybackState.STATE_PAUSED }
+            return current?.let { cur -> paused.firstOrNull { sameSession(it, cur) } } ?: paused.firstOrNull()
+        }
     }
 
     fun command(command: MediaCommand) {

@@ -35,7 +35,7 @@ class CaptureOutput internal constructor(
     private val onAbort: () -> Unit,
 ) {
     fun commit() {
-        runCatching { pfd.close() }
+        pfd.close()
         onCommit()
     }
 
@@ -172,7 +172,10 @@ object CaptureFolders {
             folder = kind.defaultFolder,
             missing = missing,
             lost = lost,
-            onCommit = { resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) },
+            onCommit = {
+                val updated = resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+                if (updated <= 0) throw java.io.IOException("MediaStore failed to publish $name")
+            },
             onAbort = { resolver.delete(uri, null, null) },
         )
     }

@@ -631,4 +631,16 @@ class LightsCoreTest {
         assertEquals("Battery colour while charging", st.inEffect.line)
         assertEquals(InEffect.Playing(ember.copy(whileCharging = ChargingRule.BEAT), beat = true), st.inEffect)
     }
+
+    @Test fun changingLightsSettingsRetriesHelperAfterGiveUp() {
+        managed(ember)
+        val startsBefore = sys.log.count { it == "helper start" }
+        core.helperChanged(HelperStatus.NotRunning("not running"))
+        run()
+        assertFalse(core.state.value.helperUp)
+
+        core.setEffect(Effect.CYCLE)
+        run()
+        assertEquals(startsBefore + 1, sys.log.count { it == "helper start" })
+    }
 }
