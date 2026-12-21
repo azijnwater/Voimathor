@@ -6,8 +6,13 @@ on:
     paths:
       - "site/**"
       - "docs/images/**"
+      - "docs/releases/highlights.json"
+      - "app/src/main/assets/changelog.json"
+      - "scripts/site-releases.py"
       - "scripts/build-site.sh"
       - ".github/workflows/pages.yml"
+  release:
+    types: [published, edited, unpublished, deleted]
   workflow_dispatch:
 
 permissions:
@@ -21,13 +26,18 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.repository == 'azijnwater/Voimathor'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - run: scripts/build-site.sh "$RUNNER_TEMP/site"
+        env:
+          SITE_GITHUB_TOKEN: ${{ github.token }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

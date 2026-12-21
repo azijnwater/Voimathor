@@ -1,456 +1,331 @@
 <!doctype html>
-<html lang="en" class="no-js">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Voimathor for the AYN Thor: power, fan and bottom-screen panel app</title>
-<meta name="description" content="Voimathor is a free, open-source Android app for the AYN Thor. It replaces the stock bottom panel and handles power, the fan, sleep, stick lights, instant replay and the charge limit. No rooting needed.">
+<title>Voimathor</title>
+<meta name="description" content="Set a frame rate for each game on your AYN Thor. Voimathor adjusts power automatically, runs the fan more quietly and lets you customize the bottom screen.">
+<meta name="robots" content="max-image-preview:large">
 <link rel="canonical" href="https://voimathor.app/">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#E4E5EA" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#182233" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#c5eaff">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon.png" type="image/png" sizes="192x192">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="preload" href="fonts/nunito.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="preload" href="fonts/nunito-black.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="fonts/roboto.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/nunito.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/nunito-black.woff2" as="font" type="font/woff2" crossorigin>
+
 <script>
-// Before the styles paint: mark scripts as on, and apply a theme chosen with the switch in the top bar.
-(function (root) {
-  root.className = "js";
-  try { var t = localStorage.getItem("voimathor-theme"); if (t === "light" || t === "dark") root.setAttribute("data-theme", t); } catch (e) {}
-})(document.documentElement);
+try {
+  const saved = localStorage.getItem('voimathor-theme');
+  if (saved === 'dark' || (!saved && matchMedia('(prefers-color-scheme: dark)').matches)) {
+    document.documentElement.dataset.theme = 'dark';
+  }
+} catch {}
 </script>
 <link rel="stylesheet" href="style.css">
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Voimathor">
-<meta property="og:title" content="Voimathor for the AYN Thor">
-<meta property="og:description" content="Your AYN Thor, kept in balance by one small seal. A free, open-source app for power, the fan, the bottom panel, instant replay, sleep and stick lights.">
+<meta property="og:title" content="Voimathor">
+<meta property="og:description" content="Pick a frame rate for each game on your AYN Thor. Voimathor adjusts power automatically and keeps the fan quieter.">
 <meta property="og:url" content="https://voimathor.app/">
-<meta property="og:image" content="https://voimathor.app/og-image.png">
+<meta property="og:image" content="https://voimathor.app/voimathor-bay.png">
+<meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
-<meta property="og:image:alt" content="A white AYN Thor next to the words Voimathor for the AYN Thor, free and open source, and Voima the seal">
+<meta property="og:image:alt" content="Voimathor on the bottom screen of a white AYN Thor above an icy bay">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Voimathor for the AYN Thor">
-<meta name="twitter:description" content="Your AYN Thor, kept in balance by one small seal. A free, open-source app for power, the fan, the bottom panel, instant replay, sleep and stick lights.">
-<meta name="twitter:image" content="https://voimathor.app/og-image.png">
-<meta name="twitter:image:alt" content="A white AYN Thor next to the words Voimathor for the AYN Thor, free and open source, and Voima the seal">
+<meta name="twitter:title" content="Voimathor">
+<meta name="twitter:description" content="Pick a frame rate for each game on your AYN Thor. Voimathor adjusts power automatically and keeps the fan quieter.">
+<meta name="twitter:image" content="https://voimathor.app/voimathor-bay.png">
+<meta name="twitter:image:alt" content="Voimathor on the bottom screen of a white AYN Thor above an icy bay">
 
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
-  "@type": "WebSite",
-  "name": "Voimathor",
-  "url": "https://voimathor.app/"
-}
-</script>
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  "name": "Voimathor",
-  "description": "A free, open-source Android app for the AYN Thor that replaces the stock bottom panel and handles power, the fan, sleep, stick lights, instant replay and the charge limit.",
-  "url": "https://voimathor.app/",
-  "operatingSystem": "Android",
-  "applicationCategory": "UtilitiesApplication",
-  "image": "https://voimathor.app/og-image.png",
-  "screenshot": "https://voimathor.app/images/hero.png",
-  "downloadUrl": "https://github.com/azijnwater/Voimathor/releases/latest",
-  "codeRepository": "https://github.com/azijnwater/Voimathor",
-  "sameAs": "https://github.com/azijnwater/Voimathor",
-  "license": "https://www.gnu.org/licenses/gpl-3.0.html",
-  "isAccessibleForFree": true,
-  "offers": {
-    "@type": "Offer",
-    "price": "0",
-    "priceCurrency": "USD"
-  }
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://voimathor.app/#website",
+      "name": "Voimathor",
+      "alternateName": "voimathor.app",
+      "url": "https://voimathor.app/"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://voimathor.app/#app",
+      "name": "Voimathor",
+      "description": "Pick a frame rate for each game on your AYN Thor. Voimathor adjusts power automatically and keeps the fan quieter.",
+      "url": "https://voimathor.app/",
+      "mainEntityOfPage": "https://voimathor.app/",
+      "operatingSystem": "Android",
+      "softwareRequirements": "AYN Thor Base, Pro or Max",
+      "softwareVersion": "<!-- stable version -->",
+      "applicationCategory": "UtilitiesApplication",
+      "featureList": [
+        "Automatic power control for a frame rate you choose per game",
+        "Quiet and custom fan curves",
+        "Customizable bottom-screen panel",
+        "Instant replay with sound",
+        "Wi-Fi and Bluetooth control during sleep"
+      ],
+      "image": "https://voimathor.app/voimathor-bay.png",
+      "screenshot": "https://voimathor.app/shots/panel-voimathor.webp",
+      "downloadUrl": "https://github.com/azijnwater/Voimathor/releases/latest",
+      "sameAs": "https://github.com/azijnwater/Voimathor",
+      "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      }
+    }
+  ]
 }
 </script>
 </head>
-<body>
+<body id="top">
 <a class="skip" href="#main">Skip to content</a>
-
-<header class="topbar">
-  <nav class="wrap topbar-inner" aria-label="Main">
-    <a class="brand" href="#top"><img src="favicon.svg" width="32" height="32" alt=""><span>Voimathor</span></a>
-    <ul class="nav-links">
-      <li><a href="#features">Features</a></li>
-      <li><a href="#install">Install</a></li>
-      <li><a href="#questions">FAQ</a></li>
-      <li><button class="theme-toggle" type="button" aria-label="Switch to dark theme">
-        <svg class="moon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><path fill="currentColor" d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a.6.6 0 0 0-.8-.7A9.5 9.5 0 1 0 21.2 15.4a.6.6 0 0 0-.7-.8Z"/></svg>
-        <svg class="sun" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></g></svg>
-      </button></li>
-      <li><a class="nav-gh" href="https://github.com/azijnwater/Voimathor">GitHub</a></li>
-    </ul>
+<div class="horizon"></div>
+<header class="top"><div class="wrap">
+  <a class="brand" href="#top"><img src="favicon.svg" width="52" height="52" alt="">Voimathor</a>
+  <nav aria-label="Main">
+    <a href="#features">Features</a>
+    <a href="#try">Try it</a>
+    <a href="#downloads">Download</a>
+    <a href="#install">Install</a>
+    <a href="#questions">Questions</a>
   </nav>
-</header>
-
+  <div class="tools">
+    <button class="scheme" type="button" aria-label="Dark mode" aria-pressed="false" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg>
+    </button>
+    <a class="source" href="https://github.com/azijnwater/Voimathor"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>Source on GitHub</span></a>
+  </div>
+</div></header>
 <main id="main">
-
-<section class="hero" id="top">
-  <div class="wrap hero-inner">
-    <p class="eyebrow">Free and open-source app for the AYN Thor</p>
-    <h1 class="wordmark">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="images/wordmark-dark.png">
-        <img src="images/wordmark.png" width="1108" height="224" alt="">
-      </picture>
-      <span class="sr-only">Voimathor</span>
-    </h1>
-    <p class="tagline">Your AYN Thor, kept in balance by one small seal.</p>
-
-    <div class="downloads">
-      <a href="https://github.com/azijnwater/Voimathor/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="images/button-stable-dark.png"><img src="images/button-stable.png" width="211" height="48" alt="Download Stable"></picture></a>
-      <a href="https://github.com/azijnwater/Voimathor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="images/button-nightly-dark.png"><img src="images/button-nightly.png" width="219" height="48" alt="Download Nightly"></picture></a>
-      <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22fi.voima.thor%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fazijnwater%2FVoimathor%22%2C%22author%22%3A%22azijnwater%22%2C%22name%22%3A%22Voimathor%22%7D"><img src="images/badge-obtainium.png" width="161" height="48" alt="Get it on Obtainium"></a>
-    </div>
-    <p class="repo-line">
-      <a class="repo-link" href="https://github.com/azijnwater/Voimathor">
-        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-        Source code on GitHub
-      </a>
-      <span class="repo-meta">GPL-3.0 &middot; No rooting needed</span>
-    </p>
-
-    <img class="hero-shot" src="shots/hero.webp" width="1280" height="720" fetchpriority="high" alt="A white AYN Thor playing Silksong at 60 FPS with Voimathor's panel on the bottom screen, and Voima the seal beside it">
-
-    <p class="lede">Voimathor replaces the Thor's stock bottom panel and takes care of everything around it: how hard the
-    Thor works, how loud the fan gets, what happens while the screen is off, and how the stick lights glow. One app, one
-    setup, and Voima to walk you through it.</p>
-  </div>
-</section>
-
-<section class="section" id="why" aria-labelledby="why-title">
-  <div class="wrap">
-    <h2 id="why-title">Why bother</h2>
-    <ul class="cards cards-3">
-      <li class="card"><h3>More frames, same battery</h3><p>Auto aims for your frame target instead of guessing, and in our tests it held 60 FPS more steadily than AYN's High mode at the same power.</p></li>
-      <li class="card"><h3>A quieter fan</h3><p>Fan curves made for handheld play, with safety guards that step in whenever the Thor gets hot.</p></li>
-      <li class="card"><h3>An FPS counter you can trust</h3><p>AYN's counter is known for showing 60 when the game isn't there. Voimathor counts the game's own frames.</p></li>
-      <li class="card"><h3>A bottom panel that's yours</h3><p>Two styles, lots of themes, a wallpaper, music controls, your own tiles, and instant replay on a button hold.</p></li>
-      <li class="card"><h3>A Thor that sleeps properly</h3><p>Radios off, lid and dock handled, battery saved overnight.</p></li>
-      <li class="card"><h3>A battery that lasts longer</h3><p>Stop charging at 70 to 90&nbsp;% when the Thor lives on the dock.</p></li>
-    </ul>
-  </div>
-</section>
-
-<section class="section alt" id="compare" aria-labelledby="compare-title">
-  <div class="wrap">
-    <h2 id="compare-title">Stock Thor vs. Voimathor</h2>
-    <figure class="compare-figure thor">
-      <div class="thor-base">
-        <div class="thor-side" aria-hidden="true"><span class="stick" data-k="ls"><b></b></span><span class="dpad"><i data-k="up"></i><i data-k="right"></i><i data-k="down"></i><i data-k="left"></i></span><span class="nub nub-top" data-k="select"></span><span class="nub nub-low" data-k="home"></span><span class="grille"></span></div>
-        <div class="screen compare-slider">
-          <div class="compare-pane">
-            <img src="shots/panel-stock.webp" width="1040" height="906" loading="lazy" alt="The stock AYN bottom panel, dark, with Top screen, High Performance and Smart Mode tiles">
-            <span class="screen-tag">Stock</span>
+  <section class="bay" aria-labelledby="headline">
+    <div class="wrap hero">
+      <div class="intro">
+        <h1 id="headline">Voimathor <span>for the AYN Thor</span></h1>
+        <p>Pick a frame rate for each game. Voimathor automatically adjusts power to stay on target, with fan curves tuned for a quieter Thor.</p>
+        <div class="actions">
+          <a class="download" href="#downloads"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path id="arrow" d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>Download for free</a>
+          <a class="tour" href="#install">How to install <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></a>
+        </div>
+      </div>
+      <div class="device">
+        <div class="viewer">
+          <img class="poster" src="shots/thor.webp" width="1080" height="1000" alt="A white AYN Thor with gameplay above Voimathor’s bottom panel" fetchpriority="high">
+          <canvas id="thor" tabindex="0" data-top="shots/silksong.webp"
+            aria-label="3D AYN Thor. Drag or use arrow keys to rotate. Pinch or use plus and minus to zoom. Use two fingers or Shift and drag to pan."></canvas>
+          <div class="controls">
+            <button class="farther" type="button" aria-label="Zoom out"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16"/></svg></button>
+            <button class="closer" type="button" aria-label="Zoom in"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></svg></button>
+            <button class="next" type="button" aria-label="Next game"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 5 9 7-9 7ZM19 5v14"/></svg></button>
+            <button class="playback" type="button" aria-label="Pause gameplay"></button>
+            <button class="reset" type="button" aria-label="Reset view"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></svg></button>
+            <button class="expand" type="button" aria-label="Enlarge Thor" aria-haspopup="dialog"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/><path d="m5 5 14 14M5 19 19 5"/></svg></button>
           </div>
-          <div class="compare-pane compare-after">
-            <img src="shots/panel-voimathor.webp" width="1040" height="906" loading="lazy" alt="Voimathor's bottom panel in AYN Style, light, with Auto power, Auto fan, 60 FPS and Save 30 s tiles">
-            <span class="screen-tag">Voimathor</span>
-          </div>
-          <input class="compare-range" type="range" min="0" max="100" value="50" aria-label="Slide between the stock panel and Voimathor's panel">
+          <div class="feedback" role="status"></div>
         </div>
-        <div class="thor-side" aria-hidden="true"><span class="abxy"><i data-k="x">X</i><i data-k="y">Y</i><i data-k="a">A</i><i data-k="b">B</i></span><span class="stick" data-k="rs"><b></b></span><span class="nub nub-top" data-k="start"></span><span class="nub nub-low" data-k="ayn"></span><span class="grille"></span></div>
       </div>
-      <figcaption>The stock panel and Voimathor's panel in AYN Style, both in a game on the same Thor. <span class="js-only">Drag across the screen to compare.<span class="wide-only"> The buttons and sticks work too.</span></span></figcaption>
-    </figure>
-    <div class="table-card">
-      <table class="compare">
-        <thead><tr><th scope="col"><span class="sr-only">Area</span></th><th scope="col">Stock Thor</th><th scope="col">With Voimathor</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">Performance</th><td data-label="Stock Thor">You pick Standard, Medium or High</td><td data-label="With Voimathor">Auto adjusts itself to hit your frame target, or pick Max, Balanced, Battery saver or Custom, per game if you like</td></tr>
-          <tr><th scope="row">Fan</th><td data-label="Stock Thor">AYN's fan presets</td><td data-label="With Voimathor">Quiet to Performance, plus Custom and Off, all with safety guards</td></tr>
-          <tr><th scope="row">FPS counter</th><td data-label="Stock Thor">Can show 60 while the game runs slower</td><td data-label="With Voimathor">Shows the game's real frame rate</td></tr>
-          <tr><th scope="row">Bottom panel</th><td data-label="Stock Thor">One fixed look</td><td data-label="With Voimathor">Two styles, 16 themes, a wallpaper, music controls and your own tile layout</td></tr>
-          <tr><th scope="row">Instant replay</th><td data-label="Stock Thor">Not available</td><td data-label="With Voimathor">Save the last 30 seconds, with sound, from the panel or a button hold</td></tr>
-          <tr><th scope="row">Charging</th><td data-label="Stock Thor">AYN's 80&nbsp;% limit, on or off</td><td data-label="With Voimathor">Stop at 70, 80, 85 or 90&nbsp;%</td></tr>
-          <tr><th scope="row">Screen off</th><td data-label="Stock Thor">Wi-Fi and Bluetooth keep running</td><td data-label="With Voimathor">Radios off and Battery Saver on until you wake it</td></tr>
-          <tr><th scope="row">Stick lights</th><td data-label="Stock Thor">One colour and a brightness slider</td><td data-label="With Voimathor">Effects, presets, and colours that follow the battery or temperature</td></tr>
-        </tbody>
-      </table>
+      <div class="floe"><img src="favicon.svg" alt="Voima the seal" width="148" height="148"></div>
     </div>
-  </div>
-</section>
+  </section>
 
-<section class="section" id="features" aria-labelledby="features-title">
-  <div class="wrap">
-    <h2 id="features-title">What's inside</h2>
-
-    <article class="feature bleed" id="power">
-      <div class="feature-text">
-        <h3>Power and fan</h3>
-        <ul>
-          <li><strong>Auto</strong> watches the game and gives it what it needs to hit your frame target (120, 60, 40 or 30 FPS), and no more.</li>
-          <li>Fan modes from Quiet to Performance. Auto picks a calm curve in your hands and a strong one on the dock.</li>
-          <li><strong>Safety first:</strong> if the board, battery or chip gets hot, Voimathor runs the fan until it cools, in every mode, Off included.</li>
-          <li>Settings per game, an in-game overlay and a quick menu.</li>
-        </ul>
-      </div>
-      <figure class="duo">
-        <div class="screen screen-top"><img src="shots/app-fan.webp" width="1280" height="720" loading="lazy" alt="Voimathor's Fan page on the top screen: the Auto profile, live chip, battery and inside temperatures, and the fan at 53 percent"></div>
-        <div class="screen screen-bottom duo-inset"><img src="shots/panel-live.webp" width="600" height="523" loading="lazy" alt="The bottom panel during a game: 60 FPS, 80 °C, the fan at 50 percent, and CPU, GPU, power and RAM gauges"></div>
-      </figure>
-    </article>
-
-    <article class="feature reverse" id="panel">
-      <div class="feature-text">
-        <h3>The bottom screen</h3>
-        <p>The AYN button opens Voimathor's panel instead of the stock one. <strong>AYN Style</strong> is the one to try first: it keeps the Thor's own look, so the panel feels built in. <strong>Voima Style</strong> is softer and rounder, to match the app.</p>
-        <p>Live CPU, GPU, power and RAM gauges, a temperature that only warms up in colour from 75&nbsp;°C, tiles you arrange yourself, plus mic mute, Turn off displays and OLED care. Add a photo as wallpaper, with your own tint and blur.</p>
-        <p>Turn on the media island, a small pill at the top of the panel that shows what's playing: tap it for play, pause, skip and the audio output. Turn off the extras you don't need, like the network speed, the battery time left or the frame time graph.</p>
-      </div>
-      <figure class="styles">
-        <div class="styles-item">
-          <div class="screen screen-bottom"><img src="shots/style-ayn.webp" width="760" height="662" loading="lazy" alt="The panel in AYN Style, with the Thor's original lettering"></div>
-          <figcaption>AYN Style</figcaption>
-        </div>
-        <div class="styles-item">
-          <div class="screen screen-bottom"><img src="shots/style-voima.webp" width="760" height="662" loading="lazy" alt="The panel in Voima Style, with rounded lettering like the app"></div>
-          <figcaption>Voima Style</figcaption>
-        </div>
-      </figure>
-    </article>
-  </div>
-
-  <div class="themes" id="themes">
-    <div class="wrap themes-text">
-      <h3>Themes</h3>
-      <p>Sixteen of them, from Voimathor's own light blue to Dark OLED, Sunset, Sakura, Arcade, Phosphor and Paper. Every theme works in both styles.</p>
-    </div>
-    <ul class="theme-strip" aria-label="Six of the panel themes">
-      <li><div class="screen screen-bottom"><img src="shots/theme-voimathor.webp" width="600" height="523" loading="lazy" alt="The panel in the Voimathor theme: light grey with blue tiles"></div><span>Voimathor</span></li>
-      <li><div class="screen screen-bottom"><img src="shots/theme-darkoled.webp" width="600" height="523" loading="lazy" alt="The panel in the Dark OLED theme: black with light blue tiles"></div><span>Dark OLED</span></li>
-      <li><div class="screen screen-bottom"><img src="shots/theme-sunset.webp" width="600" height="523" loading="lazy" alt="The panel in the Sunset theme: deep plum with orange tiles"></div><span>Sunset</span></li>
-      <li><div class="screen screen-bottom"><img src="shots/theme-sakura.webp" width="600" height="523" loading="lazy" alt="The panel in the Sakura theme: pale pink with crimson tiles"></div><span>Sakura</span></li>
-      <li><div class="screen screen-bottom"><img src="shots/theme-forest.webp" width="600" height="523" loading="lazy" alt="The panel in the Forest theme: dark green with mint tiles"></div><span>Forest</span></li>
-      <li><div class="screen screen-bottom"><img src="shots/theme-arcade.webp" width="600" height="523" loading="lazy" alt="The panel in the Arcade theme: deep purple with magenta tiles"></div><span>Arcade</span></li>
-    </ul>
-  </div>
-
-  <div class="wrap">
-    <article class="feature" id="replay">
-      <div class="feature-text">
-        <h3>Instant replay</h3>
-        <p>Did something amazing? Tap <strong>Save 30&nbsp;s</strong> and the last moments of the top screen become a clip, sound included. The buffer lives in memory, so it doesn't wear your storage while it waits.</p>
-        <p>You don't have to open the panel: in Capture, set a controller shortcut, like holding Select + Start, to save a replay or take a screenshot. It fires while you're still holding. Clips and screenshots go to any folder you pick, on internal storage or an SD card.</p>
-      </div>
-      <figure class="replay-figure">
-        <img class="replay-dialog" src="shots/replay-dialog.webp" width="690" height="317" loading="lazy" alt="The Instant replay dialog from the panel: Save last 30 s, and Keep recording switched on">
-        <p class="combo" aria-hidden="true"><span>Select</span><b>+</b><span>Start</span></p>
-      </figure>
-    </article>
-
-    <article class="feature reverse bleed" id="sleep">
-      <div class="feature-text">
-        <h3>Sleep</h3>
-        <p>Close the lid or let the screen go dark, and Voimathor turns off Wi-Fi and Bluetooth, switches Battery Saver on and pauses sync apps. It all comes back when you wake the Thor.</p>
-        <p>A closed Thor stays asleep and charges with the lid shut, and it stays awake on the dock. A log shows what happened overnight.</p>
-      </div>
-      <figure class="solo-shot">
-        <div class="screen screen-top"><img src="shots/app-sleep.webp" width="1280" height="720" loading="lazy" alt="Voimathor's Sleep page: during sleep, turn off Wi-Fi, turn off Bluetooth and enable Battery Saver are switched on"></div>
-      </figure>
-    </article>
-
-    <article class="feature lights" id="lights">
-      <div class="feature-text">
-        <h3>Stick lights</h3>
-        <p>Static, Breathe, Cycle, Battery and Temperature effects, presets and your own colours. The lights can pause, dim or turn off while you play, and flash when a replay is saved.</p>
-      </div>
-      <figure class="lights-art">
-        <img src="shots/lights.webp" width="1000" height="563" loading="lazy" alt="Voima framed by two glowing stick-light rings, one blue and one pink">
-      </figure>
-    </article>
-
-    <article class="feature solo" id="charging">
-      <div class="feature-text">
-        <h3>Charge limit</h3>
-        <p>A battery that lasts longer: at 70, 80, 85 or 90&nbsp;% the Thor stops charging and runs from the charger. Charging starts again 5&nbsp;% below the limit or when you unplug.</p>
-      </div>
-      <ul class="chips" aria-label="Charge limits">
-        <li>70&nbsp;%</li><li>80&nbsp;%</li><li>85&nbsp;%</li><li>90&nbsp;%</li>
-      </ul>
-    </article>
-  </div>
-</section>
-
-<section class="section alt" id="setup" aria-labelledby="setup-title">
-  <div class="wrap feature reverse flush">
-    <div class="feature-text">
-      <h2 id="setup-title">Setup with Voima</h2>
-      <p>Voima walks you through setup on the bottom screen while the top screen shows each step: the AYN button, a look for the panel (any of its themes, and a wallpaper if you like), your tiles, the fan, the stick lights, replay and sleep.</p>
-      <p>Music controls on the panel are offered along the way, with a preview of what they look like. The bottom screen shows the real panel as it will be once setup is done. Nothing on the Thor changes until you finish.</p>
-      <p>Backup, restore and a fresh start are in System. Tuning and diagnostic options stay hidden until you turn on Advanced settings in System.</p>
-    </div>
-    <figure class="thor-open thor">
-      <div class="thor-lid"><div class="screen screen-top"><img src="shots/setup-top.webp" width="905" height="456" loading="lazy" alt="The top screen during setup: Welcome to Voimathor, step 1 of 11, with a Let's go button"></div></div>
-      <div class="thor-hinge" aria-hidden="true"></div>
-      <div class="thor-base">
-        <div class="thor-side" aria-hidden="true"><span class="stick" data-k="ls"><b></b></span><span class="dpad"><i data-k="up"></i><i data-k="right"></i><i data-k="down"></i><i data-k="left"></i></span><span class="nub nub-top" data-k="select"></span><span class="nub nub-low" data-k="home"></span><span class="grille"></span></div>
-        <div class="screen screen-bottom"><img src="shots/setup-bottom.webp" width="545" height="463" loading="lazy" alt="The bottom screen during setup: Voima the seal says Hi, I'm Voima!"></div>
-        <div class="thor-side" aria-hidden="true"><span class="abxy"><i data-k="x">X</i><i data-k="y">Y</i><i data-k="a">A</i><i data-k="b">B</i></span><span class="stick" data-k="rs"><b></b></span><span class="nub nub-top" data-k="start"></span><span class="nub nub-low" data-k="ayn"></span><span class="grille"></span></div>
-      </div>
-    </figure>
-  </div>
-</section>
-
-<section class="section" id="heat" aria-labelledby="heat-title">
-  <div class="wrap two-col">
+  <section id="features" class="wrap power">
     <div>
-      <h2 id="heat-title">How hot is too hot?</h2>
-      <p>The stock Thor makes normal temperatures look scary. AYN's bottom panel already paints its thermometer red at 72&nbsp;°C, the stock fan spins up hard long before anything gets hot, and a lot of owners try to stay under 85&nbsp;°C because of it. Our tests found the Thor can take a lot more.</p>
-      <p>Under heavy load the chip settles at about 94&nbsp;°C by itself, in every fan mode. So the 80s and low 90s are normal gaming temperatures, not a warning. Voimathor uses that headroom for a quieter fan, and its panel only turns warmer from 75&nbsp;°C.</p>
-      <p>What it watches closely is the board and the battery, because heat is what wears a battery out: from 70&nbsp;°C on the board or 40&nbsp;°C on the battery, the fan steps up until they cool down.</p>
+      <h2>How fast do you want to play?</h2>
+      <p>Maybe 60 FPS for a platformer and 40 for something heavier. Set it once per game and leave the mode on Auto. Your Thor gets more power when a fight gets busy and less when you’re back in a menu.</p>
+      <fieldset class="rates" hidden>
+        <legend>Try a different frame rate</legend>
+        <div>
+          <button type="button" aria-pressed="false">30 FPS</button>
+          <button type="button" aria-pressed="false">40 FPS</button>
+          <button type="button" aria-pressed="true">60 FPS</button>
+          <button type="button" aria-pressed="false">120 FPS</button>
+        </div>
+      </fieldset>
+      <h3>Want less fan noise?</h3>
+      <p>Switch the fan to Quiet. It stays slow for as long as it can, then speeds up if your Thor gets too warm. If you’re wondering what’s normal, we measured <a href="thor-temperatures.html">how hot a Thor&nbsp;gets</a>.</p>
     </div>
-    <div class="table-card heat">
-      <table>
-        <caption>Where the Thor itself starts slowing down</caption>
-        <tbody>
-          <tr><th scope="row">CPU</th><td>108&nbsp;°C</td></tr>
-          <tr><th scope="row">GPU</th><td>95&nbsp;°C</td></tr>
-          <tr><th scope="row">Board</th><td>78&nbsp;°C</td></tr>
-        </tbody>
-      </table>
+    <div class="breeze" aria-hidden="true">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 420">
+        <defs>
+          <linearGradient id="sky" x2="0" y2="1">
+            <stop stop-color="#cdf0ff"/><stop offset="1" stop-color="#8ad7ff"/>
+          </linearGradient>
+          <linearGradient id="fin" x2="1" y2=".6">
+            <stop stop-color="#adf6ff"/><stop offset=".48" stop-color="#64ccff"/><stop offset="1" stop-color="#327bfa"/>
+          </linearGradient>
+          <linearGradient id="rim" x2=".15" y2="1">
+            <stop stop-color="#fff"/><stop offset="1" stop-color="#d6e7ff"/>
+          </linearGradient>
+          <radialGradient id="depth">
+            <stop stop-color="#08235d"/><stop offset=".9" stop-color="#2a65bf"/><stop offset="1" stop-color="#0e3984"/>
+          </radialGradient>
+          <path id="blade" d="M-39-45Q-67-104-7-137Q34-141 70-120Q78-115 70-108Q23-87 30-45L-4-36Z" fill="url(#fin)"/>
+          <path id="star" d="M0-12Q1-2 8 0Q1 2 0 12Q-1 2-8 0Q-1-2 0-12Z"/>
+        </defs>
+        <path fill="url(#sky)" d="M25 218C-3 116 93 75 189 61S415-14 495 96C576 209 487 326 358 352S76 407 25 218Z"/>
+        <g fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round">
+          <path d="M35 173H161M71 194H204M393 267H506M332 245H530M70 282H164M440 147H505"/>
+          <path d="M113 144H205M403 164H480M32 237H160M91 295H188" stroke-width="3"/>
+        </g>
+        <g fill="#fff">
+          <use href="#star" x="85" y="130"/><use href="#star" x="469" y="219"/>
+          <use href="#star" x="122" y="321"/><use href="#star" x="408" y="75"/>
+        </g>
+        <g fill="#56aff6">
+          <use href="#star" x="532" y="121"/><use href="#star" x="48" y="307"/>
+          <use href="#star" x="446" y="347"/><use href="#star" x="167" y="39"/>
+        </g>
+        <g transform="translate(280 210)">
+          <ellipse rx="146" ry="13" cy="180" fill="#204a921f"/>
+          <circle r="162" cy="8" fill="#7ca6e3"/>
+          <circle r="162" fill="url(#rim)" stroke="#fff" stroke-width="4"/>
+          <circle r="144" fill="url(#depth)" stroke="#538cde" stroke-width="4"/>
+          <g class="rotor">
+          <use href="#blade"/><use href="#blade" transform="rotate(45)"/>
+          <use href="#blade" transform="rotate(90)"/><use href="#blade" transform="rotate(135)"/>
+          <use href="#blade" transform="rotate(180)"/><use href="#blade" transform="rotate(225)"/>
+          <use href="#blade" transform="rotate(270)"/><use href="#blade" transform="rotate(315)"/>
+          </g>
+          <circle r="74" cy="5" fill="#163a89" opacity=".6"/>
+          <circle r="73" fill="url(#rim)" stroke="#fff" stroke-width="4"/>
+        </g>
+      </svg>
+      <div class="hub"><strong>60</strong>FPS target</div>
     </div>
-  </div>
-</section>
+  </section>
 
-<section class="section alt" id="brag" aria-labelledby="brag-title">
-  <div class="wrap">
-    <h2 id="brag-title">Brag list</h2>
-    <p class="section-intro">The things we're proud of, all measured on a real Thor:</p>
-    <ul class="cards cards-2 brag">
-      <li class="card">59.3 FPS on average in Silksong at a 60 FPS cap, never below 58, at 6.0&nbsp;W. AYN's High mode: 59.1, dipping to 56.7, at 6.1&nbsp;W.</li>
-      <li class="card">In The Witcher 3 the GPU held its full clock and stayed under the 95&nbsp;°C where it starts slowing itself down.</li>
-      <li class="card">In Ratchet &amp; Clank, Auto ran the fan around 60&nbsp;%, where AYN's own curve sat at 66-67&nbsp;%.</li>
-      <li class="card">Found that the Thor's own limits sit far above the 85&nbsp;°C most owners aim for, and used that headroom for a quieter fan, with the board and battery guarded.</li>
-      <li class="card">A whole night of heavy-load tests in every fan mode, and the board never reached the Thor's 78&nbsp;°C throttle point.</li>
-      <li class="card">AYN's FPS counter showed 60 while the game ran at 56-58. Voimathor's followed our measurements closely.</li>
-      <li class="card">Instant replay keeps its buffer in memory, so it doesn't write to storage while it waits.</li>
-      <li class="card">Animated stick lights cost under 1&nbsp;% of one CPU core.</li>
-      <li class="card">One app instead of three, written from scratch. No rooting needed.</li>
-      <li class="card">Turn any part off, or uninstall, and the Thor goes back to its own settings.</li>
-      <li class="card">Over 1,300 automated tests.</li>
-    </ul>
-    <p class="note">The full reports, with every reading and the scripts that took them, are in <a href="https://github.com/azijnwater/Voimathor/tree/main/docs/thermal">docs/thermal</a> and <a href="https://github.com/azijnwater/Voimathor/tree/main/docs/battery">docs/battery</a>.</p>
-  </div>
-</section>
-
-<section class="section" id="install" aria-labelledby="install-title">
-  <div class="wrap">
-    <h2 id="install-title">Install</h2>
-    <ol class="steps">
-      <li class="card"><span class="step-num" aria-hidden="true">1</span><p>Download the APK on your Thor: <a href="https://github.com/azijnwater/Voimathor/releases/latest">Stable</a> or <a href="https://github.com/azijnwater/Voimathor/releases">Nightly</a>.</p></li>
-      <li class="card"><span class="step-num" aria-hidden="true">2</span><p>Open it from Downloads and tap Install. The first time, Android asks you to allow installs from your browser or Files app: allow it, then go back and tap Install again.</p></li>
-      <li class="card"><span class="step-num" aria-hidden="true">3</span><p>Open Voimathor and let Voima show you around.</p></li>
-    </ol>
-
-    <div class="cards cards-3 install-more">
-      <div class="card">
-        <h3>Using Obtainium?</h3>
-        <p>Tap the button below, or add <code>https://github.com/azijnwater/Voimathor</code>. It follows Stable; turn on "Include prereleases" in the app's Obtainium settings for Nightly.</p>
-        <a class="badge-link" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22fi.voima.thor%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fazijnwater%2FVoimathor%22%2C%22author%22%3A%22azijnwater%22%2C%22name%22%3A%22Voimathor%22%7D"><img src="images/badge-obtainium.png" width="161" height="48" alt="Get it on Obtainium" loading="lazy"></a>
+  <section id="try" class="wrap themes">
+    <div class="panel" id="demo">
+      <div class="display">
+        <noscript><img id="preview" src="shots/theme-voimathor.webp" width="600" height="523" alt="Voimathor’s bottom panel"></noscript>
+        <canvas id="panel" width="1200" height="1046" hidden aria-hidden="true"></canvas>
+        <div class="targets" role="group" aria-label="Try the bottom screen"></div>
       </div>
-      <div class="card">
-        <h3>Stable or Nightly?</h3>
-        <p>Stable builds are tested on a Thor before they go out. Nightly builds get new features and fixes first, and may have rough edges. Pick either in System &gt; Updates and switch whenever you like; your settings come along.</p>
+    </div>
+    <div class="copy">
+      <div>
+        <h2>Try the bottom screen</h2>
+        <p>Press the AYN button to open this panel on the bottom screen. You can change the fan speed, save a replay or check your frame rate without leaving the game.</p>
+        <p class="demo-note">Try tapping a tile, swiping to the next page or adjusting the brightness under Mode. The readings in this demo are simulated.</p>
       </div>
-      <div class="card">
-        <h3>Updates</h3>
-        <p>Updates come by themselves: Voimathor checks once a day and, if you let it, installs new versions while you're not playing. You can also update by hand from System &gt; Updates.</p>
+      <fieldset hidden>
+        <legend>Pick a theme <strong aria-live="polite">Voimathor</strong></legend>
+        <div class="swatches">
+          <input type="radio" name="theme" value="voimathor" title="Voimathor" aria-label="Voimathor" style="--a:#3975ed;--b:#e6eeff" checked>
+          <input type="radio" name="theme" value="sakura" title="Sakura" aria-label="Sakura" style="--a:#be376c;--b:#ffe1ec">
+          <input type="radio" name="theme" value="forest" title="Forest" aria-label="Forest" style="--a:#9be9a6;--b:#154836">
+          <input type="radio" name="theme" value="sunset" title="Sunset" aria-label="Sunset" style="--a:#ff9965;--b:#633450">
+          <input type="radio" name="theme" value="arcade" title="Arcade" aria-label="Arcade" style="--a:#ff59b8;--b:#361958">
+          <input type="radio" name="theme" value="darkoled" title="Dark OLED" aria-label="Dark OLED" style="--a:#60c8ff;--b:#06152e">
+        </div>
+        <button class="restart" type="button">Start over</button>
+      </fieldset>
+    </div>
+  </section>
+
+  <section class="night">
+    <div class="wrap game">
+      <div>
+        <h2>While you play</h2>
+        <details name="game" class="clip" open>
+          <summary>Save what just happened</summary>
+          <p>Beat the boss on your last bit of health? Set a shortcut like Select + Start, hold it, and Voimathor saves the last 30 seconds with sound. You can go up to five minutes.</p>
+        </details>
+        <details name="game" class="lights">
+          <summary>Light up the sticks</summary>
+          <p>Give each stick its own color, or let the rings show how much battery you have left.</p>
+        </details>
+        <details name="game" class="sleep">
+          <summary>Close the lid and walk away</summary>
+          <p>Voimathor can turn off Wi-Fi and Bluetooth while your Thor sleeps, so it uses less battery in your bag. Open the lid and they come back the way you left them.</p>
+        </details>
+      </div>
+      <div class="scene">
+        <video id="gameplay" class="land" muted playsinline loop preload="none" width="640" height="360" poster="shots/silksong.webp" aria-label="Gameplay demo"></video>
+        <button class="playback" aria-label="Pause gameplay" type="button" hidden></button>
+        <div class="replay"><kbd>Select</kbd> + <kbd>Start</kbd></div>
+        <div class="rings"><i></i><i></i></div>
+        <div class="rest"><img width="180" height="180" src="art/rest.svg" alt=""></div>
       </div>
     </div>
-  </div>
-</section>
+  </section>
 
-<section class="section alt" id="questions" aria-labelledby="faq-title">
-  <div class="wrap faq-wrap">
-    <h2 id="faq-title">Questions</h2>
-    <div class="faq">
-      <details><summary>Does it work on the Thor Lite?</summary><p>No. The Lite has a different chip, and Voimathor won't start on it.</p></details>
-      <details><summary>Do I need to root my Thor?</summary><p>No. The Thor already comes with the access Voimathor needs.</p></details>
-      <details><summary>Why does the CPU sometimes drop to about 2500 MHz in heavy games?</summary><p>That's the chip protecting itself when it gets hot. Every Thor does it, and no app or fan setting can stop it. Voimathor's panel just shows it honestly.</p></details>
-      <details><summary>I already use another app for power, sleep or the bottom screen.</summary><p>That's fine. While a known app for the same job is installed, the matching part of Voimathor stays off and says why, so the two never fight over the Thor. To use Voimathor's version instead, disable or uninstall the other app.</p></details>
-      <details><summary>Does Voimathor use battery itself?</summary><p>Very little. In a game, all of Voimathor together used about 2.5&nbsp;% of one CPU core in our tests, with replay off. With the Thor asleep, about 0.1&nbsp;%.</p></details>
-      <details><summary>What changed in the latest version?</summary><p>System &gt; Changelog, offline. After an update, a short What's new shows the new features once.</p></details>
-      <details><summary>How do I go back to stock?</summary><p>Turn off the part you don't want, or uninstall Voimathor. The Thor goes back to its own settings and its own panel.</p></details>
-      <details><summary>Something's wrong.</summary><p>Try the latest <a href="https://github.com/azijnwater/Voimathor/releases">Nightly</a> first: it often already has the fix. Switch to it in System &gt; Updates, and back to Stable whenever you like; your settings come along. If it still happens, open an <a href="https://github.com/azijnwater/Voimathor/issues/new/choose">issue</a>. In Voimathor, System &gt; Copy report for a bug (under About) gives you everything to paste in.</p></details>
-      <details><summary>I have an idea.</summary><p>Open an <a href="https://github.com/azijnwater/Voimathor/issues/new/choose">issue</a> with the feature request form. See <a href="https://github.com/azijnwater/Voimathor/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a> if you'd like to help with code.</p></details>
+  <section id="downloads" class="channels wrap">
+    <h2>Stable or Nightly?</h2>
+    <p>For the AYN Thor Base, Pro and Max. <strong>Neither download supports the Thor Lite.</strong></p>
+    <div class="editions">
+      <article id="stable">
+        <div class="daylight"><img src="art/stable.svg" alt="" width="360" height="210"></div>
+        <h3>Stable</h3>
+        <p>Start here if you just want to play. You’ll get new features once they’ve had more testing.</p>
+        <!-- stable -->
+      </article>
+      <article id="nightly">
+        <div class="starlight"><img src="art/nightly.svg" alt="" width="360" height="210"></div>
+        <h3>Nightly</h3>
+        <p>Try new features early. You’ll get updates more often and may run into bugs.</p>
+        <!-- nightly -->
+      </article>
     </div>
-  </div>
-</section>
+    <div class="changes">
+      <!-- changes -->
+    </div>
+  </section>
 
-<section class="section" id="credits" aria-labelledby="credits-title">
-  <div class="wrap">
-  <div class="cards cards-2 credits">
-    <div class="card">
-      <h2 id="credits-title">Inspiration</h2>
-      <p>Voimathor does the jobs of three apps in one, and owes its ideas to them:</p>
-      <ul>
-<li><a href="https://github.com/stormpanda/better-dual-screen-assistant">Better Dual Screen Assistant</a>: the bottom-screen panel</li>
-<li><a href="https://github.com/keiretrogaming/pulse">PULSE</a>: power, fan and per-game control</li>
-<li><a href="https://github.com/Baggio94/SleepManager">SleepManager</a>: what happens while the screen is off</li>
-      </ul>
-      <p>Voimathor contains none of their code. It was written from scratch, and it is not affiliated with them or with AYN.</p>
-    </div>
-    <div class="card">
-      <h2 id="license-title">License</h2>
-      <p>Voimathor is free software under the GNU General Public License, version 3 (<a href="https://github.com/azijnwater/Voimathor/blob/main/LICENSE">LICENSE</a>). Fonts and AYN's icons keep their own terms; see <a href="https://github.com/azijnwater/Voimathor/blob/main/NOTICE.md">NOTICE.md</a>.</p>
-      <p>This site uses the Nunito typeface under the <a href="fonts/OFL.txt">SIL Open Font License</a>.</p>
-      <p><a class="repo-link small" href="https://github.com/azijnwater/Voimathor">View the source on GitHub</a></p>
-    </div>
+  <div class="inlet">
+    <section id="install" class="wrap install">
+      <div>
+        <div class="parcel" aria-hidden="true"><img src="favicon.svg" width="120" height="120" alt=""></div>
+        <h2>How to install</h2>
+        <p>It takes a few minutes, all on your Thor. You can switch between Stable and Nightly later and keep your settings.</p>
+        <p class="alternatives"><a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22fi.voima.thor%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fazijnwater%2FVoimathor%22%2C%22author%22%3A%22azijnwater%22%2C%22name%22%3A%22Voimathor%22%7D">Add it to Obtainium</a> or <a href="https://github.com/azijnwater/Voimathor/releases">see every release</a></p>
+      </div>
+      <ol>
+        <li><h3>Download it on your Thor</h3><p>Open voimathor.app in your Thor’s browser and get <a href="#stable">Stable</a> or <a href="#nightly">Nightly</a>.</p></li>
+        <li><h3>Open the file and tap Install</h3><p>The first time, Android asks if your browser or Files app may install apps. Allow it, go back and tap <b>Install</b> again.</p></li>
+        <li><h3>Meet Voima</h3><p>Open Voimathor and follow Voima, the little seal, through setup. You can choose your panel layout and fan settings now or change them later.</p></li>
+      </ol>
+    </section>
   </div>
-  </div>
-</section>
 
+  <section id="questions" class="wrap questions">
+    <div class="ask"><h2>Questions?</h2>
+      <div class="guide" aria-hidden="true"><img src="favicon.svg" width="138" height="138" alt=""><i>?</i></div>
+    </div>
+    <div>
+      <details><summary>How do I set a frame rate for one game?</summary><p>Open <b>Power → Games</b>, add the game and choose Auto. Then pick 30, 40, 60 or 120 FPS. For 40 or 120, switch the top screen to 120 Hz first. You can give the game its own fan mode there as well.</p></details>
+      <details><summary>Is 90 °C too hot for my Thor?</summary><p>It depends on which temperature you’re looking at. We saw around 90 °C on the panel in a demanding game. That’s normal for the chip. The battery and board should stay much cooler. Here’s <a href="thor-temperatures.html">what each reading means</a>.</p></details>
+      <details><summary>Why is my FPS different from AYN’s counter?</summary><p>AYN’s counter can say 60 while the game is running slower. Voimathor counts the frames the game really draws, so its number can be lower.</p></details>
+      <details><summary>Can I keep my other Thor apps?</summary><p>Yes. If another app already handles your fan, sleep or bottom screen, Voimathor leaves that part alone and tells you. The rest still works.</p></details>
+      <details><summary>Do I need to root my Thor?</summary><p>No. A Thor straight out of the box is fine. Setup asks for the permissions it needs and tells you what each one is for.</p></details>
+      <details><summary>Can I go back to AYN’s panel?</summary><p>Any time. Turn off the bottom panel in Voimathor and AYN’s comes back. Your power and fan settings keep working. If you uninstall Voimathor, your Thor goes back to its own settings.</p></details>
+      <details><summary>How do I get updates?</summary><p>Voimathor looks for one every day. To check right now, or to switch between Stable and Nightly, open <b>System → Updates</b>.</p></details>
+      <details><summary>What if I get stuck?</summary><p>The <a href="https://github.com/azijnwater/Voimathor#setup-with-voima">setup guide</a> goes through it step by step. If something’s broken, <a href="https://github.com/azijnwater/Voimathor/issues/new/choose">tell us on GitHub</a> and we’ll take a look.</p></details>
+    </div>
+  </section>
 </main>
-
-<footer class="footer">
-  <div class="wrap footer-inner">
-    <img src="favicon.svg" width="48" height="48" alt="">
-    <p>Made for the Thor, balanced by a seal.</p>
-    <p class="footer-links"><a href="https://github.com/azijnwater/Voimathor">GitHub</a> &middot; <a href="https://github.com/azijnwater/Voimathor/releases">Releases</a> &middot; <a href="https://github.com/azijnwater/Voimathor/issues/new/choose">Report an issue</a></p>
+<dialog id="inspect" aria-label="Enlarged AYN Thor"></dialog>
+<footer>
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="favicon.svg" width="52" height="52" alt="">Voimathor</a>
+    <a href="https://github.com/azijnwater/Voimathor/issues/new/choose">Report a problem</a>
+    <details class="credits">
+      <summary>Credits</summary>
+      <p>We adapted <a href="https://www.printables.com/model/1964696-ayn-thor-open-cad-model-and-stl-at-120deg-150deg-a">NZVengeance’s open AYN Thor</a> for the web with lighter geometry, materials and screen artwork. The <a href="https://www.printables.com/model/1964693-ayn-thor-closed-cad-model-stl-and-3d-scan">closed Thor</a> was a reference. Both are licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. <a href="https://github.com/azijnwater/Voimathor/blob/main/NOTICE.md">App credits</a></p>
+    </details>
+    <a href="https://github.com/azijnwater/Voimathor/blob/main/LICENSE">License</a>
+    <a href="#top">Back to top</a>
   </div>
 </footer>
-<script>
-// Light or dark: follows the system until the switch in the top bar picks one, then remembers that choice.
-(function () {
-  var root = document.documentElement, system = matchMedia("(prefers-color-scheme: dark)");
-  var button = document.querySelector(".theme-toggle");
-  var sources = document.querySelectorAll('source[media="(prefers-color-scheme: dark)"]');
-  var metas = document.querySelectorAll('meta[name="theme-color"]');
-  function theme() { return root.getAttribute("data-theme") || (system.matches ? "dark" : "light"); }
-  function apply() {
-    var forced = root.getAttribute("data-theme");
-    sources.forEach(function (s) { s.media = forced ? (forced === "dark" ? "all" : "not all") : "(prefers-color-scheme: dark)"; });
-    metas.forEach(function (m) {
-      var dark = m.content === "#182233";
-      m.media = forced ? ((forced === "dark") === dark ? "all" : "not all") : "(prefers-color-scheme: " + (dark ? "dark" : "light") + ")";
-    });
-    button.setAttribute("aria-label", theme() === "dark" ? "Switch to light theme" : "Switch to dark theme");
-  }
-  button.addEventListener("click", function () {
-    var next = theme() === "dark" ? "light" : "dark";
-    root.setAttribute("data-theme", next);
-    try { localStorage.setItem("voimathor-theme", next); } catch (e) {}
-    apply();
-  });
-  system.addEventListener("change", apply);
-  apply();
-})();
-
-// Stock vs. Voimathor: the range input moves the divide. Without scripts both panels show side by side.
-document.querySelectorAll(".compare-slider").forEach(function (box) {
-  var range = box.querySelector(".compare-range");
-  function set() { box.style.setProperty("--pos", range.value + "%"); }
-  range.addEventListener("input", set);
-  set();
-});
-</script>
-<script src="thor.js" defer></script>
+<script type="module" src="site.js"></script>
+<script type="module" src="thor.js"></script>
 </body>
 </html>

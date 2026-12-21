@@ -1,227 +1,331 @@
-// The drawn Thors: press the buttons, drag the sticks, close the lid. Without scripts they stay drawings.
-(function () {
-  "use strict";
-  var still = matchMedia("(prefers-reduced-motion: reduce)");
-  var KEYS = {
-    arrowup: "up", arrowdown: "down", arrowleft: "left", arrowright: "right",
-    x: "a", z: "b", s: "x", a: "y", enter: "start", shift: "select", h: "home", q: "ayn",
-    i: "rs-up", k: "rs-down", j: "rs-left", l: "rs-right", c: "lights"
-  };
-  var KONAMI = "up up down down left right left right b a";
-  var EFFECTS = ["Breathe", "Cycle", "Battery", "Temperature", "Static"];
-  var HELP = "Arrow keys: d-pad. Z X A S: B A Y X. Enter and Shift: Start and Select. " +
-    "I J K L: right stick. C: stick lights. Q: the AYN button.";
+import { vertex, fragment, legends } from "./model/finish.js";
 
-  function make(tag, cls, parent) {
-    var node = document.createElement(tag);
-    node.className = cls;
-    parent.appendChild(node);
-    return node;
+const canvas = document.getElementById("thor");
+const gl = canvas.getContext("webgl2", { alpha: true, antialias: true, powerPreference: "low-power" });
+const home = { yaw: 23, elevation: 44, zoom: 1, x: 0, y: 0 };
+const distance = 530;
+
+// Adapted from NZVengeance's open AYN Thor (CC BY 4.0), https://www.printables.com/model/1964696
+// The two counts precede 12-byte vertices, hull indices and triangle indices.
+async function device() {
+  const response = await fetch(new URL("./model/thor.bin", import.meta.url));
+  if (!response.ok) throw Error(response.statusText);
+  const bytes = await new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+  const [count, corners] = new Uint32Array(bytes, 0, 2);
+  const vertices = new Uint8Array(bytes, 8, count*12);
+  const indices = new Uint16Array(bytes, 8 + vertices.byteLength + corners*2);
+  return { vertices, indices };
+}
+
+function frame({ yaw, elevation, zoom, x, y }, aspect) {
+  const rad = Math.PI / 180;
+  const s = Math.sin(yaw*rad), c = Math.cos(yaw*rad);
+  const h = Math.sin(elevation*rad), v = Math.cos(elevation*rad);
+  // Tilt the open handheld first, then turn it around the upright axis of
+  // the screen. A horizontal drag keeps the hinge level at every angle.
+  const camera = [c,0,-s, s*v,-h,c*v, s*h,v,c*h];
+
+  const scale = 2 * zoom / Math.max(198, 208/aspect);
+  const bounds = [-2*x*aspect/scale, 2*y/scale, scale/aspect, scale];
+  function project(x, y, z) {
+    y -= 17;
+    z -= 20;
+    const w = 1 - (camera[2]*x + camera[5]*y + camera[8]*z)/distance;
+    return [(camera[0]*x + camera[3]*y)/w,
+            (camera[1]*x + camera[4]*y + camera[7]*z)/w, w];
   }
 
-  document.querySelectorAll(".thor").forEach(function (fig, n) {
-    var base = fig.querySelector(".thor-base");
-    var lid = fig.querySelector(".thor-lid");
-    var range = fig.querySelector(".compare-range");
-    var play = lid ? fig : base;
-    var held = {};
-    var trail = [];
-    var effect = 0;
-    var toastTimer, voima;
+  function projectPoint(x, y, z) {
+    // Undo the axis change in the mesh packer for CAD-space picking.
+    const [u,b,w] = project(x, y+44.95, 9-z);
+    return [.5 + (u-bounds[0])*bounds[2]/2, .5 - (b-bounds[1])*bounds[3]/2, w];
+  }
+  return { camera, bounds, projectPoint };
+}
 
-    var toast = make("p", "thor-toast", fig);
-    toast.setAttribute("role", "status");
-    function say(text, ms) {
-      toast.textContent = text;
-      toast.classList.add("show");
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(function () { toast.classList.remove("show"); }, ms || 2600);
+function renderer(model) {
+  const program = gl.createProgram();
+  for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+    gl.deleteShader(shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  gl.enable(gl.DEPTH_TEST);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, model.vertices, gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, model.indices, gl.STATIC_DRAW);
+  const layout = [[3,gl.SHORT,0], [3,gl.BYTE,6], [1,gl.UNSIGNED_BYTE,9], [1,gl.UNSIGNED_BYTE,10]];
+  for (const [i, [size, type, offset]] of layout.entries()) {
+    gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(i, size, type, false, 12, offset);
+  }
+  const uniform = name => gl.getUniformLocation(program, name);
+  gl.uniform1f(uniform("distanceToEye"), distance);
+  const pressLocation = uniform("pressed");
+  const brightness = uniform("brightness"), warmth = uniform("warmth");
+  const cameraLocation = uniform("camera"), frameLocation = uniform("frame");
+  const textures = ["poster", "panel", "marks"].map((name, i) => {
+    gl.uniform1i(uniform(name), i);
+    return { texture: gl.createTexture() };
+  });
+  function upload(i, image) {
+    gl.activeTexture(gl.TEXTURE0 + i);
+    const slot = textures[i];
+    gl.bindTexture(gl.TEXTURE_2D, slot.texture);
+    const movie = image instanceof HTMLVideoElement;
+    // Replacing a canvas in place is cheap. For a video it makes the browser copy each frame through memory.
+    if (!movie && slot.width === image.width && slot.height === image.height) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    } else {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, movie ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+      slot.width = movie ? 0 : image.width;
+      slot.height = image.height;
     }
+    if (!movie) gl.generateMipmap(gl.TEXTURE_2D);
+  }
+  let projection;
+  function draw(view) {
+    const aspect = canvas.width/canvas.height;
+    if (!projection || projection.view !== view || projection.aspect !== aspect) {
+      projection = { view, aspect, ...frame(view, aspect) };
+    }
+    const { camera, bounds, projectPoint } = projection;
+    gl.uniform4fv(pressLocation, canvas.press || [0,0,0,0]);
+    const { top, bottom, warm } = canvas.screens || { top: 1, bottom: 1, warm: 0 };
+    gl.uniform2f(brightness, top, bottom);
+    gl.uniform1f(warmth, warm);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.uniformMatrix3fv(cameraLocation, false, camera);
+    gl.uniform4fv(frameLocation, bounds);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.drawElements(gl.TRIANGLES, model.indices.length, gl.UNSIGNED_SHORT, 0);
+    canvas.projectPoint = projectPoint;
+    canvas.deckFacing = camera[8] > .07;
+  }
+  return { upload, draw };
+}
 
-    var help = make("span", "sr-only", fig);
-    help.id = "thor-help-" + n;
-    help.textContent = HELP;
-    play.tabIndex = 0;
-    play.classList.add("thor-play");
-    play.setAttribute("role", "application");
-    play.setAttribute("aria-label", "A Thor you can play with");
-    play.setAttribute("aria-describedby", help.id);
-    play.addEventListener("focus", function () { if (play.matches(":focus-visible")) say(HELP, 6000); });
+async function photo(src) {
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  return img;
+}
 
-    // The bottom screen of the open Thor cycles through Voimathor's panel and its themes on A and B.
-    var screen = lid && base.querySelector(".screen img");
-    var screens = [];
-    if (screen) {
-      screens.push({ src: screen.getAttribute("src"), alt: screen.alt, name: "Setup with Voima" });
-      var panel = document.querySelector(".compare-after img");
-      if (panel) screens.push({ src: panel.getAttribute("src"), alt: panel.alt, name: "Voimathor's panel" });
-      document.querySelectorAll(".theme-strip li").forEach(function (li) {
-        var img = li.querySelector("img");
-        screens.push({ src: img.getAttribute("src"), alt: img.alt, name: li.textContent.trim() + " theme" });
+async function start() {
+  let gpu, panel, visible = false;
+
+  function setPanel(image) {
+    panel = image;
+    if (!gpu || !visible) return;
+    gpu.upload(1, panel);
+    drawNow();
+  }
+  // The panel sends this from its animation frame. Draw in the same one, so the model never trails the panel.
+  canvas.addEventListener("panelchange", event => setPanel(event.detail));
+  canvas.addEventListener("webglcontextlost", event => {
+    event.preventDefault();
+    delete canvas.dataset.ready;
+    gpu = null;
+  });
+
+  const [mesh, poster] = await Promise.all([
+    device(), photo(canvas.dataset.top),
+  ]);
+  const labels = legends();
+  const video = document.querySelector("#gameplay");
+  const preview = document.querySelector('#panel');
+  panel ??= preview;
+  let hasVideoFrame = false;
+  let view = home;
+  let flight;
+  let queued = false, waiting = false;
+  let sized = false;
+
+  function redraw() {
+    queued = true;
+    if (waiting) return;
+    waiting = true;
+    requestAnimationFrame(now => {
+      waiting = false;
+      if (flight) advance(now);
+      if (queued) drawNow();
+      if (flight) redraw();
+    });
+  }
+
+  function drawNow() {
+    if (!sized || !gpu || !canvas.width || !canvas.height || gl.isContextLost()) return;
+    queued = false;
+    gpu.draw(view);
+    if (!canvas.dataset.ready && gl.getError() === gl.NO_ERROR) canvas.dataset.ready = "true";
+  }
+
+  // Buttons and keys glide to the next view. A drag takes over at once.
+  function fly(to) {
+    flight = { from: view, to, start: performance.now() };
+    redraw();
+  }
+  function advance(now) {
+    const { from, to, start } = flight;
+    const t = Math.min(1, Math.max(0, now-start)/280), part = 1-(1-t)**3;
+    view = t === 1 ? to : Object.fromEntries(Object.keys(to).map(key => [key, from[key]+(to[key]-from[key])*part]));
+    if (t === 1) flight = null;
+    queued = true;
+  }
+  function take(next) {
+    flight = null;
+    view = next;
+    redraw();
+  }
+
+  function restore() {
+    if (gl.isContextLost()) return;
+    gpu = renderer(mesh);
+    gpu.upload(0, hasVideoFrame && video.readyState >= video.HAVE_CURRENT_DATA ? video : poster);
+    gpu.upload(1, panel);
+    gpu.upload(2, labels);
+    redraw();
+  }
+  canvas.addEventListener("webglcontextrestored", restore);
+  restore();
+
+  if (video) {
+    let callback;
+    function frameAvailable() {
+      if (!visible || video.error || video.readyState < video.HAVE_CURRENT_DATA) return;
+      gpu?.upload(0, video);
+      hasVideoFrame = true;
+      redraw();
+      scheduleFrame();
+    }
+    function scheduleFrame() {
+      if (!visible || video.paused || video.ended || callback !== undefined) return;
+      callback = video.requestVideoFrameCallback?.(() => {
+        callback = undefined;
+        frameAvailable();
       });
     }
-    var shown = 0;
-    function showScreen(i, label) {
-      shown = (i + screens.length) % screens.length;
-      screen.src = screens[shown].src;
-      screen.alt = screens[shown].alt;
-      say(label || screens[shown].name);
-    }
-
-    function slideTo(to) {
-      var from = +range.value, start = performance.now();
-      function step(now) {
-        var t = still.matches ? 1 : Math.min(1, (now - start) / 450);
-        range.value = from + (to - from) * (1 - Math.pow(1 - t, 3));
-        range.dispatchEvent(new Event("input"));
-        if (t < 1) requestAnimationFrame(step);
-      }
-      requestAnimationFrame(step);
-    }
-
-    function setLights(i) {
-      effect = i % EFFECTS.length;
-      fig.dataset.fx = EFFECTS[effect];
-      say("Stick lights: " + EFFECTS[effect]);
-    }
-
-    function tilt(stick, x, y) {
-      var len = Math.hypot(x, y);
-      if (len > 1) { x /= len; y /= len; }
-      stick.firstChild.style.setProperty("--sx", x.toFixed(3));
-      stick.firstChild.style.setProperty("--sy", y.toFixed(3));
-    }
-    var rightStick = base.querySelector('[data-k="rs"]');
-    function keyStick() {
-      tilt(rightStick, (held["rs-right"] ? 1 : 0) - (held["rs-left"] ? 1 : 0),
-        (held["rs-down"] ? 1 : 0) - (held["rs-up"] ? 1 : 0));
-    }
-
-    function act(k) {
-      if (fig.classList.contains("closed")) { say("Asleep. Open the lid to wake it."); return; }
-      trail = trail.concat(k).slice(-10);
-      if (trail.join(" ") === KONAMI) { trail = []; seal(); return; }
-      if ((k === "start" && held.select) || (k === "select" && held.start)) {
-        fig.classList.remove("flash");
-        void fig.offsetWidth;
-        fig.classList.add("flash");
-        say("Replay saved: the last 30 seconds");
-        return;
-      }
-      if (k === "lights") setLights(effect + 1);
-      if (range) {
-        if (k === "left" || k === "right") slideTo(Math.max(0, Math.min(100, +range.value + (k === "left" ? -10 : 10))));
-        if (k === "ayn") { slideTo(0); say("The AYN button opens Voimathor's panel"); }
-        if (k === "home") { slideTo(100); say("Home"); }
-      }
-      if (screen) {
-        if (k === "a") showScreen(shown + 1);
-        if (k === "b") showScreen(shown - 1);
-        if (k === "ayn") showScreen(1, "The AYN button opens Voimathor's panel");
-        if (k === "home") showScreen(0, "Home");
-      }
-    }
-
-    function press(k, down) {
-      if (!!held[k] === down) return;
-      held[k] = down;
-      var node = base.querySelector('[data-k="' + k + '"]');
-      if (node) node.classList.toggle("on", down);
-      if (/^(up|down|left|right)$/.test(k)) base.querySelector(".dpad").dataset.tilt = down ? k : "";
-      if (k.indexOf("rs-") === 0) keyStick();
-      if (down) act(k);
-    }
-
-    function seal() {
-      if (!voima) {
-        voima = make("img", "voima-peek", fig);
-        voima.src = "favicon.svg";
-        voima.alt = "";
-      }
-      voima.classList.remove("show");
-      void voima.offsetWidth;
-      voima.classList.add("show");
-      say("You found Voima!", 4000);
-      setTimeout(function () { voima.classList.remove("show"); }, 4500);
-    }
-
-    // Buttons: pointer, touch and pen. Touch can still scroll the page from a button; that cancels the press.
-    base.addEventListener("pointerdown", function (e) {
-      var node = e.target.closest("[data-k]");
-      if (!node || e.button > 0) return;
-      var k = node.dataset.k;
-      if (k === "ls" || k === "rs") return grab(node, e);
-      press(k, true);
-      function up() {
-        press(k, false);
-        removeEventListener("pointerup", up);
-        removeEventListener("pointercancel", up);
-      }
-      addEventListener("pointerup", up);
-      addEventListener("pointercancel", up);
+    video.addEventListener("playing", scheduleFrame);
+    video.addEventListener("seeked", frameAvailable);
+    video.addEventListener("emptied", () => {
+      if (callback !== undefined) video.cancelVideoFrameCallback(callback);
+      callback = undefined;
     });
-
-    // Sticks follow the pointer within their ring and spring back. A tap without a drag is a stick press.
-    function grab(stick, e) {
-      e.preventDefault();
-      var box = stick.getBoundingClientRect();
-      var cx = box.left + box.width / 2, cy = box.top + box.height / 2, r = box.width * .3;
-      var moved = 0;
-      stick.setPointerCapture(e.pointerId);
-      stick.classList.add("held");
-      function move(ev) {
-        var x = (ev.clientX - cx) / r, y = (ev.clientY - cy) / r;
-        moved = Math.max(moved, Math.hypot(x, y));
-        tilt(stick, x, y);
-      }
-      function up() {
-        stick.classList.remove("held");
-        tilt(stick, 0, 0);
-        stick.removeEventListener("pointermove", move);
-        stick.removeEventListener("pointerup", up);
-        stick.removeEventListener("pointercancel", up);
-        if (moved < .25) act("lights");
-      }
-      stick.addEventListener("pointermove", move);
-      stick.addEventListener("pointerup", up);
-      stick.addEventListener("pointercancel", up);
-    }
-
-    play.addEventListener("keydown", function (e) {
-      var k = KEYS[e.key.toLowerCase()];
-      if (!k || e.target !== play || e.ctrlKey || e.metaKey || e.altKey) return;
-      e.preventDefault();
-      if (!e.repeat) press(k, true);
+    if (!video.requestVideoFrameCallback) video.addEventListener("timeupdate", frameAvailable);
+    video.addEventListener("error", () => {
+      hasVideoFrame = false;
+      gpu?.upload(0, poster);
+      redraw();
     });
-    play.addEventListener("keyup", function (e) {
-      var k = KEYS[e.key.toLowerCase()];
-      if (k) press(k, false);
-    });
-    play.addEventListener("blur", function () { Object.keys(held).forEach(function (k) { press(k, false); }); });
+    new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      if (visible) {
+        setPanel(panel);
+        frameAvailable();
+      }
+      else if (callback !== undefined) {
+        video.cancelVideoFrameCallback(callback);
+        callback = undefined;
+      }
+    }).observe(canvas);
+  }
 
-    // The lid: the hinge, the lid itself or the button below fold it shut, and Voimathor puts the Thor to sleep.
-    if (lid) {
-      var button = make("button", "thor-lid-btn", fig);
-      button.type = "button";
-      var setLid = function (closed) {
-        fig.classList.toggle("closed", closed);
-        button.textContent = closed ? "Open the lid" : "Close the lid";
-        say(closed ? "Sleeping: Wi-Fi and Bluetooth off, Battery Saver on" : "Welcome back. Everything is on again.", 3200);
-      };
-      var flip = function () { setLid(!fig.classList.contains("closed")); };
-      button.textContent = "Close the lid";
-      button.addEventListener("click", flip);
-      lid.addEventListener("click", flip);
-      fig.querySelector(".thor-hinge").addEventListener("click", flip);
-    }
+  new ResizeObserver(([entry]) => {
+    const { width, height } = entry.contentRect;
+    const ratio = Math.min(devicePixelRatio, 2, 1500/Math.max(width,height));
+    canvas.width = Math.round(width*ratio);
+    canvas.height = Math.round(height*ratio);
+    sized = true;
+    // Resizing clears the canvas. Fill it before the browser paints.
+    drawNow();
+  }).observe(canvas);
 
-    // The light rings only animate while the Thor is on screen.
-    if ("IntersectionObserver" in window) {
-      new IntersectionObserver(function (entries) {
-        fig.classList.toggle("awake", entries[0].isIntersecting);
-      }).observe(fig);
-    } else {
-      fig.classList.add("awake");
-    }
+  const clamp = (n, limit) => Math.min(limit, Math.max(-limit, n));
+  function rotated(view, dx, dy) {
+    return { ...view, yaw: view.yaw+dx, elevation: Math.max(8, Math.min(88, view.elevation+dy)) };
+  }
+  function zoomed(view, factor, u = 0, v = .23*Math.min(1,canvas.width/canvas.height), dx = 0, dy = 0) {
+    const zoom = Math.min(3.6, Math.max(1, view.zoom*factor));
+    const k = zoom/view.zoom;
+    const limit = (zoom-1)/2;
+    const x = clamp((view.x-u)*k + u + dx, limit);
+    const y = clamp((view.y-v)*k + v + dy, limit);
+    return { ...view, zoom, x, y };
+  }
+  const goal = () => flight?.to ?? view;
+  const zoomBy = (...by) => take(zoomed(view, ...by));
+  const zoomTo = factor => fly(zoomed(goal(), factor));
+  const rotate = (dx, dy) => fly(rotated(goal(), dx, dy));
+  // Turn back the short way after several full turns.
+  function reset() {
+    view = { ...view, yaw: home.yaw + ((view.yaw-home.yaw+180)%360+360)%360 - 180 };
+    fly(home);
+  }
+  const viewer = document.querySelector('.viewer');
+  const dialog = document.querySelector('#inspect');
+  const expand = document.querySelector('.expand');
+  const slot = viewer.parentElement;
+  expand.onclick = () => {
+    if (dialog.open) return dialog.close();
+    dialog.append(viewer);
+    expand.ariaLabel = 'Close enlarged view';
+    dialog.showModal();
+    if (view.zoom === 1 && canvas.clientHeight > canvas.clientWidth) zoomBy(1.13,0,0);
+    canvas.focus({ preventScroll: true });
+  };
+  dialog.addEventListener('close', () => {
+    slot.append(viewer);
+    expand.ariaLabel = 'Enlarge Thor';
+    expand.focus({ preventScroll: true });
   });
-})();
+  dialog.onclick = event => { if (event.target === dialog) dialog.close(); };
+  document.querySelector('.reset').onclick = reset;
+  document.querySelector('.closer').onclick = () => zoomTo(1.45);
+  document.querySelector('.farther').onclick = () => zoomTo(1/1.45);
+  canvas.addEventListener("controlchange", redraw);
+  canvas.addEventListener("wheel", event => {
+    if (!dialog.open && !event.ctrlKey && document.activeElement !== canvas) return;
+    if (view.zoom === 1 && event.deltaY > 0 && !dialog.open && !event.ctrlKey) return;
+    event.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    const delta = event.deltaY * (event.deltaMode ? 16 : 1);
+    zoomBy(Math.exp(-delta*.002), event.offsetX/r.width-.5, event.offsetY/r.height-.5);
+  }, { passive: false });
+  canvas.navigation = {
+    zoomBy,
+    turn(dx,dy) { take(rotated(view,dx*155/view.zoom,dy*90/view.zoom)); },
+  };
+  canvas.addEventListener("keydown", event => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    switch (event.key) {
+      case "ArrowLeft": rotate(-8,0); break;
+      case "ArrowRight": rotate(8,0); break;
+      case "ArrowUp": rotate(0,-6); break;
+      case "ArrowDown": rotate(0,6); break;
+      case "+":
+      case "=": zoomTo(1.45); break;
+      case "-": zoomTo(1/1.45); break;
+      case "0":
+      case "Home":
+      case "Enter": reset(); break;
+      case "Escape":
+        if (dialog.open) return;
+        reset();
+        break;
+      default: return;
+    }
+    event.preventDefault();
+  });
+}
+
+if (gl) start().catch(error => console.warn("Thor preview unavailable", error));

@@ -17,7 +17,9 @@ if [[ -e "$out" ]]; then
 fi
 
 mkdir -p "$out/images"
+touch "$out/.voimathor-site"
 cp -R "$root/site/." "$out/"
 cp "$root/docs/images/"* "$out/images/"
-touch "$out/.nojekyll" "$out/.voimathor-site"
+python3 "$root/scripts/site-releases.py" "$out" ${SITE_RELEASES:+"$SITE_RELEASES"}
+touch "$out/.nojekyll"
 echo "build-site: $out"

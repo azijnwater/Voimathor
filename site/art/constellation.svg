@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 164">
+  <defs>
+    <path id="spark" d="M0-12Q1-2 9 0Q1 2 0 12Q-1 2-9 0Q-1-2 0-12Z"/>
+    <linearGradient id="moon" x2=".3" y2="1"><stop stop-color="#fff5c3"/><stop offset="1" stop-color="#ffbd51"/></linearGradient>
+    <linearGradient id="frost" x2="0" y2="1"><stop stop-color="#69cfff" stop-opacity=".5"/><stop offset="1" stop-color="#69cfff" stop-opacity="0"/></linearGradient>
+  </defs>
+  <path d="M0 119Q71 76 129 96T300 68V146H0Z" fill="url(#frost)"/>
+  <path d="M0 124Q66 97 155 116T300 103V154H0Z" fill="url(#frost)"/>
+  <g stroke="#509af2" stroke-width="1.25" fill="none" stroke-linecap="round">
+    <path d="M150 31 182 67 229 58 253 21 274 40 259 77 229 58" stroke-dasharray="3 4"/>
+    <path d="M12 134h46m8 8h26m20-15h35m46 4h35m-47 8h26m25-21h56" opacity=".65"/>
+  </g>
+  <path d="M84 9a49 49 0 1 0 47 76A57 57 0 0 1 84 9Z" fill="url(#moon)" stroke="#ffcb64" stroke-width="2"/>
+  <g fill="#78b8ff"><use href="#spark" x="150" y="31"/><use href="#spark" x="229" y="58"/><use href="#spark" x="274" y="40"/><circle cx="182" cy="67" r="4"/><circle cx="253" cy="21" r="4"/><circle cx="259" cy="77" r="4"/></g>
+  <g fill="#ffc558"><use href="#spark" x="100" y="45"/><use href="#spark" transform="translate(24 17) scale(.6)"/><use href="#spark" transform="translate(122 20) scale(.5)"/><use href="#spark" transform="translate(206 13) scale(.6)"/></g>
+</svg>

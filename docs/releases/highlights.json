@@ -1,0 +1,47 @@
+{
+  "1.3.4": {
+    "summary": "Give your panel its own colors and font. You can also have replay stop recording when you leave a game.",
+    "New": [
+      "Choose the colors of your panel, cards and text. If the text is hard to read, Voimathor picks a clearer color for you.",
+      "You can pick a different font for the bottom screen.",
+      "Want replays of your games but nothing else? Turn on Games only and pick which games to record."
+    ],
+    "Changes": [
+      "Recording takes less work when the picture is still or the game goes quiet.",
+      "Your controller stays with the game, even when you’re using the bottom screen.",
+      "Hold a tile to jump straight to its settings.",
+      "Tapping the clock won’t close apps anymore. Clean Memory asks first and leaves active music and downloads alone when it can.",
+      "If the panel has dimmed, the first tap just wakes it up."
+    ],
+    "Fixes": [
+      "Bug reports leave out the folder where you save clips and screenshots.",
+      "The AYN button wakes the bottom screen even if you’ve turned off its panel shortcut.",
+      "The sliders feel smoother. If a change doesn’t stick, you’ll see the actual setting again.",
+      "Recordings wait for you to unlock the Thor and stop when the screen turns off. You’ll also get a heads-up if audio can’t start."
+    ]
+  },
+  "1.3.3": {
+    "summary": "Fixed a warning you might have seen in Auto or Max.",
+    "Fixes": ["Voimathor sometimes said it couldn’t adjust power even though the change worked. That warning is gone."]
+  },
+  "1.3.2": {
+    "summary": "The app and the bottom screen each have their own theme setting.",
+    "Settings": ["For the app, open Appearance under System. For the panel, open Appearance under Bottom screen."]
+  },
+  "1.3.1": {
+    "summary": "Dark mode is here. You can also pause your game when you close the lid.",
+    "New": ["Use a light or dark theme, or follow Android. The bottom panel keeps its own look."],
+    "Settings": [
+      "Decide what stays connected while your Thor sleeps. Deep Doze saves battery, but messages and downloads may have to wait.",
+      "You can have your game pause during sleep and resume when you wake the Thor. This starts off because some games don’t resume well.",
+      "If sleep turned off location, it comes back on when you wake the Thor.",
+      "You can pause Key Mapper or disconnect Tailscale during sleep. Both come back when you wake up.",
+      "You’ll feel a short vibration when a controller shortcut works. You can turn it off in Capture."
+    ],
+    "Changes": [
+      "When you save a replay, you’ll see how much footage is available and when the clip has saved.",
+      "Messages appear in a small banner on the top screen and stay out of your clips and screenshots."
+    ]
+  },
+  "1.2.0": "Skip a song from the bottom screen, save a replay with a shortcut or set a limit on charging."
+}

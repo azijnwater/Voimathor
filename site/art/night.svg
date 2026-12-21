@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 710" preserveAspectRatio="none">
+<style>#dark:target { fill: #0e223c }</style>
+<style>
+use[href="#star"] { animation: shine 4.7s ease-in-out infinite }
+use[href="#star"]:nth-of-type(even) { animation-delay: -2.6s; animation-duration: 6s }
+use[href="#star"]:nth-of-type(3n) { animation-delay: -1.7s }
+@keyframes shine { 0%,100% { opacity: .12; } 45% { opacity: 1; } 64% { opacity: .77; } }
+#stars circle:nth-child(odd) { animation: shimmer 5.3s ease-in-out infinite alternate }
+#stars circle:nth-child(even) { animation: shimmer 3.7s ease-in-out infinite alternate-reverse }
+@keyframes shimmer { from { opacity: .16 } to { opacity: 1 } }
+.meteor { opacity: 0; animation: shoot 16s linear infinite 3s }
+@keyframes shoot {
+  0% { opacity: 0; transform: translate(0,0) }
+  1.2% { opacity: .85 }
+  6%,100% { opacity: 0; transform: translate(-330px,125px) }
+}
+.veil { transform-origin: 100% 0; animation: sweep 13s ease-in-out infinite alternate }
+.veil.inner { animation-delay: -5s; animation-duration: 9s; animation-direction: alternate-reverse }
+@keyframes sweep {
+  from { transform: scale(1.02,.76) skewX(-4deg); opacity: .52 }
+  to { transform: scale(1.21,1.42) skewX(8deg); opacity: 1 }
+}
+</style>
+<defs>
+  <linearGradient id="light" x2=".16" y2="1">
+    <stop stop-color="#20e7df" stop-opacity="0"/>
+    <stop offset=".8" stop-color="#43f2d3" stop-opacity=".35"/>
+    <stop offset="1" stop-color="#4afffd" stop-opacity="0"/>
+  </linearGradient>
+  <pattern id="stars" width="370" height="280" patternUnits="userSpaceOnUse" fill="#d0edff">
+    <circle cx="23" cy="254" r="1.5"/><circle cx="150" cy="41" r="2"/><circle cx="74" cy="150" r="1"/><circle cx="117" cy="47" r="1"/>
+    <circle cx="298" cy="172" r="1.4"/><circle cx="289" cy="231" r="1"/><circle cx="212" cy="99" r=".9"/>
+  </pattern>
+  <path id="star" d="M0-12Q1-1 9 0 1 1 0 12-1 1-9 0-1-1 0-12" fill="#fff"/>
+</defs>
+<path fill="url(#stars)" d="M0 0h1600v710H0z"/>
+<path class="veil" fill="url(#light)" d="M531 0H1700V286C1403 123 1198 446 973 266S748 175 531 0"/>
+<path class="veil inner" fill="url(#light)" d="M803 0h897v182c-354-119-545 157-797-182"/>
+<use href="#star" x="1469" y="426"/><use href="#star" x="861" y="103"/><use href="#star" x="64" y="246"/>
+<use href="#star" transform="translate(1492 411) scale(.5)"/><use href="#star" transform="translate(1278 116) scale(.68)"/>
+<path d="m0 612 118-76 147 91 70-18 134 58h750l100-62 56 13 147-113 78 71v134H0" fill="#3760a0"/>
+<path d="m35 590 83-54 147 91-120-55-8 9-27-23zm1340 28 147-113 78 71-70-34-4 19-16-16-42 44 8-24z" fill="#638abf"/>
+<path d="m0 554 86 69 95-25 122 67H0m1600-86-152 64-43-13-102 44h297" fill="#152e5d"/>
+<g class="meteor" opacity="0">
+  <path d="M898 70l138-52-126 50z" fill="#c6f3ff" opacity=".55"/>
+  <circle cx="898" cy="70" r="2.6" fill="white"/>
+</g>
+<path id="dark" fill="#fafdff" d="M0 0h1600v33C1392 59 1131 0 845 29S266 8 0 49Zm0 641c320 60 510-28 883 20s511-51 717-18v68H0Z"/>
+</svg>
