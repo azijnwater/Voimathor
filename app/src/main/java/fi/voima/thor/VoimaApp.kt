@@ -1,5 +1,6 @@
 package fi.voima.thor
 
+import fi.voima.thor.core.Words
 import android.app.Application
 import android.os.UserManager
 import fi.voima.thor.core.CrashStore
@@ -8,6 +9,7 @@ import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.dual.Assistant
 import fi.voima.thor.dual.ReplayPanel
 import fi.voima.thor.lights.VoimaLights
+import fi.voima.thor.panel.keyboard.InputMethodSwitch
 import fi.voima.thor.panel.service.DirectBootOnboarding
 import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.service.ThorPanelService
@@ -25,6 +27,8 @@ class VoimaApp : Application() {
         super.onCreate()
         // First, so a crash anywhere below is kept for the bug report.
         CrashStore.install(this)
+        InputMethodSwitch.restoreOnCrash(this)
+        Words.install(this)
         // The RootMain / PanelWorkerMain entry points run in app_process without an Application; nothing here may assume root.
         // "Lower clocks while asleep": power's sleep caps follow sleep's sleep and wake points.
         VoimaSleep.onSleepStarted = { VoimaPower.onSleepStarted(it) }
@@ -56,7 +60,7 @@ class VoimaApp : Application() {
         DirectBootOnboarding.setDone(this, onboardingDone)
         // Its own PanelPrefs: the panel runtime must not start before setup. SharedPreferences are shared per process.
         PanelPrefs(this).seedPanelStyle(onboardingDone)
-        // First, so section 11's move-over reads power's old light keys and ledger before power rewrites its ledger.
+        // First, so the move-over reads power's old light keys and ledger before power rewrites its ledger.
         // Before setup is finished it runs only a pending hand-back.
         VoimaLights.start(this)
         if (onboardingDone) {

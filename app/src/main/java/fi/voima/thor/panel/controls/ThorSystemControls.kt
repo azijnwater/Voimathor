@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.controls
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.KeyguardManager
@@ -18,6 +20,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
+import fi.voima.thor.core.VendorFirmware
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -122,6 +125,9 @@ interface ThorPlatformGateway {
     fun isInteractive(): Boolean
     fun isKeyguardLocked(): Boolean
 
+    /** Whether a PIN, pattern or password unlocks the Thor. */
+    fun isDeviceSecure(): Boolean = true
+
     fun getDisplayBrightnessInfoReflection(displayId: Int): DisplayBrightnessInfo?
     fun setDisplayBrightnessReflection(displayId: Int, linear: Float, temporary: Boolean): Boolean
 
@@ -152,6 +158,7 @@ class AndroidThorPlatformGateway(
 ) : ThorPlatformGateway {
     private val app = context.applicationContext
     private val resolver = app.contentResolver
+    private val firmware = VendorFirmware.of(app)
     private val powerManager = app.getSystemService(PowerManager::class.java)
     private val keyguardManager = app.getSystemService(KeyguardManager::class.java)
     private val displayManager = app.getSystemService(DisplayManager::class.java)
@@ -193,6 +200,7 @@ class AndroidThorPlatformGateway(
     }
 
     override fun putIntSettingDirect(namespace: SettingsNamespace, key: String, value: Int): Boolean {
+        if (!mayWrite(namespace, key)) return false
         return runCatching {
             when (namespace) {
                 SettingsNamespace.SYSTEM -> Settings.System.putInt(resolver, key, value)
@@ -203,6 +211,7 @@ class AndroidThorPlatformGateway(
     }
 
     override fun putFloatSettingDirect(namespace: SettingsNamespace, key: String, value: Float): Boolean {
+        if (!mayWrite(namespace, key)) return false
         return runCatching {
             when (namespace) {
                 SettingsNamespace.SYSTEM -> Settings.System.putFloat(resolver, key, value)
@@ -213,6 +222,7 @@ class AndroidThorPlatformGateway(
     }
 
     override fun putStringSettingDirect(namespace: SettingsNamespace, key: String, value: String): Boolean {
+        if (!mayWrite(namespace, key)) return false
         return runCatching {
             when (namespace) {
                 SettingsNamespace.SYSTEM -> Settings.System.putString(resolver, key, value)
@@ -221,6 +231,8 @@ class AndroidThorPlatformGateway(
             }
         }.getOrDefault(false)
     }
+
+    private fun mayWrite(namespace: SettingsNamespace, key: String) = namespace != SettingsNamespace.SYSTEM || firmware.has(key)
 
     override fun getSystemPropertyReflection(key: String): String? {
         return runCatching {
@@ -233,6 +245,8 @@ class AndroidThorPlatformGateway(
     override fun isInteractive(): Boolean = runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
 
     override fun isKeyguardLocked(): Boolean = runCatching { keyguardManager?.isKeyguardLocked ?: false }.getOrDefault(false)
+
+    override fun isDeviceSecure(): Boolean = runCatching { keyguardManager?.isDeviceSecure ?: true }.getOrDefault(true)
 
     override fun getDisplayBrightnessInfoReflection(displayId: Int): DisplayBrightnessInfo? {
         return runCatching {
@@ -443,7 +457,7 @@ class ThorSystemControls(
                 }
             }
             onNotice?.invoke(
-                if (displayId == Thor.TOP_DISPLAY) "Couldn't set top brightness" else "Couldn't set bottom brightness",
+                if (displayId == Thor.TOP_DISPLAY) str(R.string.couldnt_set_top_brightness) else str(R.string.couldnt_set_bottom_brightness),
             )
         }
     }
@@ -455,16 +469,15 @@ class ThorSystemControls(
     init {
         // Seed only display mode and touch lock synchronously on the calling (main) thread so
         // ScreenBlankingHost has the right state before ThorPanelService's background writer runs
-        // refreshAll(includePrivilegedCast = false).
-        seedDisplayAndTouch()
+        // refreshAll(includePrivilegedCast = false). An unset property reads as null here; asking root what that
+        // means can take seconds right after a start, so refreshAll does it.
+        seedDisplayAndTouch(platform.getSystemPropertyReflection(PROP_TEMP_DISABLED_TOUCH))
     }
 
-    /** Synchronously seeds display mode, focus lock, and bottom touch lock without privileged IPC. */
-    private fun seedDisplayAndTouch() {
+    private fun seedDisplayAndTouch(touchProp: String?) {
         val mode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
         val focusLock = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
         val keyFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
-        val touchProp = readSystemProperty(PROP_TEMP_DISABLED_TOUCH)
         val touchLock = if (touchLockBypassActive) {
             mode == DISPLAY_MODE_DUAL && _state.value.touchLock
         } else {
@@ -482,7 +495,7 @@ class ThorSystemControls(
 
     /** Refreshes only display mode, focus lock, and bottom touch lock after an external display-mode change. */
     fun onExternalDisplayModeChanged(): Int {
-        seedDisplayAndTouch()
+        seedDisplayAndTouch(readSystemProperty(PROP_TEMP_DISABLED_TOUCH))
         return _state.value.displayMode
     }
 
@@ -505,7 +518,6 @@ class ThorSystemControls(
         }
     }
 
-    /** Refreshes all control states from the OS/hardware. */
     /**
      * True while the overlay host temporarily enables bottom touch so the player can interact
      * with the panel while Touch Lock is active. [refreshAll] preserves the logical lock state
@@ -513,10 +525,19 @@ class ThorSystemControls(
      */
     @Volatile var touchLockBypassActive: Boolean = false
 
+    /**
+     * Refreshes all control states from the OS/hardware. The reads take a while, so what the player moved
+     * meanwhile (sliders, Touch Lock) keeps its new value instead of the one read before it.
+     *
+     * Only a root process of its own can read the brightness. Without [mayStartHelper] it is read when that is up, and
+     * else keeps the last known value: for a page that doesn't show it. Opening the panel reads it in any case.
+     */
     fun refreshAll(
         includePrivilegedCast: Boolean = true,
         includePrivilegedMic: Boolean = includePrivilegedCast,
+        mayStartHelper: Boolean = true,
     ) {
+        val before = _state.value
         val mode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
         val focusLock = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
         val keyFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
@@ -532,8 +553,9 @@ class ThorSystemControls(
         val prevBottomBright = _state.value.bottomBrightness
         val topWasInit = topBrightnessInitialized
         val bottomWasInit = bottomBrightnessInitialized
-        val topBright = readDisplayBrightnessPercent(Thor.TOP_DISPLAY)
-        val bottomBright = readDisplayBrightnessPercent(Thor.BOTTOM_DISPLAY)
+        val readBrightness = mayStartHelper || backend.brightnessReady
+        val topBright = if (readBrightness) readDisplayBrightnessPercent(Thor.TOP_DISPLAY) else prevTopBright
+        val bottomBright = if (readBrightness) readDisplayBrightnessPercent(Thor.BOTTOM_DISPLAY) else prevBottomBright
         if (topWasInit && topBright != prevTopBright && !isSelfBrightnessWriteRecent(Thor.TOP_DISPLAY)) {
             PanelEvents.record("Top brightness", "$topBright %, changed outside the panel", merge = true)
         }
@@ -576,15 +598,12 @@ class ThorSystemControls(
         val micState = if (includePrivilegedMic) {
             readMicrophoneMuteState()
         } else {
-            when (platform.isMicrophoneMutedDirect()) {
-                true -> MicMuteState.MUTED
-                false -> MicMuteState.UNMUTED
-                null -> MicMuteState.UNKNOWN
-            }
+            // The cheap read misses Android's own microphone switch, so only "muted" says something new.
+            if (platform.isMicrophoneMutedDirect() == true) MicMuteState.MUTED else _state.value.micMuteState
         }
         val micMuted = micState == MicMuteState.MUTED
 
-        _state.value = ThorControlState(
+        val read = ThorControlState(
             displayMode = mode,
             focusLock = focusLock,
             systemKeyFocusLock = keyFocus,
@@ -610,7 +629,6 @@ class ThorSystemControls(
             forceLandscape = forceLandscape,
             triggerMode = triggerMode,
             chargeLimit80 = chargeLimit80,
-            chargeCap = _state.value.chargeCap,
             gamepadMouseMode = mouseMode,
             keyMapperEnabled = keyMapper,
             keepScreenOn = keepScreenOn,
@@ -618,6 +636,37 @@ class ThorSystemControls(
             micMuted = micMuted,
             micMuteState = micState,
         )
+        _state.update { now -> read.keepingChanges(before, now) }
+    }
+
+    /** This reading with what changed from [before] to [now] on the panel or in the charge limiter. */
+    private fun ThorControlState.keepingChanges(before: ThorControlState, now: ThorControlState): ThorControlState {
+        var next = copy(chargeCap = now.chargeCap)
+        if (now.touchLock != before.touchLock) next = next.copy(touchLock = now.touchLock)
+        if (now.topBrightness != before.topBrightness || now.bottomBrightness != before.bottomBrightness ||
+            now.dualBrightness != before.dualBrightness || now.isDualBrightnessActive != before.isDualBrightnessActive
+        ) {
+            next = next.copy(
+                topBrightness = now.topBrightness,
+                bottomBrightness = now.bottomBrightness,
+                dualBrightness = now.dualBrightness,
+                isDualBrightnessActive = now.isDualBrightnessActive,
+            )
+        }
+        if (now.primaryVolume != before.primaryVolume || now.secondaryVolume != before.secondaryVolume ||
+            now.dualVolume != before.dualVolume || now.isDualVolumeActive != before.isDualVolumeActive
+        ) {
+            next = next.copy(
+                primaryVolume = now.primaryVolume,
+                secondaryVolume = now.secondaryVolume,
+                dualVolume = now.dualVolume,
+                isDualVolumeActive = now.isDualVolumeActive,
+            )
+        }
+        if (now.stockLightsBrightness != before.stockLightsBrightness) {
+            next = next.copy(stockLightsBrightness = now.stockLightsBrightness)
+        }
+        return next
     }
 
     // -------------------------------------------------------------------------
@@ -784,7 +833,20 @@ class ThorSystemControls(
     }
 
     /**
-     * Called on `ACTION_SCREEN_OFF`, `ACTION_SHUTDOWN`, `REBOOT`, or when Keyguard locks.
+     * Called on `ACTION_SCREEN_OFF`. Without a screen lock nobody types on the lock screen, so the pin mode stays. It is
+     * still remembered for after a restart, but only when a helper is up anyway: reading it takes a root process of its
+     * own, and that would start at every screen off.
+     */
+    fun saveImePinForSleep(bootCount: Int = readBootCount()) {
+        if (platform.isDeviceSecure()) return saveAndClearImePinForLockOrShutdown(bootCount)
+        val live = backend.getImePinModeIfReady()
+        if (live < 0) return
+        prefs.lastUnlockedImePinMode = live
+        prefs.lastImePinBootCount = bootCount
+    }
+
+    /**
+     * Called on `ACTION_SCREEN_OFF` with a screen lock, `ACTION_SHUTDOWN` and `REBOOT`.
      * Saves the live unlocked vendor IME pin mode and temporarily sets it to `0` so lockscreen
      * PIN entry works on the top screen.
      */
@@ -840,7 +902,8 @@ class ThorSystemControls(
         }
     }
 
-    fun swapScreens(): Int = backend.swapDisplayTasks()
+    /** Swaps the apps on both screens; apps in [stay] don't move. */
+    fun swapScreens(stay: Set<String> = emptySet()): Int = backend.swapDisplayTasks(stay)
 
     // -------------------------------------------------------------------------
     // Brightness (Top, Bottom, Dual)
@@ -1096,7 +1159,7 @@ class ThorSystemControls(
                     val actual = readSecondaryVolumePercent(_state.value.secondaryVolume)
                     prefs.dualVolumeActive = false
                     _state.update { it.copy(secondaryVolume = actual, isDualVolumeActive = false) }
-                    onNotice?.invoke("Couldn't set bottom volume")
+                    onNotice?.invoke(str(R.string.couldnt_set_bottom_volume))
                 }
             } else if (!req.temporary) {
                 if (req.fromDual) {
@@ -1237,7 +1300,7 @@ class ThorSystemControls(
                 if (!ok && !temp && !stockLightsPending.containsKey(0)) {
                     val actual = readStockLightsBrightness()
                     _state.update { it.copy(stockLightsBrightness = actual) }
-                    onNotice?.invoke("Couldn't set stick lights brightness")
+                    onNotice?.invoke(str(R.string.couldnt_set_stick_lights_brightness))
                 }
             }
         }

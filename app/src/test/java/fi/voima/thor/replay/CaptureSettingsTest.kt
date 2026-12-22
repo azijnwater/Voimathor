@@ -11,7 +11,10 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class CaptureFoldersTest {
     private val storage = "com.android.externalstorage.documents"
 
@@ -140,5 +143,10 @@ class ShortcutMigrationTest {
         prefs.edit().putInt("replayHold", 314).commit()
         ReplaySettings.resetForTest()
         assertEquals(emptyList<ControllerShortcut>(), ReplaySettings.get(ctx).value.shortcuts)
+    }
+
+    @Test fun clampHoldDoesNotOverflowOnExtremeValues() {
+        assertEquals(ControllerShortcut.MAX_HOLD_MS, CaptureShortcuts.clampHold(Int.MAX_VALUE))
+        assertEquals(ControllerShortcut.MIN_HOLD_MS, CaptureShortcuts.clampHold(Int.MIN_VALUE))
     }
 }

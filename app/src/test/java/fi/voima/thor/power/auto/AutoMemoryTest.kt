@@ -65,4 +65,27 @@ class AutoMemoryTest {
     @Test fun unreadableTextStartsEmpty() {
         assertEquals(emptyList<String>(), AutoMemory(InMemoryStorage("not json")).keys())
     }
+
+    @Test fun rememberSkipsRedundantSaveWhenMostRecentUnchanged() {
+        var saves = 0
+        val storage = object : MemoryStorage {
+            private var value: String? = null
+            override fun load(): String? = value
+            override fun save(json: String) {
+                saves++
+                value = json
+            }
+        }
+        val m = AutoMemory(storage)
+        m.remember("com.a", 60, 4)
+        assertEquals(1, saves)
+        m.remember("com.a", 60, 4)
+        assertEquals("unchanged most-recent entry must not trigger another save", 1, saves)
+        m.remember("com.a", 60, 3)
+        assertEquals("changed level must save", 2, saves)
+        m.remember("com.b", 60, 2)
+        assertEquals(3, saves)
+        m.remember("com.a", 60, 3)
+        assertEquals("bumping non-most-recent key to most recent must save", 4, saves)
+    }
 }

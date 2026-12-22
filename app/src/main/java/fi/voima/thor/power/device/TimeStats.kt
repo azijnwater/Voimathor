@@ -17,7 +17,7 @@ data class TimeStatsDump(val refreshHz: Double?, val globalPresents: Map<Int, Lo
  */
 data class FrameWindow(val frames: Long, val fps: Double, val late: Long, val repeats: Long = 0)
 
-/** SurfaceFlinger's `--timestats` dump (section 16). */
+/** SurfaceFlinger's `--timestats` dump. */
 object TimeStats {
     val DUMP_ARGS = listOf("--timestats", "-dump", "-maxlayers", "16")
     val DUMP_AND_CLEAR_ARGS = listOf("--timestats", "-dump", "-maxlayers", "16", "-clear")
@@ -52,14 +52,24 @@ object TimeStats {
 
     /** Rate is frames over the time they covered; late frames are those in bins at or above [lateLimitMs]. */
     fun window(presents: Map<Int, Long>, lateLimitMs: Double, refreshHz: Int? = null): FrameWindow {
-        val frames = presents.values.sum()
-        val ms = presents.entries.sumOf { (bin, count) -> bin.toLong() * count }
+        var frames = 0L
+        var ms = 0L
+        var late = 0L
+        var repeats = 0L
         val repeatUnder = repeatUnderMs(lateLimitMs, refreshHz)
+        for ((bin, count) in presents) {
+            frames += count
+            ms += bin.toLong() * count
+            if (bin >= lateLimitMs) {
+                late += count
+                if (bin < repeatUnder) repeats += count
+            }
+        }
         return FrameWindow(
             frames = frames,
             fps = if (ms > 0) frames * 1000.0 / ms else 0.0,
-            late = presents.entries.filter { it.key >= lateLimitMs }.sumOf { it.value },
-            repeats = presents.entries.filter { it.key >= lateLimitMs && it.key < repeatUnder }.sumOf { it.value },
+            late = late,
+            repeats = repeats,
         )
     }
 
@@ -68,7 +78,8 @@ object TimeStats {
         refreshHz?.takeIf { it > 0 }?.let { lateLimitMs + 1000.0 / it } ?: 0.0
 
     /** A present is late when it comes half a refresh interval or more after the target period: 20.8 ms at 60 on 120 Hz. */
-    fun lateLimitMs(targetFps: Int, refreshHz: Int): Double = 1000.0 / targetFps + 500.0 / refreshHz
+    fun lateLimitMs(targetFps: Int, refreshHz: Int): Double =
+        1000.0 / targetFps.coerceAtLeast(1) + 500.0 / refreshHz.coerceAtLeast(1)
 
     /** Line-by-line state over [text]; positions index into it so lines and skipped layers allocate nothing. */
     private class Scanner(private val text: String, private val pkg: String?, private val alsoLayer: String?) {
@@ -145,12 +156,12 @@ object TimeStats {
                 inLayer -> when {
                     equals("packageName", s, k) -> { pkgStart = v; pkgEnd = e }
                     equals("totalFrames", s, k) -> if (keep()) totalFrames = text.substring(v, e).toLongOrNull()
-                    equals("averageFPS", s, k) -> if (keep()) averageFps = text.substring(v, e).toDoubleOrNull()
+                    equals("averageFPS", s, k) -> if (keep()) averageFps = text.substring(v, e).toDoubleOrNull()?.takeIf { it.isFinite() }
                 }
                 equals("displayRefreshRate", s, k) -> {
                     var t = v
                     while (t < e && !text[t].isWhitespace()) t++
-                    refreshHz = text.substring(v, t).toDoubleOrNull()
+                    refreshHz = text.substring(v, t).toDoubleOrNull()?.takeIf { it.isFinite() }
                 }
             }
         }

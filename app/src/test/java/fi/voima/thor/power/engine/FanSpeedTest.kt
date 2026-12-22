@@ -211,4 +211,22 @@ class FanSpeedTest {
         assertEquals(emptyList<FanPoint>(), FanProfiles.batteryGuardFor(FanMode.CUSTOM, customEnabled = false))
         assertEquals(emptyList<FanPoint>(), FanProfiles.batteryGuardFor(FanMode.STOCK))
     }
+
+    @Test fun curveAndGuardCurveHandleNonFiniteAndDuplicateTemps() {
+        val dup = listOf(FanPoint(50, 30), FanPoint(50, 50), FanPoint(80, 90))
+        assertEquals(FanSpeed.MIN, FanSpeed.curve(dup, Double.NaN, 0))
+        assertEquals(FanSpeed.MIN, FanSpeed.curve(dup, Double.POSITIVE_INFINITY, 0))
+        assertEquals(30, FanSpeed.curve(dup, 50.0, 0))
+        assertEquals(0, FanSpeed.guardCurve(FanProfiles.BATTERY_GUARD, Double.NaN))
+        assertEquals(0, FanSpeed.guardCurve(FanProfiles.BATTERY_GUARD, Double.POSITIVE_INFINITY))
+
+        val hold = FanHold()
+        val before = hold.step(75.0, targetC = 70, currentPercent = 40)
+        assertTrue(before > 40)
+        assertEquals(40, hold.step(Double.NaN, targetC = 70, currentPercent = 40))
+        assertEquals(40, hold.step(Double.POSITIVE_INFINITY, targetC = 70, currentPercent = 40))
+        // Subsequent finite step must not be poisoned by NaN correction.
+        val after = hold.step(75.0, targetC = 70, currentPercent = 40)
+        assertTrue("FanHold must keep operating cleanly after non-finite input", after >= before && after <= FanSpeed.MAX)
+    }
 }

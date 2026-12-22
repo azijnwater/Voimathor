@@ -65,7 +65,8 @@ internal object BugReport {
                 "Android" to "${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
                 "Build fingerprint" to Build.FINGERPRINT,
             ),
-            sections = listOf(
+            sections = listOfNotNull(
+                liteHardware(Thor.isLite()) { LiteReport.text(LiteReport.read(context)) },
                 "Recent events" to section { PanelEvents.text(PanelEvents.all()) },
                 "Recent crashes" to section { crashesText(CrashStore.of(context).all()) },
                 "Setup" to section { setupText(readSetup(context)) },
@@ -180,7 +181,7 @@ internal object BugReport {
     }
 
     fun updaterText(state: UpdateState): String = when (state) {
-        UpdateState.Off -> "off in this build"
+        is UpdateState.Off -> "off in this build"
         UpdateState.Idle -> "not checked since Voimathor started"
         UpdateState.Checking -> "checking"
         UpdateState.UpToDate -> "up to date"
@@ -243,6 +244,7 @@ internal object BugReport {
         val replaceStock: Boolean,
         val pressOpensPanel: Boolean,
         val holdTurnsBottomOff: Boolean,
+        val keyboardForTextFields: Boolean,
         val panelStyle: String,
         val font: String,
         val theme: String,
@@ -258,6 +260,7 @@ internal object BugReport {
         "Use this panel for the AYN button" to onOff(s.replaceStock),
         "Press opens or closes the panel" to onOff(s.pressOpensPanel),
         "Hold turns off the bottom screen" to onOff(s.holdTurnsBottomOff),
+        "Keyboard for every text field" to onOff(s.keyboardForTextFields),
         "Panel style" to s.panelStyle,
         "Font" to s.font,
         "Theme" to s.theme,
@@ -365,6 +368,7 @@ internal object BugReport {
         replaceStock = runtime.replaceStockPreferred,
         pressOpensPanel = runtime.hwShortPressEnabled,
         holdTurnsBottomOff = runtime.hwLongPressEnabled,
+        keyboardForTextFields = runtime.keyboardForTextFields,
         panelStyle = runtime.panelStyle.title,
         font = runtime.panelFont.title,
         theme = PanelThemes.name(runtime.themeId) + " (${runtime.themeId})",
@@ -499,5 +503,10 @@ internal object BugReport {
 
     private const val UNSET = Int.MIN_VALUE
 
-    private inline fun section(read: () -> String): String = runCatching(read).getOrElse { "Could not read: $it" }
+    internal fun liteHardware(isLite: Boolean, read: () -> String): Pair<String, String>? =
+        if (isLite) "Thor Lite hardware" to section(read) else null
+
+    // An exception message can contain the file or account that a section failed to read.
+    private inline fun section(read: () -> String): String =
+        runCatching(read).getOrElse { "Could not read: ${it.javaClass.simpleName}" }
 }

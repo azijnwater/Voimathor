@@ -59,14 +59,19 @@ class OverlayShotsTest {
         val out = System.getenv("VOIMA_SHOTS")
         assumeTrue(out != null)
         fi.voima.thor.ShotTheme.apply()
-        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
-        activity.setContent { VoimaTheme { Box(Modifier.fillMaxSize().background(game)) { content() } } }
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(800))
-        val root = activity.window.decorView
-        val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-        root.draw(Canvas(bmp))
-        File(out!!).mkdirs()
-        File(out, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            activity.setContent { VoimaTheme { Box(Modifier.fillMaxSize().background(game)) { content() } } }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(800))
+            val root = activity.window.decorView
+            val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+            root.draw(Canvas(bmp))
+            File(out!!).mkdirs()
+            File(out, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        // Closing posts the end of the page's collectors. Unrun, it is dropped with the queue after the test, and Compose's
+        // main dispatcher then waits for it for good: no later test hears of a state change.
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     private fun overlay(name: String, elements: Set<OverlayElement>, style: OverlayStyle) = shoot(name) {

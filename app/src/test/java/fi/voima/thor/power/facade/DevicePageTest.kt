@@ -8,12 +8,19 @@ import fi.voima.thor.power.store.PowerSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 class FakeDeviceAndroid : DeviceAndroid {
     var battery: BatteryFacts? = BatteryFacts(plugged = false, full = false, tempC = 31.5, currentUa = -400_000, voltageMv = 4_000)
+    var batteryReads = 0
     var vendorFan: Int? = 4
     var mounts: String? = MOUNTS
-    override fun battery() = battery
+    override fun battery(): BatteryFacts? {
+        batteryReads++
+        return battery
+    }
     override fun displays() = listOf(DisplayReport(0, "Built-in Screen", 1920, 1080, listOf(60, 120)))
     override fun socModel() = "QCS8550"
     override fun prop(name: String) = if (name == DeviceReader.SOC_NAME_PROP) "kalama" else null
@@ -32,6 +39,8 @@ class FakeDeviceAndroid : DeviceAndroid {
     }
 }
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class DevicePageTest {
     private val fs = FakeThor.fs()
     private val android = FakeDeviceAndroid()
@@ -60,11 +69,22 @@ class DevicePageTest {
         assertEquals("Some wear", reader.full().battery.healthText)
         battery(2_900_000, 5_000_000)
         assertEquals("Worn", reader.full().battery.healthText)
+        battery(2_250_000, 5_000_000)
+        assertEquals(45, reader.full().battery.healthPercent)
+        assertEquals("Worn", reader.full().battery.healthText)
         battery(4_600_000, null)
         assertEquals("Health not reported", reader.full().battery.healthText)
         assertEquals(NOT_REPORTED, reader.full().battery.designText)
         battery(null, 5_000_000)
         assertEquals("Health not reported", reader.full().battery.healthText)
+        battery(0, 5_000_000)
+        assertEquals("Health not reported", reader.full().battery.healthText)
+        battery(9_000_000, 5_000_000)
+        assertEquals("Health not reported", reader.full().battery.healthText)
+        fs.files["${DeviceReader.BATTERY}/cycle_count"] = "-1\n"
+        assertEquals(NOT_REPORTED, reader.full().battery.cyclesText)
+        fs.files["${DeviceReader.BATTERY}/cycle_count"] = "4294967295\n"
+        assertEquals(NOT_REPORTED, reader.full().battery.cyclesText)
         android.battery = null
         assertEquals(NOT_REPORTED, reader.full().battery.tempText)
     }
@@ -137,10 +157,13 @@ class DevicePageTest {
     }
 
     @Test fun liveRowsRefresh() {
+        android.batteryReads = 0
         val first = reader.full()
+        assertEquals(1, android.batteryReads)
         android.battery = BatteryFacts(plugged = true, full = false, tempC = 36.0, currentUa = 1_000_000, voltageMv = 5_000)
         android.vendorFan = 5
         val next = reader.live(first)
+        assertEquals(2, android.batteryReads)
         assertEquals("36.0°C", next.battery.tempText)
         assertEquals("Charging 5.0 W", next.charging.text)
         assertEquals("Performance", next.cooling.fanModeText)

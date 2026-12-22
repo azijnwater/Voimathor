@@ -3,12 +3,15 @@ package fi.voima.thor.panel.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.panel.controls.PanelPrefs
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,5 +44,28 @@ class PanelWallpaperTest {
         PanelWallpaper.replace(context, prefs, null)
         assertFalse(copy.exists())
         assertEquals(0L, prefs.getLong(PanelWallpaper.VERSION, -1))
+    }
+
+    /** Opening the panel again soon shows the photo at once, and a new photo is never mistaken for a removed one. */
+    @Test fun aPhotoIsDecodedOnceWhileItIsInMemory() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = PanelPrefs(context)
+        suspend fun choose(color: Int): Long {
+            val photo = File(context.cacheDir, "photo-$color.png")
+            val bitmap = Bitmap.createBitmap(1240, 1080, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+            photo.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            PanelWallpaper.replace(context, prefs, Uri.fromFile(photo))
+            return prefs.getLong(PanelWallpaper.VERSION, 0)
+        }
+        PanelWallpaper.replace(context, prefs, null)
+        val version = choose(Color.RED)
+        val first = PanelWallpaper.load(context, version)!!
+        assertSame(first, PanelWallpaper.load(context, version))
+
+        PanelWallpaper.replace(context, prefs, null)
+        assertEquals("the number is used again", version, choose(Color.BLUE))
+        val second = PanelWallpaper.load(context, version)!!
+        assertNotSame(first, second)
+        assertTrue(Color.blue(second.getPixel(600, 500)) > 200)
     }
 }

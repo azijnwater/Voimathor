@@ -61,8 +61,7 @@ object FanProfiles {
     /**
      * Board/chassis (`xo-therm`) comfort guard. Off below 70 °C; full speed at 77 °C, one degree under the board's
      * first kernel trip (78 °C). Heavy 3D play (RACIT, Axiom City) holds the board at 71–72 °C, which this keeps
-     * near 50 %, about where the vendor's own Smart curve held it (69–72 °C), instead of the 65–70 % of the
-     * earlier 68 °C start (owner-approved 2026-12-15).
+     * near 50 %, about where the vendor's own Smart curve held it (69–72 °C). Starting lower made the fan much louder.
      */
     val SKIN_GUARD: List<FanPoint> = listOf(
         FanPoint(70, 40),
@@ -211,7 +210,7 @@ class ZeroRpmGate {
     }
 
     fun apply(points: List<FanPoint>, tempC: Double, percent: Int): Int {
-        val p = points.sortedBy { it.tempC }
+        val p = FanSpeed.sortedByTemp(points)
         val off = p.lastOrNull { it.percent == 0 }
         if (off == null) {
             spinning = percent > 0
@@ -339,7 +338,7 @@ data class FusionResult(
     val boostedBySkin: Boolean,
 )
 
-/** Section 8: fan speed curve evaluation, multi-sensor fusion, and safety floors. */
+/** Fan speed curve evaluation, multi-sensor fusion, and safety floors. */
 object FanSpeed {
     const val MIN = 20
     const val MAX = 100
@@ -353,13 +352,20 @@ object FanSpeed {
     const val CRITICAL = 4
     const val SEVERE_FLOOR = 70
 
+    internal fun sortedByTemp(points: List<FanPoint>): List<FanPoint> {
+        for (i in 1 until points.size) {
+            if (points[i].tempC < points[i - 1].tempC) return points.sortedBy { it.tempC }
+        }
+        return points
+    }
+
     /**
      * Straight lines between the points, flat outside them, then [shift], clamped to 20..100. At or below a 0 % point
      * the curve is 0 (fan off, no shift); see [ZeroRpmGate] for the on/off hysteresis.
      */
     fun curve(points: List<FanPoint>, tempC: Double, shift: Int): Int {
-        if (points.isEmpty()) return MIN
-        val p = points.sortedBy { it.tempC }
+        if (points.isEmpty() || !tempC.isFinite()) return MIN
+        val p = sortedByTemp(points)
         val raw = when {
             tempC <= p.first().tempC -> p.first().percent.toDouble()
             tempC >= p.last().tempC -> p.last().percent.toDouble()
@@ -367,7 +373,8 @@ object FanSpeed {
                 val hi = p.indexOfFirst { it.tempC >= tempC }
                 val a = p[hi - 1]
                 val b = p[hi]
-                a.percent + (b.percent - a.percent) * (tempC - a.tempC) / (b.tempC - a.tempC)
+                if (b.tempC == a.tempC) b.percent.toDouble()
+                else a.percent + (b.percent - a.percent) * (tempC - a.tempC) / (b.tempC - a.tempC)
             }
         }
         if (raw <= 0.0) return 0
@@ -379,8 +386,8 @@ object FanSpeed {
      * then linearly interpolates across its points.
      */
     fun guardCurve(points: List<FanPoint>, tempC: Double?): Int {
-        if (tempC == null || points.isEmpty()) return 0
-        val p = points.sortedBy { it.tempC }
+        if (tempC == null || !tempC.isFinite() || points.isEmpty()) return 0
+        val p = sortedByTemp(points)
         if (tempC < p.first().tempC) return 0
         return curve(p, tempC, 0)
     }
@@ -447,6 +454,7 @@ class FanHold {
 
     fun step(tempC: Double, targetC: Int, currentPercent: Int? = null): Int {
         val b = base ?: (currentPercent?.toDouble() ?: DEFAULT_BASE).also { base = it }
+        if (!tempC.isFinite()) return (b + correction).roundToInt().coerceIn(FanSpeed.MIN, FanSpeed.MAX)
         val error = tempC - targetC
         val effError = if (abs(error) <= DEADBAND_C) 0.0 else error - sign(error) * DEADBAND_C
         correction = (correction + SLOW * effError).coerceIn(-BOUND, BOUND)

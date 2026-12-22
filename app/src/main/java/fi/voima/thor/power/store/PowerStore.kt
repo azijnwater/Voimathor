@@ -1,5 +1,6 @@
 package fi.voima.thor.power.store
 
+import fi.voima.thor.core.str
 import android.content.Context
 import android.content.SharedPreferences
 import fi.voima.thor.power.auto.FrameTarget

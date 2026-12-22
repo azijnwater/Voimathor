@@ -1,5 +1,7 @@
 package fi.voima.thor.replay
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import fi.voima.thor.core.Thor
 import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SmallButton
@@ -18,16 +21,15 @@ import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.theme.VoimaType
 
-internal const val YOUR_GAMES_EMPTY =
-    "Add a game or emulator before recording."
+internal val YOUR_GAMES_EMPTY: String get() = str(R.string.add_a_game_or_emulator_before_recording)
 
 /** What replay is doing right now, in the words of what to do next. Null while it is simply off. */
 internal fun replayStatusText(state: ReplayState): Pair<Status, String>? = when (state) {
     ReplayState.Off -> null
-    ReplayState.Starting -> Status.WARN to "Starting. The recorder needs a moment."
-    ReplayState.Paused -> Status.WARN to "Paused while the top screen is off. Recording resumes when it turns on."
-    ReplayState.WaitingForGame -> Status.OK to "Ready. Open an app from Your games to start recording."
-    ReplayState.Recording -> Status.OK to "Recording. Tap the panel tile to save. Hold for shorter clips."
+    ReplayState.Starting -> Status.WARN to str(R.string.starting_the_recorder_needs_a_moment)
+    ReplayState.Paused -> Status.WARN to str(R.string.paused_while_the_top_screen_is_off)
+    ReplayState.WaitingForGame -> Status.OK to str(R.string.ready_open_an_app_from_your_games_to_start)
+    ReplayState.Recording -> Status.OK to str(R.string.recording_tap_the_panel_tile_to_save_hold)
     is ReplayState.Failed -> Status.ERROR to state.problem.message
 }
 
@@ -54,18 +56,19 @@ internal fun ReplaySettingsRows(
                 Column(Modifier.weight(1f)) { Txt(text, style = VoimaType.BodyStrong) }
                 if (openAccess != null && (state as? ReplayState.Failed)?.problem == ReplayProblem.NoRoot) {
                     Spacer(Modifier.width(12.dp))
-                    SmallButton("Open Permissions") { openAccess() }
+                    SmallButton(str(R.string.open_permissions)) { openAccess() }
                 }
             }
         }
-        ToggleRow("Instant replay", prefs.enabled) { on -> update { it.copy(enabled = on) } }
+        ToggleRow(str(R.string.instant_replay_2), prefs.enabled) { on -> update { it.copy(enabled = on) } }
         ChoiceRow(
-            "Record",
+            str(R.string.record),
             detail = when (prefs.mode) {
-                ReplayMode.ALWAYS -> "Records whenever the top screen is on."
-                ReplayMode.GAMES_ONLY -> "Records while an app from Your games is on the top screen."
+                ReplayMode.ALWAYS -> str(R.string.records_whenever_the_top_screen_is_on)
+                ReplayMode.GAMES_ONLY -> str(R.string.records_while_an_app_from_your_games_is_on)
             },
-            options = ReplayMode.entries,
+            // Games only follows the game power sees, and power doesn't run on a Thor Lite.
+            options = if (Thor.isLite()) listOf(ReplayMode.ALWAYS) else ReplayMode.entries,
             selected = prefs.mode,
             optionLabel = { it.label },
         ) { v -> update { it.copy(mode = v) } }
@@ -78,18 +81,18 @@ internal fun ReplaySettingsRows(
                 }
                 if (openYourGames != null) {
                     Spacer(Modifier.width(12.dp))
-                    SmallButton("Open Your games") { openYourGames() }
+                    SmallButton(str(R.string.open_your_games)) { openYourGames() }
                 }
             }
         }
-        ChoiceRow("Length", options = ClipLength.entries, selected = prefs.length, optionLabel = { it.label }) { v -> update { it.copy(length = v) } }
-        ChoiceRow("Quality", options = ReplayQuality.entries, selected = prefs.quality, optionLabel = { it.label }) { v -> update { it.copy(quality = v) } }
+        ChoiceRow(str(R.string.length), options = ClipLength.entries, selected = prefs.length, optionLabel = { it.label }) { v -> update { it.copy(length = v) } }
+        ChoiceRow(str(R.string.quality), options = ReplayQuality.entries, selected = prefs.quality, optionLabel = { it.label }) { v -> update { it.copy(quality = v) } }
         ChoiceRow(
-            "Audio",
+            str(R.string.audio),
             detail = when (prefs.audio) {
-                ReplayAudio.OFF -> "No sound for new footage. Turn Instant replay off to clear buffered clips."
-                ReplayAudio.GAME -> "Game sound only for new footage. Turn Instant replay off to clear earlier mic audio."
-                ReplayAudio.GAME_AND_MIC -> "Game sound and your microphone."
+                ReplayAudio.OFF -> str(R.string.no_sound_for_new_footage_turn_instant)
+                ReplayAudio.GAME -> str(R.string.game_sound_only_for_new_footage_turn)
+                ReplayAudio.GAME_AND_MIC -> str(R.string.game_sound_and_your_microphone)
             },
             options = ReplayAudio.entries,
             selected = prefs.audio,

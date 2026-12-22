@@ -1,5 +1,7 @@
 package fi.voima.thor.replay
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -73,14 +75,14 @@ object CaptureFolders {
     fun label(context: Context, kind: CaptureKind, tree: String?): String {
         tree ?: return kind.defaultFolder
         val uri = Uri.parse(tree)
-        val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: return "Unknown folder"
+        val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: return str(R.string.unknown_folder)
         describe(uri.authority, id)?.let { return it }
         return runCatching {
             val doc = DocumentsContract.buildDocumentUriUsingTree(uri, id)
             context.contentResolver.query(doc, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0) else null
             }
-        }.getOrNull() ?: "Picked folder"
+        }.getOrNull() ?: str(R.string.picked_folder)
     }
 
     /** Readable path of an external-storage document id (`primary:Movies/Clips`, `1234-ABCD:DCIM`); null for others. */
@@ -88,7 +90,7 @@ object CaptureFolders {
         if (authority != EXTERNAL_STORAGE) return null
         val root = docId.substringBefore(':')
         val path = docId.substringAfter(':', "").trim('/')
-        val volume = if (root == "primary") "Internal storage" else "SD card"
+        val volume = if (root == "primary") str(R.string.internal_storage) else str(R.string.sd_card)
         return if (path.isEmpty()) volume else if (root == "primary") path else "$volume/$path"
     }
 

@@ -107,6 +107,8 @@ class PanelLayoutStore(
         const val KEY_BRIGHTNESS: String = "brightness"
         const val KEY_VOLUME: String = "volume"
         const val KEY_START_PAGE: String = "startPage"
+        const val KEY_PAGES: String = "pages"
+        const val KEY_HIDDEN: String = "hidden"
         const val KEY_IMPORTED_LEGACY: String = "importedLegacy"
 
         fun create(context: Context): PanelLayoutStore {
@@ -130,6 +132,8 @@ class PanelLayoutStore(
                 brightness = prefs.getBoolean(KEY_BRIGHTNESS, defaults.brightness),
                 volume = prefs.getBoolean(KEY_VOLUME, defaults.volume),
                 startPage = StartPage.fromName(prefs.getString(KEY_START_PAGE, defaults.startPage.name)),
+                pages = PanelGrid.decode(prefs.getString(KEY_PAGES, null)),
+                hidden = TileOrder.parseCsv(prefs.getString(KEY_HIDDEN, null)).toSet(),
             )
         }
 
@@ -144,6 +148,8 @@ class PanelLayoutStore(
                 .putBoolean(KEY_BRIGHTNESS, layout.brightness)
                 .putBoolean(KEY_VOLUME, layout.volume)
                 .putString(KEY_START_PAGE, layout.startPage.name)
+                .putString(KEY_PAGES, layout.pages?.let(PanelGrid::encode))
+                .putString(KEY_HIDDEN, TileOrder.toCsv(layout.hidden.sorted()))
                 .apply()
         }
     }

@@ -7,6 +7,7 @@ import android.os.Parcel
 import android.util.Log
 import android.view.SurfaceControl
 import android.view.WindowManager
+import fi.voima.thor.core.VendorFirmware
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.panel.controls.DisplayBrightnessInfo
 import fi.voima.thor.panel.controls.PrivilegedControlBackend
@@ -14,6 +15,7 @@ import fi.voima.thor.panel.controls.RootShellControlBackend
 import fi.voima.thor.panel.controls.ScreenCastInfo
 import fi.voima.thor.panel.controls.ScreenshotTarget
 import fi.voima.thor.panel.controls.SettingsNamespace
+import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.power.overlay.WindowSpec
 import fi.voima.thor.replay.CaptureFolders
 import fi.voima.thor.replay.CaptureKind
@@ -42,6 +44,8 @@ class PanelPrivilegedBridge(
     val worker: PanelWorkerClient = PanelWorkerClient(context),
     private val shellFallback: RootShellControlBackend = RootShellControlBackend(RootClient.shared),
 ) : PrivilegedControlBackend {
+
+    private val firmware = VendorFirmware.of(context)
 
     val isDaemonConnected: Boolean get() = daemon.isConnected
     val isWorkerConnected: Boolean get() = worker.isConnected
@@ -124,6 +128,7 @@ class PanelPrivilegedBridge(
     // ---- PrivilegedControlBackend ----
 
     override fun putSetting(namespace: SettingsNamespace, key: String, value: String): Boolean {
+        if (namespace == SettingsNamespace.SYSTEM && !firmware.has(key)) return false
         if (worker.isConnected && worker.putSetting(namespace.cliName, key, value)) return true
         if (daemon.putSystemSetting(namespace.cliName, key, value)) return true
         return shellFallback.putSetting(namespace, key, value)
@@ -136,6 +141,7 @@ class PanelPrivilegedBridge(
         daemon.getSystemProp(key) ?: shellFallback.getSystemProperty(key)
 
     override fun setSystemProperty(key: String, value: String): Boolean {
+        if (key == ThorSystemControls.PROP_TEMP_DISABLED_TOUCH && !firmware.hasTouchSwitch()) return false
         if (WatchdogPolicy.isAllowedWritableProp(key) && daemon.setSystemProp(key, value)) {
             return true
         }
@@ -160,6 +166,8 @@ class PanelPrivilegedBridge(
         return paths.map { readSysfsOrProc(it) }
     }
 
+    override val brightnessReady: Boolean get() = worker.isConnected
+
     override fun getDisplayBrightnessInfo(displayId: Int): DisplayBrightnessInfo? =
         worker.getBrightness(displayId) ?: shellFallback.getDisplayBrightnessInfo(displayId)
 
@@ -173,9 +181,13 @@ class PanelPrivilegedBridge(
 
     override fun getImePinMode(): Int = worker.getPinScreenMode()
 
+    override fun getImePinModeIfReady(): Int = if (worker.isConnected) worker.getPinScreenMode() else -1
+
     override fun setImePinMode(mode: Int): Boolean = worker.setPinScreenMode(mode)
 
-    override fun swapDisplayTasks(): Int = worker.swapDisplayTasks()
+    override fun swapDisplayTasks(stay: Set<String>): Int = worker.swapDisplayTasks(stay)
+
+    fun focusTopScreen(): Int = worker.focusTopScreen()
 
     override fun clearRecentTasks(): Int = worker.clearAllRecentTasks()
 

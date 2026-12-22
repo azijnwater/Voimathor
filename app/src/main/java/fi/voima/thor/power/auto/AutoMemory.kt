@@ -41,7 +41,7 @@ class PrefsMemoryStorage(private val prefs: SharedPreferences) : MemoryStorage {
 }
 
 /**
- * Section 6's memory: per game key and target fps, the slowest GPU level that held the target for 60 ticks.
+ * What Auto remembers: per game key and target fps, the slowest GPU level that held the target for 60 ticks.
  * Keeps the [limit] most recently used keys.
  */
 class AutoMemory(private val storage: MemoryStorage, private val limit: Int = LIMIT) {
@@ -53,6 +53,8 @@ class AutoMemory(private val storage: MemoryStorage, private val limit: Int = LI
     @Synchronized fun startLevel(key: String, fps: Int): Int = level(key, fps)?.let { (it - 1).coerceAtLeast(0) } ?: 0
 
     @Synchronized fun remember(key: String, fps: Int, level: Int) {
+        val existing = entries[key]
+        if (existing != null && existing[fps] == level && entries.keys.lastOrNull() == key) return
         val levels = entries.remove(key) ?: mutableMapOf()
         levels[fps] = level
         entries[key] = levels

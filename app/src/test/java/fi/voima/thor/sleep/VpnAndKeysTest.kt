@@ -5,6 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 private const val KEYMAPPER = "io.github.sds100.keymapper"
 
@@ -64,6 +67,8 @@ private class VpnRig(
     val changes get() = store.state.changes
 }
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class VpnAndKeysTest {
     // ---- Tailscale ------------------------------------------------------------------------------------------------
 
@@ -342,5 +347,12 @@ class LocationOffTest {
         r.cycle.stop()
         assertEquals(true, r.location.on)
         assertEquals(CycleState(), r.store.state)
+    }
+
+    @Test fun keyMapperReportsStateHandlesOversizedVersionNumbers() {
+        assertTrue(KeyMapper.reportsState("4.7.0"))
+        assertFalse(KeyMapper.reportsState("4.6.9"))
+        assertFalse(KeyMapper.reportsState("999999999999999999999.0"))
+        assertFalse(KeyMapper.reportsState("4.999999999999999999999"))
     }
 }

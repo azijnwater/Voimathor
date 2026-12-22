@@ -3,7 +3,7 @@ package fi.voima.thor.power.overlay
 import fi.voima.thor.power.facade.PowerState
 import fi.voima.thor.power.store.OverlayPosition
 
-/** Section 10's rules for when the windows show. */
+/** When the overlay, quick menu and banner windows show. */
 object OverlayRules {
     /**
      * The overlay shows with "Display over other apps" granted, and then either as the Overlay tab's preview, or with

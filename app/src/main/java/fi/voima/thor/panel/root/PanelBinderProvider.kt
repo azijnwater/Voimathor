@@ -14,7 +14,6 @@ import android.util.Log
  * Receives the on-demand UID 0 Java worker's [IBinder] via `ContentProvider.call`.
  *
  * Security: rejects every caller except UID 0 (root) and this app's own UID.
- * Manifest registration is deferred to Phase 2 cutover.
  */
 class PanelBinderProvider : ContentProvider() {
     override fun onCreate(): Boolean = true

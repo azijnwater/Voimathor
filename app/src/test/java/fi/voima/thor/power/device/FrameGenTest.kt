@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 /**
  * The frame generation detector on dumps shaped like the Thor's (SurfaceFlinger of 2026-12-20, Elden Native with its
@@ -59,8 +60,16 @@ class FrameGenTest {
         }
     }
 
-    private fun judge(shown: Double, fates: BufferFates?, bursts: Bursts?, cap: Int? = null, overlay: OverlayLayer? = null, hz: Int = 60) =
-        FrameGenMath.judge(shown, FrameProbe(fates, bursts, overlay), hz, cap)
+    private fun judge(
+        shown: Double,
+        fates: BufferFates?,
+        bursts: Bursts?,
+        cap: Int? = null,
+        overlay: OverlayLayer? = null,
+        hz: Int = 60,
+        periodicity: Periodicity? = null,
+        gpuPeriodicity: GpuPeriodicity? = null,
+    ) = FrameGenMath.judge(shown, FrameProbe(fates, bursts, overlay, periodicity, gpuPeriodicity), hz, cap)
 
     @Test fun pairsShownAsTheyCome() {
         val b = Latency.bursts(bursts(64, 2, 33.33))!!
@@ -264,5 +273,186 @@ class FrameGenTest {
         assertNull(FrameGenMath.whole(1.05))
         assertNull(FrameGenMath.whole(5.0))
         assertEquals(3, FrameGenMath.whole(3.2))
+    }
+
+    /** Synthesizes `--latency` text with flat 16.67 ms presents and repeating `deltasMs` for `ΔframeReady`. */
+    private fun pacedLatency(deltasMs: List<Double>, count: Int): String {
+        var r = 100.0
+        val rows = ArrayList<Pair<Double, Double>>(count + 1)
+        rows.add(116.67 to r)
+        for (i in 0 until count) {
+            r += deltasMs[i % deltasMs.size]
+            rows.add((116.67 + (i + 1) * 16.67) to r)
+        }
+        return latency(rows)
+    }
+
+    @Test fun periodicityDetectsWellPaced2x3x4x() {
+        // BotW 2x heavy (22.7 / 10.7 ms) and lighter (19.4 / 14.0 ms) scenes: 0 bursts (< 4 ms), 0 drops.
+        val p2Heavy = Latency.periodicity(pacedLatency(listOf(22.7, 10.7), 60))!!
+        assertEquals(2, p2Heavy.multiplier)
+        assertTrue(p2Heavy.lagCorr > 0.85)
+        assertEquals(12.0, p2Heavy.splitMs, 0.2)
+
+        val p2Light = Latency.periodicity(pacedLatency(listOf(19.4, 14.0), 60))!!
+        assertEquals(2, p2Light.multiplier)
+        assertTrue(p2Light.lagCorr > 0.85)
+        assertEquals(5.4, p2Light.splitMs, 0.2)
+
+        // Well-paced 3x (34 / 8 / 8 ms) and 4x (44 / 7.5 / 7.5 / 7.5 ms).
+        val p3 = Latency.periodicity(pacedLatency(listOf(34.0, 8.0, 8.0), 60))!!
+        assertEquals(3, p3.multiplier)
+        assertTrue(p3.lagCorr > 0.80)
+
+        val p4 = Latency.periodicity(pacedLatency(listOf(44.0, 7.5, 7.5, 7.5), 60))!!
+        assertEquals(4, p4.multiplier)
+        assertTrue(p4.lagCorr > 0.80)
+    }
+
+    @Test fun periodicityRejectsNativeJitterAndSmallAlternatingWobble() {
+        // Native 60 fps with realistic non-periodic jitter (like Thor Minecraft baseline: ~0.9 ms std, no periodicity).
+        val jitter = listOf(0.2, -0.4, 0.7, 0.1, -0.8, 0.3, 0.5, -0.2, -0.6, 0.9, -0.1, 0.4, -0.5, 0.0, 0.6, -0.7, 0.2)
+        var t = 100.0
+        val nativeRows = (0 until 80).map { i ->
+            t += 16.67
+            (t + 10) to (t + jitter[i % jitter.size])
+        }
+        assertNull(Latency.periodicity(latency(nativeRows)))
+        // Native 60 fps with a 30 Hz physics tick causing 1.7 ms CPU wobble (< 3.0 ms split threshold).
+        assertNull(Latency.periodicity(pacedLatency(listOf(17.5, 15.8), 60)))
+    }
+
+    @Test fun periodicitySurvivesEarlierPause() {
+        val rows = ArrayList<Pair<Double, Double>>()
+        var r = 100.0
+        // 10 frames, then a 300 ms stall, then 40 frames of 2x paced FG.
+        for (i in 0 until 10) {
+            r += 16.67
+            rows.add((r + 10) to r)
+        }
+        r += 300.0
+        rows.add((r + 10) to r)
+        for (i in 0 until 40) {
+            r += if (i % 2 == 0) 22.0 else 11.3
+            rows.add((r + 10) to r)
+        }
+        val p = Latency.periodicity(latency(rows))!!
+        assertEquals(2, p.multiplier)
+    }
+
+    private fun recorded(name: String): List<LongArray> = javaClass.getResourceAsStream("/framegen/$name.txt")!!
+        .bufferedReader().readLines().map { l -> l.split(' ').map { it.toLong() }.toLongArray() }
+
+    /** Frame intervals of [fps] on a [hz] Hz screen whose frames wait for a refresh, finishing within [jitterMs]. */
+    private fun onRefreshes(fps: Double, hz: Double, jitterMs: Double, seed: Int): LongArray {
+        val random = Random(seed)
+        return LongArray(127) { i ->
+            val due = Math.ceil((i + 1) * hz / fps - 1e-6) * 1000 / hz
+            ((1_000 + due + (random.nextDouble() - 0.5) * jitterMs) * ms).toLong()
+        }
+    }
+
+    @Test fun recordedFrameGenerationIsSeenAlsoWhenItsPairsDrift() {
+        // Ten looks at Elden Native with LSFG 2x, 2 s apart. The last one starts right after a hitch.
+        val seen = recorded("elden-2x").map { Latency.periodicity(it)?.multiplier }
+        assertTrue("$seen", seen.count { it == 2 } >= 9)
+        assertTrue("$seen", seen.all { it == null || it == 2 })
+    }
+
+    @Test fun recordedGamesWithoutFrameGenerationNeverLookLikeIt() {
+        // The 12 looks at each game, out of 156 and 446, that come closest to it.
+        for (game in listOf("botw-native-60", "silksong-native-60")) for (ready in recorded(game)) {
+            // Every stretch the detection could have caught, not only the last.
+            for (end in 30..ready.size step 6) assertNull(game, Latency.periodicity(ready.copyOf(end)))
+        }
+    }
+
+    @Test fun unevenGamesWithoutFrameGenerationStayNone() {
+        for (seed in 1..40) for ((fps, hz) in listOf(30 to 60, 40 to 60, 45 to 60, 50 to 60, 60 to 60, 40 to 120, 60 to 120)) {
+            val p = Latency.periodicity(onRefreshes(fps.toDouble(), hz.toDouble(), 3.0, seed))
+            // Without a GPU answer: frames that can't stay up equally long alternate by themselves.
+            assertEquals(
+                "$fps fps at $hz Hz", FrameGenEvidence.None,
+                judge(fps.toDouble(), null, Bursts(127, 127), hz = hz, periodicity = p, gpuPeriodicity = null),
+            )
+            // With one: every frame costs the GPU the same.
+            assertEquals(
+                "$fps fps at $hz Hz", FrameGenEvidence.None,
+                judge(fps.toDouble(), null, Bursts(127, 127), hz = hz, periodicity = p, gpuPeriodicity = GpuPeriodicity(0, 0.1, 1.1)),
+            )
+        }
+    }
+
+    @Test fun aGpuTraceWithoutPairsDecidesNothing() {
+        val unsure = GpuPeriodicity(GpuPeriodicity.UNSURE, 0.1, 1.1)
+        assertEquals(FrameGenEvidence.Unclear, judge(60.0, null, Bursts(127, 127), periodicity = Periodicity(2, 0.8, 9.0), gpuPeriodicity = unsure))
+        assertEquals(FrameGenEvidence.None, judge(60.0, null, Bursts(127, 127), gpuPeriodicity = unsure))
+    }
+
+    @Test fun judgeCombinesTier1AndTier2WithFalsePositiveProtection() {
+        val noDrops = BufferFates(64, 0)
+        val noBursts = Bursts(128, 128)
+        // Tier 2 confirms well-paced 2x FG (0 bursts, 0 drops).
+        val confirmed = judge(
+            60.0, noDrops, noBursts,
+            periodicity = Periodicity(2, 0.72, 6.0),
+            gpuPeriodicity = GpuPeriodicity(2, 0.80, 2.0),
+        ) as FrameGenEvidence.Seen
+        assertEquals(2, confirmed.multiplier)
+        assertEquals(30.0, confirmed.realFps, 0.01)
+
+        // Tier 2 explicitly refutes Tier 1 (e.g. native 60 fps game with 30 Hz CPU physics tick wobbling frameReady).
+        assertEquals(
+            FrameGenEvidence.None,
+            judge(
+                60.0, noDrops, noBursts,
+                periodicity = Periodicity(2, 0.82, 5.5),
+                gpuPeriodicity = GpuPeriodicity(0, 0.05, 1.12),
+            ),
+        )
+
+        // Tier 2 alone (e.g. uncapped cap-test sweep when FG delays frameReady so Tier 1 is flat).
+        val gpuOnly = judge(
+            60.0, noDrops, noBursts,
+            periodicity = null,
+            gpuPeriodicity = GpuPeriodicity(2, 0.78, 2.1),
+        ) as FrameGenEvidence.Seen
+        assertEquals(2, gpuOnly.multiplier)
+
+        // Tier 1 standalone fallback (when Tier 2 was unavailable) requires stricter margins.
+        assertEquals(
+            FrameGenEvidence.None,
+            judge(60.0, noDrops, noBursts, periodicity = Periodicity(2, 0.48, 3.2), gpuPeriodicity = null),
+        )
+        val tier1Strong = judge(
+            60.0, noDrops, noBursts,
+            periodicity = Periodicity(2, 0.70, 5.0),
+            gpuPeriodicity = null,
+        ) as FrameGenEvidence.Seen
+        assertEquals(2, tier1Strong.multiplier)
+
+        // Real Thor 3x FG capture at 120 Hz: 60 fps shown with 33% drops (P=43, D=21, perShown=1.49) and period-2 shown alternation -> 3x!
+        val threeXWithDrops = judge(
+            59.7, BufferFates(43, 21), noBursts, hz = 120, cap = 120,
+            periodicity = Periodicity(2, 0.93, 21.2),
+            gpuPeriodicity = GpuPeriodicity(2, 0.85, 2.5),
+        ) as FrameGenEvidence.Seen
+        assertEquals(3, threeXWithDrops.multiplier)
+        assertEquals(29.6, threeXWithDrops.realFps, 0.2)
+        assertEquals(88.9, threeXWithDrops.outputFps, 0.3)
+    }
+
+    @Test fun wholeAndJudgeIgnoreNonFiniteInputs() {
+        assertNull(FrameGenMath.whole(Double.NaN))
+        assertNull(FrameGenMath.whole(Double.POSITIVE_INFINITY))
+        assertNull(FrameGenMath.whole(Double.NEGATIVE_INFINITY))
+        assertEquals(
+            FrameGenEvidence.None,
+            FrameGenMath.judge(Double.NaN, FrameProbe(null, null, OverlayLayer("ov", Double.NaN)), 120, null),
+        )
+        assertEquals(
+            FrameGenEvidence.None,
+            FrameGenMath.judge(60.0, FrameProbe(null, null, OverlayLayer("ov", Double.NaN)), 120, null),
+        )
     }
 }

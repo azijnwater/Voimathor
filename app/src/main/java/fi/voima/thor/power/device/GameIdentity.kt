@@ -1,12 +1,10 @@
 package fi.voima.thor.power.device
 
 /**
- * Which Windows game an app such as DroidDeck or Winlator is running, from `ps -A -o ARGS` as root: the Steam
+ * Which Windows game an app such as DroidDeck or Winlator is running, from the command lines of all processes: the Steam
  * app id when a `SteamLaunch AppId=<n>` line is present, else the first `.exe` that isn't Wine, Proton or Steam plumbing.
  */
 object GameIdentity {
-    const val COMMAND = "ps -A -o ARGS"
-
     private val STEAM = Regex("SteamLaunch\\s+AppId=(\\d+)")
     private val EXE = Regex("\\.exe(?=$|[\\s\"'])", RegexOption.IGNORE_CASE)
     private val PLUMBING = setOf(
@@ -17,9 +15,9 @@ object GameIdentity {
     private val PLUMBING_WORDS = listOf("crash", "reporter")
 
     /** `steam:<appid>`, or the `.exe` file name as it appears; null when neither is found. */
-    fun parse(psOutput: String): String? {
-        STEAM.find(psOutput)?.let { return "steam:${it.groupValues[1]}" }
-        for (line in psOutput.lineSequence()) {
+    fun parse(commandLines: List<String>): String? {
+        commandLines.firstNotNullOfOrNull { STEAM.find(it) }?.let { return "steam:${it.groupValues[1]}" }
+        for (line in commandLines) {
             for (match in EXE.findAll(line)) {
                 val name = exeName(line, match.range.last + 1)
                 val lower = name.lowercase()

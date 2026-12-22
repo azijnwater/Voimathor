@@ -1,6 +1,7 @@
 package fi.voima.thor.update
 
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,8 @@ import android.content.pm.Signature
 import android.os.PowerManager
 import android.util.Log
 import fi.voima.thor.BuildConfig
+import fi.voima.thor.core.Thor
+import fi.voima.thor.core.ThorModel
 import fi.voima.thor.core.TopScreen
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.settings.AppConfigBackup
@@ -41,13 +44,13 @@ import java.io.File
  * On Stable with a nightly installed above the newest full release, a nightly that carries that release rebuilt with
  * its own version code offers it as a way back ([Release.toStable]), when the settings format is the same.
  *
- * Debug builds never check, download or install ([enabled] is false): they are installed over ADB for testing, and a
- * nightly must not replace them.
+ * Debug builds never check, download or install (enabled is false): they are installed over ADB for testing, and a
+ * nightly must not replace them. Neither does the Thor Lite test build: the releases don't run on a Lite.
  */
 class Updater internal constructor(
     private val app: Context,
     private val github: ReleaseSource = GitHubReleases(BuildConfig.UPDATE_API, BuildConfig.UPDATE_REPO, "Voimathor/${BuildConfig.VERSION_NAME}"),
-    private val enabled: Boolean = !BuildConfig.DEBUG,
+    enabled: Boolean = !BuildConfig.DEBUG,
     private val device: UpdaterDevice = AndroidUpdaterDevice(app),
 ) {
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -58,7 +61,14 @@ class Updater internal constructor(
 
     val installed: Version = Version.parse(BuildConfig.VERSION_NAME) ?: Version(0, 0, 0)
 
-    private val _state = MutableStateFlow<UpdateState>(if (enabled) UpdateState.Idle else UpdateState.Off)
+    /** Why this build never updates, or null when it does. */
+    private val off: UpdateState.Off? = when {
+        Thor.builtFor == ThorModel.LITE -> UpdateState.Off.LITE
+        !enabled -> UpdateState.Off.DEBUG
+        else -> null
+    }
+
+    private val _state = MutableStateFlow<UpdateState>(off ?: UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
     init {
@@ -97,7 +107,7 @@ class Updater internal constructor(
 
     /** Starts the schedule once. */
     fun start() = synchronized(this) {
-        if (!enabled || loop?.isActive == true) return@synchronized
+        if (off != null || loop?.isActive == true) return@synchronized
         loop = scope.launch {
             removeOldDownloads()
             while (isActive) {
@@ -117,7 +127,7 @@ class Updater internal constructor(
         prefs.edit().putString(KEY_CHANNEL, channel.key).apply()
         if (_channel.value == channel) return
         _channel.value = channel
-        if (enabled) scope.launch { exclusive(wait = true) { check() } }
+        if (off == null) scope.launch { exclusive(wait = true) { check() } }
     }
 
     /** Clears persisted updater preferences and restores the defaults (auto-update on, Stable). */
@@ -130,35 +140,39 @@ class Updater internal constructor(
 
     /** The Updates row's Check now. Skipped while a check, download or install runs. */
     fun checkNow() {
-        if (!enabled) return
+        if (off != null) return
         scope.launch { exclusive { check() } }
     }
 
     /**
-     * The user's Install (or Update, or Switch), confirmed in the window or the notification: installs what is offered
-     * or downloaded, whatever is open. It waits for a download that is running.
+     * Install only the release confirmed in the window or notification. Wait for any download in progress.
      */
-    fun install() {
-        if (!enabled) return
-        scope.launch {
+    fun install(confirmedKey: String): Job? {
+        if (off != null) return null
+        dismissNotice(confirmedKey)
+        return scope.launch {
             exclusive(wait = true) {
                 // The notification can outlive the process: a fresh one has not checked yet.
                 if (_state.value.let { it is UpdateState.Idle || it is UpdateState.Failed }) check()
-                when (val s = _state.value) {
-                    is UpdateState.Available -> if (fetch(s.release, confirmed = true)) install(s.release)
-                    is UpdateState.Ready -> install(s.release)
-                    else -> Unit
-                }
+                // A check may have replaced the offer while the dialog or notification was on screen.
+                val state = _state.value
+                val release = state.offered() ?: return@exclusive
+                if (release.key != confirmedKey) return@exclusive
+                val cached = state is UpdateState.Ready && fileFor(release).isFile
+                if (cached || fetch(release, confirmed = true)) install(release)
             }
         }
     }
 
-    /** The user's Later: neither the window nor the notification asks about this release until the next day's check. */
-    fun later() {
-        val release = askFor(_state.value, _channel.value, null, System.currentTimeMillis())
-        UpdateNotice.cancel(app)
-        if (release == null) return
-        val snooze = Snooze(release.key, System.currentTimeMillis() + CHECK_INTERVAL_MS)
+    private fun dismissNotice(key: String) {
+        // A fresh process has no record of a notification left by the last one.
+        if (posted == null || posted == key) UpdateNotice.cancel(app)
+    }
+
+    /** Snooze the release shown, even if its notification outlived the process that checked for it. */
+    fun later(key: String) {
+        dismissNotice(key)
+        val snooze = Snooze(key, System.currentTimeMillis() + CHECK_INTERVAL_MS)
         prefs.edit().putString(KEY_SNOOZE, snooze.key).putLong(KEY_SNOOZE_UNTIL, snooze.untilMs).apply()
         _snooze.value = snooze
     }
@@ -301,6 +315,7 @@ class Updater internal constructor(
     }
 
     internal fun installFailed(message: String?) {
+        prefs.edit().remove(KEY_REOPEN).apply()
         device.keepSettings()
         _state.value = UpdateState.Failed(UpdateProblem.INSTALL_FAILED, message)
     }
@@ -474,11 +489,26 @@ internal class AndroidUpdaterDevice(private val app: Context) : UpdaterDevice {
 class InstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION ->
-                intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
-                    ?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val prompt = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                if (prompt != null && openPrompt(context, prompt)) return
+
+                // Without a confirmation screen this session can never finish on its own.
+                val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+                if (id >= 0) runCatching { context.packageManager.packageInstaller.abandonSession(id) }
+                Updater.get(context).installFailed("Could not open Android's installer.")
+            }
             PackageInstaller.STATUS_SUCCESS -> Unit
             else -> Updater.get(context).installFailed(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
         }
+    }
+
+    private fun openPrompt(context: Context, prompt: Intent): Boolean = try {
+        context.startActivity(prompt.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
     }
 }

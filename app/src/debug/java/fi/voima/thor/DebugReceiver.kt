@@ -55,6 +55,28 @@ class DebugReceiver : BroadcastReceiver() {
                     "lights" -> fi.voima.thor.lights.VoimaLights.debug(context, arg, intent.getStringExtra("value"))
                     "onboard" -> { core.settings.update { it.copy(onboardingDone = arg == "true") }; "ok" }
                     "panel" -> { Assistant.toggle(context); "ok" }
+                    // The bottom screen's keyboard: toggle, or fields on|off for "Use it for every text field".
+                    "keyboard" -> {
+                        val runtime = fi.voima.thor.panel.service.PanelRuntime.get(context)
+                        when (arg) {
+                            "toggle" -> android.os.Handler(android.os.Looper.getMainLooper()).post { runtime.onRequestKeyboard?.invoke() }
+                            "fields" -> runtime.keyboardForTextFields = intent.getStringExtra("value") == "on"
+                        }
+                        Thread.sleep(300)
+                        "open=${fi.voima.thor.panel.keyboard.KeyboardHost.current?.isOpen} fields=${runtime.keyboardForTextFields} " +
+                            fi.voima.thor.core.PanelEvents.all().filter { it.kind == "Keyboard" }.takeLast(4).joinToString(" | ") { it.detail }
+                    }
+                    // The panel's look: --es arg theme --ei id 111 (or style, font); without a value it only answers.
+                    "look" -> {
+                        val runtime = fi.voima.thor.panel.service.PanelRuntime.get(context)
+                        val id = intent.getIntExtra("id", -1)
+                        if (id >= 0) when (arg) {
+                            "theme" -> runtime.themeId = id
+                            "style" -> runtime.panelStyle = fi.voima.thor.panel.theme.PanelStyle.fromId(id)
+                            "font" -> runtime.panelFont = fi.voima.thor.panel.theme.PanelFont.fromId(id)
+                        }
+                        "theme=${runtime.themeId} style=${runtime.panelStyle.id} font=${runtime.panelFont.id}"
+                    }
                     "tile" -> {
                         val host = fi.voima.thor.panel.host.HostTilesContract.delegate ?: error("no host tiles")
                         arg?.let { k -> host.press(fi.voima.thor.panel.host.HostTileId.fromKey(k) ?: error("no tile $k")) }

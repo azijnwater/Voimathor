@@ -7,7 +7,7 @@ import fi.voima.thor.core.settings.VoimaSettings
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Section 14: everything the app calls. The Sleep page, setup's Sleep step, Home, the Access card, `VoimaService`,
+ * Everything the app calls. The Sleep page, setup's Sleep step, Home, the Access card, `VoimaService`,
  * and the debug receiver use this object and nothing else in the package.
  *
  * Calls marked "blocks" wait on root, other apps or BasicSync (up to about 2 s): call them off the main thread.

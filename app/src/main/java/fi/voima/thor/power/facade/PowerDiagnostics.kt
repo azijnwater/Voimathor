@@ -74,7 +74,7 @@ data class DiagnosticsData(
     val nameOnlySavedGames: Boolean = false,
 )
 
-/** Section 18's "Copy diagnostics" text. */
+/** The text Copy power diagnostics puts on the clipboard. */
 object PowerDiagnostics {
     fun text(d: DiagnosticsData): String = buildString {
         fun section(title: String) = append("\n== ").append(title).append(" ==\n")

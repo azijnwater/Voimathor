@@ -106,7 +106,7 @@ class RefreshRateController(
 ) {
     private val lock = Any()
 
-    private val _maxSupportedRefreshRateHz = MutableStateFlow(io.readMaxSupportedRefreshRate())
+    private val _maxSupportedRefreshRateHz = MutableStateFlow(readMaxHz())
     val maxSupportedRefreshRateHz: StateFlow<Float> = _maxSupportedRefreshRateHz.asStateFlow()
 
     private val _currentRefreshRateHz = MutableStateFlow(readCurrentHzInternal())
@@ -123,7 +123,7 @@ class RefreshRateController(
      * If a deferred write is still pending, preserves the pending target as the UI state.
      */
     fun refresh(): Int = synchronized(lock) {
-        _maxSupportedRefreshRateHz.value = io.readMaxSupportedRefreshRate()
+        _maxSupportedRefreshRateHz.value = readMaxHz()
         val pending = pendingTargetHz
         if (pending != null) {
             return pending.roundToInt()
@@ -142,7 +142,7 @@ class RefreshRateController(
             if (_currentRefreshRateHz.value >= HIGH_RATE_THRESHOLD_HZ) {
                 DEFAULT_LOW_HZ
             } else {
-                _maxSupportedRefreshRateHz.value.takeIf { it > 0f } ?: DEFAULT_MAX_HZ
+                _maxSupportedRefreshRateHz.value
             }
         }
         requestRefreshRate(target)
@@ -154,6 +154,7 @@ class RefreshRateController(
      * coalesces the actual `Settings.System` commit behind a [DEBOUNCE_DELAY_MS] (220 ms) delay.
      */
     fun requestRefreshRate(hz: Float) = synchronized(lock) {
+        if (!hz.isFinite() || hz <= 0f) return@synchronized
         _currentRefreshRateHz.value = hz.roundToInt()
         pendingTask?.cancel()
         pendingTargetHz = hz
@@ -184,26 +185,29 @@ class RefreshRateController(
         }
         val curMin = io.readMinRefreshRate()
         val curPeak = io.readPeakRefreshRate()
-        val minDiffers = curMin == null || abs(curMin - target) > TOLERANCE_HZ
-        val peakDiffers = curPeak == null || abs(curPeak - target) > TOLERANCE_HZ
-        if (!minDiffers && !peakDiffers) {
+        if (curMin != null && curPeak != null &&
+            abs(curMin - target) <= TOLERANCE_HZ && abs(curPeak - target) <= TOLERANCE_HZ
+        ) {
             return false
         }
         val ok = io.writeRefreshRates(minHz = target, peakHz = target)
-        if (!ok) {
-            val actual = readCurrentHzInternal()
-            synchronized(lock) {
-                if (pendingTargetHz == null) {
-                    _currentRefreshRateHz.value = actual
-                }
+        // Also after a write that worked: a refresh between taking the target and writing it read the old rate.
+        val actual = if (ok) target.roundToInt() else readCurrentHzInternal()
+        synchronized(lock) {
+            if (pendingTargetHz == null) {
+                _currentRefreshRateHz.value = actual
             }
         }
         return ok
     }
 
+    private fun readMaxHz(): Float =
+        io.readMaxSupportedRefreshRate().takeIf { it.isFinite() && it > 0f } ?: DEFAULT_MAX_HZ
+
     private fun readCurrentHzInternal(): Int {
-        val peak = io.readPeakRefreshRate()
-        val rate = if (peak != null && peak > 0f) peak else io.readActiveDisplayRefreshRate()
+        val rate = io.readPeakRefreshRate()?.takeIf { it.isFinite() && it > 0f }
+            ?: io.readActiveDisplayRefreshRate().takeIf { it.isFinite() && it > 0f }
+            ?: DEFAULT_LOW_HZ
         return rate.roundToInt()
     }
 

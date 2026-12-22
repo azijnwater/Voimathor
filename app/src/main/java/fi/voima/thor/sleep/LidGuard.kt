@@ -56,7 +56,7 @@ fun chargingSeparationSwitch(context: Context, shell: RootExec = RootClient.shar
 private const val SEPARATION_SETTING = "is_charging_separation"
 
 /**
- * Section 11: keeps a closed Thor asleep and lets it charge with the lid closed.
+ * Keeps a closed Thor asleep and lets it charge with the lid closed.
  *
  * Every entry point runs on the sleep thread. The host reports the lid, the dock (external display), the power button
  * and the screen; the screen state is the one from the last screen event, so a power press that wakes a docked Thor
@@ -168,7 +168,7 @@ class LidGuard(
         recheckTimer = null
     }
 
-    /** Section 5: a screen-on with the lid closed, no external display and the lid protection on. */
+    /** A screen-on with the lid closed, no external display and the lid protection on. */
     @Synchronized fun isFalseWake(): Boolean = belongsAsleep
 
     /** Called by the cycle instead of waking. The cycle has seen the screen on. */

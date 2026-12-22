@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.assistant
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -13,6 +15,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Modifier
 import fi.voima.thor.panel.media.MediaAccess
+import fi.voima.thor.ui.NO_SETTINGS_PAGE
+import fi.voima.thor.ui.openOther
 import fi.voima.thor.ui.screens.changeTarget
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.Section
@@ -25,10 +29,12 @@ internal fun openMediaAccess(context: Context) {
         Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
         ComponentName(context, MediaAccess::class.java).flattenToString(),
     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    context.startActivity(
-        if (detail.resolveActivity(context.packageManager) != null) detail
-        else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-    )
+    context.openOther(NO_SETTINGS_PAGE) {
+        context.startActivity(
+            if (detail.resolveActivity(context.packageManager) != null) detail
+            else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
 }
 
 @Composable
@@ -43,20 +49,20 @@ internal fun MediaSettings(panel: PanelSettings, revision: Long) {
     }
     fun openAccess() = openMediaAccess(context)
 
-    Section("Media island", Modifier.changeTarget("media")) {
+    Section(str(R.string.media_island), Modifier.changeTarget("media")) {
         ToggleRow(
-            "Show playback controls", enabled,
+            str(R.string.show_playback_controls), enabled,
             when {
-                !enabled -> "Off. Turn on to control music from the bottom screen."
-                granted -> "On. Shows while music plays. Only Spotify’s playback notice is read, for the device it plays on."
-                else -> "Waiting for notification access. Only Spotify’s playback notice is read."
+                !enabled -> str(R.string.off_turn_on_to_control_music_from_the)
+                granted -> str(R.string.on_shows_while_music_plays_only_spotifys)
+                else -> str(R.string.waiting_for_notification_access_only)
             },
         ) { checked ->
             prefs.putBoolean(MediaAccess.ENABLED, checked)
             if (checked && !MediaAccess.granted(context)) openAccess()
         }
         if (enabled) {
-            SettingRow("Notification access", onClick = ::openAccess) { ActionPill(if (granted) "Granted" else "Grant access") }
+            SettingRow(str(R.string.notification_access), onClick = ::openAccess) { ActionPill(if (granted) str(R.string.granted) else str(R.string.grant_access)) }
         }
     }
 }

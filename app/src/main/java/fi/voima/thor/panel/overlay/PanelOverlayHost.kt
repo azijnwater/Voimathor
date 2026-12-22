@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.overlay
 
+import fi.voima.thor.core.InLanguage
+import fi.voima.thor.core.Words
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
@@ -96,6 +98,7 @@ class PanelOverlayHost(
                 updateBackdropBlur(blurPercent, backgroundTransparencyPercent)
                 return@runOnMain
             }
+            Words.recheck()
             if (isHiding) {
                 cancelAnimations()
                 detachImmediatelyInternal(restoreTouchLock = false)
@@ -157,7 +160,7 @@ class PanelOverlayHost(
                 setViewTreeViewModelStoreOwner(owner)
                 setContent {
                     val state by uiState.collectAsState()
-                    val media = if (state.mediaEnabled && !state.setupPreviewActive && !state.tileEdit.active) {
+                    val media = if (state.mediaEnabled && !state.setupPreviewActive && !state.edit.active) {
                         val sessions = remember { PanelMedia(displayContext) }
                         DisposableEffect(sessions) {
                             sessions.start()
@@ -166,12 +169,14 @@ class PanelOverlayHost(
                         sessions
                     } else null
                     val track = media?.track
-                    ThorPanelScreen(
-                        media = track,
-                        onMediaCommand = { media?.command(it) },
-                        state = state,
-                        callbacks = callbacks,
-                    )
+                    InLanguage {
+                        ThorPanelScreen(
+                            media = track,
+                            onMediaCommand = { media?.command(it) },
+                            state = state,
+                            callbacks = callbacks,
+                        )
+                    }
                 }
             }
 
@@ -286,16 +291,9 @@ class PanelOverlayHost(
         hide(immediate = true, shouldRestoreTouchLock = shouldRestoreTouchLock)
     }
 
-    fun onTrimMemory(level: Int, shouldRestoreTouchLock: () -> Boolean = { true }) {
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
-        ) {
-            if (isShowing) {
-                hide(immediate = true, shouldRestoreTouchLock = shouldRestoreTouchLock)
-            } else {
-                trimHwuiMemory()
-            }
-        }
+    /** Frees graphics memory while the panel is closed. An open panel stays: a heavy game brings memory low all the time. */
+    fun onTrimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && !isShowing) trimHwuiMemory()
     }
 
     private fun animateBlur(fromPx: Int, toPx: Int, opening: Boolean) {
@@ -389,15 +387,6 @@ class PanelOverlayHost(
         }.getOrDefault(ThorMetrics.THOR_BOTTOM_WIDTH_PX to ThorMetrics.THOR_BOTTOM_HEIGHT_PX)
     }
 
-    private fun trimHwuiMemory() {
-        runCatching {
-            val wmg = Class.forName("android.view.WindowManagerGlobal")
-            val instance = wmg.getMethod("getInstance").invoke(null)
-            wmg.getMethod("trimMemory", Int::class.javaPrimitiveType)
-                .invoke(instance, ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
-        }
-    }
-
     private fun runOnMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             block()
@@ -456,6 +445,7 @@ class PanelOverlayHost(
         const val EXTRA_OPEN_FAN: String = "fi.voima.thor.extra.OPEN_FAN"
         const val EXTRA_OPEN_OVERLAY: String = "fi.voima.thor.extra.OPEN_OVERLAY"
         const val EXTRA_OPEN_SLEEP: String = "fi.voima.thor.extra.OPEN_SLEEP"
+        const val EXTRA_OPEN_SWAP_SCREENS: String = "fi.voima.thor.extra.OPEN_SWAP_SCREENS"
 
         @Suppress("DEPRECATION")
         const val BASE_OVERLAY_FLAGS: Int =
@@ -559,5 +549,15 @@ class PanelOverlayHost(
                 "-n $component --ez $booleanExtraKey true"
             return bridge.runShellCommand(cmd).isSuccess
         }
+    }
+}
+
+/** Gives back the graphics memory of windows that are gone. */
+internal fun trimHwuiMemory() {
+    runCatching {
+        val wmg = Class.forName("android.view.WindowManagerGlobal")
+        val instance = wmg.getMethod("getInstance").invoke(null)
+        wmg.getMethod("trimMemory", Int::class.javaPrimitiveType)
+            .invoke(instance, ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
     }
 }

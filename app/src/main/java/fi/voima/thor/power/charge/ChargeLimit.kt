@@ -1,5 +1,7 @@
 package fi.voima.thor.power.charge
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -7,6 +9,7 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.BatteryManager
 import android.provider.Settings
+import fi.voima.thor.core.VendorFirmware
 import fi.voima.thor.panel.service.PanelRuntime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 enum class ChargeCap(val percent: Int?) {
     OFF(null), P70(70), P80(80), P85(85), P90(90);
 
-    val label: String get() = percent?.let { "$it%" } ?: "Off"
+    val label: String get() = percent?.let { "$it%" } ?: str(R.string.off)
 
     companion object {
         /** Charging resumes this many points below the limit. */
@@ -55,7 +58,27 @@ object LimitRule {
  * nothing. Writes go through the panel's controls, so the Direct Power Supply tile follows. The limit replaces
  * the Thor's own 80% charge limit: setting one turns that off.
  */
-class ChargeLimiter private constructor(private val app: Context) {
+class ChargeLimiter internal constructor(
+    private val app: Context,
+    private val enqueueWrite: (() -> Unit) -> Unit = { PanelRuntime.get(app).prefs.writeAsync(it) },
+    private val writeSeparation: (Boolean) -> Unit = { PanelRuntime.get(app).controls.setChargingSeparation(it) },
+    private val showCap: (Int?) -> Unit = { PanelRuntime.get(app).controls.showChargeCap(it) },
+    private val clearVendor80: () -> Unit = {
+        val controls = PanelRuntime.get(app).controls
+        if (controls.state.value.chargeLimit80) PanelRuntime.get(app).prefs.writeAsync { controls.setChargeLimit80(false) }
+    },
+    private val readDirectPower: () -> Boolean = {
+        runCatching { Settings.System.getInt(app.contentResolver, KEY_SEPARATION, 0) == 1 }.getOrDefault(false)
+    },
+    private val isSeparationOn: () -> Boolean = {
+        readDirectPower() || runCatching { PanelRuntime.get(app).controls.state.value.chargingSeparation }.getOrDefault(false)
+    },
+    private val readBatterySticky: () -> Intent? = {
+        app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    },
+    /** False on a Thor Lite whose firmware doesn't show the charging switch: no limit is set or followed then. */
+    val supported: Boolean = VendorFirmware.of(app).hasChargingSwitch(),
+) {
     private val prefs: SharedPreferences = app.getSharedPreferences(FILE, Context.MODE_PRIVATE)
     private val _cap = MutableStateFlow(ChargeCap.of(prefs.getInt(KEY_CAP, 0).takeIf { it > 0 }))
     val cap: StateFlow<ChargeCap> = _cap.asStateFlow()
@@ -63,7 +86,7 @@ class ChargeLimiter private constructor(private val app: Context) {
     /** The limit the panel tile turns back on. */
     val lastCap: ChargeCap get() = ChargeCap.of(prefs.getInt(KEY_LAST, 80)).takeIf { it != ChargeCap.OFF } ?: ChargeCap.P80
 
-    private var state = LimitState(prefs.getBoolean(KEY_ENGAGED, false), prefs.getBoolean(KEY_ARMED, true))
+    @Volatile private var state = LimitState(prefs.getBoolean(KEY_ENGAGED, false), prefs.getBoolean(KEY_ARMED, true))
     private var registered = false
     private var pendingReleaseAfterLid = false
     private val writeGen = java.util.concurrent.atomic.AtomicLong(0L)
@@ -74,17 +97,16 @@ class ChargeLimiter private constructor(private val app: Context) {
     }
 
     @Synchronized fun start() {
+        if (!supported) return
         showOnTile()
         follow()
     }
 
     @Synchronized fun setCap(next: ChargeCap) {
-        if (next == _cap.value) return
-        writeGen.incrementAndGet()
+        if (next == _cap.value || !supported) return
         _cap.value = next
         prefs.edit().putInt(KEY_CAP, next.percent ?: 0).apply { if (next != ChargeCap.OFF) putInt(KEY_LAST, next.percent!!) }.apply()
-        val controls = runtime.controls
-        if (next != ChargeCap.OFF && controls.state.value.chargeLimit80) runtime.prefs.writeAsync { controls.setChargeLimit80(false) }
+        if (next != ChargeCap.OFF) clearVendor80()
         showOnTile()
         follow()
     }
@@ -146,19 +168,19 @@ class ChargeLimiter private constructor(private val app: Context) {
             return
         }
         if (_cap.value != ChargeCap.OFF) {
-            app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::onBattery)
+            readBatterySticky()?.let(::onBattery)
         }
     }
 
-    private fun showOnTile() = runtime.controls.showChargeCap(_cap.value.percent)
+    private fun showOnTile() = showCap(_cap.value.percent)
 
     private fun follow() {
         val want = _cap.value != ChargeCap.OFF
         if (want && !registered) {
             registered = true
-            app.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::onBattery)
+            (app.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: readBatterySticky())?.let(::onBattery)
         } else if (want && registered) {
-            app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::onBattery)
+            readBatterySticky()?.let(::onBattery)
         } else if (!want) {
             if (registered) {
                 registered = false
@@ -168,26 +190,23 @@ class ChargeLimiter private constructor(private val app: Context) {
             if (state.engaged) {
                 state = LimitState()
                 prefs.edit().putBoolean(KEY_ENGAGED, false).putBoolean(KEY_ARMED, true).apply()
-                val controls = runtime.controls
-                runtime.prefs.writeAsync {
-                    if (controls.state.value.chargingSeparation ||
-                        runCatching { Settings.System.getInt(app.contentResolver, KEY_SEPARATION, 0) == 1 }.getOrDefault(false)
-                    ) {
-                        controls.setChargingSeparation(false)
+                enqueueWrite {
+                    if (isSeparationOn()) {
+                        writeSeparation(false)
                     }
                 }
             }
         }
     }
 
-    @Synchronized private fun onBattery(intent: Intent) {
+    @Synchronized internal fun onBattery(intent: Intent) {
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).takeIf { it > 0 } ?: 100
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         if (level < 0) return
         val now = BatteryNow(
             plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0,
             level = level * 100 / scale,
-            directPower = runCatching { Settings.System.getInt(app.contentResolver, KEY_SEPARATION, 0) == 1 }.getOrDefault(false),
+            directPower = readDirectPower(),
         )
         val wasEngaged = state.engaged
         val (next, action) = LimitRule.step(_cap.value.percent, state, now)
@@ -199,22 +218,22 @@ class ChargeLimiter private constructor(private val app: Context) {
             state = next
             prefs.edit().putBoolean(KEY_ENGAGED, next.engaged).putBoolean(KEY_ARMED, next.armed).apply()
         }
-        val controls = runtime.controls
         when (action) {
             LimitAction.ENGAGE -> {
                 pendingReleaseAfterLid = false
                 val gen = writeGen.incrementAndGet()
-                runtime.prefs.writeAsync {
-                    if (writeGen.get() == gen && _cap.value != ChargeCap.OFF) {
-                        controls.setChargingSeparation(true)
+                enqueueWrite {
+                    if (writeGen.get() == gen && state.engaged && _cap.value != ChargeCap.OFF) {
+                        writeSeparation(true)
                     }
                 }
             }
             LimitAction.RELEASE -> {
                 val gen = writeGen.incrementAndGet()
-                runtime.prefs.writeAsync {
-                    if (writeGen.get() == gen) {
-                        controls.setChargingSeparation(false)
+                enqueueWrite {
+                    // A reset can advance the generation after the limiter has already given up ownership.
+                    if (writeGen.get() == gen || !state.engaged) {
+                        writeSeparation(false)
                     }
                 }
             }

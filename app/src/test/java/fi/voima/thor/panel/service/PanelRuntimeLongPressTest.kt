@@ -8,14 +8,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class PanelRuntimeLongPressTest {
     private val tilesWithoutSettings = setOf(
+        PanelTile.KEYBOARD,
         PanelTile.CLEAR_MEMORY,
         PanelTile.FORCE_LANDSCAPE,
         PanelTile.TOUCH_LOCK,
         PanelTile.CLOSE_GAME,
-        PanelTile.SWAP_SCREENS,
         PanelTile.GAMEPAD_MOUSE_MODE,
         PanelTile.KEY_MAPPER,
         PanelTile.PREVENT_ACCIDENTAL_HOME,

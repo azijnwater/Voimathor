@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.screens
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +21,7 @@ import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.engine.Source
+import fi.voima.thor.power.facade.Blocked
 import fi.voima.thor.power.facade.PowerSample
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.power.games.Banner
@@ -34,6 +37,7 @@ import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.advanced
 import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.percent
+import fi.voima.thor.ui.power.LITE_POWER
 import fi.voima.thor.ui.power.PowerTab
 import fi.voima.thor.ui.power.drawTile
 import fi.voima.thor.ui.theme.VoimaType
@@ -58,10 +62,10 @@ internal fun shownModes(current: PowerMode, advanced: Boolean): List<PowerMode> 
  * own settings hold the device right now, or games with their own settings take over while they run.
  */
 internal fun powerReason(manage: Boolean, gameHeld: Boolean, gamesWithOwnSettings: Int): String? = when {
-    !manage -> "Manage power is off, so the Thor's own settings apply."
-    gameHeld -> "A game's own settings apply until it closes."
-    gamesWithOwnSettings == 1 -> "1 game has its own settings."
-    gamesWithOwnSettings > 1 -> "$gamesWithOwnSettings games have their own settings."
+    !manage -> str(R.string.manage_power_is_off_so_the_thors_own)
+    gameHeld -> str(R.string.a_games_own_settings_apply_until_it_closes)
+    gamesWithOwnSettings == 1 -> str(R.string.t_1_game_has_its_own_settings)
+    gamesWithOwnSettings > 1 -> str(R.string.x_games_have_their_own_settings, gamesWithOwnSettings)
     else -> null
 }
 
@@ -78,18 +82,25 @@ fun HomeScreen(@Suppress("UNUSED_PARAMETER") core: VoimaCore, go: (AppRoute) -> 
     val st by power.state.collectAsStateWithLifecycle()
 
     HomeLiveStatsSection(sample = t, onOpenDeviceHealth = { go(AppRoute(Dest.SYSTEM, SystemPage.HEALTH.name)) })
-    Section("Power mode") {
+    if (st.blocked == Blocked.LITE) {
+        Section(str(R.string.power_and_fan)) { Txt(LITE_POWER, Modifier.padding(vertical = 12.dp)) }
+        Section(str(R.string.sleep)) {
+            NavRow(str(R.string.sleep), icon = Icons.Rounded.Bedtime, value = VoimaSleep.summary(ctx)) { go(AppRoute(Dest.SLEEP)) }
+        }
+        return
+    }
+    Section(str(R.string.power_mode)) {
         PowerModeChips()
         val games = st.settings.games.size
-        NavRow("Games", value = if (games == 0) "None set up" else if (games == 1) "1 game" else "$games games") {
+        NavRow(str(R.string.games), value = if (games == 0) str(R.string.none_set_up) else if (games == 1) str(R.string.t_1_game) else str(R.string.x_games, games)) {
             go(AppRoute(Dest.POWER, PowerTab.GAMES.name))
         }
     }
-    Section("Fan and sleep") {
-        NavRow("Fan", icon = Icons.Rounded.Air, value = homeFanSummary(t, st.settings.fanMode)) {
+    Section(str(R.string.fan_and_sleep)) {
+        NavRow(str(R.string.fan), icon = Icons.Rounded.Air, value = homeFanSummary(t, st.settings.fanMode)) {
             go(AppRoute(Dest.POWER, PowerTab.FAN.name))
         }
-        NavRow("Sleep", icon = Icons.Rounded.Bedtime, value = VoimaSleep.summary(ctx)) { go(AppRoute(Dest.SLEEP)) }
+        NavRow(str(R.string.sleep), icon = Icons.Rounded.Bedtime, value = VoimaSleep.summary(ctx)) { go(AppRoute(Dest.SLEEP)) }
     }
 }
 
@@ -99,15 +110,15 @@ internal fun homeFanSummary(sample: PowerSample, fanMode: FanMode?): String? =
 
 /** The four readings Home shows; Device health has the full set. */
 internal fun homeStats(sample: PowerSample): List<Pair<String, String>> = listOf(
-    "CPU temp" to (sample.cpuC?.let(::celsius) ?: NO_DATA),
+    str(R.string.cpu_temp) to (sample.cpuC?.let(::celsius) ?: NO_DATA),
     drawTile(sample).let { (label, value) -> label to (if (sample.watts == null) NO_DATA else value) },
-    "Fan" to (sample.fanPercent?.let(::percent) ?: NO_DATA),
-    "Battery" to (sample.batteryPercent?.let(::percent) ?: NO_DATA),
+    str(R.string.fan) to (sample.fanPercent?.let(::percent) ?: NO_DATA),
+    str(R.string.battery_2) to (sample.batteryPercent?.let(::percent) ?: NO_DATA),
 )
 
 @Composable
 internal fun HomeLiveStatsSection(sample: PowerSample, onOpenDeviceHealth: () -> Unit) {
-    Section("Live stats") {
+    Section(str(R.string.live_stats)) {
         // Four in a row on the top screen; two by two on the narrow bottom screen.
         val perRow = if (compactWidth()) 2 else 4
         Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -117,7 +128,7 @@ internal fun HomeLiveStatsSection(sample: PowerSample, onOpenDeviceHealth: () ->
                 }
             }
         }
-        NavRow("Device health", value = "Clocks, temperatures, battery") { onOpenDeviceHealth() }
+        NavRow(str(R.string.device_health), value = str(R.string.clocks_temperatures_battery)) { onOpenDeviceHealth() }
     }
 }
 

@@ -1,5 +1,8 @@
 package fi.voima.thor.dual
 
+import fi.voima.thor.core.Words
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -10,6 +13,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import fi.voima.thor.panel.host.HostTileId
@@ -64,11 +68,11 @@ object HostPanelTiles {
         private val muted = MutableStateFlow(readMuted())
         private val night = MutableStateFlow(readNight())
         private val power = VoimaPower.of(app)
-        /** Null while another power app is installed (power stays off): no overlay tile then. */
+        /** Null while another power app is installed or on a Thor Lite (power stays off): no overlay tile then. */
         private val overlay = MutableStateFlow<Boolean?>(null)
         private val armed = MutableStateFlow<TopApp?>(null)
         private val adbWifi = MutableStateFlow(readAdbWifi())
-        /** Null while another power app is installed: no FPS target tile then. */
+        /** Null when [overlay] is: no FPS target tile then. */
         private val fps = MutableStateFlow<FpsTile?>(null)
         private var disarm: Job? = null
         private var adbWifiJob: Job? = null
@@ -76,7 +80,7 @@ object HostPanelTiles {
 
         override val messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
-        override val tiles = combine(combine(muted, night, overlay, armed) { m, n, o, a -> Base(m, n, o, a) }, fps, adbWifi) { b, f, w -> look(b, f, w) }
+        override val tiles = combine(combine(muted, night, overlay, armed) { m, n, o, a -> Base(m, n, o, a) }, fps, adbWifi, Words.language) { b, f, w, _ -> look(b, f, w) }
             .stateIn(scope, SharingStarted.Eagerly, look(Base(muted.value, night.value, null, null), null, adbWifi.value))
 
         init {
@@ -108,7 +112,7 @@ object HostPanelTiles {
             )
             scope.launch {
                 power.state.collect { st ->
-                    val shown = st.blocked != Blocked.STANDALONE
+                    val shown = st.blocked != Blocked.STANDALONE && st.blocked != Blocked.LITE
                     overlay.value = st.settings.overlay.takeIf { shown }
                     fps.value = if (shown) fpsTile(st) else null
                 }
@@ -154,13 +158,18 @@ object HostPanelTiles {
                     val actual = readNight()
                     night.value = actual
                     if (actual != on) {
-                        messages.tryEmit("Couldn't change Night Light")
+                        messages.tryEmit(str(R.string.couldnt_change_night_light))
                     }
                 }
                 HostTileId.PERF_OVERLAY -> toggleOverlay()
-                HostTileId.CLOSE_GAME -> scope.launch { closeGame() }
+                HostTileId.CLOSE_GAME -> {
+                    // What the press answers is what the tile asked when it was made, not once root has replied.
+                    val question = armed.value
+                    if (question != null && SystemClock.elapsedRealtime() - question.askedAtMs < DOUBLE_TAP_MS) return
+                    scope.launch { closeGame(question) }
+                }
                 // The panel opens the tile's menu; without a readable rate there is nothing to pick.
-                HostTileId.FPS_TARGET -> messages.tryEmit("Cannot read the screen's refresh rate")
+                HostTileId.FPS_TARGET -> messages.tryEmit(str(R.string.cannot_read_the_screens_refresh_rate))
                 HostTileId.WIRELESS_DEBUGGING -> {
                     adbWifiJob?.cancel()
                     adbWifiJob = scope.launch { toggleAdbWifi() }
@@ -170,7 +179,7 @@ object HostPanelTiles {
                     if (!locked) {
                         val fallbackOk = RootClient.shared.exec("input keyevent 223").isSuccess
                         if (!fallbackOk) {
-                            messages.tryEmit("Couldn't put Thor to sleep")
+                            messages.tryEmit(str(R.string.couldnt_put_thor_to_sleep))
                         }
                     }
                 }
@@ -202,7 +211,7 @@ object HostPanelTiles {
             val on = !readAdbWifi()
             val ok = RootClient.shared.exec("settings put global $ADB_WIFI_ENABLED ${if (on) 1 else 0}").isSuccess
             if (!ok) {
-                messages.tryEmit("Wireless debugging needs root, which is not answering")
+                messages.tryEmit(str(R.string.wireless_debugging_needs_root_which_is_not))
                 return
             }
             if (!on) {
@@ -219,11 +228,11 @@ object HostPanelTiles {
             adbWifi.value = readAdbWifi()
             messages.tryEmit(
                 when {
-                    !adbWifi.value -> "Wireless debugging needs a Wi-Fi connection"
-                    port == null -> "Wireless debugging on"
+                    !adbWifi.value -> str(R.string.wireless_debugging_needs_a_wi_fi_connection)
+                    port == null -> str(R.string.wireless_debugging_on)
                     else -> {
                         val ip = wifiAddress()
-                        if (ip != null) "Wireless debugging on: $ip:$port" else "Wireless debugging on: Port $port"
+                        if (ip != null) str(R.string.wireless_debugging_on_x_x, ip, port) else str(R.string.wireless_debugging_on_port_x, port)
                     }
                 },
             )
@@ -244,41 +253,44 @@ object HostPanelTiles {
             }
             // Turning it on the first time needs two grants only Voimathor's Power > Overlay page can ask for.
             if (!Settings.canDrawOverlays(app) || !UsageStatsEvents.usageAccess(app)) {
-                messages.tryEmit("Turn the overlay on once in Voimathor: Power, Overlay")
+                messages.tryEmit(str(R.string.turn_the_overlay_on_once_in_voimathor_power))
                 return
             }
             power.setOverlay(true)
         }
 
-        private suspend fun closeGame() = closeGameMutex.withLock {
+        /** Asks about the app on the top screen, or closes it when the press answered [question]. */
+        private suspend fun closeGame(question: TopApp?) = closeGameMutex.withLock {
             val target = armed.value
+            // Pressed before the question showed, or answered after it was gone.
+            if (target != question) return
             if (target != null) {
                 disarm?.cancel()
                 disarm = null
                 armed.value = null
                 val currentPkg = TopScreen.app(app).getOrElse {
-                    messages.tryEmit("Close game needs root, which is not answering")
+                    messages.tryEmit(str(R.string.close_game_needs_root_which_is_not_answering))
                     return
                 }
                 if (currentPkg != target.packageName) {
-                    messages.tryEmit("Top app changed; cancelled")
+                    messages.tryEmit(str(R.string.top_app_changed_cancelled))
                     return
                 }
                 val ok = RootClient.shared.exec("am force-stop ${RootClient.quote(target.packageName)}").isSuccess
-                messages.tryEmit(if (ok) "Closed ${target.label}" else "Could not close ${target.label}: root is not answering")
+                messages.tryEmit(if (ok) str(R.string.closed_x, target.label) else str(R.string.could_not_close_x_root_is_not_answering, target.label))
                 return
             }
             val pkg = TopScreen.app(app).getOrElse {
-                messages.tryEmit("Close game needs root, which is not answering")
+                messages.tryEmit(str(R.string.close_game_needs_root_which_is_not_answering))
                 return
             }
             if (pkg == null) {
-                messages.tryEmit("No game is open on the top screen")
+                messages.tryEmit(str(R.string.no_game_is_open_on_the_top_screen))
                 return
             }
             val label = appLabel(pkg)
-            armed.value = TopApp(pkg, label)
-            messages.tryEmit("Close $label? Tap again to close")
+            armed.value = TopApp(pkg, label, SystemClock.elapsedRealtime())
+            messages.tryEmit(str(R.string.close_x_tap_again_to_close, label))
             disarm?.cancel()
             disarm = scope.launch {
                 delay(CONFIRM_WINDOW_MS)
@@ -297,14 +309,17 @@ object HostPanelTiles {
         private fun readAdbWifi() = Settings.Global.getInt(app.contentResolver, ADB_WIFI_ENABLED, 0) == 1
     }
 
-    private data class TopApp(val packageName: String, val label: String)
+    private data class TopApp(val packageName: String, val label: String, val askedAtMs: Long)
 
     private const val NIGHT_DISPLAY_ACTIVATED = "night_display_activated"
     private const val ADB_WIFI_ENABLED = "adb_wifi_enabled"
     internal const val CONFIRM_WINDOW_MS = 4_000L
 
+    /** The second half of a double tap is not an answer. */
+    internal const val DOUBLE_TAP_MS = 300L
+
     /** Close game's label: its name, or "Close <app>?" while it waits for the confirming press. */
-    internal fun closeGameLabel(title: String, armedApp: String?): String = if (armedApp == null) title else "Close $armedApp?"
+    internal fun closeGameLabel(title: String, armedApp: String?): String = if (armedApp == null) title else str(R.string.close_x, armedApp)
 
     /**
      * The frame target the FPS tile shows, the one it runs as on the screen now with its fps, the targets the screen
@@ -336,10 +351,10 @@ object HostPanelTiles {
 
     /** When the target takes effect, or why it doesn't cap now, under the menu's title; null when it does now. */
     internal fun fpsNote(auto: Boolean, gameInFront: Boolean, frameGenPaces: Boolean = false): String? = when {
-        !auto -> "Applies in Auto mode"
+        !auto -> str(R.string.applies_in_auto_mode)
         frameGenPaces -> FrameGenText.PACES
         gameInFront -> null
-        else -> "Applies when a game starts"
+        else -> str(R.string.applies_when_a_game_starts)
     }
 
     /** FPS target's label: the fps the target runs at now. */

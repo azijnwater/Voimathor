@@ -1,19 +1,25 @@
 package fi.voima.thor.update
 
+import androidx.annotation.StringRes
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.content.Context
 import fi.voima.thor.BuildConfig
 import org.json.JSONArray
 
-internal enum class ChangeKind(val label: String) {
-    NEW("New"), SETTINGS("Settings"), CHANGES("Changes"), FIXES("Fixes"),
+internal enum class ChangeKind(val key: String, @StringRes private val labelRes: Int) {
+    NEW("New", R.string.t_new), SETTINGS("Settings", R.string.settings), CHANGES("Changes", R.string.changes), FIXES("Fixes", R.string.fixes);
+
+    /** [key] is the heading in changelog.json. */
+    val label: String get() = str(labelRes)
 }
 
 internal data class Change(val kind: ChangeKind, val text: String, val open: String? = null)
 internal data class BuildNotes(val version: Version?, val nightly: Boolean, val entries: List<Change>) {
     val code = version?.let { it.major * 1_000_000 + it.minor * 1_000 + it.patch }
-    val title = when {
-        version == null -> "Unreleased"
-        nightly -> "Nightly $version"
+    val title get() = when {
+        version == null -> str(R.string.unreleased)
+        nightly -> str(R.string.nightly_x, version)
         else -> "Voimathor $version"
     }
 }
@@ -31,7 +37,7 @@ internal object Changelog {
             val version = if (name == "unreleased") null else requireNotNull(Version.parse(name))
             val items = buildList {
                 for (kind in ChangeKind.entries) {
-                    val entries = build.optJSONArray(kind.label) ?: continue
+                    val entries = build.optJSONArray(kind.key) ?: continue
                     for (i in 0 until entries.length()) {
                         val item = entries.getJSONObject(i)
                         add(Change(kind, item.getString("text"), item.optString("open").ifBlank { null }))

@@ -1,6 +1,7 @@
 package fi.voima.thor.core.settings
 
 import android.content.Context
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.dual.Assistant
 import fi.voima.thor.lights.ChargingRule
@@ -46,13 +47,17 @@ import fi.voima.thor.replay.ReplaySettings
 import fi.voima.thor.sleep.SleepHost
 import fi.voima.thor.sleep.SleepSettings
 import fi.voima.thor.sleep.VoimaSleep
-import fi.voima.thor.ui.setup.seedStarterTilesIfFresh
+import fi.voima.thor.ui.setup.seedStarterPanelIfFresh
 import fi.voima.thor.core.VoimaCore
+import fi.voima.thor.core.WifiDebugLog
+import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.core.root.RootTransport
 import fi.voima.thor.update.UpdateChannel
 import fi.voima.thor.update.Updater
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -60,10 +65,13 @@ import org.junit.runner.RunWith
 import fi.voima.thor.panel.theme.CustomThemeColors
 import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelStyle
+import fi.voima.thor.panel.theme.CustomSwatches
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.theme.PanelThemeId
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -109,7 +117,7 @@ class AppConfigResetAndBackupTest {
         )
 
         // Fresh starter tiles should seed again just like a clean install
-        assertTrue(seedStarterTilesIfFresh(VoimaCore.get(ctx), runtime))
+        assertTrue(seedStarterPanelIfFresh(ctx, VoimaCore.get(ctx), runtime))
 
         // Power + Auto memory
         assertEquals(PowerSettings(), VoimaPower.of(ctx).store.value)
@@ -183,6 +191,7 @@ class AppConfigResetAndBackupTest {
         assertEquals("before-switch-20261217-090000.json", files.first().name)
         val kept = dir.listFiles().orEmpty().map { it.name }.sorted()
         assertEquals(files.takeLast(3).map { it.name }, kept)
+        assertTrue("atomic backup must leave no .tmp files", kept.none { it.endsWith(".tmp") })
         assertEquals(ConfigImportResult.Success, AppConfigBackup.validate(files.last().readText()))
     }
 
@@ -268,9 +277,9 @@ class AppConfigResetAndBackupTest {
     }
 
     private val CUSTOM_COLORS = CustomThemeColors(
-        background = PanelThemes.CUSTOM_BACKGROUNDS[3].argb,
-        card = PanelThemes.CUSTOM_CARDS[6].argb,
-        text = PanelThemes.CUSTOM_TEXTS[5].argb,
+        background = CustomSwatches.BACKGROUNDS[3].argb,
+        card = CustomSwatches.CARDS[6].argb,
+        text = CustomSwatches.TEXTS[5].argb,
     )
 
     @Test
@@ -287,6 +296,40 @@ class AppConfigResetAndBackupTest {
 
         assertEquals(PanelStyle.VOIMA, runtime.panelStyle)
         assertEquals(PanelThemeId.DARK_OLED, runtime.themeId)
+    }
+
+    /** The switch and the logger itself; a restore runs on the main thread, where root may not be asked. */
+    @Test
+    fun restoringOrResettingTheWifiLogSettingAlsoStopsOrStartsTheLogger() {
+        val before = RootClient.shared.transport
+        val sent = CopyOnWriteArrayList<String>()
+        RootClient.shared.transport = RootTransport { command ->
+            if ("cnss_diag" in command && "ctl." in command) {
+                sent += command + if (Looper.getMainLooper().isCurrentThread) " on main" else ""
+            }
+            null
+        }
+        fun awaitSent(vararg commands: String) {
+            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (sent.size < commands.size && System.nanoTime() < end) Thread.sleep(10)
+            assertEquals(commands.toList(), sent.toList())
+        }
+        try {
+            VoimaSettings.get(ctx).update { it.copy(stopWifiDebugLog = true) }
+            val backup = AppConfigBackup.exportJson(ctx)
+            VoimaSettings.get(ctx).update { it.copy(stopWifiDebugLog = false) }
+
+            AppConfigBackup.importJson(ctx, backup)
+            awaitSent(WifiDebugLog.CMD_STOP)
+            AppConfigBackup.importJson(ctx, backup)
+            Thread.sleep(200)
+            awaitSent(WifiDebugLog.CMD_STOP)
+
+            AppConfigResetter.resetAll(ctx)
+            awaitSent(WifiDebugLog.CMD_STOP, WifiDebugLog.CMD_START)
+        } finally {
+            RootClient.shared.transport = before
+        }
     }
 
     @Test
@@ -311,6 +354,18 @@ class AppConfigResetAndBackupTest {
         // Existing state must remain untouched
         assertTrue(runtime.oledIdleAutoDim)
         assertEquals(ClipLength.M5, ReplaySettings.get(ctx).value.length)
+    }
+
+    @Test
+    fun importIgnoresNonPositiveCustomGpu() {
+        val root = JSONObject(AppConfigBackup.exportJson(ctx))
+        root.getJSONObject("power").put("customGpu", "invalid")
+        assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, root.toString()))
+        assertNull(VoimaPower.of(ctx).store.value.customLimits.gpuKhz)
+
+        root.getJSONObject("power").put("customGpu", 0)
+        assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, root.toString()))
+        assertNull(VoimaPower.of(ctx).store.value.customLimits.gpuKhz)
     }
 
     private fun populateAllStores() {

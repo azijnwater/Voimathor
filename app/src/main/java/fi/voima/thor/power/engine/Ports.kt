@@ -85,7 +85,10 @@ data class Readings(
     /** An external display is connected. */
     val docked: Boolean = false,
 ) {
-    val hotterC: Int? get() = listOfNotNull(cpuC, gpuC).maxOrNull()
+    val hotterC: Int? get() = when {
+        cpuC != null && gpuC != null -> maxOf(cpuC, gpuC)
+        else -> cpuC ?: gpuC
+    }
 }
 
 fun interface Sensors {

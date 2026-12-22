@@ -1,5 +1,9 @@
 package fi.voima.thor
 
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
@@ -17,8 +21,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.semantics.SemanticsActions
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.ui.AppShell
@@ -31,6 +39,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -41,7 +50,7 @@ import org.robolectric.annotation.GraphicsMode
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
+@Config(sdk = [33], qualifiers = "w832dp-h420dp-land-369dpi")
 open class ScreenTourTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     protected open val suffix = ""
@@ -82,9 +91,11 @@ open class ScreenTourTest {
 
     private fun settle() { rule.mainClock.advanceTimeBy(1500); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500) }
 
+    private fun onScreen(text: String) = rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+
     private fun tap(text: String) {
         // A semantics click works below the fold too; a scroll would animate and never finish on the paused clock.
-        rule.onAllNodesWithText(text).onFirst().performSemanticsAction(SemanticsActions.OnClick)
+        rule.onAllNodesWithText(shown(text, ::onScreen)).onFirst().performSemanticsAction(SemanticsActions.OnClick)
         settle()
     }
 
@@ -114,12 +125,35 @@ open class ScreenTourTest {
 
     @Test fun home() = tour(Dest.HOME)
 
-    @Test fun power() = tour(
-        Dest.POWER,
-        "fan" to listOf("Fan"),
-        "games" to listOf("Games"),
-        "overlay" to listOf("Overlay"),
-    )
+    @Test fun power() {
+        val dir = out()
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val pm = shadowOf(rule.activity.packageManager)
+        val games = listOf("Arcade", "Cloud Racing", "Pocket Rally").mapIndexed { index, label ->
+            val info = ActivityInfo().apply {
+                packageName = "example.game$index"
+                name = "$packageName.Main"
+                nonLocalizedLabel = label
+                applicationInfo = ApplicationInfo().also { it.packageName = packageName }
+            }
+            ResolveInfo().apply { activityInfo = info }
+        }
+        pm.setResolveInfosForIntent(launcher, games)
+        shell(Dest.POWER)
+        snap("power", dir)
+        tap("Fan")
+        snap("power_fan", dir)
+        tap("Games")
+        // The package query runs off the UI thread, independently of the paused frame clock.
+        rule.waitUntil(5_000) {
+            rule.mainClock.advanceTimeByFrame()
+            rule.onAllNodesWithText(shown("Pocket Rally")).fetchSemanticsNodes().isNotEmpty()
+        }
+        settle()
+        snap("power_games", dir)
+        tap("Overlay")
+        snap("power_overlay", dir)
+    }
 
     @Test fun powerAdvanced() {
         advancedOn()
@@ -139,7 +173,6 @@ open class ScreenTourTest {
     @Test fun lightsPicker() = tour(Dest.LIGHTS, "picker" to listOf("Left"))
 
     @Test fun bottom() = tour(Dest.BOTTOM_SCREEN)
-    @Test fun bottomGrid() = tour(Dest.BOTTOM_SCREEN, "grid" to listOf("Edit tiles", "Grid & labels"))
     @Test fun bottomAdvanced() {
         advancedOn()
         val dir = out()
@@ -152,7 +185,7 @@ open class ScreenTourTest {
         shell(Dest.BOTTOM_SCREEN)
         tap("Appearance")
         rule.mainClock.autoAdvance = true
-        rule.onAllNodesWithText("Atkinson Hyperlegible").onFirst().performScrollTo()
+        rule.onAllNodesWithText(shown("Atkinson Hyperlegible")).onFirst().performScrollTo()
         settle()
         snap("panel_fonts", dir)
     }
@@ -161,29 +194,33 @@ open class ScreenTourTest {
         shell(Dest.BOTTOM_SCREEN)
         tap("Appearance")
         rule.mainClock.autoAdvance = true
-        rule.onAllNodesWithText("Transparency and blur").onFirst().performScrollTo()
+        rule.onAllNodesWithText(shown("Transparency and blur")).onFirst().performScrollTo()
         settle()
         snap("wallpaper", dir)
     }
-    /** Custom theme picked, with white text on white cards so the readability note shows. */
+    /** Custom theme picked: a row for each colour, each opening the colour picker. */
     @Test fun customTheme() {
         val runtime = fi.voima.thor.panel.service.PanelRuntime.get(androidx.test.core.app.ApplicationProvider.getApplicationContext())
-        val themes = fi.voima.thor.panel.theme.PanelThemes
         runtime.themeId = fi.voima.thor.panel.theme.PanelThemeId.CUSTOM
-        runtime.customThemeColors = fi.voima.thor.panel.theme.CustomThemeColors(
-            themes.CUSTOM_BACKGROUNDS[0].argb, themes.CUSTOM_CARDS[6].argb, themes.CUSTOM_TEXTS[0].argb,
-        )
         try {
             val dir = out()
             shell(Dest.BOTTOM_SCREEN)
             tap("Appearance")
             rule.mainClock.autoAdvance = true
-            rule.onAllNodesWithText("hard to read", substring = true).onFirst().performScrollTo()
+            rule.onAllNodesWithText(shown("Accent")).onFirst().performScrollTo()
             settle()
             snap("custom_theme", dir)
-            rule.onAllNodesWithText("Custom colour").onFirst().performScrollTo()
+            rule.onAllNodesWithText(shown("Background")).onFirst().performClick()
             settle()
-            snap("custom_accent", dir)
+            snap("custom_picker", dir)
+            rule.onNodeWithContentDescription(shown("Colour field")).performTouchInput { click(androidx.compose.ui.geometry.Offset(width * 0.9f, height * 0.4f)) }
+            settle()
+            snap("custom_picked", dir)
+            val picked = runtime.customThemeColors.background
+            org.junit.Assert.assertNotEquals(fi.voima.thor.panel.theme.CustomThemeColors.DEFAULT.background, picked)
+            rule.onAllNodesWithText(shown("Cancel", ::onScreen)).onFirst().performClick()
+            settle()
+            org.junit.Assert.assertEquals(fi.voima.thor.panel.theme.CustomThemeColors.DEFAULT, runtime.customThemeColors)
         } finally {
             runtime.themeId = fi.voima.thor.panel.theme.PanelThemeId.DEFAULT
             runtime.customThemeColors = fi.voima.thor.panel.theme.CustomThemeColors.DEFAULT
@@ -199,12 +236,12 @@ open class ScreenTourTest {
             android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
         ))
         rule.mainClock.autoAdvance = true
-        rule.onAllNodesWithText("Notification access").onFirst().performScrollTo()
-        org.junit.Assert.assertTrue(rule.onAllNodesWithText("D-pad control").fetchSemanticsNodes().isEmpty())
+        rule.onAllNodesWithText(shown("Notification access")).onFirst().performScrollTo()
+        org.junit.Assert.assertTrue(rule.onAllNodesWithText(shown("D-pad control")).fetchSemanticsNodes().isEmpty())
         settle()
         snap("media_settings", dir)
     }
-    @Test fun bottomToggles() = tour(Dest.BOTTOM_SCREEN, "toggles" to listOf("Edit tiles"))
+    @Test fun bottomToggles() = tour(Dest.BOTTOM_SCREEN, "edit_panel" to listOf("Edit panel"))
 
     @Test fun capture() = tour(Dest.CAPTURE)
 
@@ -215,7 +252,7 @@ open class ScreenTourTest {
         val dir = out()
         shell(Dest.CAPTURE)
         rule.mainClock.autoAdvance = true
-        rule.onAllNodesWithText("Open Your games").onFirst().performScrollTo()
+        rule.onAllNodesWithText(shown("Open Your games")).onFirst().performScrollTo()
         settle()
         snap("games_only", dir)
     }
@@ -224,7 +261,7 @@ open class ScreenTourTest {
         val dir = out()
         shell(Dest.CAPTURE)
         rule.mainClock.autoAdvance = true
-        rule.onAllNodesWithText("Vibrate").onFirst().performScrollTo()
+        rule.onAllNodesWithText(shown("Vibrate")).onFirst().performScrollTo()
         settle()
         snap("capture_shortcuts", dir)
     }
@@ -293,11 +330,13 @@ open class ScreenTourTest {
         }
         settle()
         listOf(
+            "language",
             "welcome",
             "access",
             "meet_panel",
             "pick_look",
             "customize_tiles",
+            "both_screens",
             "cooling",
             "lights",
             "replay",
@@ -305,11 +344,14 @@ open class ScreenTourTest {
             "finish",
         ).forEachIndexed { i, name ->
             snap("wizard_${i + 1}_$name", dir)
+            // On the panel, the keyboard also makes the last step's sheet as long as it gets.
+            if (name == "both_screens") {
+                rule.onAllNodesWithText(shown("Keyboard tile", ::onScreen)).onFirst().performSemanticsAction(SemanticsActions.OnClick)
+                settle()
+            }
             // A semantics click on the footer's A button, as the tour does elsewhere.
             rule.onAllNodesWithText(
-                listOf("Let's go", "Continue", "Turn on instant replay", "Turn on sleep", "Start using Voimathor").first { t ->
-                    rule.onAllNodesWithText(t).fetchSemanticsNodes().isNotEmpty()
-                },
+                listOf("Let's go", "Continue", "Turn on instant replay", "Turn on sleep", "Start using Voimathor").map { shown(it, ::onScreen) }.first(::onScreen),
             ).onFirst().performSemanticsAction(SemanticsActions.OnClick)
             settle()
         }
@@ -341,8 +383,9 @@ open class ScreenTourTest {
         rule.mainClock.autoAdvance = false
         rule.setContent { VoimaTheme { SetupWizard(VoimaCore.get(LocalContext.current)) {} } }
         settle()
+        tap("Continue")
         tap("Let's go")
-        snap("wizard_2_access_missing", dir)
+        snap("wizard_3_access_missing", dir)
     }
 
     /** Setup on a device that is not a Thor (Robolectric's own model): the message, and nothing else. */
@@ -354,7 +397,7 @@ open class ScreenTourTest {
     }
 }
 
-@Config(sdk = [33], qualifiers = "w832dp-h1400dp-port-xxhdpi")
+@Config(sdk = [33], qualifiers = "w832dp-h1400dp-port-369dpi")
 class ScreenTourTallTest : ScreenTourTest() {
     override val suffix = "_tall"
 }
@@ -371,7 +414,18 @@ class ScreenTourFocusTest : ScreenTourTest() {
 }
 
 /** The same pages at the bottom screen's size (1080 x 1240 px at 369 dpi), where the app can also be opened. */
-@Config(sdk = [33], qualifiers = "w468dp-h500dp-port-xxhdpi")
+@Config(sdk = [33], qualifiers = "w468dp-h500dp-port-369dpi")
 class ScreenTourBottomTest : ScreenTourTest() {
     override val suffix = "_bottom"
+}
+
+/** The same pages in Chinese, to look for cut-off text and missing glyphs. */
+@Config(sdk = [33], qualifiers = "zh-rCN-w832dp-h420dp-land-369dpi")
+class ScreenTourChineseTest : ScreenTourTest() {
+    override val suffix = "_zh"
+}
+
+@Config(sdk = [33], qualifiers = "zh-rCN-w468dp-h500dp-port-369dpi")
+class ScreenTourChineseBottomTest : ScreenTourTest() {
+    override val suffix = "_zh_bottom"
 }

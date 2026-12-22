@@ -1,18 +1,25 @@
 package fi.voima.thor.panel.theme
 
+import fi.voima.thor.core.str
+import androidx.annotation.StringRes
+import fi.voima.thor.R
+
 /**
  * How the bottom panel draws its words. Both styles share one layout and the same theme list
  * ([PanelThemes.THEME_GROUPS]); a style changes only the font, letter case and small details.
  *
  * Persisted as [id] under `panel_style` and in backups.
  */
-enum class PanelStyle(val id: Int, val title: String, val description: String) {
+enum class PanelStyle(val id: Int, @StringRes private val titleRes: Int) {
     /** AYN's stock panel: Roboto, Title Case, ALL CAPS captions. */
-    AYN(0, "AYN Style", "The Thor’s original lettering"),
+    AYN(0, R.string.ayn_style),
 
     /** Voimathor's panel: Nunito, sentence case, the app's look. */
-    VOIMA(1, "Voima Style", "Rounded lettering like this app"),
+    VOIMA(1, R.string.voima_style),
     ;
+
+    val title: String get() = str(titleRes)
+
 
     /** [ayn] as written (Title Case) in AYN Style, sentence case in Voima Style. */
     fun label(ayn: String): String = if (this == VOIMA) sentenceCase(ayn) else ayn

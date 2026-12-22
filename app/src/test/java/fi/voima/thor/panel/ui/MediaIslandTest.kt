@@ -31,6 +31,7 @@ import fi.voima.thor.panel.media.MediaCommand
 import fi.voima.thor.panel.media.MediaOutput
 import fi.voima.thor.panel.media.MediaOutputs
 import fi.voima.thor.panel.media.MediaTrack
+import fi.voima.thor.panel.media.MediaAccess
 import fi.voima.thor.panel.media.PanelMedia
 import fi.voima.thor.panel.media.RemotePlayback
 import fi.voima.thor.panel.media.RemoteRoutes
@@ -130,6 +131,74 @@ class MediaIslandTest {
         manager.clearControllers()
         manager.addController(controller)
         assertEquals(0, session.callbacks.size)
+        player.release()
+    }
+
+    /** Access can be taken away and given back in Android's settings while the panel stays open below them. */
+    @Test fun anOpenPanelFollowsAccessThatIsTakenAwayAndGivenBack() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val player = MediaSession(context, "Test player")
+        shadowOf(player.controller).apply {
+            setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, "Afterglow").build())
+            setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build())
+        }
+        shadowOf(context.getSystemService(MediaSessionManager::class.java)).addController(player.controller)
+        var allowed = true
+        val media = PanelMedia(context) { listener, access ->
+            if (!allowed) throw SecurityException("no notification access")
+            addOnActiveSessionsChangedListener(listener, access)
+        }
+        val listener = org.robolectric.Robolectric.buildService(MediaAccess::class.java).get()
+        fun settle() = shadowOf(Looper.getMainLooper()).idle()
+
+        media.start(); settle()
+        assertEquals("Afterglow", media.track?.title)
+        listener.onListenerDisconnected(); settle()
+        assertEquals("Android started the listener again, access is still there", "Afterglow", media.track?.title)
+
+        allowed = false
+        listener.onListenerDisconnected(); settle()
+        assertEquals(null, media.track)
+        allowed = true
+        listener.onListenerConnected(); settle()
+        assertEquals("Afterglow", media.track?.title)
+        media.stop()
+        player.release()
+    }
+
+    /** "Show playback controls" is stored before Android asks for access, with the panel open on the other screen. */
+    @Test fun anOpenPanelStartsListeningOnceAccessIsAllowed() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val player = MediaSession(context, "Test player")
+        shadowOf(player.controller).apply {
+            setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, "Afterglow").build())
+            setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build())
+        }
+        shadowOf(context.getSystemService(MediaSessionManager::class.java)).addController(player.controller)
+        var allowed = false
+        var tries = 0
+        val media = PanelMedia(context) { listener, access ->
+            tries++
+            if (!allowed) throw SecurityException("no notification access")
+            addOnActiveSessionsChangedListener(listener, access)
+        }
+        fun connect() { MediaAccess.connected(); shadowOf(Looper.getMainLooper()).idle() }
+
+        media.start()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(null, media.track)
+        allowed = true
+        connect()
+        assertEquals("Afterglow", media.track?.title)
+        connect()
+        assertEquals("already listening", 2, tries)
+
+        media.stop()
+        allowed = false
+        media.start()
+        media.stop()
+        connect()
+        assertEquals("a closed panel stops waiting", 3, tries)
         player.release()
     }
 

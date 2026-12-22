@@ -149,6 +149,35 @@ class LightsPlayerTest {
         assertEquals(listOf(StickPair.both(Scales.GREEN).keyValue, StickPair.both(Scales.AMBER).keyValue), colours())
     }
 
+    @Test fun inputsDoNotRewriteStaticOrTemperatureLooksWhenNotBeating() {
+        player.play(Look(effect = Effect.STATIC), ms, beat = false)
+        assertNull(player.step(ms))
+        assertEquals(1, colours().size)
+
+        // 20 battery ticks while static must not trigger Settings.System colour writes.
+        for (pct in 99 downTo 80) {
+            player.inputs(pct, charging = false)
+            assertNull(player.step(ms))
+        }
+        assertEquals(1, colours().size)
+
+        // Same inputs repeated on Battery effect must not force an extra write either.
+        player.play(Look(effect = Effect.BATTERY), ms, beat = false)
+        assertNull(player.step(ms))
+        val afterBatteryPlay = colours().size
+        player.inputs(80, charging = false)
+        assertNull(player.step(ms))
+        assertEquals(afterBatteryPlay, colours().size)
+
+        // Switching to charging beat still uses the updated battery percentage immediately.
+        player.play(Look(effect = Effect.STATIC), ms, beat = true)
+        player.step(ms)
+        val beforeBeatUpdate = colours().size
+        player.inputs(20, charging = true)
+        player.step(ms)
+        assertEquals(beforeBeatUpdate + 1, colours().size)
+    }
+
     @Test fun temperatureIsReadEveryFiveSecondsOnlyWhileItPlays() {
         player.play(Look(effect = Effect.TEMPERATURE), ms, beat = false)
         val start = ms

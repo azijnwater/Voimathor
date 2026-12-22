@@ -1,44 +1,54 @@
 package fi.voima.thor.panel.theme
 
+import fi.voima.thor.core.str
+import fi.voima.thor.core.variableFont
+import androidx.annotation.StringRes
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.fonts.Font as PlatformFont
+import android.graphics.fonts.FontFamily as PlatformFamily
 import androidx.annotation.FontRes
-import androidx.compose.ui.text.ExperimentalTextApi
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
-import androidx.compose.ui.text.font.FontWeight
-import androidx.core.content.res.ResourcesCompat
 import fi.voima.thor.R
 
 /**
  * The bottom panel's font, on top of its [PanelStyle]. Bundled fonts are variable and SIL OFL 1.1 (NOTICE.md); nothing
  * loads until the open panel draws text in one. Persisted as [id] under `panel_font` and in backups.
  */
-enum class PanelFont(val id: Int, val title: String, val description: String, @FontRes private val res: Int?) {
+enum class PanelFont(val id: Int, @StringRes private val titleRes: Int, @FontRes private val res: Int?, private val weight: (Int) -> Int = { it }) {
     /** Roboto in AYN Style, Nunito in Voima Style. */
-    STYLE(0, "Style’s own", "Changes with the style", null),
-    ROBOTO(1, "Roboto", "AYN’s own", null),
-    NUNITO(2, "Nunito", "Rounded", R.font.nunito),
-    FREDOKA(3, "Fredoka", "Playful", R.font.fredoka),
-    ATKINSON(4, "Atkinson Hyperlegible", "Easiest to read", R.font.atkinson_hyperlegible),
+    STYLE(0, R.string.styles_own, null),
+    ROBOTO(1, R.string.roboto, null),
+    /** Drawn as heavy as the app draws it: at Roboto's weights it looks thin. */
+    NUNITO(2, R.string.nunito, R.font.nunito, { minOf(it + 200, 900) }),
+    /** Its bold runs together at panel sizes, so it stays under semibold. */
+    FREDOKA(3, R.string.fredoka, R.font.fredoka, { 400 + (it - 400) * 3 / 8 }),
+    ATKINSON(4, R.string.atkinson_hyperlegible, R.font.atkinson_hyperlegible),
     ;
+
+    val title: String get() = str(titleRes)
+
 
     /** The font [style] draws in with this choice: [STYLE] resolves to the style's own. */
     fun resolve(style: PanelStyle): PanelFont = if (this != STYLE) this else if (style == PanelStyle.VOIMA) NUNITO else ROBOTO
 
     /** The Compose family, or null for the system font (Roboto). Call on a resolved font. */
-    @OptIn(ExperimentalTextApi::class)
     val family: FontFamily? by lazy {
         res?.let { r ->
-            FontFamily(WEIGHTS.map { w -> Font(r, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w))) })
+            FontFamily(WEIGHTS.map { w -> variableFont(r, w, weight(w)) })
         }
     }
 
-    /** A platform typeface at [weight], for text drawn on a canvas; the system sans-serif when not bundled or unreadable. */
-    fun typeface(context: Context, weight: Int): Typeface {
-        val base = res?.let { runCatching { ResourcesCompat.getFont(context, it) }.getOrNull() } ?: Typeface.SANS_SERIF
-        return Typeface.create(base, weight, false)
+    /** A platform typeface at [bold], for text drawn on a canvas; the system sans-serif when not bundled or unreadable. */
+    fun typeface(context: Context, bold: Int): Typeface {
+        val drawn = res?.let { r ->
+            runCatching {
+                // A variable font takes its weight from the axis: Typeface.create would leave it at its lightest.
+                val font = PlatformFont.Builder(context.resources, r).setWeight(bold).setFontVariationSettings("'wght' ${weight(bold)}").build()
+                Typeface.CustomFallbackBuilder(PlatformFamily.Builder(font).build()).setStyle(font.style).build()
+            }.getOrNull()
+        }
+        return drawn ?: Typeface.create(Typeface.SANS_SERIF, bold, false)
     }
 
     companion object {

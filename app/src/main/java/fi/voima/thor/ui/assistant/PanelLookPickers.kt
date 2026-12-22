@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.assistant
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +11,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -23,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
+import kotlin.math.ceil
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,7 +71,7 @@ internal fun PanelStylePicker(selected: PanelStyle, onSelect: (PanelStyle) -> Un
         if (stacked) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { cards(Modifier.fillMaxWidth()) }
         } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { cards(Modifier.weight(1f)) }
+            Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) { cards(Modifier.weight(1f).fillMaxHeight()) }
         }
     }
 }
@@ -89,15 +94,20 @@ private fun StyleCard(style: PanelStyle, picked: Boolean, modifier: Modifier, on
                 Modifier.background(Voima.AccentFill, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 2.dp),
             ) {
                 BasicText(
-                    style.pick("60 HZ MODE", "60 Hz"),
+                    style.pick(str(R.string.t_60_hz_mode), str(R.string.t_60_hz)),
                     style = sample.copy(color = Voima.OnAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold),
                 )
             }
-            BasicText(style.label("Stick Lights"), style = sample.copy(fontWeight = FontWeight.SemiBold))
+            BasicText(style.label(str(R.string.stick_lights)), style = sample.copy(fontWeight = FontWeight.SemiBold))
         }
         Txt(style.title, style = VoimaType.BodyStrong)
-        Txt(style.description, style = VoimaType.Muted)
     }
+}
+
+/** The width that fits [perRow] cards with 10 dp between them. FlowRow rounds the gaps up, and wraps the last card over one pixel. */
+@Composable
+private fun cardWidth(available: Dp, perRow: Int): Dp = with(LocalDensity.current) {
+    ((available.roundToPx() - ceil(10.dp.toPx()).toInt() * (perRow - 1)) / perRow).toDp()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -112,7 +122,7 @@ internal fun ThemeSwatchGrid(
     // As many swatches of at least 112 dp as fit, widened so every row spans the card.
     BoxWithConstraints {
         val perRow = ((maxWidth + 10.dp) / 122.dp).toInt().coerceAtLeast(1)
-        val width = (maxWidth - 10.dp * (perRow - 1)) / perRow
+        val width = cardWidth(maxWidth, perRow)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BasicText(group.title, Modifier.padding(start = 4.dp, top = 4.dp), style = VoimaType.Caption)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -213,19 +223,21 @@ private fun ThemeSwatch(
 internal fun PanelFontPicker(selected: PanelFont, style: PanelStyle, onSelect: (PanelFont) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val perRow = ((maxWidth + 10.dp) / 150.dp).toInt().coerceIn(1, PanelFont.entries.size)
-        val width = (maxWidth - 10.dp * (perRow - 1)) / perRow
+        val width = cardWidth(maxWidth, perRow)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = perRow) {
-            PanelFont.entries.forEach { font -> FontCard(font, style, font == selected, width) { onSelect(font) } }
+            PanelFont.entries.forEach { font ->
+                FontCard(font, style, font == selected, Modifier.width(width).fillMaxRowHeight()) { onSelect(font) }
+            }
         }
     }
 }
 
 @Composable
-private fun FontCard(font: PanelFont, style: PanelStyle, picked: Boolean, width: Dp, onClick: () -> Unit) {
+private fun FontCard(font: PanelFont, style: PanelStyle, picked: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val shown = font.resolve(style)
     val sample = TextStyle(fontFamily = shown.family ?: FontFamily.Default, color = Voima.Text)
     Column(
-        Modifier.width(width)
+        modifier
             .semantics { this.selected = picked }
             .focusClick(PickShape, role = Role.RadioButton, onClick = onClick)
             .background(Voima.Raised, PickShape)
@@ -235,6 +247,5 @@ private fun FontCard(font: PanelFont, style: PanelStyle, picked: Boolean, width:
     ) {
         BasicText("Aa 60", style = sample.copy(fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold), maxLines = 1)
         BasicText(font.title, style = sample.copy(fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold), maxLines = 2)
-        Txt(if (font == PanelFont.STYLE) "Now ${shown.title}" else font.description, style = VoimaType.Muted, maxLines = 2)
     }
 }

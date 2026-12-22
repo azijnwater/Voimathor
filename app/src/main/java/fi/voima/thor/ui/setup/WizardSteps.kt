@@ -1,9 +1,15 @@
 package fi.voima.thor.ui.setup
 
+import fi.voima.thor.core.AppLanguage
+import fi.voima.thor.core.Words
+import fi.voima.thor.core.str
+import fi.voima.thor.core.Thor
+import fi.voima.thor.core.ThorModel
 import fi.voima.thor.panel.overlay.Toasts
 import fi.voima.thor.R
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.ui.res.painterResource
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,20 +42,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.core.Conflict
 import fi.voima.thor.core.priv.Grant
@@ -61,54 +75,68 @@ import fi.voima.thor.lights.Preset
 import fi.voima.thor.lights.StickPair
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.controls.ScreenshotTarget
+import fi.voima.thor.panel.keyboard.KeyboardLook
+import fi.voima.thor.panel.keyboard.keyboardPicture
 import fi.voima.thor.panel.media.MediaAccess
+import fi.voima.thor.panel.model.PanelPart
+import fi.voima.thor.panel.model.PanelPreset
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.ui.SetupCompanionKind
 import fi.voima.thor.panel.ui.SetupCompanionState
 import fi.voima.thor.power.device.FanMode
-import fi.voima.thor.power.device.Limits
-import fi.voima.thor.power.device.ModeCaps
-import fi.voima.thor.power.device.PowerMode
-import fi.voima.thor.power.device.ThorLayout
-import fi.voima.thor.power.engine.Tables
 import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.power.games.Banner
 import fi.voima.thor.replay.ReplaySettings
 import fi.voima.thor.sleep.VoimaSleep
+import fi.voima.thor.ui.assistant.LayoutCard
 import fi.voima.thor.ui.assistant.PanelPreview
 import fi.voima.thor.ui.assistant.PickShape
 import fi.voima.thor.ui.assistant.pickBorder
 import fi.voima.thor.ui.assistant.PanelSettings
+import fi.voima.thor.ui.assistant.PanelSettingsSnapshot
 import fi.voima.thor.ui.assistant.PanelStylePicker
 import fi.voima.thor.ui.assistant.QuickToggleModel
+import fi.voima.thor.ui.assistant.SwapScreensContent
 import fi.voima.thor.ui.assistant.ThemeStrip
 import fi.voima.thor.ui.assistant.openMediaAccess
 import fi.voima.thor.ui.assistant.screenshotTargetLabel
+import fi.voima.thor.ui.assistant.stayingSummary
+import fi.voima.thor.ui.assistant.swapOnPanel
 import fi.voima.thor.ui.components.Card
 import fi.voima.thor.ui.components.ChipShape
+import fi.voima.thor.ui.components.ChoiceChips
 import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.NavRow
+import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.Status
 import fi.voima.thor.ui.components.StatusDot
+import fi.voima.thor.ui.components.SubPageTitle
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.components.focusClick
-import fi.voima.thor.ui.khzAsMhz
 import fi.voima.thor.ui.lights.BrightnessSlider
 import fi.voima.thor.ui.lights.PresetChip
+import fi.voima.thor.ui.power.rememberInstalledApps
+import fi.voima.thor.ui.screens.shownModes
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlin.coroutines.resume
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * What the footer does on a step: A runs [onPrimary] and moves on; Skip (when [skippable]) undoes the step's changes
  * and moves on.
+ *
+ * Compared by value: the wizard reads what the step writes while it is composed, and a value that
+ * always differs would compose both again without end.
  */
-internal class StepActions(
-    val primary: String = "Continue",
+internal data class StepActions(
+    val primary: String = str(R.string.t_continue),
     val enabled: Boolean = true,
     val skippable: Boolean = true,
     val onPrimary: () -> Unit = {},
@@ -131,12 +159,26 @@ internal class StepUndo {
         restore?.invoke()
         restore = null
     }
+
+    companion object {
+        private var kept: StepUndo? = null
+
+        /**
+         * Keeps the undo itself when a new text size or language rebuilds the window: it is code, not data, so it lasts as
+         * long as the process. What it captures must outlive the window too.
+         */
+        val Saver = Saver<StepUndo, Int>(
+            save = { kept = it; System.identityHashCode(it) },
+            restore = { id -> kept?.takeIf { System.identityHashCode(it) == id } },
+        )
+    }
 }
 
 /** Airy, centered single-focus layout with generous margins and breathing room. */
 @Composable
 private fun AiryStep(
     maxWidthDp: Int = 660,
+    gap: Int = 14,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Box(
@@ -152,13 +194,72 @@ private fun AiryStep(
                 .fillMaxWidth()
                 .focusGroup(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(gap.dp),
             content = content,
         )
     }
 }
 
-// ---- Step 1: Welcome -------------------------------------------------------------------------------------------
+// ---- Language (names and Voima's hello do the work: the player may not read the language it opens in) -------------
+
+/** [pickedFocus] is on the chosen card. Android rebuilds the window for a pick, and the focus goes back there. */
+@Composable
+internal fun LanguageStep(undo: StepUndo, dualScreenLive: Boolean, pickedFocus: FocusRequester): StepActions {
+    val ctx = LocalContext.current
+    var picked by remember { mutableStateOf(AppLanguage.picked(ctx)) }
+    val inEffect by Words.language.collectAsState()
+    val shown = AppLanguage.shown(inEffect)
+
+    fun pick(language: AppLanguage) {
+        undo.before {
+            val app = ctx.applicationContext
+            val was = AppLanguage.picked(app);
+            { AppLanguage.pick(app, was) }
+        }
+        picked = language
+        AppLanguage.pick(ctx, language)
+    }
+
+    AiryStep(maxWidthDp = 700) {
+        if (!dualScreenLive) SealSpeech(SealMood.WORLDLY, shown.hello, size = 84.dp)
+        Txt(str(R.string.language), style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp))
+        val languages = AppLanguage.entries
+        val perRow = if (compactWidth()) 2 else if (languages.size > 6) 4 else 3
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            languages.chunked(perRow).forEach { row ->
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { language ->
+                        val focus = if (language == picked) Modifier.focusRequester(pickedFocus) else Modifier
+                        LanguageCard(language, language == picked, focus.weight(1f).fillMaxHeight()) { pick(language) }
+                    }
+                    repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+        if (shown == AppLanguage.CHINESE) Txt(str(R.string.translation_is_experimental), style = VoimaType.Muted)
+    }
+    return StepActions()
+}
+
+@Composable
+private fun LanguageCard(language: AppLanguage, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Column(
+        modifier
+            .semantics { this.selected = selected }
+            .focusClick(PickShape, role = Role.RadioButton, onClick = onClick)
+            .background(Voima.Raised, PickShape)
+            .pickBorder(selected)
+            .heightIn(min = 88.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Txt(language.label, style = VoimaType.Heading.copy(fontSize = 21.sp, lineHeight = 27.sp, textAlign = TextAlign.Center))
+        if (language == AppLanguage.SYSTEM) Txt(AppLanguage.ofSystem(LocalContext.current).label, style = VoimaType.Muted)
+    }
+}
+
+// ---- Welcome -------------------------------------------------------------------------------------------
 
 @Composable
 internal fun WelcomeStep(settings: VoimaSettings, undo: StepUndo, dualScreenLive: Boolean) {
@@ -167,11 +268,11 @@ internal fun WelcomeStep(settings: VoimaSettings, undo: StepUndo, dualScreenLive
         // With both screens live, Voima waves from Display 4 instead.
         if (!dualScreenLive) SealCompanion(mood = SealMood.WAVING, size = 60.dp)
         Txt(
-            "Welcome to Voimathor",
+            str(R.string.welcome_to_voimathor),
             style = VoimaType.Title.copy(fontSize = 32.sp, lineHeight = 38.sp, textAlign = TextAlign.Center),
         )
         Txt(
-            "Set up both screens now. You can change your choices later.",
+            str(R.string.set_up_both_screens_now_you_can_change_your),
             style = VoimaType.Body.copy(
                 fontSize = 16.sp,
                 lineHeight = 23.sp,
@@ -179,8 +280,9 @@ internal fun WelcomeStep(settings: VoimaSettings, undo: StepUndo, dualScreenLive
                 textAlign = TextAlign.Center,
             ),
         )
+        if (Thor.isLite()) LiteNote()
         Card(modifier = Modifier.fillMaxWidth()) {
-            ChoiceRow("App theme", options = AppTheme.entries, selected = app.appTheme, optionLabel = { it.label }) { theme ->
+            ChoiceRow(str(R.string.app_theme), options = AppTheme.entries, selected = app.appTheme, optionLabel = { it.label }) { theme ->
                 undo.before {
                     val before = settings.value.appTheme
                     val restore: () -> Unit = { settings.update { it.copy(appTheme = before) } }
@@ -190,15 +292,27 @@ internal fun WelcomeStep(settings: VoimaSettings, undo: StepUndo, dualScreenLive
             }
         }
         Txt(
-            "Use the D-pad to move and A to choose, or tap the screen.",
+            str(R.string.use_the_d_pad_to_move_and_a_to_choose_or),
             style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
         )
     }
 }
 
-/** Setup on anything but a Thor: this message is the whole app, and nothing has started. */
+/** Said before setup changes anything on a Thor Lite. */
+@Composable
+private fun LiteNote() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        StatusDot(Status.WARN)
+        Txt(LITE_NOTE, style = VoimaType.Body)
+    }
+}
+
+internal val LITE_NOTE: String get() = str(R.string.thor_lite_support_is_experimental_it_has)
+
+/** Setup on anything but the Thor this build is for: this message is the whole app, and nothing has started. */
 @Composable
 internal fun NotThorStep() {
+    val liteBuild = Thor.builtFor == ThorModel.LITE
     Column(Modifier.fillMaxSize().background(Voima.Surface).displayCutoutPadding()) {
         Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 28.dp), verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.ic_mark), contentDescription = null, modifier = Modifier.size(26.dp))
@@ -207,21 +321,23 @@ internal fun NotThorStep() {
         }
         AiryStep(maxWidthDp = 580) {
             Txt(
-                NOT_THOR_TITLE,
+                if (liteBuild) NOT_LITE_TITLE else NOT_THOR_TITLE,
                 style = VoimaType.Title.copy(fontSize = 28.sp, lineHeight = 34.sp, textAlign = TextAlign.Center),
             )
             Txt(
-                NOT_THOR_BODY,
+                if (liteBuild) NOT_LITE_BODY else NOT_THOR_BODY,
                 style = VoimaType.Body.copy(fontSize = 16.sp, lineHeight = 23.sp, color = Voima.Muted, textAlign = TextAlign.Center),
             )
         }
     }
 }
 
-internal const val NOT_THOR_TITLE = "Voimathor only works on the AYN Thor"
-internal const val NOT_THOR_BODY = "This device isn't supported, so nothing has been changed."
+internal val NOT_THOR_TITLE: String get() = str(R.string.voimathor_only_works_on_the_ayn_thor)
+internal val NOT_THOR_BODY: String get() = str(R.string.this_device_isnt_supported_so_nothing_has)
+internal val NOT_LITE_TITLE: String get() = str(R.string.this_is_the_test_version_for_the_thor_lite)
+internal val NOT_LITE_BODY: String get() = str(R.string.this_device_isnt_a_thor_lite_so_nothing_has)
 
-// ---- Step 2: Access (Display 4 stays clear/unobstructed) -------------------------------------------------------
+// ---- Access (Display 4 stays clear/unobstructed) -------------------------------------------------------
 
 @Composable
 internal fun AccessStep(
@@ -233,15 +349,15 @@ internal fun AccessStep(
     val remaining = REQUIRED.count { status[it] != true }
     val allRequiredReady = remaining == 0
     val intro: @Composable () -> Unit = {
-        Txt("Permissions", style = VoimaType.Title.copy(fontSize = 24.sp, lineHeight = 30.sp))
+        Txt(str(R.string.permissions), style = VoimaType.Title.copy(fontSize = 24.sp, lineHeight = 30.sp))
         SealSpeech(
             if (allRequiredReady) SealMood.CHEERING else SealMood.PATIENT,
             when {
-                allRequiredReady -> "All good! Ready when you are."
-                !rootReady -> "I'm waiting for root. If it's stuck, restart your Thor."
-                remaining == 1 -> "Almost there! Grant all includes usage access and nearby devices."
-                remaining < REQUIRED.size - 1 -> "Thanks! Grant all includes usage access and nearby devices."
-                else -> "Need a hand? Grant all includes usage access and nearby devices."
+                allRequiredReady -> str(R.string.all_good_ready_when_you_are)
+                !rootReady -> str(R.string.im_waiting_for_root_if_its_stuck_restart)
+                remaining == 1 -> str(R.string.almost_there_grant_all_includes_usage)
+                remaining < REQUIRED.size - 1 -> str(R.string.thanks_grant_all_includes_usage_access_and)
+                else -> str(R.string.need_a_hand_grant_all_includes_usage_access)
             },
             size = 52.dp,
         )
@@ -278,7 +394,7 @@ private fun PanelStepHeading(title: String, mood: SealMood, line: String) {
     }
 }
 
-// ---- Step 3: Meet Your Panel (Real 1:1 panel live on Display 4!) -----------------------------------------------
+// ---- Meet Your Panel (Real 1:1 panel live on Display 4!) -----------------------------------------------
 
 @Composable
 internal fun MeetPanelStep(
@@ -291,26 +407,13 @@ internal fun MeetPanelStep(
     val prefs = remember(ctx) { PanelRuntime.get(ctx).prefs }
     var island by remember { mutableStateOf(prefs.getBoolean(MediaAccess.ENABLED, false)) }
 
-    // Skip puts back both rows: StepUndo keeps the first capture of a step only.
-    fun captureUndo() {
-        undo.before {
-            val wasIsland = prefs.getBoolean(MediaAccess.ENABLED, false)
-            val restore: () -> Unit = {
-                onReplaceStock(replaceStock)
-                prefs.putBoolean(MediaAccess.ENABLED, wasIsland)
-            }
-            restore
-        }
-    }
-
-    fun setReplaceStock(v: Boolean) {
-        captureUndo()
-        onReplaceStock(v)
-    }
-
     // The media island is off until asked for and needs notification access, so setup offers it once, here.
     fun setIsland(v: Boolean) {
-        captureUndo()
+        undo.before {
+            val was = prefs.getBoolean(MediaAccess.ENABLED, false)
+            val restore: () -> Unit = { prefs.putBoolean(MediaAccess.ENABLED, was) }
+            restore
+        }
         prefs.putBoolean(MediaAccess.ENABLED, v)
         island = v
         if (v && !MediaAccess.granted(ctx)) openMediaAccess(ctx)
@@ -318,27 +421,28 @@ internal fun MeetPanelStep(
 
     AiryStep(maxWidthDp = 760) {
         PanelStepHeading(
-            "Your bottom panel",
+            str(R.string.your_bottom_panel),
             if (island) SealMood.PROUD else SealMood.PEEKING,
             when {
-                island -> "What are we listening to?"
-                !replaceStock -> "Keeping the stock panel? Got it!"
-                dualScreenLive -> "Psst! Try the panel down below."
-                else -> "Want music controls up top?"
+                island -> str(R.string.what_are_we_listening_to)
+                !replaceStock -> str(R.string.keeping_the_stock_panel_got_it)
+                dualScreenLive -> str(R.string.psst_try_the_panel_down_below)
+                else -> str(R.string.want_music_controls_up_top)
             },
         )
         val rows: @Composable (Modifier) -> Unit = { m ->
             Card(modifier = m) {
                 ToggleRow(
-                    "Use Voimathor for the AYN button",
+                    str(R.string.use_voimathor_for_the_ayn_button),
                     replaceStock,
-                    if (replaceStock) "Change tap and hold actions later in Bottom screen."
-                    else "The AYN button opens the stock panel.",
-                ) { setReplaceStock(it) }
+                    if (replaceStock) str(R.string.change_tap_and_hold_actions_later_in_bottom)
+                    else str(R.string.the_ayn_button_opens_the_stock_panel),
+                    onChange = onReplaceStock,
+                )
                 ToggleRow(
-                    "Music controls on the panel",
+                    str(R.string.music_controls_on_the_panel),
                     island,
-                    "Shows what's playing at the top of the panel. Asks for notification access.",
+                    str(R.string.shows_whats_playing_at_the_top_of_the_panel),
                 ) { setIsland(it) }
             }
         }
@@ -360,11 +464,11 @@ internal fun MeetPanelStep(
 private fun IslandPreview() {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         PanelPreview(width = 260.dp, island = true, height = 174.dp)
-        Txt("While music plays", style = VoimaType.Muted)
+        Txt(str(R.string.while_music_plays), style = VoimaType.Muted)
     }
 }
 
-// ---- Step 4: Pick a look (panel style and theme; Display 4 shows the live panel) ----------------
+// ---- Pick a look (panel style and theme; Display 4 shows the live panel) ----------------
 
 @Composable
 internal fun PickLookStep(undo: StepUndo, dualScreenLive: Boolean): StepActions {
@@ -408,9 +512,9 @@ internal fun PickLookStep(undo: StepUndo, dualScreenLive: Boolean): StepActions 
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             PanelStepHeading(
-                "Pick a look",
+                str(R.string.pick_a_look),
                 if (pick == null) SealMood.PEEKING else SealMood.PROUD,
-                pick?.let { "$it! How do I look?" } ?: "Which one suits me?",
+                pick?.let { str(R.string.x_how_do_i_look, it) } ?: str(R.string.which_one_suits_me),
             )
             if (dualScreenLive || compactWidth()) {
                 choices()
@@ -421,7 +525,7 @@ internal fun PickLookStep(undo: StepUndo, dualScreenLive: Boolean): StepActions 
                 }
             }
             Txt(
-                "Change fonts, colours, wallpaper and idle dimming in Bottom screen > Appearance.",
+                str(R.string.change_fonts_colours_wallpaper_and_idle),
                 style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
             )
         }
@@ -438,52 +542,156 @@ internal fun CustomizeTilesStep(
     val ctx = LocalContext.current
     val runtime = remember(ctx) { PanelRuntime.get(ctx) }
     val panel = remember(ctx) { PanelSettings(ctx) }
-    val snap by panel.snapshot.collectAsState()
+    val snap = panel.snapshot()
     val tiles = remember(snap) { QuickToggleModel(snap).activeKeys }
     val layout by runtime.layout.collectAsState()
 
-    fun openEditor() {
-        undo.before {
-            val savedTiles = runtime.getTileOrderState()
-            val savedLayout = runtime.layout.value
-            {
-                runtime.restoreTiles(savedTiles)
-                runtime.setLayout(savedLayout)
-            }
+    var pick by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun captureUndo() = undo.before {
+        val savedTiles = runtime.getTileOrderState()
+        val savedLayout = runtime.layout.value
+        {
+            runtime.restoreTiles(savedTiles)
+            runtime.setLayout(savedLayout)
         }
-        onOpenTileEditor()
     }
 
-    AiryStep(maxWidthDp = 640) {
+    AiryStep(maxWidthDp = 640, gap = 10) {
         PanelStepHeading(
-            "Your panel tiles",
+            str(R.string.your_panel),
             if (undo.changed) SealMood.PROUD else SealMood.PEEKING,
-            if (undo.changed) "Back from the editor! Love the layout." else "Which tiles do you reach for first?",
+            pick?.let { str(R.string.x_how_do_i_look, PanelPreset.valueOf(it).title) }
+                ?: if (undo.changed) str(R.string.back_from_the_editor_love_the_layout) else str(R.string.what_do_you_reach_for_first),
         )
-        val tips = buildList {
-            if (layout.fpsCard) add("Tap the FPS card to switch between 60 and 120 Hz.")
-            if (PanelTile.entries.any { it.key in tiles && it.supportsLongPress }) add("Hold a tile to open its settings, if it has any.")
-            if (PanelTile.DISPLAYS_OFF.key in tiles) add("Tap “Turn off displays” to leave your game running. Touch a screen to wake both.")
+        Row(Modifier.widthIn(max = 540.dp).fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+            PanelPreset.entries.forEach { preset ->
+                LayoutCard(preset, Modifier.weight(1f), picked = preset.over(layout) == layout) {
+                    captureUndo()
+                    runtime.setLayout(preset.over(layout))
+                    pick = preset.name
+                }
+            }
         }
-        tips.forEach { Txt(it, style = VoimaType.Body.copy(textAlign = TextAlign.Center)) }
         Card(modifier = Modifier.fillMaxWidth()) {
             NavRow(
-                "Add or remove tiles",
-                if (dualScreenLive) "Edit the bottom panel live on both screens"
-                else "Choose which quick toggles show up",
-                value = "${tiles.size} on",
-            ) { openEditor() }
+                str(R.string.edit_panel),
+                str(R.string.drag_its_parts_and_tiles_where_you_want_them),
+                value = str(R.string.x_on, tiles.size),
+            ) {
+                captureUndo()
+                pick = null
+                onOpenTileEditor()
+            }
         }
-        Txt(
-            "Rearrange tiles later in Bottom screen > Edit tiles.",
-            style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
-        )
+        if (PanelTile.entries.any { it.key in tiles && it.supportsLongPress }) {
+            Txt(str(R.string.hold_a_tile_to_open_its_settings_if_it_has), style = VoimaType.Muted.copy(textAlign = TextAlign.Center))
+        }
     }
 
     return StepActions()
 }
 
-// ---- Fan & cooling (four profile cards; Display 4 shows the real panel, whose Fan tile follows) --------
+// ---- Use both screens (the keyboard, and the launcher Swap leaves alone; Display 4 shows the real panel) ----------
+
+/** Everything the step can change. Putting the text field setting back also gives the player's own keyboard back. */
+private fun StepUndo.beforeBothScreens(runtime: PanelRuntime) = before {
+    val tiles = runtime.getTileOrderState()
+    val textFields = runtime.keyboardForTextFields
+    val stay = runtime.swapStayApps
+    {
+        runtime.restoreTiles(tiles)
+        runtime.keyboardForTextFields = textFields
+        runtime.swapStayApps = stay
+    }
+}
+
+@Composable
+internal fun BothScreensStep(undo: StepUndo, replaceStock: Boolean, onPickApps: () -> Unit): StepActions {
+    val ctx = LocalContext.current
+    val runtime = remember(ctx) { PanelRuntime.get(ctx) }
+    val panel = remember(ctx) { PanelSettings(ctx) }
+    val snap = panel.snapshot()
+    val layout by runtime.layout.collectAsState()
+    val keyboard = PanelTile.KEYBOARD.key in QuickToggleModel(snap).activeKeys
+    val hadKeyboard = remember { keyboard }
+    var added by remember { mutableStateOf(false) }
+    LaunchedEffect(added) {
+        if (!added) return@LaunchedEffect
+        val pages = runtime.uiState.mapNotNull { it.tilePages }.first { pages -> pages.any { PanelTile.KEYBOARD.key in it } }
+        runtime.requestQuickTogglePage(pages.indexOfFirst { PanelTile.KEYBOARD.key in it })
+    }
+
+    AiryStep(maxWidthDp = 760, gap = 10) {
+        PanelStepHeading(
+            str(R.string.use_both_screens),
+            if (keyboard) SealMood.CHEERING else SealMood.PEEKING,
+            if (keyboard) str(R.string.tap_tap_tap_typing_with_flippers) else str(R.string.two_screens_two_flippers),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Card(Modifier.weight(1f)) {
+                ToggleRow(str(R.string.keyboard_tile), keyboard, str(R.string.type_on_the_bottom_screen_or_use_it_as_a)) { on ->
+                    undo.beforeBothScreens(runtime)
+                    // One that was here keeps its place.
+                    if (on && !hadKeyboard) runtime.addTileLast(PanelTile.KEYBOARD.key) else runtime.setTileEnabled(PanelTile.KEYBOARD.key, on)
+                    added = on
+                }
+                ToggleRow(
+                    str(R.string.use_it_for_every_text_field),
+                    snap.keyboardForTextFields,
+                    if (replaceStock) str(R.string.in_place_of_androids_keyboard) else str(R.string.use_this_panel_for_the_ayn_button_first),
+                    enabled = replaceStock,
+                ) {
+                    undo.beforeBothScreens(runtime)
+                    runtime.keyboardForTextFields = it
+                }
+                if (swapOnPanel(snap, layout)) {
+                    NavRow(
+                        str(R.string.keep_your_game_launcher_in_place),
+                        str(R.string.when_you_swap_screens),
+                        value = if (snap.swapStayApps.isEmpty()) str(R.string.choose) else stayingSummary(snap.swapStayApps),
+                        onClick = onPickApps,
+                    )
+                }
+            }
+            if (!compactWidth()) KeyboardPicture()
+        }
+    }
+    return StepActions()
+}
+
+/** The keyboard as it opens on the bottom screen, in the panel's own theme and font. */
+@Composable
+private fun KeyboardPicture() {
+    val ctx = LocalContext.current
+    val runtime = remember(ctx) { PanelRuntime.get(ctx) }
+    val width = with(LocalDensity.current) { 250.dp.roundToPx() }
+    val picture = remember(runtime, width) {
+        val ui = runtime.uiState.value
+        keyboardPicture(ctx, KeyboardLook(ctx, ui.palette, ui.style, ui.font), width).asImageBitmap()
+    }
+    Image(picture, contentDescription = null, modifier = Modifier.width(250.dp).clip(RoundedCornerShape(14.dp)))
+}
+
+/** The apps Swap Screens leaves where they are, over the whole screen like Edit panel. */
+@Composable
+internal fun StayingAppsPage(panel: PanelSettings, s: PanelSettingsSnapshot, undo: StepUndo, onClose: () -> Unit) {
+    BackHandler(onBack = onClose)
+    val back = remember { FocusRequester() }
+    LaunchedEffect(Unit) { back.requestFocus() }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.focusRequester(back).focusGroup()) { SubPageTitle(str(R.string.use_both_screens), str(R.string.swap_screens), onClose) }
+        SwapScreensContent(rememberInstalledApps(), s.swapStayApps) { stay ->
+            undo.beforeBothScreens(panel.runtime)
+            panel.write { swapStayApps = stay }
+        }
+    }
+}
+
+// ---- Power and fan (the power mode and four fan profiles; Display 4 shows the real panel, whose Fan tile follows) --------
 
 private data class CoolingOption(
     val mode: FanMode,
@@ -491,15 +699,15 @@ private data class CoolingOption(
     val blurb: String,
 )
 
-private val COOLING_OPTIONS = listOf(
-    CoolingOption(FanMode.AUTO, "Auto", "Follows what you play: cool without the noise."),
-    CoolingOption(FanMode.BALANCED, "Balanced", "Steady airflow for everyday games."),
-    CoolingOption(FanMode.QUIET, "Quiet", "Low noise for indies, retro games and menus."),
-    CoolingOption(FanMode.PERFORMANCE, "Performance", "The most cooling, for heavy games."),
+private val COOLING_OPTIONS get() = listOf(
+    CoolingOption(FanMode.AUTO, str(R.string.auto), str(R.string.follows_what_you_play_cool_without_the_noise)),
+    CoolingOption(FanMode.BALANCED, str(R.string.balanced), str(R.string.steady_airflow_for_everyday_games)),
+    CoolingOption(FanMode.QUIET, str(R.string.quiet), str(R.string.low_noise_for_indies_retro_games_and_menus)),
+    CoolingOption(FanMode.PERFORMANCE, str(R.string.performance), str(R.string.the_most_cooling_for_heavy_games)),
 )
 
 @Composable
-internal fun CoolingStep(undo: StepUndo): StepActions {
+internal fun CoolingStep(undo: StepUndo, firstRun: Boolean): StepActions {
     val ctx = LocalContext.current
     val core = remember { VoimaPower.of(ctx) }
     val st by core.state.collectAsStateWithLifecycle()
@@ -507,7 +715,10 @@ internal fun CoolingStep(undo: StepUndo): StepActions {
     fun change(apply: () -> Unit) {
         undo.before {
             val was = core.state.value.settings
-            { core.setFanMode(was.fanMode) }
+            {
+                core.setMode(was.mode)
+                core.setFanMode(was.fanMode)
+            }
         }
         apply()
     }
@@ -520,20 +731,31 @@ internal fun CoolingStep(undo: StepUndo): StepActions {
     }
 
     val activeFan = st.settings.fanMode ?: FanMode.AUTO
-    AiryStep(maxWidthDp = 700) {
+    AiryStep(maxWidthDp = 700, gap = 6) {
         PanelStepHeading(
-            "Fan & cooling",
+            str(R.string.power_and_fan),
             SealMood.BREEZY,
             when (activeFan) {
-                FanMode.QUIET -> "Shh... I can hear my whiskers."
-                FanMode.PERFORMANCE -> "Whoosh! There go my whiskers!"
-                FanMode.BALANCED -> "A steady breeze. Just right!"
-                FanMode.AUTO -> "I'll take a breeze when it gets warm."
-                else -> "How does the breeze feel?"
+                FanMode.QUIET -> str(R.string.shh_i_can_hear_my_whiskers)
+                FanMode.PERFORMANCE -> str(R.string.whoosh_there_go_my_whiskers)
+                FanMode.BALANCED -> str(R.string.a_steady_breeze_just_right)
+                FanMode.AUTO -> str(R.string.ill_take_a_breeze_when_it_gets_warm)
+                else -> str(R.string.how_does_the_breeze_feel)
             },
         )
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            COOLING_OPTIONS.chunked(if (compactWidth()) 1 else 2).forEach { pair ->
+        // With Manage power off the Thor's own modes apply, and a pick here would do nothing.
+        if (st.settings.manage) {
+            Card(Modifier.fillMaxWidth()) {
+                SettingRow(str(R.string.power_mode), if (firstRun) str(R.string.auto_is_on_unless_you_pick_another) else null) {
+                    ChoiceChips(shownModes(st.settings.mode, advanced = false), st.settings.mode, Banner::modeName) {
+                        change { core.setMode(it) }
+                    }
+                }
+            }
+        }
+        Txt(str(R.string.fan), Modifier.fillMaxWidth().padding(start = 16.dp), style = VoimaType.Label)
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            COOLING_OPTIONS.chunked(2).forEach { pair ->
                 // Cards in a row share their height, so the grid stays even whatever the text wraps to.
                 Row(
                     Modifier.fillMaxWidth().height(IntrinsicSize.Min),
@@ -547,10 +769,6 @@ internal fun CoolingStep(undo: StepUndo): StepActions {
                 }
             }
         }
-        Txt(
-            "Custom curves and live readings are in Power > Fan.",
-            style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
-        )
     }
     return StepActions()
 }
@@ -564,8 +782,8 @@ private fun CoolingCard(option: CoolingOption, selected: Boolean, modifier: Modi
             .focusClick(PickShape, role = Role.RadioButton, onClick = onClick)
             .background(Voima.Raised, PickShape)
             .pickBorder(selected)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Txt(option.title, style = VoimaType.RowTitle)
@@ -578,25 +796,15 @@ private fun CoolingCard(option: CoolingOption, selected: Boolean, modifier: Modi
 @Composable
 private fun RecommendedBadge() {
     Box(Modifier.background(Voima.Accent.copy(alpha = 0.14f), ChipShape).padding(horizontal = 10.dp, vertical = 2.dp)) {
-        Txt("Recommended", style = VoimaType.Label.copy(color = Voima.Accent))
+        Txt(str(R.string.recommended), style = VoimaType.Label.copy(color = Voima.Accent))
     }
-}
-
-/** The big core's and the GPU's limit [mode] sets, as the wizard shows them; "-" while the tables are unknown. */
-internal fun modeLimits(mode: PowerMode, custom: Limits, tables: Tables?): Pair<String, String> {
-    tables ?: return "-" to "-"
-    val caps = ModeCaps.of(mode, tables.policies, tables.gpu, custom)
-    val big = tables.policies.firstOrNull { ThorLayout.BIG_CPU in it.cpus } ?: tables.policies.maxByOrNull { it.id }
-    val bigText = big?.let { caps.cpuKhz[it.id] }?.let(::khzAsMhz) ?: "-"
-    val gpuText = tables.gpu?.let { g -> caps.gpuLevel?.let { khzAsMhz(g.khz(it)) } } ?: "-"
-    return bigText to gpuText
 }
 
 // ---- Stick Lights (conditional: Thor only; Display 4 shows glowing sticks + glowing seal) --------------
 
-private const val THORS_OWN = "Thor's own"
+internal val THORS_OWN: String get() = str(R.string.thors_own)
 
-/** Section 8's built-ins, after the owner's presets; Breathe and Temperature are left to the page. */
+/** The built-in presets the step offers after the owner's own; Breathe and Temperature are left to the page. */
 private val STEP_BUILT_INS = listOf("thor_blue", "ice", "ember", "white", "rainbow", "battery").map { "builtin:$it" }
 private const val STEP_CHIPS = 8
 
@@ -604,7 +812,7 @@ private const val STEP_CHIPS = 8
 internal fun stepPresets(all: List<Preset>): List<Preset> = all.filter { !it.builtIn || it.id in STEP_BUILT_INS }.take(STEP_CHIPS - 1)
 
 /** The chip the step shows selected, as Finish lists it. */
-internal fun lightsChoice(s: LightsState): String = if (!s.manage) THORS_OWN else s.selected?.name ?: "Custom"
+internal fun lightsChoice(s: LightsState): String = if (!s.manage) THORS_OWN else s.selected?.name ?: str(R.string.custom)
 
 /** What the step found when it opened: whether the sticks were lit, and the colours the Thor shows on its own. */
 private class LightsFound(val sticksOn: Boolean, val own: StickPair?)
@@ -643,7 +851,7 @@ internal fun LightsStep(
     val own = found?.own ?: StickPair.parse(s.hardware.colour)
     val presets = stepPresets(s.presets)
     val selected = s.selected
-    val lead = if (s.manage && presets.none { it.id == selected?.id }) selected?.name ?: "Custom" else null
+    val lead = if (s.manage && presets.none { it.id == selected?.id }) selected?.name ?: str(R.string.custom) else null
 
     val activePair = if (s.manage) {
         StickPair(s.look.left, s.look.right)
@@ -653,7 +861,7 @@ internal fun LightsStep(
     val leftArgb = Color(activePair.left.r, activePair.left.g, activePair.left.b).toArgb()
     val rightArgb = Color(activePair.right.r, activePair.right.g, activePair.right.b).toArgb()
 
-    LaunchedEffect(dualScreenLive, leftArgb, rightArgb, s.brightness, s.manage, selected?.name) {
+    LifecycleStartEffect(dualScreenLive, leftArgb, rightArgb, s.brightness, s.manage, selected?.name) {
         if (dualScreenLive) {
             runtime.setSetupCompanion(
                 SetupCompanionState(
@@ -668,15 +876,16 @@ internal fun LightsStep(
                 ),
             )
         }
+        onStopOrDispose {}
     }
 
     AiryStep(maxWidthDp = 700) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Txt(
-                "Stick lights",
+                str(R.string.stick_lights_2),
                 style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp, textAlign = TextAlign.Center),
             )
-            Txt("Your sticks change as you pick.", style = VoimaType.Muted.copy(textAlign = TextAlign.Center))
+            Txt(str(R.string.your_sticks_change_as_you_pick), style = VoimaType.Muted.copy(textAlign = TextAlign.Center))
             s.inEffect.line?.takeIf { s.inEffect != InEffect.ThorsOwn }?.let { Txt(it, style = VoimaType.Muted) }
             s.problem?.let { Txt(it, style = VoimaType.Muted.copy(color = Voima.Error), maxLines = 1) }
         }
@@ -701,7 +910,7 @@ internal fun LightsStep(
 
         Card(modifier = Modifier.fillMaxWidth()) {
             // Only when the sticks were off at the start, so a pick is never invisible; it never comes or goes mid-step.
-            if (found?.sticksOn == false) ToggleRow("Sticks", s.sticksOn) { v -> change { lights.setSticks(v) } }
+            if (found?.sticksOn == false) ToggleRow(str(R.string.sticks), s.sticksOn) { v -> change { lights.setSticks(v) } }
             BrightnessSlider(s.brightness) { change { lights.setBrightness(it) } }
         }
     }
@@ -733,8 +942,9 @@ internal fun ReplayStep(
         runtime.screenshotTargetMode = t.value
     }
 
-    var enabled by remember { mutableStateOf(suggestReplay || prefs.enabled) }
-    LaunchedEffect(dualScreenLive, enabled, prefs.length) {
+    // Saved until Continue, so a new text size or language doesn't suggest again what the player just switched off.
+    var enabled by rememberSaveable { mutableStateOf(suggestReplay || prefs.enabled) }
+    LifecycleStartEffect(dualScreenLive, enabled, prefs.length) {
         if (dualScreenLive) {
             runtime.setSetupCompanion(
                 SetupCompanionState(
@@ -747,6 +957,7 @@ internal fun ReplayStep(
                 ),
             )
         }
+        onStopOrDispose {}
     }
 
     AiryStep(maxWidthDp = 620) {
@@ -754,36 +965,36 @@ internal fun ReplayStep(
             if (!dualScreenLive) SealCompanion(mood = SealMood.PLAYFUL, size = 60.dp)
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Txt(
-                    "Replay & screenshots",
+                    str(R.string.replay_screenshots),
                     style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp, textAlign = TextAlign.Center),
                 )
                 Txt(
-                    "Choose what to save while you play.",
+                    str(R.string.choose_what_to_save_while_you_play),
                     style = VoimaType.Body.copy(fontSize = 16.sp, color = Voima.Muted, textAlign = TextAlign.Center),
                 )
             }
         }
         Card(modifier = Modifier.fillMaxWidth()) {
             ToggleRow(
-                "Instant replay",
+                str(R.string.instant_replay_2),
                 enabled,
-                "Save the last ${prefs.length.label} to your gallery. Replay may use temporary storage.",
+                str(R.string.save_the_last_x_to_your_gallery_replay_may, prefs.length.label),
             ) { enabled = it }
             ChoiceRow(
-                "Screenshot captures",
-                if (shotTarget == ScreenshotTarget.ASK) "The controller shortcut captures the top screen."
-                else "Which screen to save with the Screenshot tile",
+                str(R.string.screenshot_captures),
+                if (shotTarget == ScreenshotTarget.ASK) str(R.string.the_controller_shortcut_captures_the_top)
+                else str(R.string.which_screen_to_save_with_the_screenshot),
                 ScreenshotTarget.entries,
                 shotTarget,
                 ::screenshotTargetLabel,
             ) { pickShotTarget(it) }
         }
         Txt(
-            "Choose Always or Games only, clip length, audio and shortcuts later in Capture.",
+            str(R.string.choose_always_or_games_only_clip_length),
             style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
         )
     }
-    return StepActions(if (enabled && !prefs.enabled) "Turn on instant replay" else "Continue") {
+    return StepActions(if (enabled && !prefs.enabled) str(R.string.turn_on_instant_replay) else str(R.string.t_continue)) {
         settings.update { it.copy(enabled = enabled) }
     }
 }
@@ -802,7 +1013,7 @@ internal fun SleepStep(
     val runtime = remember(ctx) { PanelRuntime.get(ctx) }
     val original = remember { VoimaSleep.settings(ctx).value }
     // Stage the offer until Continue. Skip and Back must never write the suggested defaults.
-    var sleep by remember {
+    var sleep by rememberSaveable {
         val fresh = firstRun && !VoimaSleep.hasSavedSettings(ctx)
         mutableStateOf(
             if (fresh) original.copy(enabled = true, wifiOff = true, bluetoothOff = true, batterySaverOn = true, deepDoze = true)
@@ -810,7 +1021,7 @@ internal fun SleepStep(
         )
     }
 
-    LaunchedEffect(dualScreenLive, sleep.enabled) {
+    LifecycleStartEffect(dualScreenLive, sleep.enabled) {
         if (dualScreenLive) {
             runtime.setSetupCompanion(
                 SetupCompanionState(
@@ -822,31 +1033,32 @@ internal fun SleepStep(
                 ),
             )
         }
+        onStopOrDispose {}
     }
 
     val basics: @Composable () -> Unit = {
         Card(modifier = Modifier.fillMaxWidth()) {
-            ToggleRow("Manage sleep", sleep.enabled) { sleep = sleep.copy(enabled = it) }
-            ToggleRow("Turn off Wi-Fi", sleep.wifiOff, enabled = sleep.enabled) { sleep = sleep.copy(wifiOff = it) }
-            ToggleRow("Turn off Bluetooth", sleep.bluetoothOff, enabled = sleep.enabled) { sleep = sleep.copy(bluetoothOff = it) }
-            ToggleRow("Turn off location", sleep.locationOff, enabled = sleep.enabled) { sleep = sleep.copy(locationOff = it) }
+            ToggleRow(str(R.string.manage_sleep), sleep.enabled) { sleep = sleep.copy(enabled = it) }
+            ToggleRow(str(R.string.turn_off_wi_fi), sleep.wifiOff, enabled = sleep.enabled) { sleep = sleep.copy(wifiOff = it) }
+            ToggleRow(str(R.string.turn_off_bluetooth), sleep.bluetoothOff, enabled = sleep.enabled) { sleep = sleep.copy(bluetoothOff = it) }
+            ToggleRow(str(R.string.turn_off_location), sleep.locationOff, enabled = sleep.enabled) { sleep = sleep.copy(locationOff = it) }
         }
     }
     val power: @Composable ColumnScope.() -> Unit = {
         Card(modifier = Modifier.fillMaxWidth()) {
-            ToggleRow("Enable Battery Saver", sleep.batterySaverOn, enabled = sleep.enabled) { sleep = sleep.copy(batterySaverOn = it) }
+            ToggleRow(str(R.string.enable_battery_saver), sleep.batterySaverOn, enabled = sleep.enabled) { sleep = sleep.copy(batterySaverOn = it) }
             ToggleRow(
-                "Deep Doze", sleep.deepDoze, "Messages and downloads may be delayed.", enabled = sleep.enabled,
+                str(R.string.deep_doze), sleep.deepDoze, str(R.string.messages_and_downloads_may_be_delayed), enabled = sleep.enabled,
             ) { sleep = sleep.copy(deepDoze = it) }
             // The left column extends lower. Down from the last switch should reach the footer.
             Box(Modifier.focusProperties { down = primary }) {
                 ToggleRow(
-                    "Pause the game", sleep.pauseGame, "Some games may have trouble resuming.", enabled = sleep.enabled,
+                    str(R.string.pause_the_game), sleep.pauseGame, str(R.string.some_games_may_have_trouble_resuming), enabled = sleep.enabled,
                 ) { sleep = sleep.copy(pauseGame = it) }
             }
         }
         Txt(
-            "Lid guard and schedules are in Sleep. Tailscale and Key Mapper appear there if installed.",
+            str(R.string.lid_guard_and_schedules_are_in_sleep),
             style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
         )
     }
@@ -858,7 +1070,7 @@ internal fun SleepStep(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Txt("Sleep & lid", style = VoimaType.Title.copy(fontSize = 26.sp, lineHeight = 30.sp))
+            Txt(str(R.string.sleep_lid), style = VoimaType.Title.copy(fontSize = 26.sp, lineHeight = 30.sp))
             if (compactWidth()) {
                 basics()
                 power()
@@ -870,7 +1082,7 @@ internal fun SleepStep(
             }
         }
     }
-    return StepActions(if (sleep.enabled && !original.enabled) "Turn on sleep" else "Continue") {
+    return StepActions(if (sleep.enabled && !original.enabled) str(R.string.turn_on_sleep) else str(R.string.t_continue)) {
         VoimaSleep.applySetup(ctx, sleep)?.let { Toasts.show(ctx, it) }
     }
 }
@@ -891,15 +1103,20 @@ internal fun FinishStep(
     val conflicts = remember { Conflict.installed(ctx) }
     val shortcuts = remember(replaceStock) {
         buildList {
-            if (!replaceStock) add(ShortcutHint("Tap AYN", "Open the stock panel"))
-            if (replaceStock && runtime.hwShortPressEnabled) add(ShortcutHint("Tap AYN", "Open or close the bottom panel"))
-            if (replaceStock && runtime.hwLongPressEnabled) add(ShortcutHint("Hold AYN", "Turn the bottom screen off"))
-            if (runtime.layout.value.fpsCard) add(ShortcutHint("Tap FPS card", "Switch 60 / 120 Hz"))
-            add(ShortcutHint("Bottom screen", "Edit tiles and themes"))
+            if (!replaceStock) add(ShortcutHint(str(R.string.tap_ayn), str(R.string.open_the_stock_panel)))
+            if (replaceStock && runtime.hwShortPressEnabled) add(ShortcutHint(str(R.string.tap_ayn), str(R.string.open_or_close_the_bottom_panel)))
+            if (replaceStock && runtime.hwLongPressEnabled) add(ShortcutHint(str(R.string.hold_ayn), str(R.string.turn_the_bottom_screen_off)))
+            if (PanelTile.KEYBOARD.key in runtime.getTileOrderState().enabledKeys()) {
+                add(ShortcutHint(str(R.string.keyboard_tile), str(R.string.keyboard_and_touchpad)))
+            } else if (replaceStock && runtime.keyboardForTextFields) {
+                add(ShortcutHint(str(R.string.tap_a_text_field), str(R.string.type_on_the_bottom_screen)))
+            }
+            if (PanelPart.FPS in runtime.layout.value) add(ShortcutHint(str(R.string.tap_fps_card), str(R.string.switch_60_120_hz)))
+            add(ShortcutHint(str(R.string.bottom_screen), str(R.string.edit_the_panel_and_its_theme)))
         }
     }
 
-    LaunchedEffect(dualScreenLive) {
+    LifecycleStartEffect(dualScreenLive) {
         if (dualScreenLive) {
             runtime.setSetupCompanion(
                 SetupCompanionState(
@@ -910,13 +1127,14 @@ internal fun FinishStep(
                 ),
             )
         }
+        onStopOrDispose {}
     }
 
     AiryStep(maxWidthDp = 700) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             if (!dualScreenLive) SealCompanion(mood = SealMood.CHEERING, size = 68.dp)
             Txt(
-                "You're all set!",
+                str(R.string.youre_all_set),
                 style = VoimaType.Title.copy(fontSize = 28.sp, lineHeight = 34.sp, textAlign = TextAlign.Center),
             )
         }
@@ -936,7 +1154,7 @@ internal fun FinishStep(
                                 .weight(1f)
                                 .background(Voima.Raised, RoundedCornerShape(18.dp))
                                 .border(1.dp, Voima.Border.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
-                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                                .padding(horizontal = 16.dp, vertical = if (compactWidth()) 9.dp else 13.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -950,6 +1168,7 @@ internal fun FinishStep(
                             Txt(item.label, style = VoimaType.Body.copy(fontSize = 14.sp, lineHeight = 18.sp))
                         }
                     }
+                    if (pair.size == 1 && !compactWidth()) Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -972,6 +1191,6 @@ internal fun FinishStep(
 /** "Also installed: another power app and another sleep app. Uninstall them: both would drive the same hardware." */
 internal fun conflictLine(conflicts: List<Conflict>): String {
     val names = conflicts.map { it.label }
-    val list = if (names.size < 2) names.joinToString() else names.dropLast(1).joinToString() + " and " + names.last()
-    return "Also installed: $list. Uninstall ${if (names.size == 1) "it" else "them"}: both would drive the same hardware."
+    val list = if (names.size < 2) names.joinToString() else names.dropLast(1).joinToString() + str(R.string.and) + names.last()
+    return str(R.string.also_installed_x_uninstall_x_both_would, list, if (names.size == 1) "it" else "them")
 }

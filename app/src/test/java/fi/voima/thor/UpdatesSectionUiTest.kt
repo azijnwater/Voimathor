@@ -35,7 +35,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** About > Updates driven with the controller: A runs the row's step, D-pad moves to the switch, A flips it. */
+/** System > Updates driven with the controller: A runs the row's step, D-pad moves to the switch, A flips it. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w832dp-h1400dp-land-xxhdpi")
@@ -137,15 +137,14 @@ class UpdatesSectionUiTest {
     @Test fun promptAsksOncePerOpenWithLaterFocused() {
         var waiting by mutableStateOf<Release?>(release)
         var open by mutableStateOf(1)
-        var laters = 0
-        var installed = 0
+        val laters = mutableListOf<Release>()
         rule.setContent {
-            VoimaTheme { UpdatePrompt(open, waiting, onInstall = { installed++; waiting = null }, onLater = { laters++ }) }
+            VoimaTheme { UpdatePrompt(open, waiting, onInstall = { installs += it; waiting = null }, onLater = { laters += it }) }
         }
         rule.onNodeWithText("Install Voimathor 0.2.0?").assertIsDisplayed()
         rule.onNodeWithText("Later").assertIsFocused()
         press("Later", Key.DirectionCenter)
-        assertEquals(1, laters)
+        assertEquals(listOf(release), laters)
         rule.onAllNodesWithText("Install Voimathor 0.2.0?").assertCountEquals(0)
         // Still waiting (the updater keeps it when not snoozed): not again in this open.
         waiting = release.copy(version = Version(0, 3, 0))
@@ -157,7 +156,7 @@ class UpdatesSectionUiTest {
         press("Later", Key.DirectionLeft)
         rule.onNodeWithText("Install").assertIsFocused()
         press("Install", Key.DirectionCenter)
-        assertEquals(1, installed)
+        assertEquals(listOf(release.copy(version = Version(0, 3, 0))), installs)
         rule.onAllNodesWithText("Install Voimathor 0.3.0?").assertCountEquals(0)
         // Installed or snoozed elsewhere: it goes away.
         open = 3
@@ -201,11 +200,20 @@ class UpdatesSectionUiTest {
     }
 
     @Test fun debugBuildSaysUpdatesAreOffAndOffersNothing() {
-        state = UpdateState.Off
+        offersNothing(UpdateState.Off.DEBUG, "Off in debug builds")
+    }
+
+    @Test fun theLiteTestSaysItDoesNotUpdateItselfAndWhereNewerOnesAre() {
+        offersNothing(UpdateState.Off.LITE, "This test version doesn't update itself")
+        rule.onNodeWithText("Look for a newer Thor Lite test on Voimathor's GitHub releases page.").assertIsDisplayed()
+    }
+
+    private fun offersNothing(off: UpdateState.Off, title: String) {
+        state = off
         show()
-        rule.onNodeWithText("Off in debug builds").assertIsDisplayed()
-        rule.onNodeWithText("Off in debug builds").requestFocus()
-        press("Off in debug builds", Key.DirectionCenter)
+        rule.onNodeWithText(title).assertIsDisplayed()
+        rule.onNodeWithText(title).requestFocus()
+        press(title, Key.DirectionCenter)
         assertEquals(emptyList<UpdateAction>(), actions)
         rule.onAllNodesWithText("Download updates automatically").assertCountEquals(0)
         rule.onAllNodesWithText("Channel").assertCountEquals(0)

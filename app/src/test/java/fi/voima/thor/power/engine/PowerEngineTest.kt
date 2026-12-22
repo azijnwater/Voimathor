@@ -44,6 +44,7 @@ class PowerEngineTest {
 
     private fun newEngine() = PowerEngine(
         store, port, port.fs, { readings }, loop, wake,
+        vendorFanMode = { port.settings["fan_mode"]?.toIntOrNull() },
         vendorPerfMode = { port.settings["performance_mode"]?.toIntOrNull() }, now = { loop.now },
     )
 
@@ -82,6 +83,19 @@ class PowerEngineTest {
         loop.runReady()
         tick()
         assertEquals(emptyList<List<Step>>(), port.batches)
+    }
+
+    @Test fun setGameInsideTickUpdatesInlineBeforeLaterTickListeners() {
+        store.setMode(PowerMode.AUTO)
+        running()
+        val seenBySecondListener = mutableListOf<String?>()
+        engine.addTickListener { engine.setGame(game) }
+        engine.addTickListener { seenBySecondListener += engine.gameInFront }
+        loop.runReady()
+
+        tick()
+        assertEquals(listOf<String?>(game), seenBySecondListener)
+        assertEquals(game, engine.gameInFront)
     }
 
     @Test fun recordsTheGovernorInTheLedgerBeforeWriting() {
@@ -356,6 +370,31 @@ class PowerEngineTest {
         assertNull(store.ledger.perfModeBefore)
     }
 
+    /** Voimathor was disabled: the helper handed back by itself, and the owner picked High Performance since. */
+    @Test fun aModePickedWhilePowerWasGoneReplacesTheOldRecord() {
+        store.editLedger { it.perfMode(0).governor(0, "schedutil") }
+        port.settings["performance_mode"] = "2"
+        store.setMode(PowerMode.BALANCED)
+        running()
+        assertEquals("0", port.settings["performance_mode"])
+        assertEquals(2, store.ledger.perfModeBefore)
+        assertEquals("the helper hands back the new mode if power dies again", 2, port.pushes.last().perfModeBefore)
+        engine.setRun(false)
+        loop.runReady()
+        assertEquals("2", port.settings["performance_mode"])
+    }
+
+    @Test fun aRestartIntoStockKeepsTheModePickedWhilePowerWasGone() {
+        store.editLedger { it.perfMode(0) }
+        port.settings["performance_mode"] = "2"
+        store.setPerGame(true)
+        store.saveGame(GameSettings(game, mode = GameMode.Stock))
+        engine.setGame(game)
+        running()
+        assertEquals("2", port.settings["performance_mode"])
+        assertNull(store.ledger.perfModeBefore)
+    }
+
     @Test fun startHandsBackFirstWhenTheLedgerIsDirty() {
         store.editLedger { it.frameCap("com.old.game").governor(0, "schedutil") }
         running()
@@ -378,6 +417,23 @@ class PowerEngineTest {
         assertFalse(port.started)
         assertTrue(store.ledger.isEmpty)
         assertNull(engine.desired.value)
+    }
+
+    @Test fun aFrameCapAndroidRefusesIsNotAskedForOnEveryTick() {
+        running()
+        fun asked() = port.commands().count { it == "cmd game set --mode 2 --fps 60 $game" }
+        port.failing += "cmd game set --mode 2 --fps 60 $game"
+        engine.setGame(game)
+        engine.setAuto(AutoOutput(game, 5, parkBig = true, frameFps = 60))
+        repeat(20) { tick() }
+        assertEquals(Reconciler.MAX_FRAME_TRIES, asked())
+
+        // Opening the game again tries again.
+        engine.setAuto(null)
+        tick()
+        engine.setAuto(AutoOutput(game, 5, parkBig = true, frameFps = 60))
+        repeat(20) { tick() }
+        assertEquals(2 * Reconciler.MAX_FRAME_TRIES, asked())
     }
 
     @Test fun autoFrameCapIsRecordedBeforeItIsSetAndClearedAfter() {
@@ -440,6 +496,45 @@ class PowerEngineTest {
         change { store.setFanMode(null) }
         assertEquals("5", port.settings["fan_mode"])
         assertFalse(store.ledger.fanDriven)
+    }
+
+    @Test fun manageOffPutsTheAynFanModeBack() {
+        port.settings["fan_mode"] = "5"
+        store.setFanMode(FanMode.QUIET)
+        running()
+        assertEquals("6", port.settings["fan_mode"])
+        engine.setRun(false)
+        loop.runReady()
+        assertEquals("5", port.settings["fan_mode"])
+        assertFalse(store.ledger.fanDriven)
+    }
+
+    /** The app was killed and the helper handed back: the next start must not forget what AYN's mode was. */
+    @Test fun anAynFanModePickedWhileVoimathorWasOffIsTheOnePutBack() {
+        store.setFanMode(FanMode.QUIET)
+        store.editLedger { it.fan(4) }
+        port.settings["fan_mode"] = "1"
+        running()
+        assertEquals("6", port.settings["fan_mode"])
+        assertEquals(1, store.ledger.fanBefore)
+        assertFalse("taken over at once, not handed back first", port.commands().any { it == "settings put system fan_mode 1" })
+        engine.setRun(false)
+        loop.runReady()
+        assertEquals("1", port.settings["fan_mode"])
+    }
+
+    /** After a restart of the Thor nobody handed back: passthrough, and Smart under Thor's own, are power's doing. */
+    @Test fun aFanModePowerLeftBehindDoesNotReplaceTheRecordedOne() {
+        for ((mode, left) in listOf(FanMode.QUIET to "6", FanMode.STOCK to "4")) {
+            store.setFanMode(mode)
+            store.editLedger { it.fanRestored().fan(5) }
+            port.settings["fan_mode"] = left
+            running()
+            assertEquals("$mode", 5, store.ledger.fanBefore)
+            engine.setRun(false)
+            loop.runReady()
+            assertEquals("$mode", "5", port.settings["fan_mode"])
+        }
     }
 
     @Test fun offStaysOffWhileCoolAndRunsUntilTheThorCools() {
@@ -731,6 +826,31 @@ class PowerEngineTest {
         assertTrue(port.batches.isEmpty())
     }
 
+    @Test fun nonTickSyncDoesNotReadSensors() {
+        var reads = 0
+        val e = PowerEngine(
+            store, port, port.fs, { reads++; readings }, loop, wake,
+            vendorPerfMode = { port.settings["performance_mode"]?.toIntOrNull() }, now = { loop.now },
+        )
+        store.setFanMode(FanMode.QUIET)
+        store.setLowerClocksAsleep(true)
+        e.start(run = true, screenOn = true)
+        loop.runReady()
+        port.up(1)
+        loop.runReady()
+        assertEquals("connect sync(fromTick=false) must not read sensors", 0, reads)
+
+        store.setMode(PowerMode.BALANCED)
+        e.settingsChanged()
+        loop.runReady()
+        assertEquals("settingsChanged sync(fromTick=false) must not read sensors", 0, reads)
+
+        e.setScreen(false)
+        e.onSleepStarted()
+        loop.runReady()
+        assertEquals("screenOff/sleep sync(fromTick=false) must not read sensors", 0, reads)
+    }
+
     @Test fun powerNeverWritesALightKey() {
         // lights.md section 11: power's old light setting stays in its file, unread; only lights write the sticks.
         context.getSharedPreferences(PowerStore.FILE, Context.MODE_PRIVATE).edit()
@@ -885,5 +1005,66 @@ class PowerEngineTest {
         engine.settingsChanged()
         loop.runReady()
         assertEquals(startsBefore + 1, port.startCount)
+    }
+
+    @Test fun fanPreviewClearsOnScreenOffAndPowerStop() {
+        store.setFanMode(FanMode.QUIET)
+        running()
+        val normalFan = engine.desired.value?.fan
+        engine.previewFan(90)
+        loop.runReady()
+        val previewFan = engine.desired.value?.fan as FanWant.Custom
+        assertEquals(listOf(fi.voima.thor.power.store.FanPoint(30, 90), fi.voima.thor.power.store.FanPoint(95, 90)), previewFan.curve)
+
+        // Screen off clears preview so waking does not resume a stale fan audition.
+        engine.setScreen(false)
+        loop.runReady()
+        engine.setScreen(true)
+        loop.runReady()
+        assertEquals("preview must be cleared after screen-off", normalFan, engine.desired.value?.fan)
+
+        // Stopping power also clears preview so restarting does not resume it.
+        engine.previewFan(85)
+        loop.runReady()
+        assertEquals(listOf(fi.voima.thor.power.store.FanPoint(30, 85), fi.voima.thor.power.store.FanPoint(95, 85)), (engine.desired.value?.fan as FanWant.Custom).curve)
+        engine.setRun(false)
+        loop.runReady()
+        engine.setRun(true)
+        loop.runReady()
+        port.up(2)
+        loop.runReady()
+        assertEquals("preview must be cleared after power stop", normalFan, engine.desired.value?.fan)
+    }
+
+    @Test fun lateFanPreviewWhileScreenOffOrStoppedIsIgnoredAndStopClearsAutoFan() {
+        store.setFanMode(FanMode.AUTO)
+        running()
+        val normalFan = engine.desired.value?.fan
+        // Tick once so Auto fan picks a tier.
+        loop.advance(1_000)
+        assertEquals(AutoTier.QUIET, engine.autoFan.value)
+
+        // A late previewFan posted after screen-off must not stick and apply on wake.
+        engine.setScreen(false)
+        loop.runReady()
+        engine.previewFan(90)
+        loop.runReady()
+        engine.setScreen(true)
+        loop.runReady()
+        assertEquals("late preview while screen off must be ignored", normalFan, engine.desired.value?.fan)
+
+        // Stopping power clears autoFan immediately instead of leaving the stale tier in state.
+        engine.setRun(false)
+        loop.runReady()
+        assertEquals(null, engine.autoFan.value)
+
+        // A late previewFan posted while stopped must not stick when power starts again.
+        engine.previewFan(80)
+        loop.runReady()
+        engine.setRun(true)
+        loop.runReady()
+        port.up(2)
+        loop.runReady()
+        assertEquals("late preview while stopped must be ignored", normalFan, engine.desired.value?.fan)
     }
 }

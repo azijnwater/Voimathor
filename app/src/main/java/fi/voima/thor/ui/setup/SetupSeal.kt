@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -25,6 +26,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
@@ -38,6 +40,8 @@ import kotlin.math.sin
 
 /** What Voima, the setup seal, is doing on each step. Each mood is a pose of the one logo drawing. */
 enum class SealMood {
+    /** Language: balancing a globe on the head. */
+    WORLDLY,
     /** Welcome: waving hello. */
     WAVING,
     /** Waiting for the player. */
@@ -82,6 +86,18 @@ private val SHADOW = Color(0x22102A54)
 private val REC_GREEN = Color(0xFF34D399)
 private val SLEEP_INK = Color(0xFF818CF8)
 private val BREEZE = Color(0x994A8FF0)
+private val SEA_TOP = Color(0xFF8CC4FF)
+private val SEA_BOTTOM = Color(0xFF4A8FF0)
+private val LAND_FILL = Color(0xFF6FCF97)
+
+/** Where the globe's land lies around it (0 to 1), its height from the middle, and its size, in logo units. */
+private val LAND = listOf(
+    Triple(0.34f, -2.6f, Size(6.2f, 4.4f)),
+    Triple(0.41f, 0.6f, Size(3.6f, 4.8f)),
+    Triple(0.60f, 2.4f, Size(6.4f, 3.8f)),
+    Triple(0.66f, -3.2f, Size(3.4f, 2.4f)),
+    Triple(0.90f, 0.4f, Size(6f, 5.4f)),
+)
 
 private val LEFT_EYE = Offset(46.8f, 48.2f)
 private val RIGHT_EYE = Offset(61.2f, 48.2f)
@@ -153,6 +169,7 @@ fun SealCompanion(
             }
             drawOval(SHADOW, topLeft = Offset(34f, 72.7f), size = Size(40f, 7.6f))
             val tilt = when (mood) {
+                SealMood.WORLDLY -> wave * 2.5f
                 SealMood.PEEKING -> 9f + wave * 3f
                 SealMood.BREEZY -> -6f + wave * 3f
                 SealMood.SLEEPY -> -7f
@@ -161,6 +178,8 @@ fun SealCompanion(
             }
             withTransform({
                 translate(0f, bobUnits)
+                // The globe needs the room above the head.
+                if (mood == SealMood.WORLDLY) scale(0.84f, 0.84f, Offset(54f, 78f))
                 rotate(tilt, CENTRE)
             }) { drawSeal(mood, wave, phase, blinking) }
         }
@@ -182,6 +201,7 @@ private fun DrawScope.drawSeal(mood: SealMood, wave: Float, phase: Float, blinki
     // Positive degrees turn clockwise: the right flipper goes down, the left one goes up.
     val right = when (mood) {
         SealMood.WAVING -> -18f + wave * 25f
+        SealMood.WORLDLY -> -4f + wave * 10f
         SealMood.PROUD -> -24f + wave * 9f
         SealMood.CHEERING -> -10f + wave * 8f
         SealMood.PLAYFUL -> wave * 6f
@@ -191,6 +211,7 @@ private fun DrawScope.drawSeal(mood: SealMood, wave: Float, phase: Float, blinki
     }
     val left = when (mood) {
         SealMood.CHEERING -> 52f - wave * 8f
+        SealMood.WORLDLY -> 58f + wave * 8f
         SealMood.GLOWING -> 34f - wave * 15f
         else -> 0f
     }
@@ -205,7 +226,11 @@ private fun DrawScope.drawSeal(mood: SealMood, wave: Float, phase: Float, blinki
     drawOval(Color(0xB8FFFFFF), Offset(43.2f, 56.3f), Size(21.6f, 17f))
 
     val closed = mood == SealMood.SLEEPY || (blinking && mood != SealMood.CHEERING)
-    val look = if (mood == SealMood.PEEKING) Offset(0f, 0.7f) else Offset.Zero
+    val look = when (mood) {
+        SealMood.PEEKING -> Offset(0f, 0.7f)
+        SealMood.WORLDLY -> Offset(0f, -0.7f)
+        else -> Offset.Zero
+    }
     drawEye(LEFT_EYE + look, closed, happy = mood == SealMood.CHEERING)
     drawEye(RIGHT_EYE + look, closed, happy = mood == SealMood.CHEERING || mood == SealMood.PROUD)
 
@@ -216,6 +241,7 @@ private fun DrawScope.drawSeal(mood: SealMood, wave: Float, phase: Float, blinki
     drawPath(WHISKERS, OUTLINE.copy(alpha = 0.8f), style = Stroke(1f, cap = StrokeCap.Round))
 
     when (mood) {
+        SealMood.WORLDLY -> drawGlobe(Offset(54f - wave * 0.8f, 27f), 7.6f, phase)
         SealMood.PROUD, SealMood.CHEERING -> {
             val shine = 3.2f + 0.6f * wave
             drawSparkle(Offset(76f, 38f), shine)
@@ -237,6 +263,20 @@ private fun DrawScope.drawSeal(mood: SealMood, wave: Float, phase: Float, blinki
         SealMood.PLAYFUL -> drawCircle(REC_GREEN.copy(alpha = 0.6f + 0.4f * sin(phase * 2f * PI).toFloat().coerceAtLeast(0f)), 2.2f, Offset(76f, 40f))
         else -> Unit
     }
+}
+
+/** A little world, turning once while Voima balances it. The land is made up, so it stands for no country. */
+private fun DrawScope.drawGlobe(centre: Offset, radius: Float, phase: Float) {
+    val rim = Path().apply { addOval(Rect(centre, radius)) }
+    drawPath(rim, Brush.verticalGradient(listOf(SEA_TOP, SEA_BOTTOM), centre.y - radius, centre.y + radius))
+    clipPath(rim) {
+        for ((at, y, size) in LAND) {
+            val x = ((at + phase) % 1f) * 4f * radius - 2f * radius
+            drawOval(LAND_FILL, Offset(centre.x + x - size.width / 2f, centre.y + y - size.height / 2f), size)
+        }
+        drawCircle(Color(0x4DFFFFFF), radius * 0.45f, centre + Offset(-radius * 0.4f, -radius * 0.45f))
+    }
+    drawPath(rim, OUTLINE, style = Stroke(1.2f))
 }
 
 private fun DrawScope.drawSparkle(at: Offset, radius: Float) {

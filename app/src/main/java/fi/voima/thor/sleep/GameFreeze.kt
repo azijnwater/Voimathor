@@ -8,7 +8,7 @@ import fi.voima.thor.power.games.Neutral
 import fi.voima.thor.power.games.ShellTopScreen
 
 /**
- * The cgroup v2 freezer on the Thor (section 19). An app's processes live in `/sys/fs/cgroup/uid_<uid>/pid_<pid>`.
+ * The cgroup v2 freezer on the Thor. An app's processes live in `/sys/fs/cgroup/uid_<uid>/pid_<pid>`.
  * Reads return null when they can't be read.
  */
 interface Freezer {
@@ -45,7 +45,7 @@ data class FrozenGame(val pkg: String, val uid: Int, val pids: List<Int>) {
 
 /**
  * Pauses the game in front while asleep by freezing its processes, so an audio player it left open can't hold a wake
- * lock (section 19). A frozen game must never see the screen on: the cycle thaws it first thing at every screen-on,
+ * lock. A frozen game must never see the screen on: the cycle thaws it first thing at every screen-on,
  * false wakes included, and freezes it again when a false wake ends. Nothing here ever blocks sleep.
  */
 class GameFreeze(private val freezer: Freezer, private val pause: Pause) {

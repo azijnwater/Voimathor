@@ -2,12 +2,16 @@ package fi.voima.thor.panel.theme
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import fi.voima.thor.ui.assistant.customColorNotes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class PanelThemeTest {
     @Test
     fun toastKeepsStockContrastAndFollowsCustomAccents() {
@@ -157,69 +161,37 @@ class PanelThemeTest {
     }
 
     @Test
-    fun everyCustomThemePickReadsWhateverThePlayerCombines() {
-        for (bg in PanelThemes.CUSTOM_BACKGROUNDS) for (card in PanelThemes.CUSTOM_CARDS) for (text in PanelThemes.CUSTOM_TEXTS) {
-            val colors = CustomThemeColors(bg.argb, card.argb, text.argb)
-            for (accent in PanelThemes.ACCENT_PRESETS) {
-                val p = PanelThemes.resolve(PanelThemeId.CUSTOM, customAccentArgb = accent.argb, customColors = colors)
-                val what = "${bg.name}/${card.name}/${text.name}/${accent.name}"
-                assertTrue("$what primary", PanelThemes.contrast(p.primary, p.panelBackground) >= 4.5f)
+    fun customThemeUsesTheColoursAsPicked() {
+        for (bg in CustomSwatches.BACKGROUNDS) for (card in CustomSwatches.CARDS) for (text in CustomSwatches.TEXTS) {
+            val p = PanelThemes.resolve(PanelThemeId.CUSTOM, customColors = CustomThemeColors(bg.argb, card.argb, text.argb))
+            val what = "${bg.name}/${card.name}/${text.name}"
+            assertEquals(what, bg.argb, p.primaryBackground.toArgb())
+            assertEquals(what, card.argb, p.panelBackground.toArgb())
+            assertEquals(what, text.argb, p.primary.toArgb())
+            // The status bar lies on the background, for which there is no text colour to pick.
+            assertTrue("$what status bar", PanelThemes.contrast(p.onBackground().primary, p.primaryBackground) >= 4.5f)
+            assertTrue("$what status bar, muted", PanelThemes.contrast(p.onBackground().secondary, p.primaryBackground) >= 4.5f)
+            if (PanelThemes.contrast(p.primary, p.panelBackground) >= 4.5f) {
                 assertTrue("$what secondary", PanelThemes.contrast(p.secondary, p.panelBackground) >= 4.5f)
-                assertTrue("$what on accent", PanelThemes.contrast(p.onAccent, p.accent) >= 3f)
-                assertTrue("$what tile icon", PanelThemes.contrast(p.inactiveTileIconTint, p.panelBackground) >= 4.5f)
             }
         }
-    }
-
-    @Test
-    fun customThemeKeepsReadableTextAndSwapsTheRest() {
-        val white = 0xFFFFFFFF.toInt()
-        val whiteCard = PanelThemes.CUSTOM_CARDS.first { it.name == "White" }.argb
-        val black = PanelThemes.CUSTOM_BACKGROUNDS.first { it.name == "Black" }.argb
-        val readable = PanelThemes.resolve(PanelThemeId.CUSTOM, customColors = CustomThemeColors(black, PanelThemes.CUSTOM_CARDS[1].argb, white))
-        assertEquals(white, readable.primary.toArgb())
-        assertTrue(readable.isDark)
-        assertEquals("Custom", readable.name)
-        assertTrue(readable.supportsCustomAccent)
-
-        // White on white cards becomes dark text, and the theme counts as light from its cards.
-        val swapped = PanelThemes.resolve(PanelThemeId.CUSTOM, customColors = CustomThemeColors(black, whiteCard, white))
-        assertEquals(0xFF141414.toInt(), swapped.primary.toArgb())
-        assertFalse(swapped.isDark)
-
-        // Words on the background read there too: light cards on a dark background keep white status-bar text.
-        val plum = PanelThemes.CUSTOM_BACKGROUNDS.first { it.name == "Plum" }.argb
-        val ink = PanelThemes.CUSTOM_TEXTS.first { it.name == "Ink" }.argb
-        val mixed = PanelThemes.resolve(PanelThemeId.CUSTOM, customColors = CustomThemeColors(plum, whiteCard, ink))
-        assertEquals(ink, mixed.primary.toArgb())
-        assertTrue(PanelThemes.contrast(mixed.onBackground().primary, mixed.primaryBackground) >= 4.5f)
-        assertTrue(PanelThemes.contrast(mixed.onBackground().secondary, mixed.primaryBackground) >= 4.5f)
         for (id in PanelThemes.ALL_THEME_IDS - PanelThemeId.CUSTOM) {
             val p = PanelThemes.resolve(id)
             assertTrue("${p.name} needs no other status-bar text", p.onBackground() === p)
         }
-
-        // A card as dark as the background gets a hairline; a card that stands out needs none.
-        val blackCards = PanelThemes.resolve(PanelThemeId.CUSTOM, customColors = CustomThemeColors(black, black, white))
-        assertTrue(blackCards.cardBorder != null)
-        assertEquals(null, swapped.cardBorder)
     }
 
     @Test
-    fun customThemeNotesSayWhatThePanelChangedOrCannotFix() {
-        val black = PanelThemes.CUSTOM_BACKGROUNDS[0].argb
-        val whiteCard = PanelThemes.CUSTOM_CARDS.first { it.name == "White" }.argb
-        val blue = PanelThemes.DEFAULT_CUSTOM_ACCENT.toArgb()
-        assertEquals(emptyList<String>(), customColorNotes(CustomThemeColors.DEFAULT, blue))
-        assertEquals(
-            listOf("This text is hard to read on these cards, so the panel uses dark text."),
-            customColorNotes(CustomThemeColors(black, whiteCard, 0xFFFFFFFF.toInt()), blue),
-        )
-        val amber = PanelThemes.ACCENT_PRESETS.first { it.name == "Amber" }.argb
-        assertEquals(
-            listOf("The accent is faint on these cards. Pick a darker one below."),
-            customColorNotes(CustomThemeColors(black, whiteCard, PanelThemes.CUSTOM_TEXTS.first { it.name == "Ink" }.argb), amber),
-        )
+    fun customThemeIsDarkOrLightByItsCardsAndOutlinesHiddenOnes() {
+        val white = 0xFFFFFFFF.toInt()
+        val black = 0xFF000000.toInt()
+        val darkCards = PanelThemes.resolve(PanelThemeId.CUSTOM, customColors = CustomThemeColors(black, black, white))
+        assertTrue(darkCards.isDark)
+        assertTrue(darkCards.supportsCustomAccent)
+        assertTrue("a card as dark as the background gets a hairline", darkCards.cardBorder != null)
+        val lightCards = PanelThemes.resolve(PanelThemeId.CUSTOM, customColors = CustomThemeColors(black, white, black))
+        assertFalse(lightCards.isDark)
+        assertEquals(null, lightCards.cardBorder)
     }
 
     @Test

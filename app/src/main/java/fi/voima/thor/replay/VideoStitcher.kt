@@ -258,86 +258,94 @@ internal object VideoStitcher {
         private val targetWidth: Int,
         private val targetHeight: Int,
     ) {
-        private val eglDisplay: EGLDisplay
-        private val eglContext: EGLContext
-        private val eglSurface: EGLSurface
-        private val program: Int
-        private val textureId: Int
-        private val aPosition: Int
-        private val aTexCoord: Int
-        private val uTexMatrix: Int
+        private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+        private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+        private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+        private var program: Int = 0
+        private var textureId: Int = 0
+        private var aPosition: Int = -1
+        private var aTexCoord: Int = -1
+        private var uTexMatrix: Int = -1
         private val vertexBuf: FloatBuffer
         private val texMatrix = FloatArray(16)
 
-        private val callbackThread = HandlerThread("replay-stitch-gl").apply { start() }
+        private var callbackThread: HandlerThread? = null
         private val frameLock = Object()
         private var frameAvailable = false
 
-        val surfaceTexture: SurfaceTexture
-        val decoderSurface: Surface
+        private var _surfaceTexture: SurfaceTexture? = null
+        private var _decoderSurface: Surface? = null
+        val surfaceTexture: SurfaceTexture get() = _surfaceTexture!!
+        val decoderSurface: Surface get() = _decoderSurface!!
 
         init {
-            eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-            check(eglDisplay != EGL14.EGL_NO_DISPLAY) { "eglGetDisplay failed" }
-            val version = IntArray(2)
-            check(EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) { "eglInitialize failed" }
-
-            val attribList = intArrayOf(
-                EGL14.EGL_RED_SIZE, 8,
-                EGL14.EGL_GREEN_SIZE, 8,
-                EGL14.EGL_BLUE_SIZE, 8,
-                EGL14.EGL_ALPHA_SIZE, 8,
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                EGL_RECORDABLE_ANDROID, 1,
-                EGL14.EGL_NONE,
-            )
-            val configs = arrayOfNulls<EGLConfig>(1)
-            val numConfigs = IntArray(1)
-            check(EGL14.eglChooseConfig(eglDisplay, attribList, 0, configs, 0, 1, numConfigs, 0) && numConfigs[0] > 0) {
-                "eglChooseConfig failed"
-            }
-            val config = configs[0]!!
-            eglContext = EGL14.eglCreateContext(
-                eglDisplay,
-                config,
-                EGL14.EGL_NO_CONTEXT,
-                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE),
-                0,
-            )
-            check(eglContext != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
-
-            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, encoderSurface, intArrayOf(EGL14.EGL_NONE), 0)
-            check(eglSurface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface failed" }
-            check(EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) { "eglMakeCurrent failed" }
-
-            val textures = IntArray(1)
-            GLES20.glGenTextures(1, textures, 0)
-            textureId = textures[0]
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-
-            program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
-            aPosition = GLES20.glGetAttribLocation(program, "aPosition")
-            aTexCoord = GLES20.glGetAttribLocation(program, "aTexCoord")
-            uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
-
             vertexBuf = ByteBuffer.allocateDirect(QUAD_COORDS.size * 4)
                 .order(ByteOrder.nativeOrder())
                 .asFloatBuffer()
                 .apply { put(QUAD_COORDS); position(0) }
 
-            surfaceTexture = SurfaceTexture(textureId).apply {
-                setOnFrameAvailableListener({
-                    synchronized(frameLock) {
-                        frameAvailable = true
-                        frameLock.notifyAll()
-                    }
-                }, Handler(callbackThread.looper))
+            try {
+                eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+                check(eglDisplay != EGL14.EGL_NO_DISPLAY) { "eglGetDisplay failed" }
+                val version = IntArray(2)
+                check(EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) { "eglInitialize failed" }
+
+                val attribList = intArrayOf(
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL_RECORDABLE_ANDROID, 1,
+                    EGL14.EGL_NONE,
+                )
+                val configs = arrayOfNulls<EGLConfig>(1)
+                val numConfigs = IntArray(1)
+                check(EGL14.eglChooseConfig(eglDisplay, attribList, 0, configs, 0, 1, numConfigs, 0) && numConfigs[0] > 0) {
+                    "eglChooseConfig failed"
+                }
+                val config = configs[0]!!
+                eglContext = EGL14.eglCreateContext(
+                    eglDisplay,
+                    config,
+                    EGL14.EGL_NO_CONTEXT,
+                    intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE),
+                    0,
+                )
+                check(eglContext != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
+
+                eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, encoderSurface, intArrayOf(EGL14.EGL_NONE), 0)
+                check(eglSurface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface failed" }
+                check(EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) { "eglMakeCurrent failed" }
+
+                val textures = IntArray(1)
+                GLES20.glGenTextures(1, textures, 0)
+                textureId = textures[0]
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+                program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+                aPosition = GLES20.glGetAttribLocation(program, "aPosition")
+                aTexCoord = GLES20.glGetAttribLocation(program, "aTexCoord")
+                uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
+
+                val thread = HandlerThread("replay-stitch-gl").apply { start() }.also { callbackThread = it }
+                val st = SurfaceTexture(textureId).apply {
+                    setOnFrameAvailableListener({
+                        synchronized(frameLock) {
+                            frameAvailable = true
+                            frameLock.notifyAll()
+                        }
+                    }, Handler(thread.looper))
+                }.also { _surfaceTexture = it }
+                _decoderSurface = Surface(st)
+            } catch (t: Throwable) {
+                release()
+                throw t
             }
-            decoderSurface = Surface(surfaceTexture)
         }
 
         fun armFrameWait() {
@@ -346,11 +354,11 @@ internal object VideoStitcher {
 
         fun awaitFrame(): Boolean {
             synchronized(frameLock) {
-                val deadline = System.currentTimeMillis() + FRAME_WAIT_MS
+                val deadlineNs = System.nanoTime() + FRAME_WAIT_MS * 1_000_000L
                 while (!frameAvailable) {
-                    val remaining = deadline - System.currentTimeMillis()
-                    if (remaining <= 0L) return false
-                    frameLock.wait(remaining)
+                    val remainingMs = (deadlineNs - System.nanoTime() + 999_999L) / 1_000_000L
+                    if (remainingMs <= 0L) return false
+                    frameLock.wait(remainingMs)
                 }
                 frameAvailable = false
                 return true
@@ -388,15 +396,33 @@ internal object VideoStitcher {
         }
 
         fun release() {
-            runCatching { decoderSurface.release() }
-            runCatching { surfaceTexture.release() }
-            runCatching { callbackThread.quitSafely() }
-            runCatching { GLES20.glDeleteProgram(program) }
-            runCatching { GLES20.glDeleteTextures(1, intArrayOf(textureId), 0) }
-            runCatching { EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT) }
-            runCatching { EGL14.eglDestroySurface(eglDisplay, eglSurface) }
-            runCatching { EGL14.eglDestroyContext(eglDisplay, eglContext) }
-            runCatching { EGL14.eglTerminate(eglDisplay) }
+            runCatching { _decoderSurface?.release() }
+            _decoderSurface = null
+            runCatching { _surfaceTexture?.release() }
+            _surfaceTexture = null
+            runCatching { callbackThread?.quitSafely() }
+            callbackThread = null
+            if (program != 0) {
+                runCatching { GLES20.glDeleteProgram(program) }
+                program = 0
+            }
+            if (textureId != 0) {
+                runCatching { GLES20.glDeleteTextures(1, intArrayOf(textureId), 0) }
+                textureId = 0
+            }
+            if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                runCatching { EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT) }
+                if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                    runCatching { EGL14.eglDestroySurface(eglDisplay, eglSurface) }
+                    eglSurface = EGL14.EGL_NO_SURFACE
+                }
+                if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                    runCatching { EGL14.eglDestroyContext(eglDisplay, eglContext) }
+                    eglContext = EGL14.EGL_NO_CONTEXT
+                }
+                runCatching { EGL14.eglTerminate(eglDisplay) }
+                eglDisplay = EGL14.EGL_NO_DISPLAY
+            }
         }
 
         private fun buildProgram(vertexSrc: String, fragmentSrc: String): Int {

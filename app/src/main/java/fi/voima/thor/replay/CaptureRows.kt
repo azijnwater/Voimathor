@@ -1,5 +1,7 @@
 package fi.voima.thor.replay
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,9 +17,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import fi.voima.thor.ui.NO_FILE_PICKER
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.SmallButton
+import fi.voima.thor.ui.openOther
 import fi.voima.thor.ui.power.toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -35,7 +39,7 @@ internal fun SaveFolderRows(prefs: ReplayPrefs, update: ((ReplayPrefs) -> Replay
         picking = null
         if (uri == null) return@rememberLauncherForActivityResult
         if (!CaptureFolders.keep(ctx, uri)) {
-            ctx.toast("Voimathor can't save to that folder. Pick another one.")
+            ctx.toast(str(R.string.voimathor_cant_save_to_that_folder_pick))
             return@rememberLauncherForActivityResult
         }
         val picked = uri.toString()
@@ -46,7 +50,7 @@ internal fun SaveFolderRows(prefs: ReplayPrefs, update: ((ReplayPrefs) -> Replay
             next
         }
     }
-    Section("Save folders") {
+    Section(str(R.string.save_folders)) {
         for (kind in CaptureKind.entries) {
             val tree = prefs.tree(kind)
             FolderRow(
@@ -54,7 +58,7 @@ internal fun SaveFolderRows(prefs: ReplayPrefs, update: ((ReplayPrefs) -> Replay
                 tree,
                 pick = {
                     picking = kind
-                    picker.launch(tree?.let(::treeStart) ?: defaultStart(kind))
+                    ctx.openOther(NO_FILE_PICKER) { picker.launch(tree?.let(::treeStart) ?: defaultStart(kind)) }
                 },
                 reset = {
                     update { p ->
@@ -79,12 +83,12 @@ private fun FolderRow(kind: CaptureKind, tree: String?, pick: () -> Unit, reset:
     val available by produceState(true, tree) {
         value = tree == null || withContext(Dispatchers.IO) { CaptureFolders.available(ctx, tree) }
     }
-    val title = if (kind == CaptureKind.CLIP) "Clips" else "Screenshots"
-    val detail = if (available) label else "$label is not available. Saving to ${kind.defaultFolder} until it's back."
+    val title = if (kind == CaptureKind.CLIP) str(R.string.clips) else str(R.string.screenshots)
+    val detail = if (available) label else str(R.string.x_is_not_available_saving_to_x_until_its, label, kind.defaultFolder)
     SettingRow(title, detail) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallButton("Change", onClick = pick)
-            if (tree != null) SmallButton("Default", onClick = reset)
+            SmallButton(str(R.string.change), onClick = pick)
+            if (tree != null) SmallButton(str(R.string.t_default), onClick = reset)
         }
     }
 }

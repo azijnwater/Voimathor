@@ -5,6 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 private const val SYNCTHING = "com.github.catfriend1.syncthingfork"
 private const val SYNCTHING_DEBUG = "com.github.catfriend1.syncthingfork.debug"
@@ -475,6 +478,14 @@ class SyncAroundSleepTest {
         assertTrue("Wi-Fi never touched", r.wifi.sets.isEmpty())
         assertEquals(LogKind.SLEEP to listOf("Woke during the sync, sleep abandoned"), r.log.last())
         assertTrue(r.time in 10_000L..11_000L)
+        assertFalse("abandoned cycle must not stay active", r.store.state.active)
+
+        // The wake event that follows must not run an after-wake sync or log a spurious wake entry.
+        val logCount = r.log.size
+        r.sent.clear()
+        r.wake()
+        assertEquals(emptyList<String>(), r.basicSyncSent())
+        assertEquals(logCount, r.log.size)
     }
 
     @Test fun afterWakeSyncRunsOnceTheRadiosAreBackAndLeavesBasicSyncStopped() {
@@ -553,6 +564,8 @@ class SyncAroundSleepTest {
     }
 }
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class AppsPageTest {
     @Test fun stateTextsAndUsability() {
         val r = AppsRig(SleepSettings(basicSync = true), syncthingPackages = listOf(SYNCTHING, SYNCTHING_OLD))

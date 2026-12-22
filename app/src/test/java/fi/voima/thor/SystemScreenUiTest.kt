@@ -151,7 +151,7 @@ class SystemScreenUiTest {
         click("Device health")
         settle()
         assertTrue(shows("Device health"))
-        // The section 13 readings, or the line shown while they are read.
+        // The Device health readings, or the line shown while they are read.
         assertTrue(shows("Battery health") || shows("Reading this device…"))
     }
 }

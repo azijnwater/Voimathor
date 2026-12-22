@@ -8,10 +8,14 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -29,6 +33,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import fi.voima.thor.panel.edit.PanelEditState
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.panel.theme.ThorMetrics
 import fi.voima.thor.panel.ui.ThorPanelScreen
@@ -66,11 +71,11 @@ internal fun PanelPreview(
             activeDialog = null,
             pageRequest = null,
             initialQuickTogglePage = page ?: uiState.initialQuickTogglePage,
+            edit = PanelEditState(),
             oledPixelShift = false,
             oledIdleAutoDim = false,
         )
     }
-    val scale = width / PANEL_W
     Box(Modifier.clip(RoundedCornerShape(14.dp)).clearAndSetSemantics { }) {
         if (uiState.backgroundTransparencyPercent > 0) {
             val radius = width * (blurPercent / ThorMetrics.CANONICAL_SHORT_SIDE_DP) * (PANEL_H / PANEL_W)
@@ -83,21 +88,17 @@ internal fun PanelPreview(
         }
         // A picture holds no focus targets, so D-pad search passes over it to the next real element. Its own
         // focusables are off (focusable = false) and its clickables see touch mode, which keeps them unfocusable.
-        Box(
-            Modifier
-                .layout { m, _ ->
-                    val p = m.measure(Constraints.fixed(PANEL_W.roundToPx(), PANEL_H.roundToPx()))
-                    layout((p.width * scale).roundToInt(), (height.roundToPx() * scale).roundToInt()) {
-                        p.placeWithLayer(0, 0) { scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0f, 0f) }
-                    }
-                },
-        ) {
+        Box(Modifier.panelAt(width, height)) {
             CompositionLocalProvider(
                 LocalTextStyle provides remember { Typography().bodyLarge },
                 LocalInputModeManager provides TouchOnly,
             ) {
+                // A whole panel is the heaviest thing on its page, so the page comes first and this a frame later. The size
+                // is fixed above, so nothing moves.
+                var ready by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { withFrameNanos { ready = true } }
                 // The pager reads its first page only when created, so a new page makes a new pager.
-                key(previewState.initialQuickTogglePage) {
+                if (ready) key(previewState.initialQuickTogglePage) {
                     ThorPanelScreen(
                         state = previewState,
                         media = if (island) rememberSetupSampleTrack() else null,
@@ -113,6 +114,37 @@ internal fun PanelPreview(
                 }
             },
         )
+    }
+}
+
+/** Lays the panel out at the bottom screen's size and scales it to [width]; [height] keeps only its top part. */
+private fun Modifier.panelAt(width: Dp, height: Dp = PANEL_H): Modifier = layout { m, _ ->
+    val scale = width / PANEL_W
+    val p = m.measure(Constraints.fixed(PANEL_W.roundToPx(), PANEL_H.roundToPx()))
+    layout((p.width * scale).roundToInt(), (height.roundToPx() * scale).roundToInt()) {
+        p.placeWithLayer(0, 0) { scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0f, 0f) }
+    }
+}
+
+/** The panel to arrange right here, for when the bottom screen can't show it beside this page. */
+@Composable
+internal fun EditablePanel(width: Dp) {
+    val ctx = LocalContext.current
+    val runtime = remember(ctx) { PanelRuntime.get(ctx) }
+    val uiState by runtime.uiState.collectAsState()
+    val callbacks = remember(runtime) { runtime.callbacks.copy(onEditDone = null) }
+    Box(Modifier.clip(RoundedCornerShape(14.dp)).panelAt(width)) {
+        CompositionLocalProvider(
+            LocalTextStyle provides remember { Typography().bodyLarge },
+            LocalInputModeManager provides TouchOnly,
+        ) {
+            ThorPanelScreen(
+                state = uiState.copy(
+                    wallpaperVersion = 0, focusable = false, activeDialog = null, oledPixelShift = false, oledIdleAutoDim = false,
+                ),
+                callbacks = callbacks,
+            )
+        }
     }
 }
 

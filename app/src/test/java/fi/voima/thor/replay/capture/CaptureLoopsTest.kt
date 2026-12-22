@@ -411,6 +411,79 @@ class CaptureLoopsTest {
         assertEquals(0, platform.encodersOpened)
     }
 
+    @Test fun rawAudioFeedBurstAfterSilenceDoesNotStampInThePast() {
+        val loopback = FakeSource(channels = 2)
+        val sink = RecordingSink()
+        var nowNs = 0L
+        val feed = RawAudioFeed(loopback, mic = null, sink = sink, nowNs = { nowNs }, sleepNs = { nowNs += it })
+
+        // First tick at t=100ms: 100ms of real audio (drained).
+        loopback.chunks.addLast(ShortArray(TICK_SAMPLES) { 1000 })
+        feed.step()
+        assertEquals(1, sink.samples.size)
+        assertEquals(0L, sink.samples[0].ptsUs)
+
+        // 10 seconds of empty loopback reads (silence).
+        repeat(100) { feed.step() }
+        assertEquals("silent ticks must not emit samples", 1, sink.samples.size)
+
+        // Sound resumes with a full 2-tick burst (fills chunk.size, so readDrained == false).
+        loopback.chunks.addLast(ShortArray(TickPacer.MAX_TAKE * TICK_SAMPLES) { 2000 })
+        feed.step()
+        assertEquals(2, sink.samples.size)
+        assertTrue(
+            "post-silence burst must stamp near 10s, not 0.1s (was ${sink.samples[1].ptsUs})",
+            sink.samples[1].ptsUs >= 9_900_000L,
+        )
+    }
+
+    @Test fun stopBeforeStartOpensNoVideoOrAudioResources() {
+        val videoEnc = FakeEncoder()
+        val videoPlatform = FakeVideoPlatform(videoEnc)
+        val video = VideoCapture(videoPlatform, CaptureArgs("s", 1, 1280, 720, 60, 4_000_000, ReplayAudio.OFF), RecordingSink(), onStop = {})
+        video.stop()
+        assertEquals(fi.voima.thor.replay.CaptureFailure.ENCODER, video.start())
+        assertEquals(0, videoPlatform.mirrors)
+        assertEquals(0, videoEnc.closed)
+
+        val loopback = FakeSource(channels = 2)
+        val audioPlatform = FakeAudioPlatform(loopback, mic = null)
+        val audio = AudioCapture(audioPlatform, withMic = false, sink = RecordingSink(), rawPcm = false)
+        audio.stop()
+        assertFalse(audio.start())
+        assertEquals(0, audioPlatform.encodersOpened)
+        assertEquals(0, audioPlatform.micsOpened)
+    }
+
+    @Test fun drainLoopPreservesPrimarySinkFailureWhenReleaseAlsoThrows() {
+        val enc = object : FakeEncoder() {
+            override fun release(index: Int) {
+                super.release(index)
+                throw IllegalStateException("secondary release failure")
+            }
+        }
+        enc.outputs += buffer(index = 7, ptsUs = 1_000L, key = true)
+        val sink = object : CaptureSink {
+            override fun format(track: Track, format: TrackFormat) = Unit
+            override fun sample(track: Track, key: Boolean, ptsUs: Long, bytes: ByteArray, length: Int) {
+                throw java.io.IOException("primary sink failure")
+            }
+            override fun fail(reason: fi.voima.thor.replay.CaptureFailure) = Unit
+        }
+        val loop = DrainLoop(Track.VIDEO, enc, sink, FakeClock().now)
+        val thrown = try {
+            loop.step()
+            null
+        } catch (t: Throwable) {
+            t
+        }
+        assertTrue("primary IOException must not be masked by release failure", thrown is java.io.IOException)
+        assertEquals("primary sink failure", thrown?.message)
+        assertEquals(1, thrown?.suppressed?.size)
+        assertEquals("secondary release failure", thrown?.suppressed?.single()?.message)
+        assertEquals(listOf(7), enc.released)
+    }
+
     private class FakeVideoPlatform(
         private val encoder: FakeEncoder?,
         private val mirrorWorks: Boolean = true,

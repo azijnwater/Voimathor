@@ -1,5 +1,7 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import fi.voima.thor.power.device.PowerMode
@@ -9,24 +11,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-/** Section 12's Quick Settings tile, as values. */
+/** What the Power tile in Quick Settings shows. */
 object PowerTile {
-    const val LABEL = "Power"
+    val LABEL: String get() = str(R.string.power_2)
     private val CYCLE = listOf(PowerMode.AUTO, PowerMode.MAX, PowerMode.BALANCED, PowerMode.BATTERY_SAVER, PowerMode.CUSTOM)
 
     fun next(mode: PowerMode): PowerMode = CYCLE[(CYCLE.indexOf(mode) + 1) % CYCLE.size]
 
     fun subtitle(st: PowerState): String {
         val s = st.settings
-        if (!st.managing) return "Off"
-        return if (s.mode == PowerMode.AUTO) "Auto " + Banner.shareName(s.frameShare) else Banner.modeName(s.mode)
+        if (!st.managing) return str(R.string.off)
+        return if (s.mode == PowerMode.AUTO) str(R.string.auto_2) + Banner.shareName(s.frameShare) else Banner.modeName(s.mode)
     }
 
     /** `Tile.STATE_*`: unavailable when power can't run here, active while it manages. */
     fun tileState(st: PowerState): Int = when {
-        st.blocked == Blocked.NOT_THOR || st.blocked == Blocked.STANDALONE -> Tile.STATE_UNAVAILABLE
+        st.blocked != null && st.blocked != Blocked.SETUP -> Tile.STATE_UNAVAILABLE
         st.managing -> Tile.STATE_ACTIVE
         else -> Tile.STATE_INACTIVE
     }
@@ -41,8 +45,14 @@ class PowerTileService : TileService() {
     private var job: Job? = null
 
     override fun onStartListening() {
+        scope?.cancel()
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { scope = it }
-        job = s.launch { VoimaPower.of(this@PowerTileService).state.collect { show(it) } }
+        job = s.launch {
+            VoimaPower.of(this@PowerTileService).state
+                .map { PowerTile.subtitle(it) to PowerTile.tileState(it) }
+                .distinctUntilChanged()
+                .collect { (subtitle, state) -> show(subtitle, state) }
+        }
     }
 
     override fun onStopListening() {
@@ -64,11 +74,11 @@ class PowerTileService : TileService() {
         core.setMode(PowerTile.next(core.state.value.settings.mode))
     }
 
-    private fun show(st: PowerState) {
+    private fun show(subtitle: String, state: Int) {
         val tile = qsTile ?: return
         tile.label = PowerTile.LABEL
-        tile.subtitle = PowerTile.subtitle(st)
-        tile.state = PowerTile.tileState(st)
+        tile.subtitle = subtitle
+        tile.state = state
         tile.updateTile()
     }
 }

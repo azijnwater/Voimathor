@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.ui
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.media.session.MediaSession
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -74,6 +76,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -210,9 +213,9 @@ internal fun BoxScope.MediaIsland(
                 }
             }
             state.pinned -> frame
-            else -> frame.semantics { contentDescription = "Media controls, ${track.title}" }.panelClick(
+            else -> frame.semantics { contentDescription = str(R.string.media_controls_x, track.title) }.panelClick(
                 color = ink.primary,
-                role = Role.Button, onClickLabel = "Open media controls", onClick = state::open,
+                role = Role.Button, onClickLabel = str(R.string.open_media_controls), onClick = state::open,
             )
         },
     ) {
@@ -226,7 +229,7 @@ internal fun BoxScope.MediaIsland(
             }
         }
         if (picking) {
-            Control("Back to controls", Icons.AutoMirrored.Rounded.ArrowBack, Modifier.offset(366.dp, 28.dp), small = true, onClick = state::open)
+            Control(str(R.string.back_to_controls), Icons.AutoMirrored.Rounded.ArrowBack, Modifier.offset(366.dp, 28.dp), small = true, onClick = state::open)
         } else {
             val end = Modifier.align(Alignment.TopEnd).offset(
                 x = (-8 - 19 * fraction).dp, y = (6 + 37 * fraction).dp,
@@ -242,8 +245,8 @@ internal fun BoxScope.MediaIsland(
                 Text(track.artist, color = ink.secondary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (remote != null && !picking) {
-                    val destination = remote.name ?: "another device"
-                    val label = if (track.playing) "Playing on $destination" else "Paused on $destination"
+                    val destination = remote.name ?: str(R.string.another_device)
+                    val label = if (track.playing) str(R.string.playing_on_x, destination) else str(R.string.paused_on_x, destination)
                     Text(label, color = ink.primary, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -277,7 +280,7 @@ internal fun BoxScope.MediaIsland(
 }
 
 @Composable
-private fun Wave(playing: Boolean, modifier: Modifier) {
+internal fun Wave(playing: Boolean, modifier: Modifier) {
     val accent = LocalPanelPalette.current.accent
     val start = remember { FloatArray(10) }
     val target = remember { FloatArray(start.size) }
@@ -297,7 +300,8 @@ private fun Wave(playing: Boolean, modifier: Modifier) {
             }
         }
     }
-    Canvas(modifier.size(37.dp, 28.dp)) {
+    // Its own layer: it moves on every frame while music plays, and the island's cover, text and buttons don't.
+    Canvas(modifier.size(37.dp, 28.dp).graphicsLayer()) {
         target.forEachIndexed { index, peak ->
             val x = (index + 0.5f) * size.width / target.size
             val h = center.y * (start[index] + (peak - start[index]) * progress) * amplitude
@@ -344,19 +348,19 @@ private fun Controls(track: MediaTrack, command: (MediaCommand) -> Unit, output:
     LaunchedEffect(Unit) { if (focusable) play.requestFocus() }
     val buttons = Modifier.focusProperties { canFocus = focusable }
     Box(modifier.width(448.dp).height(60.dp).focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()) {
-        Control("Previous", Icons.Rounded.SkipPrevious, Modifier.offset(x = 103.dp).then(buttons), enabled = track.canPrevious) {
+        Control(str(R.string.previous), Icons.Rounded.SkipPrevious, Modifier.offset(x = 103.dp).then(buttons), enabled = track.canPrevious) {
             command(MediaCommand.PREVIOUS)
         }
         Control(
-            if (track.playing) "Pause" else "Play",
+            if (track.playing) str(R.string.pause) else str(R.string.play),
             if (track.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
             Modifier.offset(x = 194.dp).focusRequester(play).then(buttons),
             enabled = track.canPlayPause,
         ) { command(MediaCommand.PLAY_PAUSE) }
-        Control("Next", Icons.Rounded.SkipNext, Modifier.offset(x = 285.dp).then(buttons), enabled = track.canNext) {
+        Control(str(R.string.next), Icons.Rounded.SkipNext, Modifier.offset(x = 285.dp).then(buttons), enabled = track.canNext) {
             command(MediaCommand.NEXT)
         }
-        Control("Audio output", Icons.Rounded.Headphones, Modifier.offset(x = 364.dp).then(buttons), small = true, onClick = output)
+        Control(str(R.string.audio_output), Icons.Rounded.Headphones, Modifier.offset(x = 364.dp).then(buttons), small = true, onClick = output)
     }
 }
 
@@ -431,7 +435,7 @@ private fun OutputList(
     }
     LaunchedEffect(devices.map { it.id }) { if (first != null) focus.requestFocus() }
     Column(modifier.focusProperties { exit = { FocusRequester.Cancel } }.focusGroup().verticalScroll(rememberScrollState())) {
-        if (result == null) Text("Finding audio outputs…", Modifier.padding(16.dp), color = ink.secondary)
+        if (result == null) Text(str(R.string.finding_audio_outputs), Modifier.padding(16.dp), color = ink.secondary)
         devices.forEach { device ->
             val icon = when (device.kind) {
                 MediaOutput.Kind.SPEAKER -> Icons.Rounded.Speaker
@@ -442,7 +446,7 @@ private fun OutputList(
             val active = pending?.let { it == device.id } ?: device.active
             val interactive = result?.available == true
             OutputRow(
-                name = device.name,
+                name = device.label,
                 icon = icon,
                 modifier = if (device == first) Modifier.focusRequester(focus) else Modifier,
                 active = active,
@@ -462,7 +466,7 @@ private fun OutputList(
         if (manual) {
             val autoEnabled = pending == null && result?.available == true
             OutputRow(
-                name = "Automatic",
+                name = str(R.string.automatic),
                 icon = Icons.Rounded.Refresh,
                 modifier = if (autoEnabled) Modifier else Modifier.alpha(0.45f),
                 onClick = if (autoEnabled) {
@@ -477,9 +481,9 @@ private fun OutputList(
         }
         if (unavailable) {
             val msg = if (!failed && result?.available == false) {
-                "Switching needs system access"
+                str(R.string.switching_needs_system_access)
             } else {
-                "Couldn’t switch audio. Check the connection and try again."
+                str(R.string.couldnt_switch_audio_check_the_connection)
             }
             OutputMessage(msg)
         }
@@ -529,12 +533,12 @@ private fun RemoteOutputs(
         if (adjustable) {
             Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically) {
-                Control("Decrease remote volume", Icons.Rounded.VolumeDown, Modifier.focusRequester(focus), small = true) {
+                Control(str(R.string.decrease_remote_volume), Icons.Rounded.VolumeDown, Modifier.focusRequester(focus), small = true) {
                     command(MediaCommand.VOLUME_DOWN)
                 }
                 Text("${remote.volumePercent}%", Modifier.padding(horizontal = 24.dp),
                     color = ink.primary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                Control("Increase remote volume", Icons.Rounded.VolumeUp, Modifier, small = true) {
+                Control(str(R.string.increase_remote_volume), Icons.Rounded.VolumeUp, Modifier, small = true) {
                     command(MediaCommand.VOLUME_UP)
                 }
             }
@@ -542,7 +546,7 @@ private fun RemoteOutputs(
         targets.entries.forEachIndexed { index, (id, name) ->
             val enabled = pending == null
             OutputRow(
-                name = if (pending == id) "Switching to $name…" else name,
+                name = if (pending == id) str(R.string.switching_to_x, name) else name,
                 icon = Icons.Rounded.Speaker,
                 modifier = (if (!adjustable && index == 0) Modifier.focusRequester(focus) else Modifier)
                     .then(if (enabled || pending == id) Modifier else Modifier.alpha(0.45f)),
@@ -556,17 +560,17 @@ private fun RemoteOutputs(
                 },
             )
         }
-        if (routes == null) OutputMessage("Finding audio outputs…")
+        if (routes == null) OutputMessage(str(R.string.finding_audio_outputs))
         else if (stuck) {
             val spotify = player == SPOTIFY
             OutputMessage(
                 when {
-                    failed && targets.isNotEmpty() -> "Couldn’t switch. Try again"
-                    spotify -> "Spotify can’t move playback from here. Switch it in Spotify."
-                    else -> "This app can’t move playback from here. Switch it in the app."
+                    failed && targets.isNotEmpty() -> str(R.string.couldnt_switch_try_again)
+                    spotify -> str(R.string.spotify_cant_move_playback_from_here_switch)
+                    else -> str(R.string.this_app_cant_move_playback_from_here)
                 },
             )
-            OutputRow(if (spotify) "Open Spotify" else "Open the app", Icons.AutoMirrored.Rounded.OpenInNew,
+            OutputRow(if (spotify) str(R.string.open_spotify) else str(R.string.open_the_app), Icons.AutoMirrored.Rounded.OpenInNew,
                 Modifier, onClick = openPlayer)
         }
     }
@@ -599,6 +603,6 @@ private fun OutputRow(
         Text(name, Modifier.weight(1f), color = ink.primary, fontSize = 19.sp, fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (battery != null) Text(battery, color = ink.secondary, fontSize = 16.sp)
-        if (active) Icon(Icons.Rounded.Check, "Active output", Modifier.size(26.dp), accent)
+        if (active) Icon(Icons.Rounded.Check, str(R.string.active_output), Modifier.size(26.dp), accent)
     }
 }

@@ -1,6 +1,10 @@
 package fi.voima.thor.core.settings
 
+import fi.voima.thor.core.AppLanguage
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.content.Context
+import fi.voima.thor.core.WifiDebugLog
 import fi.voima.thor.lights.ChargingRule
 import fi.voima.thor.lights.Effect
 import fi.voima.thor.lights.InGameLights
@@ -18,6 +22,7 @@ import fi.voima.thor.power.auto.FrameTarget
 import fi.voima.thor.power.charge.ChargeCap
 import fi.voima.thor.power.charge.ChargeLimiter
 import fi.voima.thor.update.Changelog
+import fi.voima.thor.panel.model.PanelGrid
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.Readouts
 import fi.voima.thor.panel.model.StartPage
@@ -54,6 +59,8 @@ import fi.voima.thor.update.Updater
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -77,7 +84,7 @@ object AppConfigBackup {
     const val SCHEMA_VERSION = 1
 
     /** Shown after a restore: what a backup leaves out that a player may want back. */
-    const val RESTORED = "Settings restored. Save folders and the panel wallpaper aren't in backups: pick them again in Capture and Bottom screen > Appearance."
+    val RESTORED: String get() = str(R.string.settings_restored_save_folders_and_the)
 
     /** Marks a backup whose frame targets are fixed rates; older backups saved shares of the screen's rate. */
     private const val FIXED_TARGETS = "fixed"
@@ -115,7 +122,7 @@ object AppConfigBackup {
         val root = JSONObject().apply {
             put("format", FORMAT)
             put("schemaVersion", SCHEMA_VERSION)
-            put("core", exportCore(VoimaSettings.get(app).value))
+            put("core", exportCore(VoimaSettings.get(app).value).put("language", AppLanguage.picked(app).tag))
             put("updater", exportUpdater(Updater.get(app)))
             put("panel", exportPanel(PanelRuntime.get(app)))
             put("power", exportPower(VoimaPower.of(app).store.value, ChargeLimiter.get(app).cap.value))
@@ -133,7 +140,14 @@ object AppConfigBackup {
     fun saveCopy(context: Context, prefix: String, keep: Int = 3, now: LocalDateTime = LocalDateTime.now()): File {
         val dir = File(context.applicationContext.filesDir, "backups").apply { mkdirs() }
         val file = File(dir, "$prefix-${now.format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.json")
-        file.writeText(exportJson(context))
+        val tmp = File(dir, "${file.name}.tmp")
+        try {
+            tmp.writeText(exportJson(context))
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
+        }
         // The time stamp sorts as text.
         dir.listFiles { f -> f.name.startsWith("$prefix-") && f.name.endsWith(".json") }.orEmpty()
             .sortedByDescending { it.name }.drop(keep).forEach { it.delete() }
@@ -146,11 +160,12 @@ object AppConfigBackup {
      */
     fun importJson(context: Context, json: String): ConfigImportResult {
         val parsed = parse(json).getOrElse { err ->
-            return ConfigImportResult.Error(err.message ?: "This file isn't a valid Voimathor backup.")
+            return ConfigImportResult.Error(err.message ?: str(R.string.this_file_isnt_a_valid_voimathor_backup))
         }
         val app = context.applicationContext
 
         // 1. Core (keep onboardingDone as-is so importing never locks the user out)
+        val stoppedWifiLog = VoimaSettings.get(app).value.stopWifiDebugLog
         VoimaSettings.get(app).update {
             it.copy(
                 stopWifiDebugLog = parsed.stopWifiDebugLog,
@@ -158,6 +173,9 @@ object AppConfigBackup {
                 appTheme = parsed.appTheme ?: it.appTheme,
             )
         }
+        if (parsed.stopWifiDebugLog != stoppedWifiLog) WifiDebugLog.applySetting(app)
+
+        parsed.language?.let { AppLanguage.pick(app, it) }
 
         // 2. Updater
         Updater.get(app).setAutoUpdate(parsed.autoUpdate)
@@ -178,8 +196,8 @@ object AppConfigBackup {
         // 6. Lights
         VoimaLights.of(app).replaceSettings(parsed.lights)
 
-        // 7. Replay
-        ReplaySettings.get(app).update { parsed.replay }
+        // 7. Replay (the save folders aren't in a backup, so the ones picked on this install stay)
+        ReplaySettings.get(app).update { parsed.replay.copy(clipTree = it.clipTree, shotTree = it.shotTree) }
 
         return ConfigImportResult.Success
     }
@@ -188,7 +206,7 @@ object AppConfigBackup {
     fun validate(json: String): ConfigImportResult =
         parse(json).fold(
             onSuccess = { ConfigImportResult.Success },
-            onFailure = { ConfigImportResult.Error(it.message ?: "This file isn't a valid Voimathor backup.") },
+            onFailure = { ConfigImportResult.Error(it.message ?: str(R.string.this_file_isnt_a_valid_voimathor_backup)) },
         )
 
     // ---- Export helpers --------------------------------------------------------------------------------------------
@@ -218,11 +236,14 @@ object AppConfigBackup {
                 put("brightness", layout.brightness)
                 put("volume", layout.volume)
                 put("startPage", layout.startPage.name)
+                layout.pages?.let { put("pages", PanelGrid.encode(it)) }
+                put("hidden", JSONArray(layout.hidden.sorted()))
             })
             put("tiles", JSONObject().apply {
                 prefs.getString(PanelPrefs.KEY_QUICK_TILE_ORDER)?.let { put("order", it) }
                 prefs.getString(PanelPrefs.KEY_DISABLED_QUICK_TILES)?.let { put("disabled", it) }
                 prefs.getString(PanelPrefs.KEY_KNOWN_QUICK_TILES)?.let { put("known", it) }
+                prefs.getString(PanelPrefs.KEY_QUICK_TILE_PAGE_STARTS)?.let { put("pageStarts", it) }
             })
             put("themeId", runtime.themeId)
             put("panelStyle", runtime.panelStyle.id)
@@ -248,6 +269,8 @@ object AppConfigBackup {
             put("noMoreCloseTip", runtime.noMoreCloseTip)
             put("showLedBrightnessSlider", runtime.showLedBrightnessSlider)
             put("showSwapScreensButton", runtime.showSwapScreensButton)
+            put("swapStayApps", JSONArray(runtime.swapStayApps.sorted()))
+            put("keyboardForTextFields", runtime.keyboardForTextFields)
             put("showEditButton", runtime.showEditButton)
             put("showTasksButton", runtime.showTasksButton)
             put("showNetworkSpeed", runtime.showNetworkSpeed)
@@ -367,6 +390,7 @@ object AppConfigBackup {
         val tileOrder: String?,
         val disabledTiles: String?,
         val knownTiles: String?,
+        val tilePageStarts: String?,
         val themeId: Int,
         /** Null in backups written before the style split: the current style stays. */
         val panelStyle: PanelStyle?,
@@ -386,6 +410,9 @@ object AppConfigBackup {
         val noMoreCloseTip: Boolean,
         val showLedBrightnessSlider: Boolean,
         val showSwapScreensButton: Boolean,
+        /** Null in a backup from before it existed: the choice on this Thor stays. */
+        val swapStayApps: Set<String>?,
+        val keyboardForTextFields: Boolean?,
         val showEditButton: Boolean,
         val showTasksButton: Boolean,
         val showNetworkSpeed: Boolean,
@@ -410,6 +437,7 @@ object AppConfigBackup {
         /** Null when the backup predates the switch: the switch stays as it is. */
         val advancedSettings: Boolean?,
         /** Null when the backup predates the choice: it stays as it is. */
+        val language: AppLanguage?,
         val appTheme: AppTheme?,
         val autoUpdate: Boolean,
         val updateChannel: UpdateChannel,
@@ -426,30 +454,31 @@ object AppConfigBackup {
 
     private fun parse(json: String): Result<ParsedBackup> = runCatching {
         val trimmed = json.trim()
-        if (trimmed.isEmpty()) error("This file is empty.")
+        if (trimmed.isEmpty()) error(str(R.string.this_file_is_empty))
         val root = runCatching { JSONObject(trimmed) }.getOrNull()
-            ?: error("Could not read this file as JSON.")
+            ?: error(str(R.string.could_not_read_this_file_as_json))
 
         val format = root.optString("format", "")
         if (format != FORMAT) {
-            error("This doesn't look like a Voimathor config backup.")
+            error(str(R.string.this_doesnt_look_like_a_voimathor_config))
         }
         val version = root.optInt("schemaVersion", -1)
         if (version != SCHEMA_VERSION) {
-            error("Unsupported backup version ($version). Update Voimathor and try again.")
+            error(str(R.string.unsupported_backup_version_x_update, version))
         }
 
-        val coreObj = root.optJSONObject("core") ?: error("Backup is missing the core section.")
-        val panelObj = root.optJSONObject("panel") ?: error("Backup is missing the panel section.")
-        val powerObj = root.optJSONObject("power") ?: error("Backup is missing the power section.")
-        val sleepObj = root.optJSONObject("sleep") ?: error("Backup is missing the sleep section.")
-        val lightsObj = root.optJSONObject("lights") ?: error("Backup is missing the lights section.")
-        val replayObj = root.optJSONObject("replay") ?: error("Backup is missing the replay section.")
+        val coreObj = root.optJSONObject("core") ?: error(str(R.string.backup_is_missing_the_core_section))
+        val panelObj = root.optJSONObject("panel") ?: error(str(R.string.backup_is_missing_the_panel_section))
+        val powerObj = root.optJSONObject("power") ?: error(str(R.string.backup_is_missing_the_power_section))
+        val sleepObj = root.optJSONObject("sleep") ?: error(str(R.string.backup_is_missing_the_sleep_section))
+        val lightsObj = root.optJSONObject("lights") ?: error(str(R.string.backup_is_missing_the_lights_section))
+        val replayObj = root.optJSONObject("replay") ?: error(str(R.string.backup_is_missing_the_replay_section))
         val updaterObj = root.optJSONObject("updater")
 
         ParsedBackup(
             stopWifiDebugLog = coreObj.optBoolean("stopWifiDebugLog", false),
             advancedSettings = if (coreObj.has("advancedSettings")) coreObj.optBoolean("advancedSettings") else null,
+            language = if (coreObj.has("language")) AppLanguage.of(coreObj.optString("language")) else null,
             appTheme = if (coreObj.has("appTheme")) AppTheme.parse(coreObj.optString("appTheme")) else null,
             autoUpdate = updaterObj?.optBoolean("autoUpdate", true) ?: true,
             updateChannel = UpdateChannel.of(updaterObj?.optString("channel")),
@@ -476,6 +505,8 @@ object AppConfigBackup {
             brightness = lo.optBoolean("brightness", dLayout.brightness),
             volume = lo.optBoolean("volume", dLayout.volume),
             startPage = StartPage.fromName(lo.optStringOrNull("startPage") ?: dLayout.startPage.name),
+            pages = PanelGrid.decode(lo.optStringOrNull("pages")),
+            hidden = lo.optJSONArray("hidden")?.let { a -> (0 until a.length()).mapTo(mutableSetOf()) { a.getString(it) } }.orEmpty(),
         )
         val tiles = o.optJSONObject("tiles")
         return PanelBackup(
@@ -483,6 +514,7 @@ object AppConfigBackup {
             tileOrder = tiles?.optStringOrNull("order"),
             disabledTiles = tiles?.optStringOrNull("disabled"),
             knownTiles = tiles?.optStringOrNull("known"),
+            tilePageStarts = tiles?.optStringOrNull("pageStarts"),
             themeId = PanelThemeId.migrate(o.optInt("themeId", PanelThemeId.DEFAULT)),
             panelStyle = if (o.has("panelStyle")) PanelStyle.fromId(o.optInt("panelStyle")) else null,
             customAccentArgb = o.optInt("customAccentArgb", 0xFF4A8FF0.toInt()),
@@ -504,6 +536,8 @@ object AppConfigBackup {
             noMoreCloseTip = o.optBoolean("noMoreCloseTip", false),
             showLedBrightnessSlider = o.optBoolean("showLedBrightnessSlider", true),
             showSwapScreensButton = o.optBoolean("showSwapScreensButton", true),
+            swapStayApps = o.optJSONArray("swapStayApps")?.let { a -> (0 until a.length()).mapTo(mutableSetOf()) { a.getString(it) } },
+            keyboardForTextFields = if (o.has("keyboardForTextFields")) o.getBoolean("keyboardForTextFields") else null,
             showEditButton = o.optBoolean("showEditButton", true),
             showTasksButton = o.optBoolean("showTasksButton", true),
             showNetworkSpeed = o.optBoolean("showNetworkSpeed", true),
@@ -563,7 +597,7 @@ object AppConfigBackup {
             park = o.optBoolean("park", d.park),
             customLimits = Limits(
                 cpuKhz = cpuMap,
-                gpuKhz = if (o.has("customGpu") && !o.isNull("customGpu")) o.optInt("customGpu") else null,
+                gpuKhz = if (o.has("customGpu") && !o.isNull("customGpu")) o.optInt("customGpu", -1).takeIf { it > 0 } else null,
             ),
             customGovernor = o.optStringOrNull("customGovernor")?.let { enumOrNull<CustomGovernor>(it) } ?: d.customGovernor,
             selectedSetup = o.optStringOrNull("selectedSetup"),
@@ -665,6 +699,7 @@ object AppConfigBackup {
         prefs.putString(PanelPrefs.KEY_QUICK_TILE_ORDER, p.tileOrder)
         prefs.putString(PanelPrefs.KEY_DISABLED_QUICK_TILES, p.disabledTiles)
         prefs.putString(PanelPrefs.KEY_KNOWN_QUICK_TILES, p.knownTiles)
+        prefs.putString(PanelPrefs.KEY_QUICK_TILE_PAGE_STARTS, p.tilePageStarts)
         runtime.themeId = p.themeId
         p.panelStyle?.let { runtime.panelStyle = it }
         runtime.customAccentArgb = p.customAccentArgb
@@ -684,6 +719,8 @@ object AppConfigBackup {
         runtime.noMoreCloseTip = p.noMoreCloseTip
         runtime.showLedBrightnessSlider = p.showLedBrightnessSlider
         runtime.showSwapScreensButton = p.showSwapScreensButton
+        p.swapStayApps?.let { runtime.swapStayApps = it }
+        p.keyboardForTextFields?.let { runtime.keyboardForTextFields = it }
         runtime.showEditButton = p.showEditButton
         runtime.showTasksButton = p.showTasksButton
         runtime.showNetworkSpeed = p.showNetworkSpeed

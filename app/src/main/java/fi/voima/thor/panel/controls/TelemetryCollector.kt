@@ -3,7 +3,12 @@ package fi.voima.thor.panel.controls
 import android.app.ActivityManager
 import android.content.Context
 import android.os.SystemClock
+import fi.voima.thor.core.Thor
+import fi.voima.thor.power.device.FanNodes
+import fi.voima.thor.power.device.MemInfo
 import fi.voima.thor.power.device.ProcMeminfo
+import fi.voima.thor.power.device.RealSysFs
+import fi.voima.thor.power.device.ThorLayout
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +59,10 @@ data class SystemMemoryBytes(
 interface TelemetryDataSource {
     fun readFile(path: String): String?
     fun readFiles(paths: List<String>): List<String?> = paths.map { readFile(it) }
+    /** The thermal zone directory of the CPU temperature; its `type` is checked before it is shown. */
+    val cpuThermalZone: String get() = TelemetryParsers.THERMAL_ZONE_48
+    /** Whether [FanNodes] is the fan on this model. */
+    val hasFanNodes: Boolean get() = true
     fun readFanSpeedPercentage(): Float
     fun readPerGameFps(): Float?
     fun readSurfaceFlingerFlips(): Long?
@@ -67,6 +76,15 @@ class AndroidTelemetryDataSource(
     private val fanClient: FanControlClient = FanControlBinder(),
 ) : TelemetryDataSource {
     private val activityManager = context.applicationContext.getSystemService(ActivityManager::class.java)
+
+    /** Zone 48 is a QCS8550 fact; the Lite numbers its zones differently, so there the first CPU zone is looked up. */
+    override val cpuThermalZone: String by lazy {
+        val found = if (Thor.isLite()) ThorLayout.zones(RealSysFs).cpu.firstOrNull()?.removeSuffix("/temp") else null
+        found ?: TelemetryParsers.THERMAL_ZONE_48
+    }
+
+    /** Measured on the QCS8550 models only. */
+    override val hasFanNodes: Boolean get() = !Thor.isLite()
 
     override fun readFile(path: String): String? = backend.readSysfsOrProc(path)
 
@@ -93,13 +111,18 @@ class AndroidTelemetryDataSource(
  * Pure parsing and normalization functions for Thor hardware telemetry.
  */
 object TelemetryParsers {
-    const val THERMAL_ZONE_48_TYPE = "/sys/devices/virtual/thermal/thermal_zone48/type"
-    const val THERMAL_ZONE_48_TEMP = "/sys/devices/virtual/thermal/thermal_zone48/temp"
+    const val THERMAL_ZONE_48 = "/sys/devices/virtual/thermal/thermal_zone48"
+    const val THERMAL_ZONE_48_TYPE = "$THERMAL_ZONE_48/type"
+    const val THERMAL_ZONE_48_TEMP = "$THERMAL_ZONE_48/temp"
     const val CPU7_INFO_CUR_FREQ = "/sys/devices/system/cpu/cpu7/cpufreq/cpuinfo_cur_freq"
     const val CPU7_INFO_MAX_FREQ = "/sys/devices/system/cpu/cpu7/cpufreq/cpuinfo_max_freq"
     const val CPU7_SCALING_CUR_FREQ = "/sys/devices/system/cpu/cpu7/cpufreq/scaling_cur_freq"
     const val CPU7_SCALING_MAX_FREQ = "/sys/devices/system/cpu/cpu7/cpufreq/scaling_max_freq"
     const val CPU7_DCVSH_FREQ_LIMIT = "/sys/devices/system/cpu/cpu7/dcvsh_freq_limit"
+    const val CPU7_ONLINE = "/sys/devices/system/cpu/cpu7/online"
+    const val CPU3_INFO_CUR_FREQ = "/sys/devices/system/cpu/cpu3/cpufreq/cpuinfo_cur_freq"
+    const val CPU3_SCALING_CUR_FREQ = "/sys/devices/system/cpu/cpu3/cpufreq/scaling_cur_freq"
+    const val CPU3_DCVSH_FREQ_LIMIT = "/sys/devices/system/cpu/cpu3/dcvsh_freq_limit"
     const val GPU_CUR_FREQ = "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq"
     const val GPU_MAX_FREQ = "/sys/class/kgsl/kgsl-3d0/devfreq/max_freq"
     const val BATTERY_CURRENT_NOW = "/sys/class/power_supply/battery/current_now"
@@ -139,6 +162,13 @@ object TelemetryParsers {
     fun parseFanPercent(ratio: Float): Int {
         if (!ratio.isFinite()) return 0
         return (ratio * 100f).roundToInt().coerceIn(0, 100)
+    }
+
+    /** The fan's speed in percent from its [FanNodes] duty and period, or null when the duty can't be read. */
+    fun fanPercentFromNodes(dutyRaw: String?, periodRaw: String?): Int? {
+        val duty = dutyRaw?.trim()?.toIntOrNull()?.takeIf { it >= 0 } ?: return null
+        val period = periodRaw?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: FanNodes.PERIOD_DEFAULT
+        return parseFanPercent(duty.toFloat() / period)
     }
 
     /** Parses a CPU frequency read in kHz into MHz. */
@@ -190,34 +220,19 @@ object TelemetryParsers {
      * scaling the available fraction against the nominal decimal total RAM (from [fallbackMemory]
      * or `MemTotal`), falling back directly to [fallbackMemory] if `/proc/meminfo` is unavailable.
      */
-    fun parseRamUsageGb(
-        memInfoText: String?,
-        fallbackMemory: SystemMemoryBytes?,
-    ): Pair<Float, Float>? {
-        val nominalTotal = when {
-            fallbackMemory != null && fallbackMemory.totalBytes > 0L ->
-                nominalTotalRamGb(fallbackMemory.totalBytes)
-            else -> null
+    fun ramUsageGb(memInfo: MemInfo?, fallbackMemory: SystemMemoryBytes?): Pair<Float, Float>? {
+        val totalBytes = fallbackMemory?.totalBytes?.takeIf { it > 0L }
+        val totalGb: Float
+        val available: Double
+        if (memInfo != null) {
+            totalGb = nominalTotalRamGb(totalBytes ?: memInfo.totalKb * 1024L)
+            available = memInfo.availableKb.toDouble() / memInfo.totalKb
+        } else {
+            if (fallbackMemory == null || totalBytes == null) return null
+            totalGb = nominalTotalRamGb(totalBytes)
+            available = fallbackMemory.availableBytes.toDouble() / totalBytes
         }
-
-        if (!memInfoText.isNullOrBlank()) {
-            val parsed = ProcMeminfo.parse(memInfoText)
-            if (parsed != null && parsed.totalKb > 0L && parsed.availableKb >= 0L) {
-                val totalGb = nominalTotal ?: nominalTotalRamGb(parsed.totalKb * 1024L)
-                val availFraction = (parsed.availableKb.toDouble() / parsed.totalKb.toDouble()).coerceIn(0.0, 1.0)
-                val usedGb = round2(((1.0 - availFraction) * totalGb).toFloat())
-                return usedGb to totalGb
-            }
-        }
-
-        if (fallbackMemory != null && fallbackMemory.totalBytes > 0L) {
-            val totalGb = nominalTotalRamGb(fallbackMemory.totalBytes)
-            val availFraction = (fallbackMemory.availableBytes.toDouble() / fallbackMemory.totalBytes.toDouble())
-                .coerceIn(0.0, 1.0)
-            val usedGb = round2(((1.0 - availFraction) * totalGb).toFloat())
-            return usedGb to totalGb
-        }
-        return null
+        return round2(((1.0 - available.coerceIn(0.0, 1.0)) * totalGb).toFloat()) to totalGb
     }
 
     /**
@@ -282,9 +297,13 @@ class TelemetryCollector(
     private val _snapshot = MutableStateFlow(TelemetrySnapshot())
     val snapshot: StateFlow<TelemetrySnapshot> = _snapshot.asStateFlow()
 
+    /** A read under way can't be cancelled. Held to publish its values, so one that ends after a stop changes nothing. */
+    private val publishing = Any()
+
     private var fpsJob: Job? = null
     private var metricsJob: Job? = null
     private var thermalZoneVerified: Boolean? = null
+    private var systemMemory: SystemMemoryBytes? = null
 
     @Volatile private var accurateFpsProvider: () -> Boolean = { true }
     @Volatile private var cpuFreqScalingProvider: () -> Boolean = { false }
@@ -366,7 +385,7 @@ class TelemetryCollector(
                                 fps
                             }
                             if (computedFps != null) {
-                                recordFps(computedFps, showFrameTimesProvider())
+                                recordFps(computedFps, showFrameTimesProvider()) { isActive }
                             }
                             delay(ACCURATE_FPS_POLL_MS)
                         } else {
@@ -383,7 +402,7 @@ class TelemetryCollector(
                                 lastFlipTimeMs = nowMs
                             }
                             if (fps != null) {
-                                recordFps(fps, showFrameTimesProvider())
+                                recordFps(fps, showFrameTimesProvider()) { isActive }
                             }
                             delay(LEGACY_FPS_POLL_MS)
                         }
@@ -391,9 +410,11 @@ class TelemetryCollector(
                 }
             }
         } else if (fpsJob != null) {
-            fpsJob?.cancel()
-            fpsJob = null
-            _snapshot.update { it.copy(fps = 0, frameTimesMs = emptyList()) }
+            synchronized(publishing) {
+                fpsJob?.cancel()
+                fpsJob = null
+                _snapshot.update { it.copy(fps = 0, frameTimesMs = emptyList()) }
+            }
         }
 
         if (pollHardware) {
@@ -401,21 +422,23 @@ class TelemetryCollector(
                 metricsJob = scope.launch(ioDispatcher) {
                     delay(INITIAL_DELAY_MS)
                     while (isActive) {
-                        pollHardwareMetricsOnce(cpuFreqScalingProvider())
+                        pollHardwareMetricsOnce(cpuFreqScalingProvider()) { isActive }
                         delay(METRICS_POLL_MS)
                     }
                 }
             }
         } else if (metricsJob != null) {
-            metricsJob?.cancel()
-            metricsJob = null
-            _snapshot.update {
-                it.copy(
-                    cpuCurFreqMhz = 0f,
-                    gpuCurFreqMhz = 0f,
-                    powerWatts = 0f,
-                    ramUsedGb = 0f,
-                )
+            synchronized(publishing) {
+                metricsJob?.cancel()
+                metricsJob = null
+                _snapshot.update {
+                    it.copy(
+                        cpuCurFreqMhz = 0f,
+                        gpuCurFreqMhz = 0f,
+                        powerWatts = 0f,
+                        ramUsedGb = 0f,
+                    )
+                }
             }
         }
     }
@@ -428,7 +451,7 @@ class TelemetryCollector(
         stopInternal(resetValues = true)
     }
 
-    internal fun pollHardwareMetricsOnce(useScalingFreq: Boolean) {
+    internal fun pollHardwareMetricsOnce(useScalingFreq: Boolean, wanted: () -> Boolean = { true }) {
         val needVerifyThermal = thermalZoneVerified == null
         val includeTemp = thermalZoneVerified != false
 
@@ -443,15 +466,15 @@ class TelemetryCollector(
             TelemetryParsers.CPU7_INFO_MAX_FREQ to TelemetryParsers.CPU7_SCALING_MAX_FREQ
         }
 
-        val batchPaths = ArrayList<String>(10)
+        val batchPaths = ArrayList<String>(13)
         val thermalTypeIdx = if (needVerifyThermal) {
-            batchPaths.add(TelemetryParsers.THERMAL_ZONE_48_TYPE)
+            batchPaths.add("${dataSource.cpuThermalZone}/type")
             batchPaths.lastIndex
         } else {
             -1
         }
         val thermalTempIdx = if (includeTemp) {
-            batchPaths.add(TelemetryParsers.THERMAL_ZONE_48_TEMP)
+            batchPaths.add("${dataSource.cpuThermalZone}/temp")
             batchPaths.lastIndex
         } else {
             -1
@@ -459,11 +482,14 @@ class TelemetryCollector(
         val curCpuIdx = batchPaths.size.also { batchPaths.add(curCpuPath) }
         val maxCpuIdx = batchPaths.size.also { batchPaths.add(maxCpuPath) }
         val cpuLimitIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.CPU7_DCVSH_FREQ_LIMIT) }
+        val cpuOnlineIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.CPU7_ONLINE) }
         val gpuCurIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.GPU_CUR_FREQ) }
         val gpuMaxIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.GPU_MAX_FREQ) }
         val battCurrIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.BATTERY_CURRENT_NOW) }
         val battVoltIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.BATTERY_VOLTAGE_NOW) }
         val memInfoIdx = batchPaths.size.also { batchPaths.add(TelemetryParsers.PROC_MEMINFO) }
+        val fanDutyIdx = if (dataSource.hasFanNodes) batchPaths.size.also { batchPaths.add(FanNodes.DUTY) } else -1
+        val fanPeriodIdx = if (dataSource.hasFanNodes) batchPaths.size.also { batchPaths.add(FanNodes.PERIOD) } else -1
 
         val values = dataSource.readFiles(batchPaths)
         fun valueAt(idx: Int): String? = if (idx in values.indices) values[idx] else null
@@ -484,12 +510,22 @@ class TelemetryCollector(
             null
         }
 
-        val fanPercent = TelemetryParsers.parseFanPercent(dataSource.readFanSpeedPercentage())
+        // AYN's fan service is the fallback: on the Thor its own processes get busier with every question.
+        val fanPercent = TelemetryParsers.fanPercentFromNodes(valueAt(fanDutyIdx), valueAt(fanPeriodIdx))
+            ?: TelemetryParsers.parseFanPercent(dataSource.readFanSpeedPercentage())
 
-        val cpuCur = TelemetryParsers.limitedCpuMhz(
-            TelemetryParsers.parseCpuFreqKhz(valueAt(curCpuIdx) ?: dataSource.readFile(fallbackCurCpuPath)),
-            valueAt(cpuLimitIdx),
-        )
+        // Auto can take the fastest core offline. Its clock then reads "<unknown>" or stays at an old value, so the
+        // fastest core still running is shown.
+        val cpuCur = if (valueAt(cpuOnlineIdx)?.trim() == "0") {
+            val cpu3Cur = if (useScalingFreq) TelemetryParsers.CPU3_SCALING_CUR_FREQ else TelemetryParsers.CPU3_INFO_CUR_FREQ
+            val cpu3 = dataSource.readFiles(listOf(cpu3Cur, TelemetryParsers.CPU3_DCVSH_FREQ_LIMIT))
+            TelemetryParsers.limitedCpuMhz(TelemetryParsers.parseCpuFreqKhz(cpu3.getOrNull(0)), cpu3.getOrNull(1))
+        } else {
+            TelemetryParsers.limitedCpuMhz(
+                TelemetryParsers.parseCpuFreqKhz(valueAt(curCpuIdx) ?: dataSource.readFile(fallbackCurCpuPath)),
+                valueAt(cpuLimitIdx),
+            )
+        }
         val cpuMax = TelemetryParsers.parseCpuFreqKhz(
             valueAt(maxCpuIdx) ?: dataSource.readFile(fallbackMaxCpuPath),
         )
@@ -502,12 +538,13 @@ class TelemetryCollector(
             valueAt(battVoltIdx),
         )
 
-        val ram = TelemetryParsers.parseRamUsageGb(
-            valueAt(memInfoIdx),
-            dataSource.readSystemMemory(),
-        )
+        // The total never changes, so with meminfo for the free part Android is asked only once.
+        val memInfo = valueAt(memInfoIdx)?.let(ProcMeminfo::parse)
+        val memory = systemMemory?.takeIf { memInfo != null }
+            ?: dataSource.readSystemMemory()?.also { systemMemory = it }
+        val ram = TelemetryParsers.ramUsageGb(memInfo, memory)
 
-        _snapshot.update { prev ->
+        publish(wanted) { prev ->
             prev.copy(
                 cpuTempC = cpuTempC ?: prev.cpuTempC,
                 fanPercent = fanPercent,
@@ -522,8 +559,11 @@ class TelemetryCollector(
         }
     }
 
-    private fun recordFps(fps: Int, showFrameTimes: Boolean) {
-        _snapshot.update {
+    private fun publish(wanted: () -> Boolean, change: (TelemetrySnapshot) -> TelemetrySnapshot) =
+        synchronized(publishing) { if (wanted()) _snapshot.update(change) }
+
+    private fun recordFps(fps: Int, showFrameTimes: Boolean, wanted: () -> Boolean) {
+        publish(wanted) {
             val history = if (showFrameTimes && fps > 0) it.frameTimesMs.takeLast(29) + 1000f / fps else emptyList()
             it.copy(fps = fps, frameTimesMs = history)
         }
@@ -543,7 +583,7 @@ class TelemetryCollector(
         return TelemetryParsers.computeLegacyFlipFps(deltaFlips, deltaMs, peakHz)
     }
 
-    private fun stopInternal(resetValues: Boolean) {
+    private fun stopInternal(resetValues: Boolean) = synchronized(publishing) {
         fpsJob?.cancel()
         fpsJob = null
         metricsJob?.cancel()

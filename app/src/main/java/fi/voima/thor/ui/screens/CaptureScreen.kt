@@ -30,10 +30,10 @@ fun CaptureScreen() {
     val status by replay.status.collectAsStateWithLifecycle()
     val power by remember { VoimaPower.state(ctx) }.collectAsStateWithLifecycle()
     val panel = remember { PanelSettings(ctx) }
-    val snap by panel.snapshot.collectAsStateWithLifecycle()
+    val snap = panel.snapshot()
     val layout by panel.runtime.layout.collectAsStateWithLifecycle()
     // The editor opens on the tile, or holds it ready to place when it is not on the panel yet.
-    val locate: (String) -> Unit = { key -> nav?.go(AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.QUICK_TOGGLES.name, key)) }
+    val locate: (String) -> Unit = { key -> nav?.go(AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.EDIT_PANEL.name, key)) }
 
     ReplaySettingsRows(
         prefs,

@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.screens
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +49,7 @@ import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.components.focusMark
+import fi.voima.thor.ui.components.rowsToBuild
 import fi.voima.thor.ui.power.PowerTab
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
@@ -71,21 +74,34 @@ internal fun ChangelogScreen() {
     val context = LocalContext.current
     val builds = remember { Changelog.read(context).filter { BuildConfig.DEBUG || it.version != null } }
     val nav = LocalNav.current
-    val first = remember { FocusRequester() }
-    builds.forEachIndexed { index, build ->
-        Section(build.title) {
-            build.entries.groupBy { it.kind }.forEach { (kind, changes) ->
+    val start = remember { FocusRequester() }
+    // Focus scrolls the page to itself: after Back it goes to the link that was followed, not to the first line.
+    val startAt = remember {
+        val followed = nav?.followedChange.also { nav?.followedChange = null }
+        val all = builds.flatMap { it.entries }
+        all.firstOrNull { it.text == followed } ?: all.firstOrNull()
+    }
+    val scrolled = remember { nav != null && (nav.scrolls[nav.route.scrollKey]?.value ?: 0) > 0 }
+    // Plain text rows, and hundreds of them: small steps would still be adding some when the player scrolls down.
+    var left = rowsToBuild(builds.sumOf { it.entries.size }, builds, perFrame = 32, allAtOnce = scrolled)
+    builds.forEach { build ->
+        val entries = build.entries.take(left)
+        left -= entries.size
+        if (entries.isNotEmpty()) Section(build.title) {
+            entries.groupBy { it.kind }.forEach { (kind, changes) ->
                 Column(Modifier.fillMaxWidth()) {
                     Txt(kind.label, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), VoimaType.BodyStrong)
                     changes.forEach { change ->
-                        val initial = index == 0 && change === build.entries.first()
-                        ChangeRow(change, if (initial) Modifier.focusRequester(first) else Modifier) { nav?.go(it) }
+                        ChangeRow(change, if (change === startAt) Modifier.focusRequester(start) else Modifier) {
+                            nav?.followedChange = change.text
+                            nav?.go(it)
+                        }
                     }
                 }
             }
         }
     }
-    LaunchedEffect(Unit) { first.requestFocus() }
+    LaunchedEffect(Unit) { runCatching { start.requestFocus() } }
 }
 
 @Composable
@@ -125,13 +141,13 @@ internal fun WhatsNewCard(changes: List<Change>, dismiss: () -> Unit, navigate: 
             },
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Txt("What’s new in ${BuildConfig.VERSION_NAME}", style = VoimaType.Heading)
+        Txt(str(R.string.whats_new_in_x, BuildConfig.VERSION_NAME), style = VoimaType.Heading)
         Column(Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
             changes.forEach { change -> ChangeRow(change, navigate = navigate) }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-            SecondaryButton("Full changelog") { navigate(AppRoute(Dest.SYSTEM, SystemPage.CHANGELOG.name)) }
-            PrimaryButton("Got it", Modifier.focusRequester(first), onClick = dismiss)
+            SecondaryButton(str(R.string.full_changelog)) { navigate(AppRoute(Dest.SYSTEM, SystemPage.CHANGELOG.name)) }
+            PrimaryButton(str(R.string.got_it), Modifier.focusRequester(first), onClick = dismiss)
         }
     }
     LaunchedEffect(Unit) { first.requestFocus() }

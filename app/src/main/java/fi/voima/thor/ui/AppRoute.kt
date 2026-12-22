@@ -1,5 +1,8 @@
 package fi.voima.thor.ui
 
+import fi.voima.thor.core.str
+import androidx.annotation.StringRes
+import fi.voima.thor.R
 import androidx.compose.foundation.ScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
@@ -26,14 +29,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import kotlin.reflect.KProperty
 
 /** The rail's destinations, in rail order. */
-enum class Dest(val label: String, val icon: ImageVector) {
-    HOME("Home", Icons.Rounded.Home),
-    BOTTOM_SCREEN("Bottom screen", Icons.Rounded.ViewAgenda),
-    POWER("Power", Icons.Rounded.Bolt),
-    CAPTURE("Capture", Icons.Rounded.Videocam),
-    SLEEP("Sleep", Icons.Rounded.Bedtime),
-    LIGHTS("Lights", Icons.Rounded.Lightbulb),
-    SYSTEM("System", Icons.Rounded.Settings),
+enum class Dest(@StringRes private val labelRes: Int, val icon: ImageVector) {
+    HOME(R.string.home_2, Icons.Rounded.Home),
+    BOTTOM_SCREEN(R.string.bottom_screen, Icons.Rounded.ViewAgenda),
+    POWER(R.string.power_2, Icons.Rounded.Bolt),
+    CAPTURE(R.string.capture, Icons.Rounded.Videocam),
+    SLEEP(R.string.sleep, Icons.Rounded.Bedtime),
+    LIGHTS(R.string.lights, Icons.Rounded.Lightbulb),
+    SYSTEM(R.string.system, Icons.Rounded.Settings);
+
+    val label: String get() = str(labelRes)
 }
 
 /** Where the shell is: a rail section, the child page open in it (a name the section defines) and an optional item. */
@@ -58,8 +63,8 @@ data class AppRoute(val dest: Dest, val child: String? = null, val key: String? 
 class PinnedHeader(val parent: String, val title: String, val onBack: () -> Unit)
 
 /**
- * The shell's navigation: the current [route] and the routes that led to it, so Back returns to the caller (Home's
- * Edit tiles returns to Home; Bottom screen's returns to Bottom screen). The rail starts a fresh history.
+ * The shell's navigation: the current [route] and the routes that led to it, so Back returns to the caller (from Home,
+ * Edit panel returns to Home; from Bottom screen, to Bottom screen). The rail starts a fresh history.
  */
 class AppNav(start: AppRoute, history: List<AppRoute> = emptyList()) {
     var route by mutableStateOf(start)
@@ -69,6 +74,9 @@ class AppNav(start: AppRoute, history: List<AppRoute> = emptyList()) {
     /** The child just left by Back, so its parent can put focus back on the row that opened it. */
     var returnedFrom by mutableStateOf<String?>(null)
         internal set
+
+    /** The changelog line whose link was followed, so Back can return to it. */
+    internal var followedChange: String? = null
 
     var header by mutableStateOf<PinnedHeader?>(null)
         internal set

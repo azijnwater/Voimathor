@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import fi.voima.thor.panel.controls.TelemetrySnapshot
@@ -47,6 +48,7 @@ class ThorPanelScreenUiTest {
     fun modePageDefaultShowsDisplayModesSlidersAndNavBar() {
         var selectedMode = -1
         var swapClicked = false
+        var swapHeld = false
 
         rule.setContent {
             ThorPanelScreen(
@@ -58,6 +60,7 @@ class ThorPanelScreenUiTest {
                 callbacks = ThorPanelCallbacks(
                     onSelectDisplayMode = { selectedMode = it },
                     onSwapScreensClick = { swapClicked = true },
+                    onSwapScreensLongClick = { swapHeld = true },
                 ),
             )
         }
@@ -68,6 +71,8 @@ class ThorPanelScreenUiTest {
         rule.onNodeWithText("Bottom Only").assertIsDisplayed()
         rule.onNodeWithText("Swap Screens").assertIsDisplayed().performClick()
         assertTrue(swapClicked)
+        rule.onNodeWithText("Swap Screens").performTouchInput { longClick() }
+        assertTrue(swapHeld)
 
         // Brightness + Volume sliders share Dual/Top/Bottom Screen labels
         rule.onAllNodesWithText("Top Screen").assertCountEquals(2)

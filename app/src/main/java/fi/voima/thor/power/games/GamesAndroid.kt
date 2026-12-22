@@ -74,7 +74,7 @@ class AndroidAppFacts(context: Context) : AppFacts {
         }
     }
 
-    override fun homes(): Set<String> {
+    @Synchronized override fun homes(): Set<String> {
         val now = SystemClock.elapsedRealtime()
         cachedHomes?.let { if (now - cachedHomesAt < CACHE_TTL_MS) return it }
         return resolve(Intent.CATEGORY_HOME).map { it.activityInfo.packageName }.toSet().also {
@@ -95,7 +95,7 @@ class AndroidAppFacts(context: Context) : AppFacts {
         }
     }
 
-    override fun inputMethods(): Set<String> {
+    @Synchronized override fun inputMethods(): Set<String> {
         val now = SystemClock.elapsedRealtime()
         cachedImes?.let { if (now - cachedImesAt < CACHE_TTL_MS) return it }
         return app.getSystemService(InputMethodManager::class.java)?.inputMethodList?.map { it.packageName }?.toSet().orEmpty().also {
@@ -111,7 +111,7 @@ class AndroidAppFacts(context: Context) : AppFacts {
         }
     }
 
-    override fun secondaryHomeClasses(): Set<String> {
+    @Synchronized override fun secondaryHomeClasses(): Set<String> {
         val now = SystemClock.elapsedRealtime()
         cachedSecondary?.let { if (now - cachedSecondaryAt < CACHE_TTL_MS) return it }
         return resolve(Intent.CATEGORY_SECONDARY_HOME).map { it.activityInfo.name }.toSet().also {

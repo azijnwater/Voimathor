@@ -12,7 +12,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Both directions of one connection. [kill] is the helper dying. */
 class PipeLink : HelperLink {
@@ -39,7 +42,7 @@ class HelperClientTest {
     private var connectWorks = true
     private val connector = HelperConnector { if (connectWorks) PipeLink().also { links += it } else null }
 
-    private fun client(timeoutMs: Long = HelperClient.REPLY_TIMEOUT_MS) =
+    private fun client(timeoutMs: Long = HelperClient.REPLY_TIMEOUT_MS, connector: HelperConnector = this.connector) =
         HelperClient(connector, clock.now, { delay, task -> tasks += delay to task }, timeoutMs)
 
     /** Runs the next scheduled task after advancing the clock by its delay. Waits for one to appear. */
@@ -200,5 +203,89 @@ class HelperClientTest {
         assertEquals(2, links.size)
         assertTrue(c.status(HelperOwner.POWER).value is HelperStatus.Up)
         c.stop(HelperOwner.POWER)
+    }
+
+    /** A live helper answers release before closing its pipe. */
+    private fun stopWithReply(client: HelperClient, owner: HelperOwner, link: PipeLink) {
+        val request = CompletableFuture.supplyAsync {
+            val line = link.helperIn.bufferedReader().readLine()
+            link.helperOut.write((Wire.ok() + "\n").toByteArray())
+            link.helperOut.flush()
+            line
+        }
+        assertTrue(client.stop(owner).isSuccess)
+        assertEquals(Request.Release(owner).encode(), request.get(5, TimeUnit.SECONDS))
+        assertTrue(link.closed)
+    }
+
+    @Test fun overlappingConnectClosesDuplicateLinkAndIgnoresLateFailure() {
+        val duplicate = PipeLink()
+        finishFirstConnectionLate(duplicate)
+        assertTrue(duplicate.closed)
+    }
+
+    @Test fun lateFailedOverlappingConnectDoesNotClobberActiveUpConnection() {
+        finishFirstConnectionLate(null)
+    }
+
+    private fun finishFirstConnectionLate(late: PipeLink?) {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val active = PipeLink()
+        val c = client(connector = HelperConnector {
+            if (entered.count > 0) {
+                entered.countDown()
+                check(resume.await(5, TimeUnit.SECONDS))
+                late
+            } else active
+        })
+        c.start(HelperOwner.POWER)
+        val first = CompletableFuture.runAsync { runNext() }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            c.stop(HelperOwner.POWER)
+            c.start(HelperOwner.LIGHTS)
+            runNext()
+            assertEquals(HelperStatus.Up(1), c.status(HelperOwner.LIGHTS).value)
+        } finally {
+            resume.countDown()
+        }
+        first.get(5, TimeUnit.SECONDS)
+        assertTrue(!active.closed)
+        assertEquals(HelperStatus.Up(1), c.status(HelperOwner.LIGHTS).value)
+        assertTrue(tasks.isEmpty())
+        stopWithReply(c, HelperOwner.LIGHTS, active)
+    }
+
+    @Test fun brokenOutputPipeTriggersImmediateReconnectEvenIfInputStaysOpen() {
+        val c = client()
+        c.start(HelperOwner.POWER)
+        runNext()
+        val broken = links.single()
+        broken.helperIn.close()
+        assertTrue(c.ping().isFailure)
+        assertTrue(broken.closed)
+        assertEquals(HelperStatus.Starting, c.status(HelperOwner.POWER).value)
+        assertEquals(1, tasks.size)
+        assertEquals(ReconnectRule.RETRY_MS, runNext())
+        assertEquals(HelperStatus.Up(2), c.status(HelperOwner.POWER).value)
+        stopWithReply(c, HelperOwner.POWER, links.last())
+    }
+
+    @Test fun stopOneOwnerDuringEofLeavesRemainingOwnerReconnectingCleanly() {
+        val c = client()
+        c.start(HelperOwner.POWER)
+        c.start(HelperOwner.LIGHTS)
+        runNext()
+        assertEquals(HelperStatus.Up(1), c.status(HelperOwner.POWER).value)
+        assertEquals(HelperStatus.Up(1), c.status(HelperOwner.LIGHTS).value)
+
+        links.single().kill()
+        assertTrue(c.stop(HelperOwner.POWER).isFailure)
+        assertEquals(HelperStatus.Stopped, c.status(HelperOwner.POWER).value)
+        assertEquals(ReconnectRule.RETRY_MS, runNext())
+        assertEquals(HelperStatus.Up(2), c.status(HelperOwner.LIGHTS).value)
+        assertEquals(HelperStatus.Stopped, c.status(HelperOwner.POWER).value)
+        stopWithReply(c, HelperOwner.LIGHTS, links.last())
     }
 }

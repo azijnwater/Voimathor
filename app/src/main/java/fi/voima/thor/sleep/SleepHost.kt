@@ -22,7 +22,7 @@ import fi.voima.thor.core.settings.VoimaSettings
 import java.io.File
 
 /**
- * Builds sleep's parts and runs them (section 4). Cycle steps run in order on one thread; the lid rules, the battery
+ * Builds sleep's parts and runs them. Cycle steps run in order on one thread; the lid rules, the battery
  * session and the screen events run first on a second thread, so a long step never delays a lid timer or a false-wake
  * re-sleep. Settings come from [SleepControl], which calls [settingsChanged] while sleep may run.
  */
@@ -293,7 +293,7 @@ class SleepHost(
         lid.start(closed, watcher.docked(), awake)
         watcher.start()
         displays = watcher
-        lidReader = InputEventThread(node.path, { e ->
+        lidReader = InputEventThread(node.path, devices.open, { e ->
             e.lidClosed?.let { c -> onLid { lidMemory.closed = c; lid.lidChanged(c) } }
         }, { reason -> onLid { lidReaderFailed(reason) } }).also { it.start() }
     }
@@ -324,7 +324,7 @@ class SleepHost(
     private fun powerReader(want: Boolean) {
         if (want && powerReader == null && lidReader != null) {
             val node = devices.powerButton() ?: return
-            powerReader = InputEventThread(node.path, { e ->
+            powerReader = InputEventThread(node.path, devices.open, { e ->
                 if (e.powerPressed) onLid { lid.powerPressed() }
             }, { reason -> onLid { log.write(LogKind.LID, listOf("Power button: $reason")) } }).also { it.start() }
         }
@@ -414,7 +414,7 @@ class SleepHost(
         battery = sessions.view(),
         log = log.groups(),
         lastLogAt = log.lastAt(),
-        pendingRestore = record.state.pending.takeIf { it.isNotEmpty() }?.let(Item::labels),
+        pendingRestore = record.state.pending.takeIf { it.isNotEmpty() }?.let(Item::shown),
     )
 
     /** [logLimit] keeps the newest activity log groups only, for the bug report. */
@@ -461,7 +461,7 @@ class SleepHost(
 }
 
 /**
- * Section 5 step 2: under a minute, wait on the cycle thread holding a partial wake lock; from a minute on, an exact
+ * The delay before sleep: under a minute, wait on the cycle thread holding a partial wake lock; from a minute on, an exact
  * alarm that fires in doze and reaches [SleepAlarmReceiver].
  */
 class AndroidDelayTimer(

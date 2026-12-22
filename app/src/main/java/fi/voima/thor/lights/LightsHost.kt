@@ -1,6 +1,7 @@
 package fi.voima.thor.lights
 
 import fi.voima.thor.core.Thor
+import fi.voima.thor.core.VendorFirmware
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -42,7 +43,7 @@ class LightsHost(context: Context) {
         root = { key, value -> RootClient.shared.exec(putCommand(key, value)).isSuccess },
         loop = ExecutorLightsLoop(),
         now = SystemClock::elapsedRealtime,
-        supported = Thor.supported(),
+        supported = Thor.supported() && VendorFirmware.of(app).hasLights(),
         setupDone = { VoimaSettings.get(app).value.onboardingDone },
     )
 
@@ -63,7 +64,7 @@ class LightsHost(context: Context) {
         core.startForSetup()
     }
 
-    /** Section 15's text. Reads the device and asks the helper; call it off the main thread. */
+    /** The lights diagnostics text. Reads the device and asks the helper; call it off the main thread. */
     fun diagnosticsText(): String = LightsDiagnostics.text(
         LightsDiagnosticsData(
             about = About(
@@ -130,11 +131,12 @@ class LightsHost(context: Context) {
             brightness = system(LightSettings.KEY_BRIGHTNESS),
         )
 
-        override fun watchColour(on: Boolean) {
+        override fun watchColour(on: Boolean, begun: () -> Unit) {
             main.post {
                 val resolver = app.contentResolver
                 if (on) {
                     resolver.registerContentObserver(Settings.System.getUriFor(LightSettings.KEY_COLOR), false, colourObserver)
+                    begun()
                 } else {
                     resolver.unregisterContentObserver(colourObserver)
                 }
@@ -147,7 +149,7 @@ class LightsHost(context: Context) {
     companion object {
         private const val TAG = "VoimaLights"
 
-        /** One `settings` call; only for hand-back and the shared values while no helper runs (section 6). */
+        /** One `settings` call; only for hand-back and the shared values while no helper runs. */
         internal fun putCommand(key: String, value: String?): String =
             if (value == null) "settings delete system ${RootClient.quote(key)}"
             else "settings put system ${RootClient.quote(key)} ${RootClient.quote(value)}"

@@ -207,4 +207,33 @@ class LightsInGameAndFlashTest {
         assertEquals("0.7", sys.keys[LightSettings.KEY_BRIGHTNESS])
         assertEquals(null, restartedStore.ledger.brightnessBeforeDim)
     }
+
+    @Test
+    fun replaySaveSkipsFlashWhileScreenIsOffAndScreenOffCancelsInFlightFlash() {
+        val originalLook = helper.looks.last().first
+
+        // Screen off before save finishes: no flash look is sent and no 400 ms timer fires.
+        core.setScreen(false)
+        loop.runUntil(now)
+        val readsBefore = device.reads
+        val looksBefore = helper.looks.size
+        core.onReplaySaved()
+        loop.runUntil(now + LightsCore.REPLAY_FLASH_MS + 100)
+        assertEquals(readsBefore, device.reads)
+        assertEquals(looksBefore, helper.looks.size)
+
+        // Screen turns on, flash starts, then screen turns off mid-flash: timer is cancelled and normal look restored.
+        core.setScreen(true)
+        loop.runUntil(now)
+        core.onReplaySaved()
+        loop.runUntil(now)
+        assertEquals(LightsCore.REPLAY_FLASH_LOOK, helper.looks.last().first)
+
+        core.setScreen(false)
+        loop.runUntil(now)
+        assertEquals(originalLook, helper.looks.last().first)
+        val readsAfterScreenOff = device.reads
+        loop.runUntil(now + LightsCore.REPLAY_FLASH_MS + 100)
+        assertEquals("cancelled flash timer must not wake lights loop while screen is off", readsAfterScreenOff, device.reads)
+    }
 }

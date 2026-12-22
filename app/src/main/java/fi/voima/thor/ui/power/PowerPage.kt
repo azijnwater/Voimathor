@@ -1,9 +1,13 @@
 package fi.voima.thor.ui.power
 
+import androidx.annotation.StringRes
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import fi.voima.thor.panel.overlay.Toasts
 import android.content.Context
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -35,11 +39,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** Power's tabs: one subject each, so every setting has one obvious home (no catch-all tab). */
-enum class PowerTab(val label: String) {
-    TUNE("Performance"),
-    FAN("Fan"),
-    GAMES("Games"),
-    OVERLAY("Overlay"),
+enum class PowerTab(@StringRes private val labelRes: Int) {
+    TUNE(R.string.performance),
+    FAN(R.string.fan),
+    GAMES(R.string.games),
+    OVERLAY(R.string.overlay);
+
+    val label: String get() = str(labelRes)
 }
 
 /** "Power": every row reads the facade's state and writes through its setters ([VoimaPower]). */
@@ -52,12 +58,16 @@ fun PowerPage() {
     var child by fi.voima.thor.ui.rememberChild(tabs = true)
     val nav = fi.voima.thor.ui.LocalNav.current
     if (child == PROFILES) {
-        SubPageHeader("Performance", "Saved profiles") { if (nav != null) nav.back() else child = null }
+        SubPageHeader(str(R.string.performance), str(R.string.saved_profiles)) { if (nav != null) nav.back() else child = null }
         SavedProfilesPage(core, st, rememberTables(st))
         return
     }
     val tab = PowerTab.entries.find { it.name == child } ?: PowerTab.TUNE
 
+    if (st.blocked == Blocked.LITE) {
+        LitePowerPage(st)
+        return
+    }
     blockedLine(st.blocked)?.let { Section("") { Notice(it, Status.ERROR) } }
     ChoiceChips(PowerTab.entries, tab, { it.label }, Modifier.padding(top = 10.dp)) { child = it.name }
     when (tab) {
@@ -68,10 +78,24 @@ fun PowerPage() {
     }
 }
 
+/** A Thor Lite's Power page: why there are no modes, then what still works. */
+@Composable
+private fun LitePowerPage(st: PowerState) {
+    val ctx = LocalContext.current
+    val sample by remember { VoimaPower.sample(ctx) }.collectAsStateWithLifecycle()
+    Section(str(R.string.power_and_fan)) { Notice(LITE_POWER) }
+    LiveSection(st, sample)
+    ChargingSection()
+}
+
+/** Why Voimathor's power modes and fan curves are missing on a Thor Lite. */
+internal val LITE_POWER: String get() = str(R.string.voimathor_doesnt_change_the_thor_lites)
+
 /** What the page says while power can't run here; null when it can (or only waits for setup). */
 internal fun blockedLine(blocked: Blocked?): String? = when (blocked) {
-    Blocked.STANDALONE -> "Another power app is installed. Uninstall it to use these controls."
-    Blocked.NOT_THOR -> "Power works on the AYN Thor only, so these controls do nothing here."
+    Blocked.STANDALONE -> str(R.string.another_power_app_is_installed_uninstall_it)
+    Blocked.NOT_THOR -> str(R.string.power_works_on_the_ayn_thor_only_so_these)
+    Blocked.LITE -> LITE_POWER
     Blocked.SETUP, null -> null
 }
 
@@ -89,8 +113,8 @@ internal fun Context.openGrant(grant: Grant?) {
     runCatching { startActivity(VoimaPower.grantIntent(this, grant)) }
     toast(
         when (grant) {
-            Grant.USAGE_ACCESS -> "Allow usage access for Voimathor, then come back"
-            Grant.OVERLAY -> "Allow \"Display over other apps\" for Voimathor, then come back"
+            Grant.USAGE_ACCESS -> str(R.string.allow_usage_access_for_voimathor_then_come)
+            Grant.OVERLAY -> str(R.string.allow_display_over_other_apps_for_voimathor)
         },
     )
 }
@@ -101,28 +125,61 @@ internal fun Context.toast(text: String) = Toasts.show(this, text)
 /** The Thor's tables: the facade's once power runs, else read here once (before setup, or while it is blocked). */
 @Composable
 internal fun rememberTables(st: PowerState): Tables? {
-    val read by produceState<Tables?>(null) { value = withContext(Dispatchers.IO) { runCatching { Tables.read(RealSysFs) }.getOrNull() } }
+    val hasTables = st.tables != null
+    val read by produceState<Tables?>(null, hasTables) {
+        if (!hasTables) value = withContext(Dispatchers.IO) { runCatching { Tables.read(RealSysFs) }.getOrNull() }
+    }
     return st.tables ?: read
 }
 
 /**
  * Local value for a stepper whose every step must not reach the device: steps change [MutableState.value] at once,
- * and [commit] runs once the value has rested for [delayMs]. A change of [source] from elsewhere replaces the local
- * value.
+ * and [commit] runs once the value has rested for [delayMs], or when the stepper goes away before that. A change of
+ * [source] from elsewhere replaces the local value and cancels any pending deferred save so a stale edit cannot
+ * overwrite a reset, config import, or external change.
  */
 @Composable
-internal fun rememberDebounced(source: Int, delayMs: Long = 600, commit: (Int) -> Unit): MutableState<Int> {
-    val local = remember { mutableStateOf(source) }
-    val onCommit by rememberUpdatedState(commit)
-    val latestSource by rememberUpdatedState(source)
-    LaunchedEffect(source) { local.value = source }
-    LaunchedEffect(local.value) {
-        if (local.value != latestSource) {
-            delay(delayMs)
-            if (local.value != latestSource) onCommit(local.value)
+internal fun <T> rememberDebounced(source: T, delayMs: Long = 600, commit: (T) -> Unit): MutableState<T> {
+    val backing = remember { mutableStateOf(source) }
+    val syncedSource = remember { mutableStateOf(source) }
+    val dirty = remember { mutableStateOf(false) }
+    if (source != syncedSource.value) {
+        syncedSource.value = source
+        backing.value = source
+        dirty.value = false
+    }
+    val state = remember {
+        object : MutableState<T> {
+            override var value: T
+                get() = backing.value
+                set(v) {
+                    backing.value = v
+                    dirty.value = true
+                }
+            override fun component1(): T = value
+            override fun component2(): (T) -> Unit = { value = it }
         }
     }
-    return local
+    val onCommit by rememberUpdatedState(commit)
+    val latestSource by rememberUpdatedState(source)
+    LaunchedEffect(backing.value, dirty.value) {
+        if (dirty.value && backing.value != latestSource) {
+            delay(delayMs)
+            if (dirty.value && backing.value != latestSource) {
+                dirty.value = false
+                onCommit(backing.value)
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (dirty.value && backing.value != latestSource) {
+                dirty.value = false
+                onCommit(backing.value)
+            }
+        }
+    }
+    return state
 }
 
 /** The hotter of the CPU and GPU temperatures, the one the fan follows. */

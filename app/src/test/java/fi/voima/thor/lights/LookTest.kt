@@ -5,7 +5,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class LookTest {
     private val red = Rgb(255, 0, 0)
     private val green = Rgb(0, 255, 0)
@@ -15,6 +20,9 @@ class LookTest {
         assertEquals(Rgb(0x3F, 0x6B, 0xFF), Rgb.parse("#3F6BFF"))
         assertNull(Rgb.parse("#3F6B"))
         assertNull(Rgb.parse("blue"))
+        assertNull(Rgb.parse("#-12345"))
+        assertNull(Rgb.parse("#+12345"))
+        assertNull(Rgb.parse("#ZZ123456"))
         assertEquals("#3F6BFF", Rgb(0x3F, 0x6B, 0xFF).hex)
         assertEquals("#ff3F6BFF", Rgb(0x3F, 0x6B, 0xFF).argb)
     }

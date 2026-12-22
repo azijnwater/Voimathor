@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.lights
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import fi.voima.thor.ui.percent
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
@@ -50,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -93,7 +96,7 @@ import kotlin.math.roundToInt
 fun Rgb.color(alpha: Float = 1f) = Color(r, g, b, (alpha * 255).roundToInt())
 
 /**
- * The two stick rings drawing the look in effect with section 4's function: animated while it moves (only while
+ * The two stick rings drawing the look in effect, with the function the helper plays: animated while it moves (only while
  * composed, so only while the page shows), dimmed by [brightness], sunken outlines while nothing lights them.
  * [startMs] is the playing look's start on `SystemClock.elapsedRealtime()`, so the rings run in phase with the
  * sticks; without one (nothing plays yet) they keep their own clock.
@@ -110,28 +113,34 @@ fun StickRings(inEffect: InEffect, ownColours: StickPair?, brightness: Int, inpu
             withFrameNanos { elapsed = if (startMs != null) SystemClock.elapsedRealtime() - startMs else (it - first) / 1_000_000 }
         }
     }
-    val pair: StickPair? = when (inEffect) {
-        is InEffect.Playing -> Effects.frame(inEffect.look, inputs, elapsed, inEffect.beat)
-        InEffect.ThorsOwn -> ownColours
-        InEffect.SticksOff -> null
+    // While the look moves, called from drawing only: the clock changes on every frame.
+    val pair: () -> StickPair? = {
+        when (inEffect) {
+            is InEffect.Playing -> Effects.frame(inEffect.look, inputs, elapsed, inEffect.beat)
+            InEffect.ThorsOwn -> ownColours
+            InEffect.SticksOff -> null
+        }
     }
+    val moving = playing?.takeIf { animated }?.let { if (it.beat) Effect.BATTERY.label else it.look.effect.label }
     // A ring at 10 % must still read as its colour on the page.
     val alpha = 0.35f + 0.65f * brightness.coerceIn(1, 100) / 100f
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-        Ring("L", pair?.left, alpha)
-        Ring("R", pair?.right, alpha)
+        Ring("L", moving ?: pair()?.left?.hex ?: str(R.string.ring_off), alpha) { pair()?.left }
+        Ring("R", moving ?: pair()?.right?.hex ?: str(R.string.ring_off), alpha) { pair()?.right }
     }
 }
 
 @Composable
-private fun Ring(label: String, colour: Rgb?, alpha: Float) {
+private fun Ring(label: String, state: String, alpha: Float, colour: () -> Rgb?) {
     val colors = LocalVoimaColors.current
-    Box(Modifier.size(56.dp).semantics { contentDescription = "$label stick ${colour?.hex ?: "off"}" }, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(56.dp)) {
+    Box(Modifier.size(56.dp).semantics { contentDescription = str(R.string.x_stick_x, label, state) }, contentAlignment = Alignment.Center) {
+        // Its own layer, so a moving ring doesn't redraw the page around it.
+        Canvas(Modifier.size(56.dp).graphicsLayer()) {
             val track = 12.dp.toPx()
             val r = size.minDimension / 2 - track / 2
             drawCircle(colors.sunken, r, style = Stroke(track))
-            if (colour != null && colour != Rgb.OFF) drawCircle(colour.color(alpha), r, style = Stroke(track - 4.dp.toPx()))
+            val now = colour()
+            if (now != null && now != Rgb.OFF) drawCircle(now.color(alpha), r, style = Stroke(track - 4.dp.toPx()))
         }
         Txt(label, style = VoimaType.BodyStrong.copy(color = Voima.Muted))
     }
@@ -191,28 +200,37 @@ fun ChipFlow(content: @Composable () -> Unit) {
     ) { content() }
 }
 
-/** Section 4's basic colours, after the owner's own in the quick picks; also the names the colour rows show. */
-val BasicColours: List<Pair<String, Rgb>> = listOf(
-    "Red" to "#FF0000", "Orange" to "#FF5A00", "Yellow" to "#FFE600", "Green" to "#00FF3C", "Cyan" to "#00E6FF",
-    "Blue" to "#3F6BFF", "Violet" to "#A000FF", "Magenta" to "#FF00C8", "White" to "#FFFFFF", "Off" to "#000000",
+/** The basic colours, after the owner's own in the quick picks; also the names the colour rows show. */
+val BasicColours: List<Pair<String, Rgb>> get() = listOf(
+    str(R.string.red) to "#FF0000", str(R.string.orange) to "#FF5A00", str(R.string.yellow) to "#FFE600", str(R.string.green) to "#00FF3C", str(R.string.cyan) to "#00E6FF",
+    str(R.string.blue) to "#3F6BFF", str(R.string.violet_2) to "#A000FF", str(R.string.magenta) to "#FF00C8", str(R.string.white) to "#FFFFFF", str(R.string.off) to "#000000",
 ).map { (name, hex) -> name to Rgb.parse(hex)!! }
 
 /** The picker's quick picks: each colour of the owner's own presets once, in their order, then the basic colours. */
 fun quickPicks(own: List<Preset>): List<Pair<String, Rgb>> {
     val mine = own.filter { it.look.effect.usesColours }.flatMap { p ->
-        if (p.look.same) listOf(p.name to p.look.left) else listOf("${p.name} left" to p.look.left, "${p.name} right" to p.look.right)
+        if (p.look.same) listOf(p.name to p.look.left) else listOf(str(R.string.x_left_2, p.name) to p.look.left, str(R.string.x_right, p.name) to p.look.right)
     }
     return (mine + BasicColours).distinctBy { it.second }
 }
 
 /**
- * Section 4's colour picker, inline under its colour row: the quick picks, a Shade bar, and a field of hue (across)
+ * The colour picker, inline under its colour row: the quick picks, a Shade bar, and a field of hue (across)
  * and whiteness (down) with a cursor. Each move shows on the stick at once through [onPick]. A keeps the colour; B, or
  * Cancel, puts back the colour from before the picker opened; either closes it through [onClose]. A quick pick is
  * chosen and kept with one press. Focus starts on the field.
+ *
+ * With [forScreen] the bar turns the hue and the field has saturation across and brightness down: a dark or grey screen
+ * colour then still shows every colour around it, where a light's field would be all but black.
  */
 @Composable
-fun ColourPicker(colour: Rgb, quick: List<Pair<String, Rgb>>, onPick: (Rgb) -> Unit, onClose: () -> Unit) {
+fun ColourPicker(
+    colour: Rgb,
+    quick: List<Pair<String, Rgb>>,
+    onPick: (Rgb) -> Unit,
+    forScreen: Boolean = false,
+    onClose: () -> Unit,
+) {
     val before = remember { colour }
     // The exact colour; the cursor's [hsv] rounds, so a quick pick or the colour opened with is kept as it is.
     var now by remember { mutableStateOf(colour) }
@@ -238,17 +256,16 @@ fun ColourPicker(colour: Rgb, quick: List<Pair<String, Rgb>>, onPick: (Rgb) -> U
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Sample(before, "Before")
+            Sample(before, str(R.string.before))
             RowIcon(Icons.Rounded.ChevronRight, tint = Voima.Muted, size = 20.dp)
-            Sample(now, "Now")
+            Sample(now, str(R.string.now))
             Spacer(Modifier.width(10.dp))
             Txt(now.hex, Modifier.weight(1f), style = VoimaType.Metric, maxLines = 1)
-            SmallButton("Cancel") { cancel() }
+            SmallButton(str(R.string.cancel)) { cancel() }
             Spacer(Modifier.width(8.dp))
-            SmallButton("Keep", onClick = onClose)
+            SmallButton(str(R.string.keep), onClick = onClose)
         }
-        Txt("D-pad moves the cursor · A keeps · B puts back the colour from before", style = VoimaType.Muted, maxLines = 2)
-        Row(
+        if (quick.isNotEmpty()) Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -259,8 +276,17 @@ fun ColourPicker(colour: Rgb, quick: List<Pair<String, Rgb>>, onPick: (Rgb) -> U
                 }
             }
         }
-        SliderRow(
-            "Shade",
+        if (forScreen) SliderRow(
+            str(R.string.hue),
+            hsv.hue,
+            0..359,
+            step = 5,
+            valueText = { "$it°" },
+            track = Rainbow,
+            onClick = onClose,
+        ) { show(hsv.copy(hue = it)) }
+        else SliderRow(
+            str(R.string.shade),
             hsv.value,
             0..100,
             step = 5,
@@ -269,7 +295,7 @@ fun ColourPicker(colour: Rgb, quick: List<Pair<String, Rgb>>, onPick: (Rgb) -> U
             onClick = onClose,
         ) { show(hsv.shade(it)) }
         // Last, so Up from its top edge (where full colours sit) reaches the rest without changing the colour.
-        ColourField(hsv, now, Modifier.focusRequester(field), onMove = ::show, onKeep = onClose)
+        ColourField(hsv, now, forScreen, Modifier.focusRequester(field), onMove = ::show, onKeep = onClose)
     }
     LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
 }
@@ -285,9 +311,10 @@ private fun Sample(c: Rgb, name: String) {
 /**
  * The hue and whiteness field. D-pad Left/Right turn the hue (wrapping round), Up/Down change the whiteness and leave
  * the field at its top and bottom edges; held, they repeat and speed up. A keeps. Touch taps or drags the cursor.
+ * With [forScreen] it is saturation across and brightness down for one hue.
  */
 @Composable
-private fun ColourField(hsv: Hsv, colour: Rgb, modifier: Modifier, onMove: (Hsv) -> Unit, onKeep: () -> Unit) {
+private fun ColourField(hsv: Hsv, colour: Rgb, forScreen: Boolean, modifier: Modifier, onMove: (Hsv) -> Unit, onKeep: () -> Unit) {
     val colors = LocalVoimaColors.current
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
@@ -295,10 +322,13 @@ private fun ColourField(hsv: Hsv, colour: Rgb, modifier: Modifier, onMove: (Hsv)
     val shape = remember { RoundedCornerShape(14.dp) }
     val v = hsv.value.coerceAtLeast(MIN_FIELD_VALUE) / 100f
     val hues = remember(v) { (0..6).map { Rgb.hsv(it * 60.0, 1.0, v.toDouble()).color() } }
-    val shadeColors = remember(v) { listOf(Color.Transparent, Color(v, v, v)) }
+    val across = if (!forScreen) hues else remember(hsv.hue) { listOf(Color.White, Hsv(hsv.hue, 0, 100).rgb.color()) }
+    val down = remember(v, forScreen) { listOf(Color.Transparent, if (forScreen) Color.Black else Color(v, v, v)) }
+    val cursorX = if (forScreen) 1 - hsv.whiteness / 100f else hsv.hue / 359f
+    val cursorY = if (forScreen) 1 - hsv.value / 100f else hsv.whiteness / 100f
     Box(
         modifier.fillMaxWidth().height(FieldHeight)
-            .semantics { contentDescription = "Colour field"; stateDescription = colour.hex }
+            .semantics { contentDescription = str(R.string.colour_field); stateDescription = colour.hex }
             .focusMark(focused || FocusMarkPreview.showAll, shape, FilledFocusOutset)
             .onKeyEvent { e ->
                 val keep = e.key == Key.DirectionCenter || e.key == Key.ButtonA || e.key == Key.Enter || e.key == Key.NumPadEnter
@@ -310,23 +340,32 @@ private fun ColourField(hsv: Hsv, colour: Rgb, modifier: Modifier, onMove: (Hsv)
                 if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val held = e.nativeKeyEvent.repeatCount >= HELD_REPEATS
                 val h = current
-                val next = when (e.key) {
+                val by = if (held) 10 else 5
+                val moved = if (forScreen) when (e.key) {
+                    Key.DirectionLeft -> h.tint(by, 0)
+                    Key.DirectionRight -> h.tint(-by, 0)
+                    Key.DirectionUp -> if (h.value == 100) null else h.tint(0, by)
+                    Key.DirectionDown -> if (h.value == 0) null else h.tint(0, -by)
+                    else -> null
+                } else when (e.key) {
                     Key.DirectionLeft -> h.turn(-(if (held) 15 else 5))
                     Key.DirectionRight -> h.turn(if (held) 15 else 5)
-                    Key.DirectionUp -> if (h.whiteness == 0) null else h.whiten(-(if (held) 10 else 5))
-                    Key.DirectionDown -> if (h.whiteness == 100) null else h.whiten(if (held) 10 else 5)
+                    Key.DirectionUp -> if (h.whiteness == 0) null else h.whiten(-by)
+                    Key.DirectionDown -> if (h.whiteness == 100) null else h.whiten(by)
                     else -> null
-                } ?: return@onKeyEvent false
-                onMove(next)
+                }
+                onMove(moved ?: return@onKeyEvent false)
                 true
             }
             .focusable(interactionSource = source)
-            .pointerInput(Unit) {
+            .pointerInput(forScreen) {
                 val inset = CursorInset.toPx()
-                fun at(p: Offset) = current.at(
-                    hue = ((p.x - inset) / (size.width - 2 * inset)).coerceIn(0f, 1f) * 359f,
-                    whiteness = ((p.y - inset) / (size.height - 2 * inset)).coerceIn(0f, 1f) * 100f,
-                )
+                fun at(p: Offset): Hsv {
+                    val x = ((p.x - inset) / (size.width - 2 * inset)).coerceIn(0f, 1f)
+                    val y = ((p.y - inset) / (size.height - 2 * inset)).coerceIn(0f, 1f)
+                    return if (forScreen) current.copy(whiteness = ((1 - x) * 100).roundToInt(), value = ((1 - y) * 100).roundToInt())
+                    else current.at(hue = x * 359f, whiteness = y * 100f)
+                }
                 awaitEachGesture {
                     val down = awaitFirstDown().also { it.consume() }
                     onMove(at(down.position))
@@ -336,15 +375,15 @@ private fun ColourField(hsv: Hsv, colour: Rgb, modifier: Modifier, onMove: (Hsv)
             .drawWithCache {
                 val inset = CursorInset.toPx()
                 val outline = shape.createOutline(size, layoutDirection, this)
-                val hueBrush = Brush.horizontalGradient(hues, startX = inset, endX = size.width - inset)
-                val shadeBrush = Brush.verticalGradient(shadeColors, startY = inset, endY = size.height - inset)
+                val hueBrush = Brush.horizontalGradient(across, startX = inset, endX = size.width - inset)
+                val shadeBrush = Brush.verticalGradient(down, startY = inset, endY = size.height - inset)
                 val rOuter = 12.dp.toPx()
                 val rMid = 10.dp.toPx()
                 val rInner = 8.dp.toPx()
                 onDrawBehind {
                     drawOutline(outline, hueBrush)
                     drawOutline(outline, shadeBrush)
-                    val c = Offset(inset + (size.width - 2 * inset) * hsv.hue / 359f, inset + (size.height - 2 * inset) * hsv.whiteness / 100f)
+                    val c = Offset(inset + (size.width - 2 * inset) * cursorX, inset + (size.height - 2 * inset) * cursorY)
                     drawCircle(Color.White, rOuter, c)
                     drawCircle(colors.text, rMid, c)
                     drawCircle(colour.color(), rInner, c)
@@ -390,6 +429,7 @@ private fun QuickPick(name: String, colour: Rgb, selected: Boolean, onClick: () 
 
 private val FieldHeight = 112.dp
 private val CursorInset = 12.dp
+private val Rainbow = Brush.horizontalGradient((0..6).map { Hsv(it * 60 % 360, 0, 100).rgb.color() })
 private val QuickSize = 40.dp
 private const val HELD_REPEATS = 6
 
@@ -406,6 +446,7 @@ internal data class Hsv(val hue: Int, val whiteness: Int, val value: Int) {
     fun turn(degrees: Int) = lit().copy(hue = (hue + degrees).mod(360))
     fun whiten(percent: Int) = lit().copy(whiteness = (whiteness + percent).coerceIn(0, 100))
     fun at(hue: Float, whiteness: Float) = lit().copy(hue = hue.roundToInt().coerceIn(0, 359), whiteness = whiteness.roundToInt().coerceIn(0, 100))
+    fun tint(white: Int, light: Int) = copy(whiteness = (whiteness + white).coerceIn(0, 100), value = (value + light).coerceIn(0, 100))
     fun shade(percent: Int) = copy(value = percent.coerceIn(0, 100))
     private fun lit() = if (value == 0) copy(value = 100) else this
 
@@ -428,6 +469,6 @@ internal data class Hsv(val hue: Int, val whiteness: Int, val value: Int) {
 
 /**
  * Battery and charging for the preview, from the sticky broadcast. Temperature shows its coolest colour: the zones are
- * read in the helper, and the page asks it for nothing (section 9).
+ * read in the helper, and the page asks it for nothing.
  */
 fun previewInputs(batteryPercent: Int, charging: Boolean) = Inputs(batteryPercent, charging, Heat.steady(35.0))

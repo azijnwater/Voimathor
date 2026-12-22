@@ -2,6 +2,7 @@ package fi.voima.thor.core.root
 
 import android.os.IBinder
 import android.os.Parcel
+import fi.voima.thor.core.Thor
 import java.io.File
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -46,6 +47,26 @@ object BinderTransport : RootTransport {
 }
 
 class RootException(message: String) : Exception(message)
+
+/**
+ * For firmware whose root service was never tried: sends nothing through [inner] until it has answered `id -u` as root,
+ * so a service with the same name but another meaning gets one harmless question and nothing else.
+ */
+class ProbedTransport(private val inner: RootTransport) : RootTransport {
+    @Volatile private var proven = false
+
+    override fun call(command: String): ByteArray? {
+        if (!proven) {
+            if (RootClient.decode(inner.call(PROBE))?.trim() != "0") throw RootException("the root service did not answer as root")
+            proven = true
+        }
+        return inner.call(command)
+    }
+
+    private companion object {
+        const val PROBE = "id -u"
+    }
+}
 
 /**
  * The root client. Calls are serialised by one lock and run on a worker thread; a call that takes longer than
@@ -108,7 +129,7 @@ class RootClient(
         const val TIMEOUT_MS = 8_000L
         const val CHUNK = 200
 
-        val shared: RootClient by lazy { RootClient() }
+        val shared: RootClient by lazy { RootClient(if (Thor.isLite()) ProbedTransport(BinderTransport) else BinderTransport) }
 
         internal fun decode(bytes: ByteArray?): String? {
             val text = bytes?.toString(Charsets.UTF_8) ?: return null

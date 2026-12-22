@@ -1,5 +1,69 @@
 [
   {
+    "version": "1.3.5",
+    "nightly": true,
+    "New": [
+      {
+        "text": "Use the bottom screen as a keyboard and touchpad. Add the Keyboard tile in Edit panel."
+      },
+      {
+        "text": "Arrange the whole bottom panel by dragging, or pick a ready-made layout. Open Bottom screen > Edit panel."
+      },
+      {
+        "text": "Make your own tile pages."
+      },
+      {
+        "text": "Swap Screens can leave apps where they are, such as your launcher. Hold Swap to pick them."
+      },
+      {
+        "text": "Auto recognises frame generation and shows the game's real frame rate."
+      },
+      {
+        "text": "Simplified Chinese (简体中文), as an experiment. Tell us on GitHub if something reads wrong."
+      }
+    ],
+    "Changes": [
+      {
+        "text": "Setup covers the new features, and new installs start with a simpler panel. Yours stays as it is."
+      },
+      {
+        "text": "Pick any colour for your panel, and see it change as you do."
+      },
+      {
+        "text": "Close Game asks first."
+      },
+      {
+        "text": "Turning Voimathor off gives back the AYN performance and fan mode you last picked."
+      }
+    ],
+    "Fixes": [
+      {
+        "text": "Light games such as Silksong drop fewer frames in Auto."
+      },
+      {
+        "text": "Deep Doze no longer compiles apps when the Thor goes to sleep, or lets apps wake it every hour."
+      },
+      {
+        "text": "The bottom panel recovers by itself, and no longer closes in heavy games."
+      },
+      {
+        "text": "Recordings and replays keep sound in sync."
+      },
+      {
+        "text": "Controller shortcuts keep working while Power or Lights is on."
+      },
+      {
+        "text": "The charge limit no longer leaves Direct Power Supply stuck."
+      },
+      {
+        "text": "Settings you change are kept when you leave the page right away."
+      },
+      {
+        "text": "Many smaller fixes to the panel, overlay, fan, lights and setup."
+      }
+    ]
+  },
+  {
     "version": "1.3.4",
     "nightly": true,
     "New": [

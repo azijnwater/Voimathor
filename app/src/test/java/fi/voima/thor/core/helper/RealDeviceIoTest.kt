@@ -56,4 +56,36 @@ class RealDeviceIoTest {
             assertTrue(ProcStat.parse(hostStat).isNotEmpty())
         }
     }
+
+    @Test fun procSeqFileReadsAllShortChunksWithoutTruncating() {
+        // Simulate a /proc/ seq_file that returns < 4096 bytes per pread at record boundaries
+        // (such as /proc/bus/input/devices, which stops short of a page so a stanza is not split).
+        val chunk1 = "I: Bus=0019 Vendor=0001\n".repeat(150).toByteArray() // 3600 bytes (< 4096)
+        val chunk2 = "N: Name=\"AYN Gamepad\"\nH: Handlers=event5\n".repeat(60).toByteArray() // 2460 bytes
+        val full = chunk1 + chunk2
+        val maxPerCall = intArrayOf(chunk1.size, chunk2.size, 4096)
+        var calls = 0
+        val text = io.readFromChunksForTest(stopAfterProcStatCpu = false, singleReadHint = false) { dst, offset ->
+            val off = offset.toInt()
+            if (off >= full.size) return@readFromChunksForTest -1
+            val cap = maxPerCall.getOrElse(calls) { 4096 }
+            calls++
+            val n = minOf(full.size - off, dst.remaining(), cap)
+            dst.put(full, off, n)
+            n
+        }
+        assertEquals(String(full, Charsets.UTF_8), text)
+        assertTrue("expected multiple pread calls across short seq_file chunks, got $calls", calls >= 2)
+
+        // Sysfs attributes under one page still finish in a single pread(0) without an extra EOF call.
+        var sysfsCalls = 0
+        val sysfs = io.readFromChunksForTest(stopAfterProcStatCpu = false, singleReadHint = true) { dst, _ ->
+            sysfsCalls++
+            val b = "54321\n".toByteArray()
+            dst.put(b)
+            b.size
+        }
+        assertEquals("54321\n", sysfs)
+        assertEquals(1, sysfsCalls)
+    }
 }

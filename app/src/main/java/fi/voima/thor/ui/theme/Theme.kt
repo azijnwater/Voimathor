@@ -16,12 +16,11 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import fi.voima.thor.core.variableFont
 import fi.voima.thor.R
 import fi.voima.thor.core.settings.AppTheme
 import fi.voima.thor.core.settings.VoimaSettings
@@ -120,14 +119,8 @@ object Voima {
     val Dark: Boolean @Composable @ReadOnlyComposable get() = LocalVoimaColors.current.dark
 }
 
-@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-private fun variable(res: Int, weight: Int) =
-    Font(res, FontWeight(weight), variationSettings = FontVariation.Settings(FontVariation.weight(weight)))
-
-@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-val Nunito = FontFamily(variable(R.font.nunito, 400), variable(R.font.nunito, 600), variable(R.font.nunito, 700), variable(R.font.nunito, 800))
-@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-val Mono = FontFamily(variable(R.font.jetbrains_mono, 500), variable(R.font.jetbrains_mono, 600))
+val Nunito = FontFamily(variableFont(R.font.nunito, 400), variableFont(R.font.nunito, 600), variableFont(R.font.nunito, 700), variableFont(R.font.nunito, 800))
+val Mono = FontFamily(variableFont(R.font.jetbrains_mono, 500), variableFont(R.font.jetbrains_mono, 600))
 
 private object Styles {
     val Title = TextStyle(fontFamily = Nunito, fontWeight = FontWeight(800), fontSize = 26.sp, lineHeight = 32.sp)

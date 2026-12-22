@@ -43,19 +43,32 @@ class PanelPrefs(
     /** Increments on every mutation so observers can react to changes in-process. */
     val revision: StateFlow<Long> = _revision.asStateFlow()
 
-    constructor(context: Context) : this(
-        ceProvider = { context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) },
-        deProvider = {
-            context.applicationContext
-                .createDeviceProtectedStorageContext()
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        },
-        isUserUnlocked = {
-            kotlin.runCatching {
-                context.applicationContext.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
-            }.getOrDefault(false)
-        },
+    constructor(context: Context) : this(AndroidStores(context.applicationContext))
+
+    private constructor(stores: AndroidStores) : this(
+        ceProvider = { stores.ce },
+        deProvider = { stores.de },
+        isUserUnlocked = stores::isUserUnlocked,
     )
+
+    /** Android's stores, looked up once: a panel redraw reads about 30 settings on the main thread. */
+    private class AndroidStores(private val app: Context) {
+        val ce: SharedPreferences by lazy { app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+        val de: SharedPreferences by lazy {
+            app.createDeviceProtectedStorageContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }
+
+        /** The first unlock lasts until a reboot, so only the locked answer is asked again. */
+        @Volatile private var unlocked = false
+
+        fun isUserUnlocked(): Boolean {
+            if (!unlocked) {
+                unlocked = runCatching { app.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true }
+                    .getOrDefault(false)
+            }
+            return unlocked
+        }
+    }
 
     /** Schedules [block] on the single-threaded IO writer. */
     fun writeAsync(block: () -> Unit) {
@@ -244,6 +257,7 @@ class PanelPrefs(
             prefs.getString(KEY_DISABLED_QUICK_TILES, null),
             prefs.getString(KEY_KNOWN_QUICK_TILES, null),
             supported,
+            pageStartsCsv = prefs.getString(KEY_QUICK_TILE_PAGE_STARTS, null),
         )
     }
 
@@ -251,10 +265,11 @@ class PanelPrefs(
         synchronized(lock) {
             val current = tileOrder(supported)
             val state = change(current)
-            mutateLocked(KEY_QUICK_TILE_ORDER, KEY_DISABLED_QUICK_TILES, KEY_KNOWN_QUICK_TILES) {
+            mutateLocked(KEY_QUICK_TILE_ORDER, KEY_DISABLED_QUICK_TILES, KEY_KNOWN_QUICK_TILES, KEY_QUICK_TILE_PAGE_STARTS) {
                 it.putString(KEY_QUICK_TILE_ORDER, state.orderCsv())
                     .putString(KEY_DISABLED_QUICK_TILES, state.disabledCsv())
                     .putString(KEY_KNOWN_QUICK_TILES, state.knownCsv())
+                    .putString(KEY_QUICK_TILE_PAGE_STARTS, state.pageStartsCsv())
             }
             state
         }
@@ -350,6 +365,7 @@ class PanelPrefs(
         const val KEY_QUICK_TILE_ORDER = "quick_tile_order"
         const val KEY_DISABLED_QUICK_TILES = "disabled_quick_tiles"
         const val KEY_KNOWN_QUICK_TILES = "known_quick_tiles"
+        const val KEY_QUICK_TILE_PAGE_STARTS = "quick_tile_page_starts"
         const val KEY_HW_SHORT_PRESS_ENABLED = "hw_short_press_enabled"
         const val KEY_HW_LONG_PRESS_ENABLED = "hw_long_press_enabled"
         const val KEY_REMEMBER_LAST_TAB = "remember_last_tab"
@@ -357,6 +373,8 @@ class PanelPrefs(
         const val KEY_NO_MORE_CLOSE_TIP = "no_more_close_tip"
         const val KEY_SHOW_LED_BRIGHTNESS_SLIDER = "show_led_brightness_slider"
         const val KEY_SHOW_SWAP_SCREENS_BUTTON = "show_swap_screens_button"
+        const val KEY_SWAP_STAY_APPS = "swap_stay_apps"
+        const val KEY_KEYBOARD_FOR_TEXT_FIELDS = "keyboard_for_text_fields"
         const val KEY_SHOW_EDIT_BUTTON = "show_edit_button"
         const val KEY_SHOW_TASKS_BUTTON = "show_tasks_button"
         const val KEY_SHOW_NETWORK_SPEED = "show_network_speed"

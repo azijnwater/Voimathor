@@ -2,6 +2,7 @@ package fi.voima.thor.replay
 
 import android.content.Context
 import android.media.MediaCodec
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.util.Log
@@ -10,6 +11,7 @@ import android.system.OsConstants
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
@@ -72,6 +74,7 @@ object ClipWriter {
             val info = MediaCodec.BufferInfo()
             val scratch = RecordCodec.SampleScratch()
             var wrapped = ByteBuffer.wrap(scratch.data)
+            var videoSamples = 0
             plan.forEachSampleRaw(scratch) { track, ptsUs, key, data, size ->
                 val index = tracks[track] ?: return@forEachSampleRaw
                 if (wrapped.array() !== data) wrapped = ByteBuffer.wrap(data)
@@ -80,8 +83,10 @@ object ClipWriter {
                 val flags = if (key || track == Track.AUDIO) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                 info.set(0, size, ptsUs - plan.startUs, flags)
                 muxer.writeSampleData(index, wrapped, info)
+                if (track == Track.VIDEO) videoSamples++
             }
-            muxer.stop()
+            requireVideoWritten(muxerStarted = true, videoSamples = videoSamples)
+            finishMuxer(muxer, fd)
         } finally {
             muxer.release()
         }
@@ -92,13 +97,12 @@ object ClipWriter {
         val targetVideo = plan.formats[Track.VIDEO] ?: error("ClipPlan has no video format")
         val targetAudio = plan.formats[Track.AUDIO] ?: run { muxFastPath(plan, fd); return false }
         val encodeStart = System.nanoTime()
-        var audioOmitted = false
         val encodedAudio = runCatching { PcmToAacEncoder.encode(plan, targetAudio) }
             .onFailure {
                 Log.w(TAG, "AAC encode failed; saving clip without sound", it)
-                audioOmitted = true
             }
             .getOrNull()
+        val audioOmitted = encodedAudio == null
         Log.i(TAG, "audio encode ${(System.nanoTime() - encodeStart) / 1_000_000} ms")
         val muxer = MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         try {
@@ -110,6 +114,7 @@ object ClipWriter {
             var videoBuf = ByteBuffer.wrap(scratch.data)
             val audioBuf = encodedAudio?.let { ByteBuffer.wrap(it.data) }
             var audioIdx = 0
+            var videoSamples = 0
 
             plan.forEachSampleRaw(scratch, trackFilter = Track.VIDEO) { track, ptsUs, key, data, size ->
                 if (track != Track.VIDEO) return@forEachSampleRaw
@@ -126,14 +131,16 @@ object ClipWriter {
                 val flags = if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                 info.set(0, size, relPts, flags)
                 muxer.writeSampleData(videoTrack, videoBuf, info)
+                videoSamples++
             }
+            requireVideoWritten(muxerStarted = true, videoSamples = videoSamples)
             if (encodedAudio != null && audioBuf != null && audioTrack >= 0) {
                 while (audioIdx < encodedAudio.count) {
                     encodedAudio.writePacket(audioIdx, muxer, audioTrack, audioBuf, info)
                     audioIdx++
                 }
             }
-            muxer.stop()
+            finishMuxer(muxer, fd)
         } finally {
             muxer.release()
         }
@@ -163,6 +170,7 @@ object ClipWriter {
                     muxer.writeSampleData(audioTrack, ByteBuffer.wrap(data), info)
                 }
             }
+            var videoSamples = 0
             plan.forEachSampleRaw(scratch) { track, ptsUs, key, data, size ->
                 val relPts = ptsUs - plan.startUs
                 when (track) {
@@ -173,12 +181,14 @@ object ClipWriter {
                         val flags = if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                         info.set(0, size, relPts, flags)
                         muxer.writeSampleData(videoTrack, videoBuf, info)
+                        videoSamples++
                     }
                     Track.AUDIO -> filler.onRealSample(relPts, data.copyOf(size))
                 }
             }
+            requireVideoWritten(muxerStarted = true, videoSamples = videoSamples)
             filler.finish()
-            muxer.stop()
+            finishMuxer(muxer, fd)
         } finally {
             muxer.release()
         }
@@ -188,26 +198,27 @@ object ClipWriter {
     private fun muxTranscodedVideo(plan: ClipPlan, fd: FileDescriptor): Boolean {
         val targetVideo = plan.formats[Track.VIDEO] ?: error("ClipPlan has no video format")
         val targetAudio = plan.formats[Track.AUDIO]
-        var audioOmitted = false
         val encodedAudio = if (targetAudio != null && targetAudio.isRawPcm) {
             runCatching { PcmToAacEncoder.encode(plan, targetAudio) }
                 .onFailure {
                     Log.w(TAG, "AAC encode failed during transcode; saving clip without sound", it)
-                    audioOmitted = true
                 }
                 .getOrNull()
         } else {
             null
         }
+        val audioOmitted = targetAudio != null && targetAudio.isRawPcm && encodedAudio == null
         val muxer = MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var muxerStarted = false
         var videoTrack = -1
         var audioTrack = -1
+        var videoSamples = 0
         try {
             VideoStitcher.transcodeVideo(
                 plan = plan,
                 targetVideo = targetVideo,
                 onOutputFormat = { encFormat ->
+                    if (muxerStarted) return@transcodeVideo
                     videoTrack = muxer.addTrack(encFormat)
                     when {
                         encodedAudio != null -> audioTrack = muxer.addTrack(encodedAudio.format)
@@ -221,18 +232,18 @@ object ClipWriter {
                 onEncodedSample = { buf, info ->
                     if (muxerStarted && videoTrack >= 0) {
                         muxer.writeSampleData(videoTrack, buf, info)
+                        videoSamples++
                     }
                 },
             )
-            if (muxerStarted && audioTrack >= 0) {
+            requireVideoWritten(muxerStarted = muxerStarted, videoSamples = videoSamples)
+            if (audioTrack >= 0) {
                 when {
                     encodedAudio != null -> encodedAudio.writeAll(muxer, audioTrack)
                     targetAudio != null && !targetAudio.isRawPcm -> writeAacAudioTrack(plan, targetAudio, muxer, audioTrack)
                 }
             }
-            if (muxerStarted) {
-                muxer.stop()
-            }
+            finishMuxer(muxer, fd)
         } finally {
             muxer.release()
         }
@@ -274,6 +285,48 @@ object ClipWriter {
                     }
                 }
             }
+        }
+    }
+
+    internal fun requireVideoWritten(muxerStarted: Boolean, videoSamples: Int) {
+        if (!muxerStarted || videoSamples <= 0) {
+            throw IOException("Replay clip produced no video")
+        }
+    }
+
+    private fun finishMuxer(muxer: MediaMuxer, fd: FileDescriptor) {
+        finishMuxer(
+            stop = { muxer.stop() },
+            hasVideoTrack = {
+                Log.w(TAG, "MediaMuxer.stop failed, checking the saved video track")
+                hasVideoTrack(fd)
+            },
+        )
+    }
+
+    internal fun finishMuxer(stop: () -> Unit, hasVideoTrack: () -> Boolean) {
+        try {
+            stop()
+        } catch (stopError: Exception) {
+            val foundVideo = try {
+                hasVideoTrack()
+            } catch (probeError: Exception) {
+                stopError.addSuppressed(probeError)
+                throw stopError
+            }
+            if (!foundVideo) throw stopError
+        }
+    }
+
+    private fun hasVideoTrack(fd: FileDescriptor): Boolean {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(fd)
+            (0 until extractor.trackCount).any { i ->
+                extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            }
+        } finally {
+            extractor.release()
         }
     }
 

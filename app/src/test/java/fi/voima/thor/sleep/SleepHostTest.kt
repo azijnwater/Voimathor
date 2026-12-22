@@ -25,7 +25,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowPowerManager
 import java.io.File
-import java.io.FileOutputStream
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Collections
@@ -63,8 +64,7 @@ class SleepHostTest {
     private val shell = ThorShell(wifi)
     private val trace: MutableList<String> = Collections.synchronizedList(mutableListOf())
     private lateinit var host: SleepHost
-    private lateinit var lidEvents: FileOutputStream
-    private lateinit var fifo: File
+    private val lidEvents = PipedOutputStream()
 
     @Before fun setUp() {
         shadowOf(context as Application).grantPermissions(Manifest.permission.ACCESS_WIFI_STATE, Manifest.permission.CHANGE_WIFI_STATE)
@@ -78,20 +78,18 @@ class SleepHostTest {
         VoimaSettings.resetForTest()
         VoimaSettings.get(context).update { it.copy(onboardingDone = true) }
 
-        // The lid sensor: a fake sysfs entry named hall_switch, and a FIFO as its event node so the reader blocks.
+        // The lid sensor: a fake sysfs entry named hall_switch, and a pipe behind its event node so the reader blocks.
         val sys = tmp.newFolder("sys")
         val dev = tmp.newFolder("dev")
         File(sys, "event3/device").mkdirs()
         File(sys, "event3/device/name").writeText("hall_switch\n")
-        fifo = File(dev, "event3")
-        assertEquals(0, ProcessBuilder("mkfifo", fifo.path).start().waitFor())
+        File(dev, "event3").createNewFile()
+        val lidNode = PipedInputStream(lidEvents)
 
-        host = SleepHost(context, shell, InputDevices(sys, dev.path))
+        host = SleepHost(context, shell, InputDevices(sys, dev.path) { lidNode })
         host.trace = { trace += "$it on ${Thread.currentThread().name}" }
         host.store.update { it.copy(enabled = true, wifiOff = true, locationOff = false, lidStayAsleep = true) }
         host.start()
-        // Opening the writer waits for the host's lid reader to open the node.
-        lidEvents = Executors.newSingleThreadExecutor().submit<FileOutputStream> { FileOutputStream(fifo) }.get(10, TimeUnit.SECONDS)
         drain()
     }
 

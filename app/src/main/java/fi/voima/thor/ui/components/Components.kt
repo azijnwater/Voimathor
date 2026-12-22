@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.components
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -217,7 +219,7 @@ fun RowIcon(icon: ImageVector, tint: Color = Voima.Text, size: Dp = 24.dp) =
 
 /**
  * A settings row: optional icon, title and short description on the left, [trailing] control on the right. The whole
- * row is one focus target when [onClick] is set.
+ * row is one focus target when [onClick] is set. [app] shows that package's own icon.
  */
 @Composable
 fun SettingRow(
@@ -226,6 +228,7 @@ fun SettingRow(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     icon: ImageVector? = null,
+    app: String? = null,
     trailing: @Composable () -> Unit = {},
 ) {
     val base = modifier.fillMaxWidth().heightIn(min = 46.dp)
@@ -234,6 +237,10 @@ fun SettingRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (icon != null) {
                     RowIcon(icon)
+                    Spacer(Modifier.width(RowIconGap))
+                }
+                if (app != null) {
+                    AppIcon(app)
                     Spacer(Modifier.width(RowIconGap))
                 }
                 Column {
@@ -261,7 +268,7 @@ fun SettingRow(
             }
         } else {
             // Too narrow (the bottom screen): the control goes under the title, lined up with its text.
-            val indent = if (icon != null) (24.dp + RowIconGap).roundToPx() else 0
+            val indent = if (icon != null) (24.dp + RowIconGap).roundToPx() else if (app != null) (AppIconSize + RowIconGap).roundToPx() else 0
             val tp = title.measure(loose)
             val cp = control.measure(loose.copy(maxWidth = c.maxWidth - indent))
             val between = 6.dp.roundToPx()
@@ -287,9 +294,10 @@ fun NavRow(
     icon: ImageVector? = null,
     value: String? = null,
     modifier: Modifier = Modifier,
+    app: String? = null,
     onClick: () -> Unit,
 ) {
-    SettingRow(label, detail, modifier, onClick = onClick, icon = icon) {
+    SettingRow(label, detail, modifier, onClick = onClick, icon = icon, app = app) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (value != null) Txt(value, style = VoimaType.BodyStrong.copy(color = Voima.Muted), maxLines = 1)
             Spacer(Modifier.width(6.dp))
@@ -313,10 +321,11 @@ fun ToggleRow(
     detail: String? = null,
     enabled: Boolean = true,
     icon: ImageVector? = null,
+    app: String? = null,
     onChange: (Boolean) -> Unit,
 ) {
     // A disabled row stays focusable (so D-pad focus never jumps away) but ignores A and shows a dimmed switch.
-    SettingRow(label, detail, onClick = { if (enabled) onChange(!checked) }, icon = icon) {
+    SettingRow(label, detail, onClick = { if (enabled) onChange(!checked) }, icon = icon, app = app) {
         Box(if (enabled) Modifier else Modifier.alpha(0.4f)) { Switch(checked) }
     }
 }
@@ -415,7 +424,7 @@ fun <T> ChoiceRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 @Suppress("UNCHECKED_CAST")
-                val shown = if (selected in options) optionLabel(selected as T) else "Choose"
+                val shown = if (selected in options) optionLabel(selected as T) else str(R.string.choose)
                 Txt(shown, Modifier.weight(1f, fill = false), style = VoimaType.BodyStrong, maxLines = 1)
                 RowIcon(if (open) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown, size = 24.dp)
             }
@@ -681,7 +690,7 @@ fun ColorSwatch(color: Color, selected: Boolean, modifier: Modifier = Modifier, 
         base.semantics { this.selected = selected }.focusClick(ChipShape, role = Role.RadioButton, onClick = onClick)
     } else base
     Box(
-        clickable.background(color, CircleShape).border(3.dp, Color.White.copy(alpha = 0.7f), CircleShape),
+        clickable.background(color, CircleShape).border(1.dp, Voima.Border, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         if (selected) RowIcon(Icons.Rounded.Check, tint = if (color.luminance() > 0.6f) VoimaColors.Light.text else Color.White, size = size * 0.55f)
@@ -730,6 +739,7 @@ fun SubPageTitle(parent: String, title: String, onBack: () -> Unit) {
  * Save, Discard or Keep editing, while [gate] holds a way out of a page with an unsaved draft. Save asks for focus
  * first, so A keeps the work; B (dismiss) is Keep editing.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DraftPrompt(gate: fi.voima.thor.ui.DraftGate) {
     if (gate.pending == null) return
@@ -740,12 +750,12 @@ fun DraftPrompt(gate: fi.voima.thor.ui.DraftGate) {
             Modifier.background(Voima.Raised, RowShape).padding(24.dp).widthIn(max = 460.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Txt("Save changes to ${draft.name}?", style = VoimaType.Heading)
-            Txt("Leaving now loses them.", style = VoimaType.Muted)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PrimaryButton("Save", Modifier.focusRequester(first)) { gate.save() }
-                SecondaryButton("Discard") { gate.discard() }
-                SecondaryButton("Keep editing") { gate.keep() }
+            Txt(str(R.string.save_changes_to_x, draft.name), style = VoimaType.Heading)
+            Txt(str(R.string.leaving_now_loses_them), style = VoimaType.Muted)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrimaryButton(str(R.string.save), Modifier.focusRequester(first)) { gate.save() }
+                SecondaryButton(str(R.string.discard)) { gate.discard() }
+                SecondaryButton(str(R.string.keep_editing)) { gate.keep() }
             }
         }
         LaunchedEffect(Unit) { runCatching { first.requestFocus() } }

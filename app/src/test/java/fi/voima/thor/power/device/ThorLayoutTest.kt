@@ -130,6 +130,20 @@ class ThorLayoutTest {
         assertNull(ThermalZones(emptyList(), emptyList()).skinC(fs))
     }
 
+    @Test fun thermalZonesRejectSentinelsAndCompareConvertedUnits() {
+        val fs = FakeFs()
+        fs.files["/z/cpu0"] = "9999999"
+        fs.files["/z/cpu1"] = "-273000"
+        fs.files["/z/cpu2"] = "55000"
+        fs.files["/z/cpu3"] = "72"
+        val zones = ThermalZones(
+            cpu = listOf("/z/cpu0", "/z/cpu1", "/z/cpu2", "/z/cpu3"),
+            gpu = listOf("/z/cpu0", "/z/cpu1"),
+        )
+        assertEquals(72, zones.cpuC(fs))
+        assertNull(zones.gpuC(fs))
+    }
+
     @Test fun cpuListsInKernelAndSpaceSeparatedForms() {
         assertEquals((0..7).toList(), CpuList.parse("0-7\n"))
         assertEquals(listOf(0, 1, 2, 3, 4, 5, 7), CpuList.parse("0-5,7"))
@@ -137,6 +151,7 @@ class ThorLayoutTest {
         assertEquals(listOf(3, 4, 5, 6), CpuList.parse("3 4 5 6"))
         assertEquals(emptyList<Int>(), CpuList.parse(""))
         assertEquals(emptyList<Int>(), CpuList.parse(null))
+        assertEquals(listOf(0, 7), CpuList.parse("0,-1,1-2-3,5-2,0-999999999,7"))
         val fs = FakeThor.fs().apply { files["/sys/devices/system/cpu/online"] = "0-6" }
         assertEquals((0..7).toList(), ThorLayout.possible(fs))
         assertEquals((0..6).toList(), ThorLayout.onlineCpus(fs))
@@ -148,6 +163,11 @@ class ThorLayoutTest {
         assertEquals(40000, FanNodes.period(FakeFs(mutableMapOf(FanNodes.PERIOD to "40000"))))
         assertEquals(10000, FanNodes.duty(20, 50000))
         assertEquals(50000, FanNodes.duty(150, 50000))
+        assertEquals(0, FanNodes.duty(50, 0))
+        assertEquals(0, FanNodes.duty(50, -10))
         assertEquals(50, FanNodes.percent(25000, 50000))
+        assertEquals(0, FanNodes.percent(25000, 0))
+        assertEquals(0, FanNodes.percent(25000, -10))
+        assertEquals(50, FanNodes.percent(50_000_000, 100_000_000))
     }
 }

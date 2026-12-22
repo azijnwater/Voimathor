@@ -2,6 +2,7 @@ package fi.voima.thor.sleep
 
 import android.content.Context
 import android.content.SharedPreferences
+import java.io.Serializable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,7 +31,7 @@ data class SleepSettings(
     val syncAroundSleep: Boolean = false,
     val tailscale: Boolean = false,
     val keyMapper: Boolean = false,
-) {
+) : Serializable {
     fun normalized(): SleepSettings = copy(
         delayMs = delayMs.takeIf { it in DELAYS_MS } ?: 0,
         batteryBelow = (Math.round(batteryBelow / 5.0).toInt() * 5).coerceIn(5, 95),

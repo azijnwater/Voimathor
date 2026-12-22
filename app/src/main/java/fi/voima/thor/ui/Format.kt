@@ -1,10 +1,12 @@
 package fi.voima.thor.ui
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import java.util.Locale
 import kotlin.math.roundToInt
 
 fun appLabel(context: android.content.Context, pkg: String?): String {
-    if (pkg == null) return "None"
+    if (pkg == null) return str(R.string.none)
     return runCatching {
         val pm = context.packageManager
         pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
@@ -55,9 +57,9 @@ fun dataRate(bytesPerSec: Double): String {
 
 /** "30 s", "5 min", "1 min 30 s", "2 h 5 min". */
 fun seconds(s: Long): String = when {
-    s < 60 -> "$s s"
-    s < 3600 && s % 60 == 0L -> "${s / 60} min"
-    s < 3600 -> "${s / 60} min ${s % 60} s"
+    s < 60 -> str(R.string.x_s, s)
+    s < 3600 && s % 60 == 0L -> str(R.string.x_min, s / 60)
+    s < 3600 -> str(R.string.x_min_x_s, s / 60, s % 60)
     else -> duration(s * 1000)
 }
 
@@ -68,9 +70,9 @@ fun duration(ms: Long): String {
     val h = minutes / 60 % 24
     val m = minutes % 60
     return when {
-        d > 0 -> "$d d $h h"
-        h > 0 -> "$h h $m min"
-        else -> "$m min"
+        d > 0 -> str(R.string.x_d_x_h, d, h)
+        h > 0 -> str(R.string.x_h_x_min, h, m)
+        else -> str(R.string.x_min, m)
     }
 }
 

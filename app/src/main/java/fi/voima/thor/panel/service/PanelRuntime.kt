@@ -1,9 +1,13 @@
 package fi.voima.thor.panel.service
 
+import fi.voima.thor.core.Words
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.annotation.SuppressLint
 import android.app.ActivityOptions
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -22,6 +26,7 @@ import android.text.format.DateFormat
 import androidx.compose.ui.graphics.toArgb
 import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
+import fi.voima.thor.core.VendorFirmware
 import fi.voima.thor.panel.controls.AndroidRefreshRateSettingsIo
 import fi.voima.thor.panel.controls.AndroidTelemetryDataSource
 import fi.voima.thor.panel.controls.AndroidThorPlatformGateway
@@ -49,6 +54,11 @@ import fi.voima.thor.panel.host.ReplayTileState
 import fi.voima.thor.panel.media.MediaAccess
 import fi.voima.thor.panel.media.mediaOutputs
 import fi.voima.thor.panel.model.DisplayMode
+import fi.voima.thor.panel.edit.PanelEditSnapshot
+import fi.voima.thor.panel.edit.PanelEditStore
+import fi.voima.thor.panel.edit.PanelEditor
+import fi.voima.thor.panel.model.PanelGrid
+import fi.voima.thor.panel.model.PanelPart
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.PanelLayoutStore
 import fi.voima.thor.panel.model.PanelTile
@@ -74,7 +84,6 @@ import fi.voima.thor.panel.ui.QuickToggleTileUi
 import fi.voima.thor.panel.ui.SetupCompanionState
 import fi.voima.thor.panel.ui.ThorPanelCallbacks
 import fi.voima.thor.panel.ui.ThorPanelUiState
-import fi.voima.thor.panel.ui.TileEditUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -110,7 +119,7 @@ import java.util.Locale
  * - Host delegates ([PowerPanelContract], [ReplayPanelContract], [LightsPanelContract], [HostTilesContract])
  *
  * Exposes `StateFlow<ThorPanelUiState>` and [ThorPanelCallbacks] for [ThorPanelScreen], plus a
- * direct reactive read/write API for `:app`'s `ui/assistant/` settings pages at cutover.
+ * direct reactive read/write API for `:app`'s `ui/assistant/` settings pages.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PanelRuntime private constructor(
@@ -118,6 +127,7 @@ class PanelRuntime private constructor(
 ) {
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private val firmware = VendorFirmware.of(appContext)
     val prefs: PanelPrefs = PanelPrefs(appContext)
     val layoutStore: PanelLayoutStore = PanelLayoutStore.create(appContext)
 
@@ -148,6 +158,9 @@ class PanelRuntime private constructor(
         scope = scope,
     )
 
+    /** Android's dark theme, for a panel theme that follows it. It can change by schedule with the panel open. */
+    private val systemDark = MutableStateFlow(appContext.resources.configuration.isNight())
+
     private val _toasts = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toasts: SharedFlow<String> = _toasts.asSharedFlow()
 
@@ -167,21 +180,19 @@ class PanelRuntime private constructor(
     val displaysOff: StateFlow<Boolean> = _displaysOff.asStateFlow()
 
     private val _statusBarState = MutableStateFlow(PanelStatusBarState())
-    private val _tileEditState = MutableStateFlow(TileEditUiState())
-    val tileEditState: StateFlow<TileEditUiState> = _tileEditState.asStateFlow()
+    /** Arranging the panel, shared by the panel and the page on the top screen. */
+    val editor = PanelEditor(EditStore())
+    private val _editDone = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** Done on the panel, or the panel closed while it was edited: the page on the top screen closes too. */
+    val editDone: SharedFlow<Unit> = _editDone.asSharedFlow()
     private val _setupPreviewActive = MutableStateFlow(false)
     val setupPreviewActive: StateFlow<Boolean> = _setupPreviewActive.asStateFlow()
     private val _setupCompanion = MutableStateFlow(SetupCompanionState())
     val setupCompanion: StateFlow<SetupCompanionState> = _setupCompanion.asStateFlow()
-    private val _activeEditPage = MutableStateFlow(0)
-    val activeEditPage: StateFlow<Int> = _activeEditPage.asStateFlow()
-    private val _editSlotEvents = MutableSharedFlow<TileEditSlotTap>(extraBufferCapacity = 16)
-    val editSlotEvents: SharedFlow<TileEditSlotTap> = _editSlotEvents.asSharedFlow()
-    private val _editEmptyPageEvents = MutableSharedFlow<Boolean>(extraBufferCapacity = 4)
-    /** The panel's "+" (true) and "−" (false) page buttons while editing; the top-screen editor owns the page. */
-    val editEmptyPageEvents: SharedFlow<Boolean> = _editEmptyPageEvents.asSharedFlow()
-    @Volatile private var openedPanelForTileEdit: Boolean = false
+    @Volatile private var openedPanelForEdit: Boolean = false
     @Volatile private var openedPanelForSetupPreview: Boolean = false
+    @Volatile private var openedPanelForLook: Boolean = false
+    @Volatile private var homeClosedLook: Boolean = false
 
     private val _stockPerformanceMode = MutableStateFlow(0)
     private val _stockFanMode = MutableStateFlow(4)
@@ -204,10 +215,14 @@ class PanelRuntime private constructor(
     @Volatile var onRequestStartScreenRecord: ((gen: Long, targetMode: Int, restoreTab: Int?, restorePage: Int?) -> Unit)? = null
     @Volatile var onRequestStopScreenRecord: (() -> Unit)? = null
     @Volatile var onRequestDisplaysOff: ((off: Boolean) -> Unit)? = null
+    /** Opens the keyboard and touchpad over the panel. */
+    @Volatile var onRequestKeyboard: (() -> Unit)? = null
     /** Opens the bottom panel on the Settings tab for dual-screen tile editing; returns true if it was previously hidden. */
     @Volatile var onRequestShowForTileEdit: (() -> Boolean)? = null
     /** Hides the bottom panel after dual-screen tile editing when the editor was what opened it. */
     @Volatile var onRequestHideAfterTileEdit: (() -> Unit)? = null
+    /** Opens the bottom panel while the player changes how it looks; returns false when it is open already. */
+    @Volatile var onRequestShowForLook: (() -> Boolean)? = null
     /** Opens the bottom panel on the Settings tab for dual-screen setup preview; returns true if it was previously hidden. */
     @Volatile var onRequestShowForSetupPreview: (() -> Boolean)? = null
     /** Hides the bottom panel after dual-screen setup preview when setup was what opened it. */
@@ -220,10 +235,7 @@ class PanelRuntime private constructor(
     val callbacks: ThorPanelCallbacks = ThorPanelCallbacks(
         onDismissPanel = {
             _activeDialog.value = null
-            if (_tileEditState.value.active) {
-                _tileEditState.value = TileEditUiState()
-                openedPanelForTileEdit = false
-            }
+            endEditWithPanel()
             if (_setupPreviewActive.value) {
                 _setupPreviewActive.value = false
                 _setupCompanion.value = SetupCompanionState()
@@ -239,19 +251,21 @@ class PanelRuntime private constructor(
             val tab = _activeTab.value
             val page = shownQuickTogglePage
             onRequestDismissOverlay?.invoke(false)
+            val reshowGen = screenshotReshowGen.get()
             prefs.writeAsync {
                 val ok = overviewProxyBinder.toggleBottomRecents()
                 if (!ok) {
+                    // Root can take seconds to say no, and the screen may be off by then.
                     scope.launch(Dispatchers.Main.immediate) {
-                        reshowAfterCapture(tab, page)
+                        if (screenshotReshowGen.get() == reshowGen) reshowAfterCapture(tab, page)
                     }
-                    emitToast("Couldn't open Recent apps")
+                    emitToast(str(R.string.couldnt_open_recent_apps))
                 }
             }
         },
         onEditClick = {
             _activeDialog.value = null
-            launchTopScreenApp(PanelOverlayHost.EXTRA_OPEN_ASSISTANT_SETTINGS, "Edit tiles")
+            launchTopScreenApp(PanelOverlayHost.EXTRA_OPEN_ASSISTANT_SETTINGS, str(R.string.edit_panel))
         },
         mediaOutputs = { select ->
             withContext(Dispatchers.IO) {
@@ -278,7 +292,7 @@ class PanelRuntime private constructor(
             if (launched) {
                 onRequestDismissOverlay?.invoke(false)
             } else {
-                emitToast("Couldn't open $appName")
+                emitToast(str(R.string.couldnt_open_x, appName))
             }
         },
         onStopRecordingClick = {
@@ -290,7 +304,7 @@ class PanelRuntime private constructor(
         onConfirmDisableController = {
             prefs.writeAsync {
                 if (!controls.setControllerStyle(ControllerStyle.DISABLED)) {
-                    emitToast("Couldn't turn off built-in controller")
+                    emitToast(str(R.string.couldnt_turn_off_built_in_controller))
                 }
             }
         },
@@ -306,6 +320,9 @@ class PanelRuntime private constructor(
         },
         onSwapScreensClick = {
             runSwapScreens()
+        },
+        onSwapScreensLongClick = {
+            if (!editing) handleQuickTileLongClick(PanelTile.SWAP_SCREENS)
         },
         // Brightness setters queue their own latest-value-wins display writes; going through
         // prefs.writeAsync would put every drag step behind refreshAll and other panel jobs.
@@ -348,26 +365,15 @@ class PanelRuntime private constructor(
             tempFahrenheit = !tempFahrenheit
         },
         onQuickTileClick = { tile ->
-            if (!_tileEditState.value.active) {
-                handleQuickTileClick(tile)
-            }
+            if (!editing) handleQuickTileClick(tile)
         },
         onQuickTileLongClick = { tile ->
-            if (!_tileEditState.value.active) {
-                handleQuickTileLongClick(tile)
-            }
+            if (!editing) handleQuickTileLongClick(tile)
         },
-        onEditSlotClick = { globalIndex, tileKey ->
-            if (_tileEditState.value.active) {
-                _editSlotEvents.tryEmit(TileEditSlotTap(globalIndex, tileKey))
-            }
-        },
-        onEditEmptyPage = { add ->
-            if (_tileEditState.value.active) _editEmptyPageEvents.tryEmit(add)
-        },
+        editor = editor,
+        onEditDone = { _editDone.tryEmit(Unit) },
         onQuickTogglePageChanged = { page ->
             shownQuickTogglePage = page
-            _activeEditPage.value = page
             if (rememberLastQuickTogglePage) {
                 _rememberedQuickTogglePage.value = page
             }
@@ -387,7 +393,7 @@ class PanelRuntime private constructor(
                     // Selecting High Performance (2) when fan is off (0) requires switching fan to Smart (4) first.
                     if (mode == 2 && _stockFanMode.value == 0) {
                         if (!writeSystemInt(KEY_FAN_MODE, 4)) {
-                            emitToast("Couldn't change performance mode")
+                            emitToast(str(R.string.couldnt_change_performance_mode))
                             return@writeAsync
                         }
                         _stockFanMode.value = 4
@@ -395,7 +401,7 @@ class PanelRuntime private constructor(
                     if (writeSystemInt(KEY_PERFORMANCE_MODE, mode)) {
                         _stockPerformanceMode.value = mode
                     } else {
-                        emitToast("Couldn't change performance mode")
+                        emitToast(str(R.string.couldnt_change_performance_mode))
                     }
                 }
             }
@@ -409,7 +415,7 @@ class PanelRuntime private constructor(
                     if (writeSystemInt(KEY_FAN_MODE, mode)) {
                         _stockFanMode.value = mode
                     } else {
-                        emitToast("Couldn't change fan mode")
+                        emitToast(str(R.string.couldnt_change_fan_mode))
                     }
                 }
             }
@@ -424,7 +430,7 @@ class PanelRuntime private constructor(
                     prefs.writeAsync {
                         if (!writeSystemInt(KEY_FAN_SPEED, speed)) {
                             refreshStockPowerAndFan()
-                            emitToast("Couldn't set fan speed")
+                            emitToast(str(R.string.couldnt_set_fan_speed))
                         }
                     }
                 } else {
@@ -437,7 +443,7 @@ class PanelRuntime private constructor(
         onSelectFocusMode = { mode ->
             prefs.writeAsync {
                 if (!controls.setFocusLock(mode)) {
-                    emitToast("Couldn't change focus mode")
+                    emitToast(str(R.string.couldnt_change_focus_mode))
                 }
             }
         },
@@ -447,7 +453,7 @@ class PanelRuntime private constructor(
             } else {
                 prefs.writeAsync {
                     if (!controls.setControllerStyle(style)) {
-                        emitToast("Couldn't change controller layout")
+                        emitToast(str(R.string.couldnt_change_controller_layout))
                     }
                 }
             }
@@ -461,7 +467,7 @@ class PanelRuntime private constructor(
         onSelectTriggerMode = { mode ->
             prefs.writeAsync {
                 if (!controls.setTriggerMode(mode)) {
-                    emitToast("Couldn't change trigger mode")
+                    emitToast(str(R.string.couldnt_change_trigger_mode))
                 }
             }
         },
@@ -479,7 +485,7 @@ class PanelRuntime private constructor(
         onStartScreenRecord = { target ->
             _activeDialog.value = null
             if (!isUserUnlocked()) {
-                emitToast("Unlock device first")
+                emitToast(str(R.string.unlock_device_first))
             } else {
                 val gen = onRequestReserveScreenRecord?.invoke()
                 if (gen != null) {
@@ -522,7 +528,7 @@ class PanelRuntime private constructor(
             } else {
                 prefs.writeAsync {
                     if (!controls.setStockLightsEnabled(on)) {
-                        emitToast("Couldn't change stick lights")
+                        emitToast(str(R.string.couldnt_change_stick_lights))
                     }
                 }
             }
@@ -543,7 +549,7 @@ class PanelRuntime private constructor(
             if (lights != null && lights.openApp()) {
                 _activeDialog.value = null
             } else {
-                launchTopScreenApp(PanelOverlayHost.EXTRA_OPEN_LIGHTS, "Lights", dismissDialogOnSuccess = true)
+                launchTopScreenApp(PanelOverlayHost.EXTRA_OPEN_LIGHTS, str(R.string.lights), dismissDialogOnSuccess = true)
             }
         },
         onConfirmCloseBottomScreen = { doNotShowAgain ->
@@ -554,12 +560,20 @@ class PanelRuntime private constructor(
 
     init {
         controls.onNotice = ::emitToast
+        appContext.registerComponentCallbacks(object : ComponentCallbacks {
+            override fun onConfigurationChanged(newConfig: Configuration) {
+                systemDark.value = newConfig.isNight()
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() = Unit
+        })
         startUiStateAggregation()
         scope.launch { layoutStore.layout.collect { updateTelemetryLifecycle() } }
     }
 
     // -------------------------------------------------------------------------
-    // Public read/write API for `:app`'s `ui/assistant/` pages at cutover
+    // Public read/write API for the app's `ui/assistant/` pages
     // -------------------------------------------------------------------------
 
     val layout: StateFlow<PanelLayout> get() = layoutStore.layout
@@ -580,6 +594,9 @@ class PanelRuntime private constructor(
         return prefs.updateTiles(supported) { TileOrder.toggleEnabled(it, key, enabled, supported) }
     }
 
+    fun addTileLast(key: String): TileOrderState =
+        prefs.updateTiles(computeSupportedTileKeys()) { TileOrder.addLast(it, key) }
+
     fun moveTile(fromIndex: Int, toIndex: Int) =
         prefs.updateTiles(computeSupportedTileKeys()) { TileOrder.move(it, fromIndex, toIndex) }
 
@@ -587,7 +604,9 @@ class PanelRuntime private constructor(
         val supported = computeSupportedTileKeys()
         return prefs.updateTiles(supported) {
             if (expected != null && it != expected) it
-            else TileOrder.normalize(saved.orderCsv(), saved.disabledCsv(), saved.knownCsv(), supported)
+            else TileOrder.normalize(
+                saved.orderCsv(), saved.disabledCsv(), saved.knownCsv(), supported, pageStartsCsv = saved.pageStartsCsv(),
+            )
         }
     }
 
@@ -602,15 +621,17 @@ class PanelRuntime private constructor(
      */
     fun resetToDefaults() {
         _activeDialog.value = null
-        setTileEditMode(false)
+        setEditing(false)
         setSetupCompanion(SetupCompanionState(active = false))
         scope.launch { onRequestDismissOverlay?.invoke(true) }
         prefs.clearAll()
         layoutStore.clearAll(appContext)
+        // Setup starts over, and until it is finished the stock panel has the AYN button. Left frozen it would also
+        // stall every screen broadcast, as the service thaws it only while it takes over.
+        prefs.writeAsync { handBackStock() }
         _activeTab.value = initialTabFromPrefs()
         _rememberedQuickTogglePage.value = 0
         shownQuickTogglePage = 0
-        _activeEditPage.value = 0
         _pageRequest.value = null
     }
 
@@ -691,6 +712,16 @@ class PanelRuntime private constructor(
         get() = prefs.getBoolean(PanelPrefs.KEY_SHOW_SWAP_SCREENS_BUTTON, true)
         set(value) = prefs.putBoolean(PanelPrefs.KEY_SHOW_SWAP_SCREENS_BUTTON, value)
 
+    /** Packages Swap Screens leaves where they are, such as a game launcher that isn't Android's home app. */
+    var swapStayApps: Set<String>
+        get() = prefs.getString(PanelPrefs.KEY_SWAP_STAY_APPS).orEmpty().split(',').filterTo(mutableSetOf()) { it.isNotBlank() }
+        set(value) = prefs.putString(PanelPrefs.KEY_SWAP_STAY_APPS, value.sorted().joinToString(","))
+
+    /** Every text field opens the bottom screen's keyboard in place of the player's own. */
+    var keyboardForTextFields: Boolean
+        get() = prefs.getBoolean(PanelPrefs.KEY_KEYBOARD_FOR_TEXT_FIELDS, false)
+        set(value) = prefs.putBoolean(PanelPrefs.KEY_KEYBOARD_FOR_TEXT_FIELDS, value)
+
     var showEditButton: Boolean
         get() = prefs.getBoolean(PanelPrefs.KEY_SHOW_EDIT_BUTTON, true)
         set(value) = prefs.putBoolean(PanelPrefs.KEY_SHOW_EDIT_BUTTON, value)
@@ -762,6 +793,13 @@ class PanelRuntime private constructor(
         }
 
     /**
+     * This panel stands in for the stock one: the player wants that, and setup is finished. Setup already runs the
+     * service for its preview, while the stock panel is still the one the AYN button opens.
+     */
+    val takesOverStock: Boolean
+        get() = replaceStockPreferred && DirectBootOnboarding.isDone(appContext)
+
+    /**
      * Switches the AYN button between this panel and the stock one. Off hands it back to stock and
      * returns `true` only after the daemon has verified stock is running again. Blocking; call off the main thread.
      */
@@ -774,6 +812,12 @@ class PanelRuntime private constructor(
         } else {
             bridge.resumeStockAssistant()
         }
+    }
+
+    /** Ends the takeover without touching the player's setting: the daemon wakes the stock panel and starts it again. */
+    internal fun handBackStock() {
+        bridge.updateWatchdogState(false)
+        bridge.setStockSuppressionActive(false)
     }
 
     // -------------------------------------------------------------------------
@@ -820,59 +864,90 @@ class PanelRuntime private constructor(
         _pageRequest.value = QuickTogglePageRequest(page, ++pageRequestSeq)
     }
 
+    private val editing: Boolean get() = editor.state.value.active
+
     /**
-     * Enters or exits dual-screen live tile layout editing on Display 4.
-     *
-     * Entering switches the panel to the Settings / Quick Toggles tab, opens the bottom panel if hidden
-     * (remembering that the editor opened it), and suppresses normal tile hardware actions.
-     * Exiting clears edit mode and hides the panel only if the editor opened it.
+     * Starts or ends arranging the panel. Starting opens the panel when it is hidden and stops its tiles and cards from
+     * acting; ending hides it again only when editing opened it. [select] opens that part, [tile] the page with that tile.
+     * Without [onPanel] the panel stays as it is, and the app shows its own to arrange.
      */
-    fun setTileEditMode(active: Boolean, initialPage: Int = shownQuickTogglePage) {
+    fun setEditing(active: Boolean, select: PanelPart? = null, tile: String? = null, onPanel: Boolean = true) {
         if (active) {
-            val targetPage = initialPage.coerceAtLeast(0)
             _activeDialog.value = null
-            _activeTab.value = 1
-            _activeEditPage.value = targetPage
-            _tileEditState.value = TileEditUiState(active = true)
-            val openedByEditor = onRequestShowForTileEdit?.invoke() ?: false
-            if (openedByEditor) {
-                openedPanelForTileEdit = true
-            }
-            _pageRequest.value = QuickTogglePageRequest(targetPage, ++pageRequestSeq)
-        } else {
-            val wasActive = _tileEditState.value.active
-            val shouldHide = openedPanelForTileEdit
-            _tileEditState.value = TileEditUiState(active = false)
-            openedPanelForTileEdit = false
-            if (wasActive && shouldHide) {
-                onRequestHideAfterTileEdit?.invoke()
-            }
+            editor.open(select, tile)
+            editor.showTilePage(if (tile == null) shownQuickTogglePage else editor.state.value.tilePage)
+            _activeTab.value = editor.state.value.selected?.let { layoutStore.layout.value.pageOf(it) } ?: PanelGrid.SETTINGS_PAGE
+            if (onPanel && onRequestShowForTileEdit?.invoke() == true) openedPanelForEdit = true
+        } else if (editing) {
+            val page = editor.state.value.tilePage
+            val hide = openedPanelForEdit
+            openedPanelForEdit = false
+            editor.close()
+            if (!layoutStore.layout.value.modePageShown) _activeTab.value = PanelGrid.SETTINGS_PAGE
+            _pageRequest.value = QuickTogglePageRequest(page, ++pageRequestSeq)
+            if (hide) onRequestHideAfterTileEdit?.invoke()
         }
+        updateTelemetryLifecycle()
     }
 
-    /** Updates the highlighted selection / picked tile / trailing empty page on Display 4 while in edit mode. */
-    fun updateTileEditSelection(
-        selectedKey: String?,
-        isPickingNewTile: Boolean,
-        selectedLabel: String? = null,
-        extraEmptyPage: Boolean = false,
-    ) {
-        _tileEditState.update { cur ->
-            if (!cur.active) cur
-            else cur.copy(
-                selectedKey = selectedKey,
-                isPickingNewTile = isPickingNewTile,
-                selectedLabel = selectedLabel,
-                extraEmptyPage = extraEmptyPage,
-            )
-        }
+    /** Opens the panel while the player changes how it looks. One that is open already stays on its page. */
+    fun showForLook() {
+        if (onRequestShowForLook?.invoke() == true) openedPanelForLook = true
     }
 
-    /** Switches both [activeEditPage] and the live Display 4 Settings pager to [page]. */
-    fun setActiveEditPage(page: Int) {
-        val target = page.coerceAtLeast(0)
-        _activeEditPage.value = target
-        _pageRequest.value = QuickTogglePageRequest(target, ++pageRequestSeq)
+    /** The Home button closes the panel a moment before the app stops. That is leaving the page, not closing the panel. */
+    fun onHomePressed() {
+        homeClosedLook = openedPanelForLook
+    }
+
+    /** Hides the panel again if [showForLook] opened it and the player hasn't closed it since; whether it was still there. */
+    fun hideAfterLook(): Boolean {
+        val byHome = homeClosedLook
+        homeClosedLook = false
+        if (!openedPanelForLook) return byHome
+        openedPanelForLook = false
+        onRequestHideAfterTileEdit?.invoke()
+        return true
+    }
+
+    private fun endEditWithPanel() {
+        if (!editing) return
+        openedPanelForEdit = false
+        editor.close()
+        _editDone.tryEmit(Unit)
+    }
+
+    private inner class EditStore : PanelEditStore {
+        override var layout: PanelLayout
+            get() = layoutStore.layout.value
+            set(value) = layoutStore.set(value)
+
+        private fun shownTiles() = TileOrder.visibleTiles(
+            state = getTileOrderState(),
+            dualScreenMode = controls.state.value.displayMode == DisplayMode.DUAL,
+            availableKeys = computeSupportedTileKeys(),
+        )
+
+        override fun tilePages(layout: PanelLayout) = TileOrder.pages(getTileOrderState(), shownTiles(), layout.perPage)
+
+        override fun saveTilePages(pages: List<List<String>>) {
+            val shown = shownTiles().toSet()
+            prefs.updateTiles(computeSupportedTileKeys()) { TileOrder.withPages(it, pages, shown, layout.perPage) }
+        }
+
+        override fun snapshot() = PanelEditSnapshot(
+            layout, getTileOrderState(), listOf(showFrameTimeGraph, tempFahrenheit, showSwapScreensButton, showLedBrightnessSlider),
+        )
+
+        override fun restore(snapshot: PanelEditSnapshot) {
+            layout = snapshot.layout
+            restoreTiles(snapshot.tiles)
+            val (graph, fahrenheit, swap, sticks) = snapshot.details
+            showFrameTimeGraph = graph
+            tempFahrenheit = fahrenheit
+            showSwapScreensButton = swap
+            showLedBrightnessSlider = sticks
+        }
     }
 
     /**
@@ -944,10 +1019,8 @@ class PanelRuntime private constructor(
             _pageRequest.value = null
             _activeDialog.value = null
             HostTilesContract.delegate?.onPanelHidden()
-            if (_tileEditState.value.active) {
-                _tileEditState.value = TileEditUiState(active = false)
-                openedPanelForTileEdit = false
-            }
+            openedPanelForLook = false
+            endEditWithPanel()
             if (_setupPreviewActive.value) {
                 _setupPreviewActive.value = false
                 _setupCompanion.value = SetupCompanionState()
@@ -983,7 +1056,7 @@ class PanelRuntime private constructor(
     }
 
     fun selectTab(tab: Int) {
-        val effective = if (!layoutStore.layout.value.modePageShown) 1 else tab.coerceIn(0, 1)
+        val effective = if (!editing && !layoutStore.layout.value.modePageShown) 1 else tab.coerceIn(0, 1)
         _activeTab.value = effective
         if (effective == 1 && overlayVisible) {
             scope.launch(Dispatchers.IO) { HostTilesContract.delegate?.refresh() }
@@ -995,10 +1068,11 @@ class PanelRuntime private constructor(
 
     fun updateTelemetryLifecycle() {
         val curLayout = layoutStore.layout.value
-        val effectiveTab = if (!curLayout.modePageShown) 1 else _activeTab.value
-        val onSettings = overlayVisible && effectiveTab == 1
-        val wantFps = onSettings && curLayout.fpsCard
-        val wantHardware = onSettings && curLayout.readouts != Readouts.OFF
+        val page = if (!editing && !curLayout.modePageShown) PanelGrid.SETTINGS_PAGE else _activeTab.value
+        // While the player edits, any part can come onto the page.
+        fun shown(vararg parts: PanelPart) = overlayVisible && (editing || parts.any { curLayout.pageOf(it) == page })
+        val wantFps = shown(PanelPart.FPS)
+        val wantHardware = shown(PanelPart.TEMP, PanelPart.FAN, PanelPart.GAUGES, PanelPart.LINE)
         val wantWorkerFps = wantFps && accurateGameFps
 
         if (wantWorkerFps != workerFpsTrackingRequested) {
@@ -1013,7 +1087,7 @@ class PanelRuntime private constructor(
                 accurateGameFps = { accurateGameFps },
                 cpuFreqScalingMode = { cpuFreqScalingMode },
                 peakRefreshRate = { refreshRate.currentRefreshRateHz.value },
-                showFrameTimes = { layoutStore.layout.value.fpsCard && showFrameTimeGraph },
+                showFrameTimes = { PanelPart.FPS in layoutStore.layout.value && showFrameTimeGraph },
             )
         } else if (telemetry.isRunning) {
             telemetry.stop()
@@ -1025,7 +1099,8 @@ class PanelRuntime private constructor(
     // -------------------------------------------------------------------------
 
     private fun startUiStateAggregation() {
-        val powerStateFlow = PowerPanelContract.delegateFlow.flatMapLatest { delegate ->
+        // The snapshots hold the names of the modes, so a new language builds them again.
+        val powerStateFlow = combine(PowerPanelContract.delegateFlow, Words.language) { delegate, _ -> delegate }.flatMapLatest { delegate ->
             if (delegate == null) {
                 // The Thor's own modes: they change behind the panel too (power handing back, AYN's settings), so
                 // they are watched while no host owns them. An observer costs nothing until a value changes.
@@ -1125,10 +1200,12 @@ class PanelRuntime private constructor(
 
         // FPS, clock and navigation updates reuse the tile list and resolved palette.
         val recordingFlow = combine(_recordingState, _recordingStarting) { state, _ -> state }
-        val controlsUi = combine(coreFlow, recordingFlow, delegateFlow, ::buildUiState)
+        val controlsUi = combine(coreFlow, recordingFlow, delegateFlow, systemDark, Words.language) { core, recording, delegates, dark, _ ->
+            buildUiState(core, recording, delegates, dark)
+        }
         val setupFlow = combine(_setupPreviewActive, _setupCompanion) { preview, companion -> preview to companion }
         scope.launch {
-            combine(controlsUi, overlayMetaFlow, telemetry.snapshot, _tileEditState, setupFlow) { ui, meta, telemetry, tileEdit, (setupPreview, companion) ->
+            combine(controlsUi, overlayMetaFlow, telemetry.snapshot, editor.state, setupFlow) { ui, meta, telemetry, edit, (setupPreview, companion) ->
                 ui.copy(
                     activeTab = meta.activeTab,
                     initialQuickTogglePage = meta.rememberedPage,
@@ -1136,7 +1213,8 @@ class PanelRuntime private constructor(
                     activeDialog = meta.activeDialog,
                     statusBar = meta.statusBar,
                     telemetry = telemetry,
-                    tileEdit = tileEdit,
+                    edit = edit,
+                    layout = edit.layout ?: ui.layout,
                     setupPreviewActive = setupPreview,
                     setupCompanion = companion,
                 )
@@ -1144,16 +1222,17 @@ class PanelRuntime private constructor(
         }
     }
 
+    private fun Configuration.isNight() = uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+
     private fun buildUiState(
         core: CoreSnapshot,
         recording: ScreenRecordState,
         delegates: DelegateSnapshot,
+        systemDark: Boolean,
     ): ThorPanelUiState {
         val currentThemeId = themeId
         val accentArgb = customAccentArgb
         val customColors = customThemeColors
-        val systemDark = (appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
         val palette = PanelThemes.resolve(
             themeId = currentThemeId,
             systemDark = systemDark,
@@ -1214,6 +1293,7 @@ class PanelRuntime private constructor(
             tempFahrenheit = tempFahrenheit,
             availableTileKeys = supportedKeys,
             quickTiles = quickTiles,
+            tilePages = TileOrder.pages(tileOrderState, visibleKeys, core.layout.perPage),
             performanceOptions = delegates.power.options,
             performanceScopeNote = delegates.power.scopeNote,
             performanceMode = delegates.power.performanceMode,
@@ -1246,9 +1326,9 @@ class PanelRuntime private constructor(
         return when (tile) {
             PanelTile.FOCUS_LOCK -> {
                 val label = when (ctrl.focusLock) {
-                    DisplayMode.FOCUS_TOP -> "Focus: Top"
-                    DisplayMode.FOCUS_BOTTOM -> "Focus: Bottom"
-                    else -> "Focus: Auto"
+                    DisplayMode.FOCUS_TOP -> str(R.string.focus_top)
+                    DisplayMode.FOCUS_BOTTOM -> str(R.string.focus_bottom)
+                    else -> str(R.string.focus_auto)
                 }
                 QuickToggleTileUi(
                     tile, label = label, active = ctrl.focusLock != DisplayMode.FOCUS_AUTO,
@@ -1269,23 +1349,23 @@ class PanelRuntime private constructor(
                     active = delegates.power.fanMode != 0,
                 )
             }
-            PanelTile.CLEAR_MEMORY -> QuickToggleTileUi(tile, label = "Clean Memory", active = false)
+            PanelTile.CLEAR_MEMORY -> QuickToggleTileUi(tile, label = str(R.string.clean_memory), active = false)
             PanelTile.CONTROLLER_STYLE -> {
                 val label = when (ctrl.controllerStyle) {
-                    ControllerStyle.XBOX -> "Xbox (ABXY)"
-                    ControllerStyle.ODIN -> "Nintendo (BAYX)"
-                    ControllerStyle.DISABLED -> "Disabled"
+                    ControllerStyle.XBOX -> str(R.string.xbox_abxy)
+                    ControllerStyle.ODIN -> str(R.string.nintendo_bayx)
+                    ControllerStyle.DISABLED -> str(R.string.disabled)
                 }
                 QuickToggleTileUi(tile, label = label, active = ctrl.controllerStyle != ControllerStyle.DISABLED)
             }
             PanelTile.CHARGING_SEPARATION -> QuickToggleTileUi(
                 tile,
-                label = panelStyle.pick("Direct Power Supply", "Bypass charging"),
+                label = panelStyle.pick(str(R.string.direct_power_supply), str(R.string.bypass_charging)),
                 active = ctrl.chargingSeparation,
             )
             PanelTile.VIBRATION -> QuickToggleTileUi(
                 tile,
-                label = panelStyle.pick("System Vibration", "System vibration"),
+                label = panelStyle.pick(str(R.string.system_vibration), str(R.string.system_vibration_2)),
                 active = ctrl.vibrationEnabled,
             )
             PanelTile.AMBIENT_LIGHT -> {
@@ -1293,20 +1373,20 @@ class PanelRuntime private constructor(
                 if (lights != null) {
                     QuickToggleTileUi(tile, label = lights.title, active = lights.sticksOn)
                 } else {
-                    QuickToggleTileUi(tile, label = "Stick Lights", active = ctrl.stockLightsOn)
+                    QuickToggleTileUi(tile, label = str(R.string.stick_lights), active = ctrl.stockLightsOn)
                 }
             }
             PanelTile.FORCE_LANDSCAPE -> QuickToggleTileUi(
                 tile,
-                label = panelStyle.pick("Force Landscape", "Bottom landscape"),
+                label = panelStyle.pick(str(R.string.force_landscape), str(R.string.bottom_landscape)),
                 active = ctrl.forceLandscape,
             )
             PanelTile.THEME_MODE -> {
                 val currentId = themeId
                 val label = when (currentId) {
-                    PanelThemeId.FOLLOW_SYSTEM -> "System Theme"
-                    PanelThemeId.STOCK_LIGHT -> "Light Theme"
-                    PanelThemeId.STOCK_DARK, PanelThemeId.LEGACY_DARK -> "Dark Theme"
+                    PanelThemeId.FOLLOW_SYSTEM -> str(R.string.system_theme)
+                    PanelThemeId.STOCK_LIGHT -> str(R.string.light_theme)
+                    PanelThemeId.STOCK_DARK, PanelThemeId.LEGACY_DARK -> str(R.string.dark_theme)
                     else -> PanelThemes.resolve(currentId).name
                 }
                 val active = currentId != PanelThemeId.STOCK_LIGHT && currentId != PanelThemeId.FOLLOW_SYSTEM
@@ -1318,37 +1398,37 @@ class PanelRuntime private constructor(
                 active = core.refreshRateHz >= RefreshRateController.HIGH_RATE_THRESHOLD_HZ,
             )
             PanelTile.WIFI -> QuickToggleTileUi(tile, label = "Wi-Fi", active = ctrl.wifiEnabled)
-            PanelTile.BLUETOOTH -> QuickToggleTileUi(tile, label = "Bluetooth", active = ctrl.bluetoothEnabled)
-            PanelTile.DO_NOT_DISTURB -> QuickToggleTileUi(tile, label = "Do Not Disturb", active = ctrl.dndEnabled)
-            PanelTile.AIRPLANE_MODE -> QuickToggleTileUi(tile, label = "Airplane Mode", active = ctrl.airplaneModeEnabled)
+            PanelTile.BLUETOOTH -> QuickToggleTileUi(tile, label = str(R.string.bluetooth), active = ctrl.bluetoothEnabled)
+            PanelTile.DO_NOT_DISTURB -> QuickToggleTileUi(tile, label = str(R.string.do_not_disturb), active = ctrl.dndEnabled)
+            PanelTile.AIRPLANE_MODE -> QuickToggleTileUi(tile, label = str(R.string.airplane_mode), active = ctrl.airplaneModeEnabled)
             PanelTile.SCREEN_CAST -> {
                 val label = when {
                     !ctrl.screenCast.deviceName.isNullOrBlank() -> ctrl.screenCast.deviceName
-                    ctrl.screenCast.connecting -> "Connecting…"
-                    else -> "Screen Cast"
+                    ctrl.screenCast.connecting -> str(R.string.connecting)
+                    else -> str(R.string.screen_cast)
                 }
                 QuickToggleTileUi(tile, label = label, active = ctrl.screenCast.active || ctrl.screenCast.connecting)
             }
             PanelTile.TOUCH_LOCK -> QuickToggleTileUi(
                 tile,
-                label = if (ctrl.touchLock) "Touch Locked" else "Touch Lock",
+                label = if (ctrl.touchLock) str(R.string.touch_locked) else str(R.string.touch_lock),
                 active = ctrl.touchLock,
             )
             PanelTile.SCREENSHOT -> {
                 val label = when (screenshotTargetMode) {
-                    0 -> "Screenshot: Top"
-                    1 -> "Screenshot: Bottom"
-                    2 -> "Screenshot: Both"
-                    else -> "Screenshot"
+                    0 -> str(R.string.screenshot_top)
+                    1 -> str(R.string.screenshot_bottom)
+                    2 -> str(R.string.screenshot_both)
+                    else -> str(R.string.screenshot)
                 }
                 QuickToggleTileUi(tile, label = label, active = false)
             }
             PanelTile.SCREEN_RECORD -> {
                 val starting = _recordingStarting.value
                 val label = when {
-                    recording.recording -> "Stop (${formatRecordingElapsed(recording.elapsedMs)})"
-                    starting -> "Starting…"
-                    else -> "Record Screen"
+                    recording.recording -> str(R.string.stop_x, formatRecordingElapsed(recording.elapsedMs))
+                    starting -> str(R.string.starting)
+                    else -> str(R.string.record_screen)
                 }
                 QuickToggleTileUi(
                     tile = tile,
@@ -1361,33 +1441,34 @@ class PanelRuntime private constructor(
                 val rt = delegates.replay.tile
                 QuickToggleTileUi(tile, label = rt.label, active = rt.active)
             }
-            PanelTile.SWAP_SCREENS -> QuickToggleTileUi(tile, label = "Swap Screens", active = false)
+            PanelTile.SWAP_SCREENS -> QuickToggleTileUi(tile, label = str(R.string.swap_screens), active = false)
+            PanelTile.KEYBOARD -> QuickToggleTileUi(tile, label = str(R.string.keyboard), active = false)
             PanelTile.TRIGGER_MODE -> {
                 val label = when (ctrl.triggerMode) {
-                    TriggerMode.ANALOG -> panelStyle.pick("Trigger: Analog", "Triggers: Analog")
-                    TriggerMode.DIGITAL -> panelStyle.pick("Trigger: Digital", "Triggers: Digital")
-                    TriggerMode.BOTH -> panelStyle.pick("Trigger: Both", "Triggers: Both")
+                    TriggerMode.ANALOG -> panelStyle.pick(str(R.string.trigger_analog), str(R.string.triggers_analog))
+                    TriggerMode.DIGITAL -> panelStyle.pick(str(R.string.trigger_digital), str(R.string.triggers_digital))
+                    TriggerMode.BOTH -> panelStyle.pick(str(R.string.trigger_both), str(R.string.triggers_both))
                 }
                 QuickToggleTileUi(tile, label = label, active = ctrl.triggerMode != TriggerMode.BOTH)
             }
             PanelTile.CHARGE_LIMIT_80 -> QuickToggleTileUi(
                 tile,
-                label = ctrl.chargeCap?.let { "Charge Limit $it%" }
-                    ?: if (ctrl.chargeLimit80) "80% Charge Limit" else "Charge Limit",
+                label = ctrl.chargeCap?.let { str(R.string.charge_limit_x, it) }
+                    ?: if (ctrl.chargeLimit80) str(R.string.t_80_charge_limit) else str(R.string.charge_limit),
                 active = ctrl.chargeCap != null || ctrl.chargeLimit80,
             )
-            PanelTile.GAMEPAD_MOUSE_MODE -> QuickToggleTileUi(tile, label = "Mouse Mode", active = ctrl.gamepadMouseMode)
-            PanelTile.KEY_MAPPER -> QuickToggleTileUi(tile, label = "Key Mapper", active = ctrl.keyMapperEnabled)
-            PanelTile.KEEP_SCREEN_ON -> QuickToggleTileUi(tile, label = "Keep Screen On", active = ctrl.keepScreenOn)
-            PanelTile.PREVENT_ACCIDENTAL_HOME -> QuickToggleTileUi(tile, label = "Home Lock", active = ctrl.preventAccidentalHome)
-            PanelTile.CLEAR_ALL_TASKS -> QuickToggleTileUi(tile, label = "Clear All Tasks", active = false)
-            PanelTile.DISPLAYS_OFF -> QuickToggleTileUi(tile, label = "Turn off displays", active = core.displaysOff)
+            PanelTile.GAMEPAD_MOUSE_MODE -> QuickToggleTileUi(tile, label = str(R.string.mouse_mode), active = ctrl.gamepadMouseMode)
+            PanelTile.KEY_MAPPER -> QuickToggleTileUi(tile, label = str(R.string.key_mapper), active = ctrl.keyMapperEnabled)
+            PanelTile.KEEP_SCREEN_ON -> QuickToggleTileUi(tile, label = str(R.string.keep_screen_on), active = ctrl.keepScreenOn)
+            PanelTile.PREVENT_ACCIDENTAL_HOME -> QuickToggleTileUi(tile, label = str(R.string.home_lock), active = ctrl.preventAccidentalHome)
+            PanelTile.CLEAR_ALL_TASKS -> QuickToggleTileUi(tile, label = str(R.string.clear_all_tasks), active = false)
+            PanelTile.DISPLAYS_OFF -> QuickToggleTileUi(tile, label = str(R.string.turn_off_displays), active = core.displaysOff)
             PanelTile.MIC_MUTE -> QuickToggleTileUi(
                 tile = tile,
                 label = when (ctrl.micMuteState) {
-                    fi.voima.thor.panel.controls.MicMuteState.MUTED -> "Mic Muted"
-                    fi.voima.thor.panel.controls.MicMuteState.UNMUTED -> "Mute Mic"
-                    fi.voima.thor.panel.controls.MicMuteState.UNKNOWN -> "Mic Status Unknown"
+                    fi.voima.thor.panel.controls.MicMuteState.MUTED -> str(R.string.mic_muted)
+                    fi.voima.thor.panel.controls.MicMuteState.UNMUTED -> str(R.string.mute_mic)
+                    fi.voima.thor.panel.controls.MicMuteState.UNKNOWN -> str(R.string.mic_status_unknown)
                 },
                 active = ctrl.micMuted,
                 icon = PanelIcons.forMicMuted(ctrl.micMuted),
@@ -1427,12 +1508,12 @@ class PanelRuntime private constructor(
             PanelTile.CONTROLLER_STYLE -> _activeDialog.value = PanelDialog.ControllerStyle
             PanelTile.CHARGING_SEPARATION -> prefs.writeAsync {
                 if (!controls.setChargingSeparation(!ctrl.chargingSeparation)) {
-                    emitToast("Couldn't change bypass charging")
+                    emitToast(str(R.string.couldnt_change_bypass_charging))
                 }
             }
             PanelTile.VIBRATION -> prefs.writeAsync {
                 if (!controls.setVibrationEnabled(!ctrl.vibrationEnabled)) {
-                    emitToast("Couldn't change system vibration")
+                    emitToast(str(R.string.couldnt_change_system_vibration))
                 }
             }
             PanelTile.AMBIENT_LIGHT -> {
@@ -1441,7 +1522,7 @@ class PanelRuntime private constructor(
             }
             PanelTile.FORCE_LANDSCAPE -> prefs.writeAsync {
                 if (!controls.setForceLandscape(!ctrl.forceLandscape)) {
-                    emitToast("Couldn't change bottom landscape")
+                    emitToast(str(R.string.couldnt_change_bottom_landscape))
                 }
             }
             PanelTile.THEME_MODE -> _activeDialog.value = PanelDialog.ThemeMode
@@ -1450,7 +1531,7 @@ class PanelRuntime private constructor(
                 recordTile("Wi-Fi", !ctrl.wifiEnabled)
                 prefs.writeAsync {
                     if (!controls.setWifiEnabled(!ctrl.wifiEnabled)) {
-                        emitToast("Couldn't change Wi-Fi")
+                        emitToast(str(R.string.couldnt_change_wi_fi))
                     }
                 }
             }
@@ -1458,7 +1539,7 @@ class PanelRuntime private constructor(
                 recordTile("Bluetooth", !ctrl.bluetoothEnabled)
                 prefs.writeAsync {
                     if (!controls.setBluetoothEnabled(!ctrl.bluetoothEnabled)) {
-                        emitToast("Couldn't change Bluetooth")
+                        emitToast(str(R.string.couldnt_change_bluetooth))
                     }
                 }
             }
@@ -1466,13 +1547,13 @@ class PanelRuntime private constructor(
                 recordTile("Do Not Disturb", !ctrl.dndEnabled)
                 prefs.writeAsync {
                     if (!controls.setDoNotDisturb(!ctrl.dndEnabled)) {
-                        emitToast("Couldn't change Do Not Disturb")
+                        emitToast(str(R.string.couldnt_change_do_not_disturb))
                     }
                 }
             }
             PanelTile.AIRPLANE_MODE -> prefs.writeAsync {
                 if (!controls.setAirplaneMode(!ctrl.airplaneModeEnabled)) {
-                    emitToast("Couldn't change Airplane Mode")
+                    emitToast(str(R.string.couldnt_change_airplane_mode))
                 }
             }
             PanelTile.SCREEN_CAST -> {
@@ -1485,7 +1566,7 @@ class PanelRuntime private constructor(
                                 val after = controls.readScreenCastInfo()
                                 if (after.active || after.connecting) {
                                     controls.refreshAll(includePrivilegedCast = true)
-                                    emitToast("Couldn't disconnect Screen Cast")
+                                    emitToast(str(R.string.couldnt_disconnect_screen_cast))
                                 }
                             }
                         }
@@ -1498,12 +1579,12 @@ class PanelRuntime private constructor(
             }
             PanelTile.TOUCH_LOCK -> {
                 if (ctrl.displayMode != DisplayMode.DUAL) {
-                    emitToast("Touch lock needs both screens")
+                    emitToast(str(R.string.touch_lock_needs_both_screens))
                     return
                 }
                 val next = !ctrl.touchLock
                 if (next && !hwShortPressEnabled) {
-                    emitToast("Enable AYN tap in Bottom screen > Opening to use touch lock")
+                    emitToast(str(R.string.touch_lock_needs_press_to_open_or_close_the))
                     return
                 }
                 prefs.writeAsync {
@@ -1512,15 +1593,15 @@ class PanelRuntime private constructor(
                         scope.launch(Dispatchers.Main.immediate) {
                             onRequestDismissOverlay?.invoke(false)
                         }
-                        emitToast(if (next) "Touch locked" else "Touch unlocked")
+                        emitToast(if (next) str(R.string.touch_locked_2) else str(R.string.touch_unlocked))
                     } else {
-                        emitToast("Couldn't change touch lock")
+                        emitToast(str(R.string.couldnt_change_touch_lock))
                     }
                 }
             }
             PanelTile.SCREENSHOT -> {
                 if (!isUserUnlocked()) {
-                    emitToast("Unlock device first")
+                    emitToast(str(R.string.unlock_device_first))
                     return
                 }
                 val target = screenshotTargetMode
@@ -1536,17 +1617,18 @@ class PanelRuntime private constructor(
                 } else if (_recordingStarting.value) {
                     return
                 } else if (!isUserUnlocked()) {
-                    emitToast("Unlock device first")
+                    emitToast(str(R.string.unlock_device_first))
                 } else {
                     _activeDialog.value = PanelDialog.ScreenRecord
                 }
             }
             PanelTile.INSTANT_REPLAY -> ReplayPanelContract.delegate?.press()
             PanelTile.SWAP_SCREENS -> runSwapScreens()
+            PanelTile.KEYBOARD -> onRequestKeyboard?.invoke()
             PanelTile.TRIGGER_MODE -> _activeDialog.value = PanelDialog.TriggerMode
             PanelTile.CHARGE_LIMIT_80 -> {
                 if (!isUserUnlocked()) {
-                    emitToast("Unlock device first")
+                    emitToast(str(R.string.unlock_device_first))
                     return
                 }
                 fi.voima.thor.power.charge.ChargeLimiter.get(appContext).toggleFromTile()
@@ -1555,25 +1637,25 @@ class PanelRuntime private constructor(
                 val next = !ctrl.gamepadMouseMode
                 prefs.writeAsync {
                     if (controls.setGamepadMouseMode(next)) {
-                        if (next) emitToast("Mouse mode on — tap Mouse Mode to turn off")
+                        if (next) emitToast(str(R.string.mouse_mode_on_tap_mouse_mode_to_turn_off))
                     } else {
-                        emitToast("Couldn't change mouse mode")
+                        emitToast(str(R.string.couldnt_change_mouse_mode))
                     }
                 }
             }
             PanelTile.KEY_MAPPER -> prefs.writeAsync {
                 if (!controls.setKeyMapperEnabled(!ctrl.keyMapperEnabled)) {
-                    emitToast("Couldn't change Key Mapper")
+                    emitToast(str(R.string.couldnt_change_key_mapper))
                 }
             }
             PanelTile.KEEP_SCREEN_ON -> prefs.writeAsync {
                 if (!controls.setKeepScreenOn(!ctrl.keepScreenOn)) {
-                    emitToast("Couldn't change Keep Screen On")
+                    emitToast(str(R.string.couldnt_change_keep_screen_on))
                 }
             }
             PanelTile.PREVENT_ACCIDENTAL_HOME -> prefs.writeAsync {
                 if (!controls.setPreventAccidentalHome(!ctrl.preventAccidentalHome)) {
-                    emitToast("Couldn't change Home Lock")
+                    emitToast(str(R.string.couldnt_change_home_lock))
                 }
             }
             PanelTile.CLEAR_ALL_TASKS -> runClearAllTasks()
@@ -1588,7 +1670,7 @@ class PanelRuntime private constructor(
                 val next = !ctrl.micMuted
                 prefs.writeAsync {
                     if (!controls.setMicrophoneMuted(next)) {
-                        emitToast("Couldn't change microphone mute")
+                        emitToast(str(R.string.couldnt_change_microphone_mute))
                     }
                 }
             }
@@ -1611,7 +1693,7 @@ class PanelRuntime private constructor(
                                 onRequestDismissOverlay?.invoke(true)
                             }
                         } else {
-                            emitToast("Couldn't put Thor to sleep")
+                            emitToast(str(R.string.couldnt_put_thor_to_sleep))
                         }
                     }
                 }
@@ -1623,7 +1705,7 @@ class PanelRuntime private constructor(
         when (val action = resolveLongPressAction(tile)) {
             is LongPressAction.Dialog -> {
                 if ((action.dialog == PanelDialog.Screenshot || action.dialog == PanelDialog.ScreenRecord) && !isUserUnlocked()) {
-                    emitToast("Unlock device first")
+                    emitToast(str(R.string.unlock_device_first))
                     return
                 }
                 _activeDialog.value = action.dialog
@@ -1647,7 +1729,7 @@ class PanelRuntime private constructor(
         dismissDialogOnSuccess: Boolean = false,
     ) {
         if (controls.state.value.displayMode == DisplayMode.BOTTOM_ONLY) {
-            emitToast("Turn on the top screen first")
+            emitToast(str(R.string.turn_on_the_top_screen_first))
             return
         }
         prefs.writeAsync {
@@ -1659,10 +1741,11 @@ class PanelRuntime private constructor(
             if (ok) {
                 scope.launch(Dispatchers.Main.immediate) {
                     if (dismissDialogOnSuccess) _activeDialog.value = null
-                    onRequestDismissOverlay?.invoke(false)
+                    // Appearance shows its changes on the open panel.
+                    if (extraKey != PanelOverlayHost.EXTRA_OPEN_APPEARANCE) onRequestDismissOverlay?.invoke(false)
                 }
             } else {
-                emitToast("Couldn't open $destinationName")
+                emitToast(str(R.string.couldnt_open_x, destinationName))
             }
         }
     }
@@ -1671,9 +1754,9 @@ class PanelRuntime private constructor(
         prefs.writeAsync {
             val result = controls.clearMemory()
             val msg = when (result.killedCount) {
-                0 -> "No background apps closed (${result.availableRamGbFormatted} free)"
-                1 -> "Closed 1 background app (${result.availableRamGbFormatted} free)"
-                else -> "Closed ${result.killedCount} background apps (${result.availableRamGbFormatted} free)"
+                0 -> str(R.string.no_background_apps_closed_x_free, result.availableRamGbFormatted)
+                1 -> str(R.string.closed_1_background_app_x_free, result.availableRamGbFormatted)
+                else -> str(R.string.closed_x_background_apps_x_free, result.killedCount, result.availableRamGbFormatted)
             }
             emitToast(msg)
         }
@@ -1683,16 +1766,16 @@ class PanelRuntime private constructor(
     private fun runSwapScreens() {
         _activeDialog.value = null
         if (controls.state.value.displayMode != DisplayMode.DUAL) {
-            emitToast("Swap screens needs both screens")
+            emitToast(str(R.string.swap_screens_needs_both_screens))
             return
         }
         prefs.writeAsync {
-            val result = controls.swapScreens()
+            val result = controls.swapScreens(swapStayApps)
             val msg = when (result) {
-                1 -> "Swapped screens"
-                0 -> "Nothing to swap"
-                2 -> "Moved one app; the other couldn't move"
-                else -> "Couldn't swap screens"
+                1 -> str(R.string.swapped_screens)
+                0 -> str(R.string.nothing_to_swap)
+                2 -> str(R.string.moved_one_app_the_other_couldnt_move)
+                else -> str(R.string.couldnt_swap_screens)
             }
             emitToast(msg)
         }
@@ -1703,10 +1786,10 @@ class PanelRuntime private constructor(
         prefs.writeAsync {
             val count = controls.clearAllTasks()
             val msg = when {
-                count < 0 -> "Couldn't clear background tasks"
-                count == 0 -> "No background tasks to clear"
-                count == 1 -> "Cleared 1 background task"
-                else -> "Cleared $count background tasks"
+                count < 0 -> str(R.string.couldnt_clear_background_tasks)
+                count == 0 -> str(R.string.no_background_tasks_to_clear)
+                count == 1 -> str(R.string.cleared_1_background_task)
+                else -> str(R.string.cleared_x_background_tasks, count)
             }
             emitToast(msg)
         }
@@ -1719,7 +1802,7 @@ class PanelRuntime private constructor(
     /** A controller hold: the Screenshot tile's capture without its dialog; "Ask every time" takes the top screen. */
     fun takeScreenshot() {
         if (!isUserUnlocked()) {
-            emitToast("Unlock device first")
+            emitToast(str(R.string.unlock_device_first))
             return
         }
         val target = screenshotTargetMode.takeIf { it in 0..2 } ?: ScreenshotTarget.TOP.value
@@ -1728,7 +1811,7 @@ class PanelRuntime private constructor(
 
     private val screenshotReshowGen = java.util.concurrent.atomic.AtomicLong(0L)
 
-    /** Cancels any pending post-screenshot panel reshow (e.g. on screen-off or explicit display/panel change). */
+    /** The panel stays closed after a screenshot or a failed Recent apps still under way (the screen went off). */
     fun cancelPendingScreenshotReshow() {
         screenshotReshowGen.incrementAndGet()
     }
@@ -1739,12 +1822,13 @@ class PanelRuntime private constructor(
      */
     private fun triggerScreenshotCapture(target: Int, combineBoth: Boolean) {
         if (!isUserUnlocked()) {
-            emitToast("Unlock device first")
+            emitToast(str(R.string.unlock_device_first))
             return
         }
         val targetEnum = ScreenshotTarget.fromValue(target)
         val hideForCapture = overlayVisible && targetEnum.capturesBottom
-        val reshowGen = screenshotReshowGen.incrementAndGet()
+        // A capture that finds the panel closed leaves it to an earlier one that is still going to bring it back.
+        val reshowGen = if (hideForCapture) screenshotReshowGen.incrementAndGet() else screenshotReshowGen.get()
         val tab = _activeTab.value
         val page = shownQuickTogglePage
         if (hideForCapture) onRequestDismissOverlay?.invoke(true)
@@ -1762,7 +1846,7 @@ class PanelRuntime private constructor(
                         }
                     }
                 }
-                emitToast(res.getOrNull() ?: "Screenshot failed")
+                emitToast(res.getOrNull() ?: str(R.string.screenshot_failed))
             }
         }
     }
@@ -1774,7 +1858,7 @@ class PanelRuntime private constructor(
     }
 
     private fun openCastSettings(): Boolean =
-        openSystemSettings(CAST_SETTINGS_ACTIONS, "Screen Cast")
+        openSystemSettings(CAST_SETTINGS_ACTIONS, str(R.string.screen_cast))
 
     private fun openSystemSettings(actions: List<String>, destinationName: String = "settings"): Boolean {
         val pm = appContext.packageManager
@@ -1792,16 +1876,17 @@ class PanelRuntime private constructor(
             }.getOrDefault(false)
             if (startedOnBottom) return true
         }
-        emitToast(if (resolvedAny) "Couldn't open $destinationName" else "These settings aren't available on this Thor")
+        emitToast(if (resolvedAny) str(R.string.couldnt_open_x, destinationName) else str(R.string.these_settings_arent_available_on_this_thor))
         return false
     }
 
-    private fun computeSupportedTileKeys(
+    internal fun computeSupportedTileKeys(
         replayPresent: Boolean = ReplayPanelContract.delegate != null,
         hostTiles: Map<HostTileId, HostTileState> = HostTilesContract.delegate?.tiles?.value.orEmpty(),
     ): Set<String> {
         val result = LinkedHashSet<String>()
         for (tile in PanelTile.entries) {
+            if (!firmware.offers(tile)) continue
             when (tile) {
                 PanelTile.INSTANT_REPLAY -> if (replayPresent) result.add(tile.key)
                 PanelTile.SLEEP -> result.add(tile.key)
@@ -1830,8 +1915,11 @@ class PanelRuntime private constructor(
             lastRxBytes = if (showNetworkSpeed) TrafficStats.getTotalRxBytes() else -1L
             lastRxSampleMs = System.currentTimeMillis()
             while (isActive) {
-                val snapshot = sampleStatusBar()
-                _statusBarState.value = snapshot
+                val sampled = sampleStatusBar()
+                // The recording badge belongs to updateRecordingState, which can run while this samples.
+                _statusBarState.update {
+                    sampled.copy(isRecording = it.isRecording, recordingElapsedText = it.recordingElapsedText)
+                }
                 delay(STATUS_POLL_INTERVAL_MS)
             }
         }
@@ -1908,11 +1996,8 @@ class PanelRuntime private constructor(
             0.0
         }
 
-        val rec = _recordingState.value
         return PanelStatusBarState(
             clockText = clock,
-            isRecording = rec.recording,
-            recordingElapsedText = formatRecordingElapsed(rec.elapsedMs),
             bluetoothConnected = btConnected,
             networkConnected = hasInternet,
             networkRxBytesPerSec = rxPerSec,
@@ -1968,6 +2053,7 @@ class PanelRuntime private constructor(
     }
 
     private fun writeSystemInt(key: String, value: Int): Boolean {
+        if (!firmware.has(key)) return false
         val direct = runCatching {
             Settings.System.putInt(appContext.contentResolver, key, value)
         }.getOrDefault(false)
@@ -2009,7 +2095,7 @@ class PanelRuntime private constructor(
 
     private data class ReplaySnapshot(
         val present: Boolean,
-        val tile: ReplayTileState = ReplayTileState(label = "Instant Replay", active = false),
+        val tile: ReplayTileState = ReplayTileState(label = str(R.string.instant_replay), active = false),
         val enabled: Boolean = false,
         val saveOptions: List<ReplaySaveOption> = emptyList(),
         val defaultOption: Int = 0,
@@ -2045,7 +2131,7 @@ class PanelRuntime private constructor(
                     noMoreCloseTip = true
                 }
             } else {
-                emitToast("Couldn't switch display mode")
+                emitToast(str(R.string.couldnt_switch_display_mode))
             }
         }
     }
@@ -2076,28 +2162,29 @@ class PanelRuntime private constructor(
             PanelTile.SCREEN_RECORD -> LongPressAction.Dialog(PanelDialog.ScreenRecord)
             PanelTile.INSTANT_REPLAY -> LongPressAction.Dialog(PanelDialog.InstantReplay)
 
-            PanelTile.AMBIENT_LIGHT -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_LIGHTS, "Lights")
-            PanelTile.THEME_MODE -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_APPEARANCE, "Appearance")
-            PanelTile.FAN_CONTROL -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_FAN, "Fan")
-            PanelTile.PERF_OVERLAY -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_OVERLAY, "Overlay")
-            PanelTile.SLEEP -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_SLEEP, "Sleep")
-            PanelTile.PERFORMANCE_MODE -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_POWER_TUNE, "Performance")
-            PanelTile.REFRESH_RATE -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_POWER_TUNE, "Refresh rate")
-            PanelTile.FPS_TARGET -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_POWER_TUNE, "Target fps")
-            PanelTile.CHARGE_LIMIT_80 -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_POWER_TUNE, "Charge limit")
-            PanelTile.CHARGING_SEPARATION -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_POWER_TUNE, "Charging")
+            PanelTile.AMBIENT_LIGHT -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_LIGHTS, str(R.string.lights))
+            PanelTile.THEME_MODE -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_APPEARANCE, str(R.string.appearance))
+            PanelTile.FAN_CONTROL -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_FAN, str(R.string.fan))
+            PanelTile.PERF_OVERLAY -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_OVERLAY, str(R.string.overlay))
+            PanelTile.SWAP_SCREENS -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_SWAP_SCREENS, str(R.string.swap_screens))
+            PanelTile.SLEEP -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_SLEEP, str(R.string.sleep))
+            PanelTile.PERFORMANCE_MODE -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_POWER_TUNE, str(R.string.performance))
+            PanelTile.REFRESH_RATE -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_POWER_TUNE, str(R.string.refresh_rate_2))
+            PanelTile.FPS_TARGET -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_POWER_TUNE, str(R.string.target_fps))
+            PanelTile.CHARGE_LIMIT_80 -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_POWER_TUNE, str(R.string.charge_limit_2))
+            PanelTile.CHARGING_SEPARATION -> LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_POWER_TUNE, str(R.string.charging))
 
-            PanelTile.WIFI -> LongPressAction.SystemSettings(listOf(Settings.ACTION_WIFI_SETTINGS), "Wi-Fi settings")
-            PanelTile.BLUETOOTH -> LongPressAction.SystemSettings(listOf(Settings.ACTION_BLUETOOTH_SETTINGS), "Bluetooth settings")
-            PanelTile.SCREEN_CAST -> LongPressAction.SystemSettings(CAST_SETTINGS_ACTIONS, "Screen Cast settings")
-            PanelTile.VIBRATION -> LongPressAction.SystemSettings(listOf(Settings.ACTION_SOUND_SETTINGS), "Sound settings")
-            PanelTile.MUTE -> LongPressAction.SystemSettings(listOf(Settings.ACTION_SOUND_SETTINGS), "Sound settings")
-            PanelTile.DO_NOT_DISTURB -> LongPressAction.SystemSettings(DND_SETTINGS_ACTIONS, "Do Not Disturb settings")
-            PanelTile.AIRPLANE_MODE -> LongPressAction.SystemSettings(listOf(Settings.ACTION_AIRPLANE_MODE_SETTINGS), "Airplane mode settings")
-            PanelTile.NIGHT_LIGHT -> LongPressAction.SystemSettings(listOf(Settings.ACTION_NIGHT_DISPLAY_SETTINGS), "Night Light settings")
-            PanelTile.WIRELESS_DEBUGGING -> LongPressAction.SystemSettings(listOf(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS), "Wireless debugging")
-            PanelTile.KEEP_SCREEN_ON -> LongPressAction.SystemSettings(listOf(Settings.ACTION_DISPLAY_SETTINGS), "Display settings")
-            PanelTile.MIC_MUTE -> LongPressAction.SystemSettings(listOf(Settings.ACTION_PRIVACY_SETTINGS), "Microphone privacy")
+            PanelTile.WIFI -> LongPressAction.SystemSettings(listOf(Settings.ACTION_WIFI_SETTINGS), str(R.string.wi_fi_settings))
+            PanelTile.BLUETOOTH -> LongPressAction.SystemSettings(listOf(Settings.ACTION_BLUETOOTH_SETTINGS), str(R.string.bluetooth_settings))
+            PanelTile.SCREEN_CAST -> LongPressAction.SystemSettings(CAST_SETTINGS_ACTIONS, str(R.string.screen_cast_settings))
+            PanelTile.VIBRATION -> LongPressAction.SystemSettings(listOf(Settings.ACTION_SOUND_SETTINGS), str(R.string.sound_settings))
+            PanelTile.MUTE -> LongPressAction.SystemSettings(listOf(Settings.ACTION_SOUND_SETTINGS), str(R.string.sound_settings))
+            PanelTile.DO_NOT_DISTURB -> LongPressAction.SystemSettings(DND_SETTINGS_ACTIONS, str(R.string.do_not_disturb_settings))
+            PanelTile.AIRPLANE_MODE -> LongPressAction.SystemSettings(listOf(Settings.ACTION_AIRPLANE_MODE_SETTINGS), str(R.string.airplane_mode_settings))
+            PanelTile.NIGHT_LIGHT -> LongPressAction.SystemSettings(listOf(Settings.ACTION_NIGHT_DISPLAY_SETTINGS), str(R.string.night_light_settings))
+            PanelTile.WIRELESS_DEBUGGING -> LongPressAction.SystemSettings(listOf(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS), str(R.string.wireless_debugging_2))
+            PanelTile.KEEP_SCREEN_ON -> LongPressAction.SystemSettings(listOf(Settings.ACTION_DISPLAY_SETTINGS), str(R.string.display_settings))
+            PanelTile.MIC_MUTE -> LongPressAction.SystemSettings(listOf(Settings.ACTION_PRIVACY_SETTINGS), str(R.string.microphone_privacy))
 
             // Tiles without a settings page of their own do nothing on hold (owner decision).
             else -> LongPressAction.None
@@ -2172,5 +2259,3 @@ class PanelRuntime private constructor(
     }
 }
 
-/** A direct slot tap on Display 4 while dual-screen tile editing is active ([tileKey] is null for an empty `+` slot). */
-data class TileEditSlotTap(val globalIndex: Int, val tileKey: String?)

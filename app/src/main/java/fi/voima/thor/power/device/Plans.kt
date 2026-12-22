@@ -5,12 +5,12 @@ enum class PowerMode { AUTO, MAX, BALANCED, BATTERY_SAVER, CUSTOM }
 enum class CustomGovernor { PERFORMANCE, BALANCED, POWER_SAVE }
 
 /** The owner's Custom limits: kHz per policy id, and the GPU in kHz. Missing entries mean the top. */
-data class Limits(val cpuKhz: Map<Int, Int> = emptyMap(), val gpuKhz: Int? = null)
+data class Limits(val cpuKhz: Map<Int, Int> = emptyMap(), val gpuKhz: Int? = null) : java.io.Serializable
 
 /** What a mode writes: a real table frequency per policy id, and a GPU level (null when the GPU can't be read). */
 data class Caps(val cpuKhz: Map<Int, Int>, val gpuLevel: Int?)
 
-/** Section 5: each mode's caps and governor. */
+/** Each mode's caps and governor. */
 object ModeCaps {
     const val BALANCED_CPU = 0.80
     const val SAVER_CPU = 0.55
@@ -54,9 +54,14 @@ data class HandBackState(
     val governors: Map<Int, String> = emptyMap(),
     val framePackages: Set<String> = emptySet(),
     val fanDriven: Boolean = false,
+    /** AYN's `fan_mode` before power drove the fan; null when unknown. */
+    val fanBefore: Int? = null,
     /** AYN's `performance_mode` before power set it to Standard; null when power hasn't touched it. */
     val perfModeBefore: Int? = null,
-)
+) {
+    /** The same without the fan, which then stays as it is. */
+    fun withoutFan() = copy(fanDriven = false, fanBefore = null)
+}
 
 /** `Settings.System` `peak_refresh_rate` and `min_refresh_rate` as read; null means the key was absent. */
 data class RefreshRates(val peak: String?, val min: String?)
@@ -81,11 +86,17 @@ object PowerPlans {
         add(Step.Write("${policy.dir}/scaling_max_freq", khz.toString(), WRITABLE, CAP_LOCKED))
     }
 
-    /** min_pwrlevel to the slowest level first, then max_pwrlevel to the cap, both left read-only. */
-    fun gpuCap(gpu: GpuTable, level: Int): List<Step> = listOf(
-        Step.Write("${gpu.dir}/min_pwrlevel", gpu.slowest.toString(), WRITABLE, CAP_LOCKED),
-        Step.Write("${gpu.dir}/max_pwrlevel", level.coerceIn(0, gpu.slowest).toString(), WRITABLE, CAP_LOCKED),
-    )
+    /**
+     * min_pwrlevel to the slowest level first, since the kernel refuses a cap below it, then max_pwrlevel to the cap,
+     * then min_pwrlevel up to [GpuTable.floor] unless the cap itself is slower. All left read-only.
+     */
+    fun gpuCap(gpu: GpuTable, level: Int): List<Step> = buildList {
+        val cap = level.coerceIn(0, gpu.slowest)
+        val min = maxOf(cap, gpu.floor)
+        add(Step.Write("${gpu.dir}/min_pwrlevel", gpu.slowest.toString(), WRITABLE, CAP_LOCKED))
+        add(Step.Write("${gpu.dir}/max_pwrlevel", cap.toString(), WRITABLE, CAP_LOCKED))
+        if (min != gpu.slowest) add(Step.Write("${gpu.dir}/min_pwrlevel", min.toString(), WRITABLE, CAP_LOCKED))
+    }
 
     /** Only cpu7 is ever taken offline; cpu0 is never touched. */
     fun coreOnline(cpu: Int, online: Boolean): Step {
@@ -123,7 +134,7 @@ object PowerPlans {
             if (gpu != null && caps.gpuLevel != null) add(Step.ExpectFile("${gpu.dir}/max_pwrlevel", caps.gpuLevel.toString()))
         }
 
-    /** Puts the Thor back the way it runs with nothing managing it (section 5). */
+    /** Puts the Thor back the way it runs with nothing managing it. */
     fun handBack(policies: List<CpuPolicy>, gpu: GpuTable?, possibleCpus: List<Int>, state: HandBackState): List<Step> = buildList {
         policies.forEach { p ->
             add(Step.Write("${p.dir}/scaling_max_freq", p.top.toString(), WRITABLE, STOCK_MODE))
@@ -136,7 +147,7 @@ object PowerPlans {
         }
         possibleCpus.filter { it != 0 }.forEach { add(coreOnline(it, true)) }
         state.framePackages.sorted().forEach { addAll(FrameCap.clear(it)) }
-        if (state.fanDriven) addAll(FanPlans.vendorRaw(FanPlans.VENDOR_SMART))
+        if (state.fanDriven) addAll(FanPlans.handBack(state.fanBefore))
         state.perfModeBefore?.let { add(perfMode(it)) }
     }
 
@@ -159,7 +170,7 @@ object PowerPlans {
         return HandBackState(
             governors = state.governors.filter { (id, g) -> policies.firstOrNull { it.id == id }?.let { worked(listOf(governor(it, g))) } == true },
             framePackages = state.framePackages.filter { worked(FrameCap.clear(it)) }.toSet(),
-            fanDriven = state.fanDriven && worked(FanPlans.vendorRaw(FanPlans.VENDOR_SMART)),
+            fanDriven = state.fanDriven && worked(FanPlans.handBack(state.fanBefore)),
             perfModeBefore = state.perfModeBefore?.takeIf { worked(listOf(perfMode(it))) },
         )
     }
@@ -177,7 +188,7 @@ object PowerPlans {
         else "'" + value.replace("'", "'\\''") + "'"
 }
 
-/** Section 7: the Android 13 per-app frame cap. */
+/** The Android 13 per-app frame cap. */
 object FrameCap {
     private val PACKAGE = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
 

@@ -1,5 +1,8 @@
 package fi.voima.thor.update
 
+import fi.voima.thor.core.str
+import androidx.annotation.StringRes
+import fi.voima.thor.R
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -49,9 +52,13 @@ private val REBUILD_NAME = Regex("""Voimathor-(\d{1,3}\.\d{1,3}\.\d{1,3})$STABLE
 private const val MAX_NOTES = 4000
 
 /** Which releases the updater follows. Stable: full releases only. Nightly: every release, nightlies included. */
-enum class UpdateChannel(val key: String, val label: String, val detail: String) {
-    STABLE("stable", "Stable", "Full releases only."),
-    NIGHTLY("nightly", "Nightly", "Nightly builds and full releases.");
+enum class UpdateChannel(val key: String, @StringRes private val labelRes: Int, @StringRes private val detailRes: Int) {
+    STABLE("stable", R.string.stable, R.string.full_releases_only),
+    NIGHTLY("nightly", R.string.nightly, R.string.nightly_builds_and_full_releases);
+
+    val label: String get() = str(labelRes)
+    val detail: String get() = str(detailRes)
+
 
     /** Whether this channel installs [release]. */
     fun takes(release: Release): Boolean = this == NIGHTLY || !release.prerelease
@@ -62,14 +69,17 @@ enum class UpdateChannel(val key: String, val label: String, val detail: String)
 }
 
 /** Why an update could not go ahead, with what fixes it. */
-enum class UpdateProblem(val title: String, val fix: String) {
-    OFFLINE("Can't reach GitHub", "Check Wi-Fi, then Check now."),
-    RATE_LIMITED("GitHub is limiting requests", "Try again in an hour."),
-    NO_RELEASE("No release published yet", "Check again later."),
-    BAD_RELEASE("The latest release can't be installed", "A newer release replaces it. Check again later."),
-    BAD_DOWNLOAD("The download didn't match the release", "Check now to download it again."),
-    WRONG_KEY("The release is signed with a different key", "Android only installs updates signed with the key of the installed app. Back up your settings in System > Backup & reset, uninstall this copy, then install the release."),
-    INSTALL_FAILED("Install failed", "Check now to try again."),
+enum class UpdateProblem(@StringRes private val titleRes: Int, @StringRes private val fixRes: Int) {
+    OFFLINE(R.string.cant_reach_github, R.string.check_wi_fi_then_check_now),
+    RATE_LIMITED(R.string.github_is_limiting_requests, R.string.try_again_in_an_hour),
+    NO_RELEASE(R.string.no_release_published_yet, R.string.check_again_later),
+    BAD_RELEASE(R.string.the_latest_release_cant_be_installed, R.string.a_newer_release_replaces_it_check_again),
+    BAD_DOWNLOAD(R.string.the_download_didnt_match_the_release, R.string.check_now_to_download_it_again),
+    WRONG_KEY(R.string.the_release_is_signed_with_a_different_key, R.string.android_only_installs_updates_signed_with),
+    INSTALL_FAILED(R.string.install_failed, R.string.check_now_to_try_again);
+
+    val title: String get() = str(titleRes)
+    val fix: String get() = str(fixRes)
 }
 
 class UpdateFailure(val problem: UpdateProblem, val detail: String? = null) : Exception(detail ?: problem.title)

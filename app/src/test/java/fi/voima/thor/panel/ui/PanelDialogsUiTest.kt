@@ -1,6 +1,11 @@
 package fi.voima.thor.panel.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasProgressBarRangeInfo
@@ -342,5 +347,24 @@ class PanelDialogsUiTest {
         rule.onNodeWithText("Capture bottom screen").assertIsDisplayed()
         rule.onNodeWithText("Join both screens").assertIsDisplayed()
         rule.onAllNodesWithText("Capture Bottom Screen").assertCountEquals(0)
+    }
+
+    /** The panel is touched, and in touch mode a row takes no focus that would scroll the list to it. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun theThemeListOpensAtTheThemeInUseWhenTouched() {
+        val touch = object : InputModeManager {
+            override val inputMode = InputMode.Touch
+            override fun requestInputMode(inputMode: InputMode) = inputMode == InputMode.Touch
+        }
+        rule.setContent {
+            CompositionLocalProvider(LocalInputModeManager provides touch) {
+                ThorPanelScreen(
+                    state = ThorPanelUiState(activeDialog = PanelDialog.ThemeMode, themeId = PanelThemeId.STOCK_DARK),
+                    callbacks = ThorPanelCallbacks(),
+                )
+            }
+        }
+        rule.onNodeWithText("Stock Dark").assertIsDisplayed()
     }
 }

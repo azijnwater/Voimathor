@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.power
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,9 +92,12 @@ internal fun FanPage(core: PowerCore, st: PowerState) {
     var testSecondsLeft by remember { mutableIntStateOf(0) }
     var testPercent by remember { mutableStateOf<Int?>(null) }
 
-    // Ensure any active fan audition stops if the user leaves the Fan tab.
-    DisposableEffect(Unit) {
-        onDispose { core.previewFan(null) }
+    // Ensure any active fan audition stops if the user leaves the Fan tab, presses Home, or turns off the screen.
+    LifecycleStartEffect(Unit) {
+        onStopOrDispose {
+            testPercent = null
+            core.previewFan(null)
+        }
     }
     LaunchedEffect(testPercent) {
         val pct = testPercent
@@ -112,7 +118,7 @@ internal fun FanPage(core: PowerCore, st: PowerState) {
 
     val socC = hotter(sample.cpuC, sample.gpuC)
     val advanced = advanced()
-    Section("Profile") {
+    Section(str(R.string.profile)) {
         // Thor's own is a chip too, so one chip is always picked: with nothing stored the Thor runs the fan as well.
         ChoiceChips(shownFanModes(s.fanMode, advanced), s.fanMode ?: FanMode.STOCK, Banner::fanName) {
             testPercent = null
@@ -135,11 +141,11 @@ internal fun FanPage(core: PowerCore, st: PowerState) {
         !advanced -> Unit
         mode == FanMode.AUTO -> {
             val tier = st.autoFan
-            val title = tier?.let { "Auto · running ${autoTierName(it)}" } ?: "Auto"
+            val title = tier?.let { str(R.string.auto_running_x, autoTierName(it)) } ?: str(R.string.auto)
             PresetCurve(core, title, tier?.let(FanProfiles::curveFor), mode, sample, socC)
         }
         mode != null && FanProfiles.curveFor(mode) != null ->
-            PresetCurve(core, "${Banner.fanName(mode)} curve", FanProfiles.curveFor(mode), mode, sample, socC)
+            PresetCurve(core, str(R.string.x_curve, Banner.fanName(mode)), FanProfiles.curveFor(mode), mode, sample, socC)
     }
 }
 
@@ -152,18 +158,18 @@ internal fun shownFanModes(current: FanMode?, advanced: Boolean): List<FanMode> 
 private fun FanNowSection(sample: PowerSample, socC: Int?) {
     val fanLabel = sample.fanPercent?.let { pct ->
         when {
-            pct == 0 -> "Off"
+            pct == 0 -> str(R.string.off)
             sample.fanRpm != null -> "$pct% · ${sample.fanRpm}"
             else -> percent(pct)
         }
     } ?: "-"
-    Section("Now") {
+    Section(str(R.string.now)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val w = Modifier.weight(1f)
-            Metric("Chip temp", socC?.let { celsius(it) } ?: "-", w)
-            Metric("Battery", sample.batteryC?.let { celsius(it, 1) } ?: "-", w)
-            Metric("Inside", sample.skinC?.let { celsius(it, 1) } ?: "-", w)
-            Metric("Fan", fanLabel, w)
+            Metric(str(R.string.chip_temp), socC?.let { celsius(it) } ?: "-", w)
+            Metric(str(R.string.battery_2), sample.batteryC?.let { celsius(it, 1) } ?: "-", w)
+            Metric(str(R.string.inside), sample.skinC?.let { celsius(it, 1) } ?: "-", w)
+            Metric(str(R.string.fan), fanLabel, w)
         }
     }
 }
@@ -182,7 +188,7 @@ private fun PresetCurve(
     val skinGuard = FanProfiles.skinGuardFor(mode)
     Section(title) {
         if (curve == null) {
-            Txt("Auto picks Quiet, Balanced or Performance from the load once the fan is driven.", style = VoimaType.Muted)
+            Txt(str(R.string.auto_picks_quiet_balanced_or_performance), style = VoimaType.Muted)
         } else {
             val socDuty = socC?.let { FanSpeed.curve(curve, it.toDouble(), 0) }
             val boostedByBatt = socDuty != null && FanSpeed.guardCurve(battGuard, sample.batteryC) > socDuty
@@ -208,14 +214,14 @@ private fun PresetCurve(
                     batteryGuard = battGuard,
                     skinGuard = skinGuard,
                 ).percent
-                val guardNote = if (boostedByBatt) " · Battery guard active" else ""
-                val targetText = if (target == 0) "off" else percent(target)
-                Txt("Now ${socC?.let { celsius(it) } ?: "-"} → target $targetText, running ${sample.fanPercent?.let { percent(it) } ?: "-"}$guardNote", style = VoimaType.Muted)
+                val guardNote = if (boostedByBatt) str(R.string.battery_guard_active) else ""
+                val targetText = if (target == 0) str(R.string.off_2) else percent(target)
+                Txt(str(R.string.now_x_target_x_running_x_x, socC?.let { celsius(it) } ?: "-", targetText, sample.fanPercent?.let { percent(it) } ?: "-", guardNote), style = VoimaType.Muted)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (curve != null) {
-                SecondaryButton("Customize from this") {
+                SecondaryButton(str(R.string.customize_from_this)) {
                     core.setFanCurve(curve)
                     core.setFanShift(0)
                     core.setFanStyle(FanStyle.CURVE)
@@ -227,21 +233,21 @@ private fun PresetCurve(
 }
 
 internal fun autoTierName(tier: AutoTier): String = when (tier) {
-    AutoTier.QUIET -> "Quiet"
-    AutoTier.BALANCED -> "Balanced"
-    AutoTier.PERFORMANCE -> "Performance"
+    AutoTier.QUIET -> str(R.string.quiet)
+    AutoTier.BALANCED -> str(R.string.balanced)
+    AutoTier.PERFORMANCE -> str(R.string.performance)
 }
 
 /** One-line description for the selected fan profile. */
 internal fun fanModeLine(mode: FanMode?): String? = when (mode) {
-    FanMode.AUTO -> "Default. Quiet in menus and light games, Balanced in normal play, Performance under heavy load or docked."
-    FanMode.PERFORMANCE -> "Strong cooling for docked play and heavy loads: about 70% at 94°C, 85% only past 98°C."
-    FanMode.BALANCED -> "Everyday steady curve that stays under the fan's whine in normal play."
-    FanMode.QUIET -> "Fan off while cool, at most 36% up to 92°C; ramps higher only for safety."
-    FanMode.CUSTOM -> "Your own curve or temperature hold. Battery guard and safety floors still apply."
-    FanMode.STOCK -> "The Thor runs the fan itself."
-    FanMode.OFF -> "Fan stays off unless the Thor gets hot, then Voimathor runs it until it cools."
-    null -> "The Thor runs the fan itself."
+    FanMode.AUTO -> str(R.string.default_quiet_in_menus_and_light_games)
+    FanMode.PERFORMANCE -> str(R.string.strong_cooling_for_docked_play_and_heavy)
+    FanMode.BALANCED -> str(R.string.everyday_steady_curve_that_stays_under_the)
+    FanMode.QUIET -> str(R.string.fan_off_while_cool_at_most_36_up_to_92_c)
+    FanMode.CUSTOM -> str(R.string.your_own_curve_or_temperature_hold_battery)
+    FanMode.STOCK -> str(R.string.the_thor_runs_the_fan_itself)
+    FanMode.OFF -> str(R.string.fan_stays_off_unless_the_thor_gets_hot_then)
+    null -> str(R.string.the_thor_runs_the_fan_itself)
 }
 
 @Composable
@@ -254,22 +260,22 @@ private fun CustomFan(
     onToggleTest: (Int) -> Unit,
 ) {
     val hold = s.fanStyle == FanStyle.HOLD
-    Section("Control style") {
+    Section(str(R.string.control_style)) {
         ChoiceChips(
             options = FanStyle.entries,
             selected = s.fanStyle,
-            label = { if (it == FanStyle.CURVE) "Curve" else "Hold temp" },
+            label = { if (it == FanStyle.CURVE) str(R.string.curve) else str(R.string.hold_temp) },
         ) { core.setFanStyle(it) }
         if (hold) {
             val target = rememberDebounced(s.holdTempC) { core.setHoldTemp(it) }
             Stepper(
-                "Target temperature",
+                str(R.string.target_temperature),
                 celsius(target.value),
-                "±1.5°C deadband keeps the fan calm around target",
+                str(R.string.t_1_5_c_deadband_keeps_the_fan_calm_around),
                 onDec = { target.value = (target.value - 1).coerceIn(HOLD_TEMPS) },
                 onInc = { target.value = (target.value + 1).coerceIn(HOLD_TEMPS) },
             )
-            ToggleRow("Protect the battery", s.fanBatteryGuard, BATTERY_GUARD_DETAIL) {
+            ToggleRow(str(R.string.protect_the_battery), s.fanBatteryGuard, BATTERY_GUARD_DETAIL) {
                 core.setFanBatteryGuard(it)
             }
         }
@@ -290,7 +296,7 @@ private fun CustomFan(
     )
 }
 
-private const val BATTERY_GUARD_DETAIL = "Speeds up the fan when the battery passes 40°C"
+private val BATTERY_GUARD_DETAIL: String get() = str(R.string.speeds_up_the_fan_when_the_battery_passes)
 private val HOLD_TEMPS = 60..88
 private const val SPEED_STEP = 5
 private const val MAX_SHIFT = 30
@@ -308,18 +314,10 @@ private fun InteractiveCurveEditor(
     testSecondsLeft: Int,
     onToggleTest: (Int) -> Unit,
 ) {
-    var points by remember { mutableStateOf(curve) }
+    var points by rememberDebounced(curve, delayMs = 450) { core.setFanCurve(it) }
     var selected by remember { mutableIntStateOf(1.coerceAtMost(curve.lastIndex.coerceAtLeast(0))) }
     LaunchedEffect(curve) {
-        points = curve
         selected = selected.coerceIn(0, curve.lastIndex.coerceAtLeast(0))
-    }
-    val latest by rememberUpdatedState(curve)
-    LaunchedEffect(points) {
-        if (points != latest) {
-            delay(450)
-            core.setFanCurve(points)
-        }
     }
 
     val selIndex = selected.coerceIn(0, points.lastIndex.coerceAtLeast(0))
@@ -328,7 +326,7 @@ private fun InteractiveCurveEditor(
     val boostedByBatt = liveSocC != null &&
         FanSpeed.guardCurve(battGuard, sample.batteryC) > FanSpeed.curve(points, liveSocC.toDouble(), shift)
 
-    Section("Fan curve") {
+    Section(str(R.string.fan_curve)) {
         InteractiveCurveGraph(
             points = points,
             shift = shift,
@@ -348,7 +346,7 @@ private fun InteractiveCurveEditor(
             },
         )
         Txt(
-            text = "Drag any dot or tap the graph to add a point; 0% turns the fan off (Zero-RPM). Use the bar below with D-pad.",
+            text = str(R.string.drag_any_dot_or_tap_the_graph_to_add_a),
             style = VoimaType.Muted,
         )
 
@@ -366,7 +364,7 @@ private fun InteractiveCurveEditor(
                 )
             }
             if (points.size < PowerSettings.CURVE_MAX_POINTS) {
-                SmallButton("+ Add") {
+                SmallButton(str(R.string.add_2)) {
                     val before = points
                     val after = FanCurveEdit.add(before)
                     if (after.size > before.size) {
@@ -389,15 +387,15 @@ private fun InteractiveCurveEditor(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val effectivePct = (selPoint.percent + shift).coerceIn(PowerSettings.CURVE_SPEEDS)
-                val shiftTag = if (shift != 0) " (shifted $effectivePct%)" else ""
-                Txt("Point ${selIndex + 1}: ${celsius(selPoint.tempC)} → ${percent(selPoint.percent)}$shiftTag", style = VoimaType.BodyStrong)
+                val shiftTag = if (shift != 0) str(R.string.shifted_x, effectivePct) else ""
+                Txt(str(R.string.point_x_x_x_x, selIndex + 1, celsius(selPoint.tempC), percent(selPoint.percent), shiftTag), style = VoimaType.BodyStrong)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SmallButton(
-                        text = if (testPercent != null) "Stop (${testSecondsLeft}s)" else "Test ${percent(effectivePct)}",
+                        text = if (testPercent != null) str(R.string.stop_x_s, testSecondsLeft) else str(R.string.test_x, percent(effectivePct)),
                         onClick = { onToggleTest(effectivePct) },
                     )
                     if (points.size > PowerSettings.CURVE_MIN_POINTS) {
-                        SmallButton("Remove") {
+                        SmallButton(str(R.string.remove)) {
                             points = FanCurveEdit.remove(points, selIndex)
                             selected = (selIndex - 1).coerceAtLeast(0)
                         }
@@ -409,15 +407,15 @@ private fun InteractiveCurveEditor(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CompactStepControl(
-                    label = "Temp",
+                    label = str(R.string.temp_2),
                     value = celsius(selPoint.tempC),
                     modifier = Modifier.weight(1f),
                     onDec = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC - 1, selPoint.percent) },
                     onInc = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC + 1, selPoint.percent) },
                 )
                 CompactStepControl(
-                    label = "Fan",
-                    value = if (selPoint.percent == 0) "Off" else percent(selPoint.percent),
+                    label = str(R.string.fan),
+                    value = if (selPoint.percent == 0) str(R.string.off) else percent(selPoint.percent),
                     modifier = Modifier.weight(1f),
                     onDec = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC, PowerSettings.pointStepDown(selPoint.percent)) },
                     onInc = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC, PowerSettings.pointStepUp(selPoint.percent)) },
@@ -431,16 +429,16 @@ private fun InteractiveCurveEditor(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Txt("Templates:", style = VoimaType.Label)
-            SmallButton("Performance") {
+            Txt(str(R.string.templates), style = VoimaType.Label)
+            SmallButton(str(R.string.performance)) {
                 points = FanProfiles.PERFORMANCE_CURVE
                 selected = 1
             }
-            SmallButton("Balanced") {
+            SmallButton(str(R.string.balanced)) {
                 points = FanProfiles.BALANCED_CURVE
                 selected = 1
             }
-            SmallButton("Quiet") {
+            SmallButton(str(R.string.quiet)) {
                 points = FanProfiles.QUIET_CURVE
                 selected = 1
             }
@@ -448,18 +446,18 @@ private fun InteractiveCurveEditor(
     }
 
     val shiftState = rememberDebounced(shift) { core.setFanShift(it) }
-    Section("Curve options") {
-        ToggleRow("Protect the battery", batteryGuardOn, BATTERY_GUARD_DETAIL) {
+    Section(str(R.string.curve_options)) {
+        ToggleRow(str(R.string.protect_the_battery), batteryGuardOn, BATTERY_GUARD_DETAIL) {
             core.setFanBatteryGuard(it)
         }
         Stepper(
-            "Shift curve",
+            str(R.string.shift_curve),
             when {
-                shiftState.value == 0 -> "none"
+                shiftState.value == 0 -> str(R.string.none_2)
                 shiftState.value > 0 -> "+${percent(shiftState.value)}"
                 else -> percent(shiftState.value)
             },
-            "+ cooler, − quieter",
+            str(R.string.cooler_quieter),
             onDec = { shiftState.value = (shiftState.value - SPEED_STEP).coerceIn(-MAX_SHIFT, MAX_SHIFT) },
             onInc = { shiftState.value = (shiftState.value + SPEED_STEP).coerceIn(-MAX_SHIFT, MAX_SHIFT) },
         )
@@ -509,7 +507,7 @@ private fun CompactStepControl(
     }
 }
 
-/** Section 3's curve rules for the editor: 2 to 8 points, 20..95 °C strictly increasing, 0 or 20..100 % in steps of 5. */
+/** What the curve editor allows: 2 to 8 points, 20..95 °C strictly increasing, 0 or 20..100 % in steps of 5. */
 internal object FanCurveEdit {
     /** Point [i] moved to [tempC] and [percent]; its temperature stops 2 °C short of its neighbours (or 1 °C if tight). */
     fun move(points: List<FanPoint>, i: Int, tempC: Int, percent: Int): List<FanPoint> {
@@ -588,7 +586,7 @@ internal fun InteractiveCurveGraph(
     val xAxisLabels = remember(textMeasurer, axisStyle) {
         intArrayOf(30, 45, 60, 75, 90).map { t -> t to textMeasurer.measure("${t}°", axisStyle) }
     }
-    val batteryBadge = remember(textMeasurer, badgeStyle) { textMeasurer.measure("Battery guard", badgeStyle) }
+    val batteryBadge = remember(textMeasurer, badgeStyle) { textMeasurer.measure(str(R.string.battery_guard), badgeStyle) }
     val linePath = remember { Path() }
     val fillPath = remember { Path() }
     val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f) }

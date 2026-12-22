@@ -21,7 +21,7 @@ data class LightsDiagnosticsData(
     val problems: List<Problem>,
 )
 
-/** Section 15's "Copy diagnostics" text. */
+/** The text Copy lights diagnostics puts on the clipboard. */
 object LightsDiagnostics {
     fun text(d: LightsDiagnosticsData): String = buildString {
         fun section(title: String) = append("\n== ").append(title).append(" ==\n")
@@ -71,7 +71,7 @@ object LightsDiagnostics {
         for (p in d.problems) append(format.format(Date(p.at))).append("  ").append(p.text).append('\n')
     }
 
-    /** `lights`: the debug receiver's state line (section 9). */
+    /** `lights`: the debug receiver's state line. */
     fun stateLine(st: LightsState, player: PlayerStats?): String = listOf(
         "manage=${st.manage}",
         "inEffect=${inEffect(st.inEffect)}",

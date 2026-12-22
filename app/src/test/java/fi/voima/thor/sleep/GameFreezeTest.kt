@@ -11,7 +11,7 @@ private const val GAME = "dev.eden.eden_emulator"
 private const val UID = 10234
 
 /**
- * The Thor's cgroup freezer as section 19 measured it: one cgroup per process under the app's uid. A freeze must be
+ * The Thor's cgroup freezer as measured on a Thor: one cgroup per process under the app's uid. A freeze must be
  * recorded first; every write is logged in [commands].
  */
 private class FakeFreezer(private val store: MemoryStore) : Freezer {

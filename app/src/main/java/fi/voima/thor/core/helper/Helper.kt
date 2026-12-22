@@ -2,6 +2,7 @@ package fi.voima.thor.core.helper
 
 import fi.voima.thor.lights.LightsPlayer
 import fi.voima.thor.power.device.FanNodes
+import fi.voima.thor.power.device.GameIdentity
 import fi.voima.thor.power.device.HandBackState
 import fi.voima.thor.power.device.PowerPlans
 import fi.voima.thor.power.device.Step
@@ -11,6 +12,8 @@ import fi.voima.thor.power.helper.ButtonWatcher
 import fi.voima.thor.power.helper.ChordTracker
 import fi.voima.thor.power.helper.FanKeeper
 import fi.voima.thor.power.helper.FrameReader
+import fi.voima.thor.power.helper.GpuPeriodicityProbe
+import fi.voima.thor.power.helper.NoopGpuProbe
 import fi.voima.thor.power.helper.ComboHolds
 import fi.voima.thor.power.helper.SurfaceDump
 import fi.voima.thor.power.helper.SysDutyNode
@@ -29,14 +32,22 @@ class Helper(
     now: () -> Long,
     private val lights: LightsPlayer,
     openInput: (String) -> InputStream,
+    gpuProbe: GpuPeriodicityProbe,
 ) {
+    constructor(
+        io: DeviceIo,
+        surface: SurfaceDump,
+        now: () -> Long,
+        lights: LightsPlayer,
+        openInput: (String) -> InputStream,
+    ) : this(io, surface, now, lights, openInput, NoopGpuProbe)
     private var out: LineOut? = null
     private val keeper = FanKeeper(SysDutyNode(io), FanNodes.period(io), now)
     private val tracker = ChordTracker(now)
     private val holds = ComboHolds(now)
     private val buttons = ButtonWatcher(io, openInput, { tracker.active || holds.active }, ::onButton) { p -> out?.send(p.encode()) }
     private val dumps = BoundedDump(surface, DUMP_TIMEOUT_MS)
-    private val frames = FrameReader(dumps)
+    private val frames = FrameReader(dumps, gpuProbe)
     @Volatile private var ledger = HandBackState()
 
     /** Owners that sent a request since they last released. Touched on the serving thread only. */
@@ -101,6 +112,11 @@ class Helper(
         }
     }
 
+    /** Records the interval the ticker will schedule next after a tick (e.g. once the fan finishes ramping to steady). */
+    @Synchronized private fun syncTickerInterval() {
+        lastTickIntervalMs = tickIntervalMs
+    }
+
     /** Serves one connection until it closes, then hands back each owner held. Returns the hand-back's outcomes. */
     fun serve(input: InputStream, output: OutputStream): List<StepOutcome> {
         val lines = LineOut(output)
@@ -116,6 +132,7 @@ class Helper(
     /** Every tick from the helper's ticker thread. */
     fun tick() {
         keeper.tick()
+        syncTickerInterval()
         tracker.tick()?.let {
             buttons.emit(it)
             updateTicker()
@@ -135,13 +152,14 @@ class Helper(
             is Request.Read -> Wire.okMapped(r.paths) { io.read(it).orEmpty() }
             is Request.Apply -> Wire.ok(io.run(r.steps).map { it.field() })
             is Request.Shell -> Wire.ok(io.shell(r.command)?.firstLine)
+            Request.GameIdentity -> Wire.ok(GameIdentity.parse(io.commandLines()))
             is Request.Fan -> { keeper.target(r.duty); updateTicker(); Wire.ok() }
             is Request.Ledger -> { ledger = r.state; Wire.ok() }
             is Request.Shortcut -> { tracker.shortcut(r.codes); buttons.update(); Wire.ok() }
             is Request.Holds -> { holds.watch(r.combos); buttons.update(); updateTicker(); Wire.ok() }
             is Request.Live -> { holds.live(r.on); buttons.update(); updateTicker(); Wire.ok() }
             is Request.Capture -> { tracker.capture(r.on); buttons.update(); updateTicker(); Wire.ok() }
-            is Request.Frames -> Wire.ok(FrameCodec.fields(frames.read(r.pkg, r.targetFps, r.refreshHz, r.probe, r.overlay)))
+            is Request.Frames -> Wire.ok(FrameCodec.fields(frames.read(r.pkg, r.targetFps, r.refreshHz, r.probe, r.overlay, r.gpuSweep)))
             Request.FramesStop -> { frames.stop(); Wire.ok() }
             is Request.LightsLook -> { lights.play(r.look, r.startMs, r.beat); Wire.ok() }
             is Request.LightsInputs -> { lights.inputs(r.batteryPercent, r.charging); Wire.ok() }
@@ -203,9 +221,9 @@ class Helper(
     }
 
     /**
-     * Stops driving the fan and watching power's button shortcut, turns TimeStats off, then runs power.md section 5's hand-back. The
-     * big core comes online first so its policy can be read. The fan goes back to Smart when the ledger says power
-     * drove it or the keeper was driving it.
+     * Stops driving the fan and watching power's button shortcut, turns TimeStats off, then runs power's hand-back. The
+     * big core comes online first so its policy can be read. The fan goes back to AYN's mode from before when
+     * the ledger says power drove it or the keeper was driving it.
      */
     private fun powerHandBack(): PowerHandBack {
         val wasDriving = keeper.driving

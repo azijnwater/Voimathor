@@ -1,5 +1,7 @@
 package fi.voima.thor.sleep
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import fi.voima.thor.ui.percent
 import android.content.Context
 import android.content.Intent
@@ -28,7 +30,7 @@ data class BatteryReading(val percent: Int?, val charging: Boolean) {
     }
 }
 
-/** Section 7: every enabled condition must hold for sleep to run. Checked once, when the delay ends. */
+/** Every enabled condition must hold for sleep to run. Checked once, when the delay ends. */
 class SleepConditions(
     private val settings: () -> SleepSettings,
     private val battery: () -> BatteryReading,
@@ -41,12 +43,12 @@ class SleepConditions(
         return buildList {
             if (s.batteryCondition) {
                 val p = reading.percent
-                if (p == null) add("Battery level unknown (needs below ${percent(s.batteryBelow)})")
-                else if (p >= s.batteryBelow) add("Battery is ${percent(p)} (needs below ${percent(s.batteryBelow)})")
+                if (p == null) add(str(R.string.battery_level_unknown_needs_below_x, percent(s.batteryBelow)))
+                else if (p >= s.batteryBelow) add(str(R.string.battery_is_x_needs_below_x, percent(p), percent(s.batteryBelow)))
             }
-            if (s.notChargingOnly && reading.charging) add("Charging")
+            if (s.notChargingOnly && reading.charging) add(str(R.string.charging))
             if (s.timeCondition && !inWindow(minuteOfDay(), s.fromMinute, s.untilMinute)) {
-                add("Outside ${clock(s.fromMinute)} to ${clock(s.untilMinute)}")
+                add(str(R.string.outside_x_to_x, clock(s.fromMinute), clock(s.untilMinute)))
             }
         }
     }

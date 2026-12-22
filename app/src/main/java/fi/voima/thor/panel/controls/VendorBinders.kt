@@ -143,6 +143,56 @@ class FanControlBinder(
 }
 
 /**
+ * A service of another app that stays bound until [unbind]. Android starts a crashed one again by itself, but gives up
+ * on the binding when the app is updated, and refuses it before the first unlock or while the update is installed. The
+ * first is bound again here; after a refusal the next [bind] tries again.
+ */
+internal class KeptBinding(
+    private val context: Context,
+    private val intent: () -> Intent,
+    private val onConnected: (IBinder) -> Unit = {},
+) {
+    /** Null while the service is away. */
+    @Volatile var binder: IBinder? = null
+        private set
+    private var bound = false
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            binder = service
+            service?.let(onConnected)
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            binder = null
+        }
+
+        override fun onBindingDied(name: ComponentName?) = synchronized(this@KeptBinding) {
+            if (bound) {
+                unbind()
+                bind()
+            }
+        }
+    }
+
+    @Synchronized fun bind(): Boolean {
+        if (bound) return true
+        val app = context.applicationContext
+        bound = runCatching { app.bindService(intent(), connection, Context.BIND_AUTO_CREATE) }.getOrDefault(false)
+        // Android remembers a refused connection too, until it is given back.
+        if (!bound) runCatching { app.unbindService(connection) }
+        return bound
+    }
+
+    @Synchronized fun unbind() {
+        if (!bound) return
+        bound = false
+        binder = null
+        runCatching { context.applicationContext.unbindService(connection) }
+    }
+}
+
+/**
  * Client for Android's Quickstep `IOverviewProxy` to toggle Recents on Display 4 (bottom screen),
  * falling back to `input -d 4 keyevent 187` via [PrivilegedControlBackend].
  */
@@ -150,52 +200,27 @@ class OverviewProxyBinder(
     private val context: Context,
     private val backend: PrivilegedControlBackend,
 ) {
-    @Volatile
-    private var proxyBinder: IBinder? = null
+    private val binding = KeptBinding(context, { Intent(ACTION_QUICKSTEP_SERVICE).setPackage(resolveHomePackage(context)) })
 
-    @Volatile
-    private var bound = false
+    fun bind(): Boolean = binding.bind()
 
-    private val connection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            proxyBinder = service
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            proxyBinder = null
-        }
-    }
-
-    fun bind(): Boolean {
-        if (bound) return true
-        val homePackage = resolveHomePackage(context)
-        val intent = Intent(ACTION_QUICKSTEP_SERVICE).setPackage(homePackage)
-        val ok = runCatching {
-            context.applicationContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-        }.getOrDefault(false)
-        bound = ok
-        return ok
-    }
-
-    fun unbind() {
-        if (!bound) return
-        runCatching { context.applicationContext.unbindService(connection) }
-        bound = false
-        proxyBinder = null
-    }
+    fun unbind() = binding.unbind()
 
     /**
      * Triggers Recents on Display 4 via oneway `IOverviewProxy` transaction `6`,
      * falling back to `input -d 4 keyevent 187` if the proxy is unavailable.
      */
     fun toggleBottomRecents(): Boolean {
-        val binder = proxyBinder
+        val binder = binding.binder
         if (binder != null && binder.isBinderAlive) {
             if (sendOverviewToggle(binder, Thor.BOTTOM_DISPLAY, context.packageName)) {
                 return true
             }
         }
-        return backend.sendInputKeyEvent(Thor.BOTTOM_DISPLAY, KEYCODE_APP_SWITCH)
+        val sent = backend.sendInputKeyEvent(Thor.BOTTOM_DISPLAY, KEYCODE_APP_SWITCH)
+        // Refused earlier, for example during the launcher's update: ready for the next press.
+        binding.bind()
+        return sent
     }
 
     companion object {
@@ -238,12 +263,6 @@ class MappingServiceBinder(
     private val context: Context,
     private val onHomePressed: () -> Boolean,
 ) {
-    @Volatile
-    private var serverBinder: IBinder? = null
-
-    @Volatile
-    private var bound = false
-
     private val inputListener = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (code == IBinder.FIRST_CALL_TRANSACTION) {
@@ -253,39 +272,17 @@ class MappingServiceBinder(
         }
     }
 
-    private val connection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            serverBinder = service
-            if (service != null) {
-                registerListener(service, inputListener)
-            }
-        }
+    private val binding = KeptBinding(
+        context, { Intent(ACTION_MAPPING_SERVICE).setPackage(FALLBACK_MAPPING_PACKAGE) },
+        onConnected = { registerListener(it, inputListener) },
+    )
 
-        override fun onServiceDisconnected(name: ComponentName?) {
-            serverBinder = null
-        }
-    }
-
-    fun connect(): Boolean {
-        if (bound) return true
-        val intent = Intent(ACTION_MAPPING_SERVICE).setPackage(FALLBACK_MAPPING_PACKAGE)
-        val ok = runCatching {
-            context.applicationContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-        }.getOrDefault(false)
-        bound = ok
-        return ok
-    }
+    /** Does nothing while it is connected, so it can be called whenever the listener is about to matter. */
+    fun connect(): Boolean = binding.bind()
 
     fun disconnect() {
-        val service = serverBinder
-        if (service != null && service.isBinderAlive) {
-            unregisterListener(service, inputListener)
-        }
-        serverBinder = null
-        if (bound) {
-            runCatching { context.applicationContext.unbindService(connection) }
-            bound = false
-        }
+        binding.binder?.takeIf { it.isBinderAlive }?.let { unregisterListener(it, inputListener) }
+        binding.unbind()
     }
 
     companion object {

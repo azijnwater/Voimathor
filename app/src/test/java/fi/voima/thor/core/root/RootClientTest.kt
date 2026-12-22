@@ -116,4 +116,19 @@ class RootClientTest {
         assertTrue(file.canExecute())
         assertEquals("sh '${file.absolutePath}'", calls.single())
     }
+
+    @Test fun anUntriedRootServiceGetsOnlyTheProbeUntilItAnswersAsRoot() {
+        val sent = mutableListOf<String>()
+        var uid = "nonsense"
+        val root = RootClient(ProbedTransport { cmd ->
+            sent += cmd
+            (if (cmd == "id -u") uid else "done").toByteArray()
+        })
+        assertTrue(root.exec("settings put system x 1").isFailure)
+        assertEquals(listOf("id -u"), sent)
+        uid = "0\n"
+        assertEquals("done", root.exec("settings put system x 1").getOrThrow())
+        assertEquals("done", root.exec("ls").getOrThrow())
+        assertEquals(listOf("id -u", "id -u", "settings put system x 1", "ls"), sent)
+    }
 }

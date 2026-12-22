@@ -1,5 +1,8 @@
 package fi.voima.thor.replay
 
+import fi.voima.thor.core.str
+import androidx.annotation.StringRes
+import fi.voima.thor.R
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,15 +25,19 @@ enum class ReplayQuality(val label: String, val width: Int, val height: Int, val
     P720_30("720p30", 1280, 720, 30, 4_000_000),
 }
 
-enum class ReplayAudio(val label: String) {
-    OFF("Off"),
-    GAME("Game"),
-    GAME_AND_MIC("Game + mic"),
+enum class ReplayAudio(@StringRes private val labelRes: Int) {
+    OFF(R.string.off),
+    GAME(R.string.game),
+    GAME_AND_MIC(R.string.game_mic);
+
+    val label: String get() = str(labelRes)
 }
 
-enum class ReplayMode(val label: String) {
-    ALWAYS("Always"),
-    GAMES_ONLY("Games only"),
+enum class ReplayMode(@StringRes private val labelRes: Int) {
+    ALWAYS(R.string.always),
+    GAMES_ONLY(R.string.games_only);
+
+    val label: String get() = str(labelRes)
 }
 
 data class ReplayPrefs(

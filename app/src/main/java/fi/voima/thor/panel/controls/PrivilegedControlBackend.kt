@@ -43,8 +43,8 @@ enum class ScreenshotTarget(val value: Int) {
 /**
  * Abstracts the privileged / root-helper operations needed by Thor panel controls and telemetry.
  *
- * Unit 4 can plug its dedicated root helper binder/socket client in as the primary implementation,
- * while [RootShellControlBackend] provides a `RootClient`-backed shell fallback.
+ * [fi.voima.thor.panel.root.PanelPrivilegedBridge] is the implementation the panel uses; [RootShellControlBackend] is
+ * its `RootClient`-backed shell fallback.
  */
 interface PrivilegedControlBackend {
     fun putSetting(namespace: SettingsNamespace, key: String, value: String): Boolean
@@ -60,14 +60,20 @@ interface PrivilegedControlBackend {
     fun readSysfsOrProcBatch(paths: List<String>): List<String?> = paths.map { readSysfsOrProc(it) }
 
     fun getDisplayBrightnessInfo(displayId: Int): DisplayBrightnessInfo?
+
+    /** Whether [getDisplayBrightnessInfo] can answer without starting a helper for it. */
+    val brightnessReady: Boolean get() = true
     fun setTemporaryDisplayBrightness(displayId: Int, linear: Float): Boolean
     fun setDisplayBrightness(displayId: Int, linear: Float): Boolean
 
     /** Returns vendor IME pin mode (`0` = unpinned, `> 0` = pinned, `< 0` = unavailable). */
     fun getImePinMode(): Int
+
+    /** The same, but `< 0` as well when a helper would have to be started to find out. */
+    fun getImePinModeIfReady(): Int = getImePinMode()
     fun setImePinMode(mode: Int): Boolean
 
-    fun swapDisplayTasks(): Int
+    fun swapDisplayTasks(stay: Set<String>): Int
     fun clearRecentTasks(): Int
     fun forceStopPackage(packageName: String): Boolean
     fun lockScreen(): Boolean
@@ -141,7 +147,7 @@ class RootShellControlBackend(
 
     override fun setImePinMode(mode: Int): Boolean = false
 
-    override fun swapDisplayTasks(): Int = -1
+    override fun swapDisplayTasks(stay: Set<String>): Int = -1
 
     override fun clearRecentTasks(): Int = -1
 

@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/uinput.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -14,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
@@ -68,6 +70,7 @@ constexpr uint32_t kOpShutdown = 17;
 constexpr uint32_t kOpResumeStockAssistant = 18;
 constexpr uint32_t kOpReadFilesBatch = 19;
 constexpr uint32_t kOpSamplePower = 20;
+constexpr uint32_t kOpOpenKeyboard = 21;
 
 constexpr int32_t kStatusOk = 0;
 constexpr int32_t kStatusBadRequest = -1;
@@ -617,11 +620,12 @@ private:
     std::unordered_map<std::string, std::list<Entry>::iterator> index_;
 };
 
-// Matches SamplePaths.parseLeadingInt (first contiguous ASCII digit run).
+// Matches SamplePaths.parseLeadingInt (first contiguous ASCII digit run, not a negative number).
 bool parseLeadingInt(const std::string& s, int32_t& out) {
     size_t i = 0;
     while (i < s.size() && !isdigit(static_cast<unsigned char>(s[i]))) ++i;
     if (i == s.size()) return false;
+    if (i > 0 && s[i - 1] == '-') return false;
     int64_t v = 0;
     while (i < s.size() && isdigit(static_cast<unsigned char>(s[i]))) {
         if (v < 1'000'000) v = v * 10 + (s[i] - '0');
@@ -815,6 +819,8 @@ struct DaemonContext {
     std::string stockPkg = "com.odin.dualscreen.assistant";
     std::string serviceComponent = "fi.voima.thor/fi.voima.thor.panel.service.ThorPanelService";
     std::string startAction = "fi.voima.thor.panel.action.START";
+    // Which installed version of the app started this daemon; it outlives an app update.
+    std::string installId;
     uid_t allowedAppUid = 0;
 
     int wakeFd = -1;
@@ -869,6 +875,7 @@ struct DaemonContext {
     std::atomic<uint64_t> stockEpoch{0};
     // Detached request threads still holding a reference to this context.
     int activeRequestThreads = 0;
+    int keyboardFd = -1;  // The connection of the open keyboard; it counts as a request thread too.
 
     void wakeLoop() const {
         if (wakeFd >= 0) {
@@ -1134,8 +1141,9 @@ bool setStockFrozenForBroadcast(DaemonContext& ctx, bool frozen) {
         ctx.wakeLoop();
         return true;
     }
-    // Refreeze immediately after low-priority receiver or safety timer.
-    if (targetPid > 0) {
+    // Refreeze immediately after low-priority receiver or safety timer, but only a panel that is taken over: before
+    // setup is finished, and with the takeover off, stock is the one the AYN button opens.
+    if (targetPid > 0 && suppressionOn) {
         kill(targetPid, SIGSTOP);
     }
     releaseBroadcastWakeLock();
@@ -1165,6 +1173,13 @@ bool isPackageInstalledAndEnabled(const std::string& appPkg) {
     return false;
 }
 
+/** The chip that tells a Thor Lite from the others (Thor.kt). */
+bool isThorLite() {
+    char soc[PROP_VALUE_MAX] = {};
+    __system_property_get("ro.soc.model", soc);
+    return strcmp(soc, "SM8250") == 0;
+}
+
 void performStockRestore(DaemonContext& ctx, const char* reason) {
     std::string stockPkg;
     bool replacePreferred = true;
@@ -1187,7 +1202,11 @@ void performStockRestore(DaemonContext& ctx, const char* reason) {
     auto modeRes = runCommand({"/system/bin/settings", "get", "system", "dual_screen_display_mode"}, 3'000);
     bool modeReadOk = modeRes.completed && modeRes.exitCode == 0;
     std::string preRestoreMode = trimString(modeRes.output);
-    runCommand({"/system/bin/settings", "put", "system", "dual_screen_display_mode", "0"}, 3'000);
+    // On a Lite whose firmware has no such key, Voimathor never set it either: create nothing there.
+    const bool hasScreenModes = !isThorLite() || (modeReadOk && !preRestoreMode.empty() && preRestoreMode != "null");
+    if (hasScreenModes) {
+        runCommand({"/system/bin/settings", "put", "system", "dual_screen_display_mode", "0"}, 3'000);
+    }
 
     // Step 4 (Voimathor focus-lock fix): Reset focus-lock ONLY when pre-restore mode was single-screen.
     if (shouldResetFocusLockOnRestore(modeReadOk, preRestoreMode)) {
@@ -1200,7 +1219,7 @@ void performStockRestore(DaemonContext& ctx, const char* reason) {
     }
 
     // Step 5: Restore touch input.
-    runCommand({"/system/bin/setprop", kAllowedWritableProp, "0,0"}, 2'000);
+    if (hasScreenModes) runCommand({"/system/bin/setprop", kAllowedWritableProp, "0,0"}, 2'000);
 
     // Step 6: OS theme overlay dropped in Voimathor.
 
@@ -1330,6 +1349,8 @@ void setSuppressionActive(DaemonContext& ctx, bool active) {
     ctx.wakeLoop();
 }
 
+#include "voima_panel_keyboard.h"
+
 void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, uint32_t reqId, const std::vector<uint8_t>& payload) {
     PayloadReader r{payload.data(), payload.size(), 0};
     std::vector<uint8_t> reply;
@@ -1388,6 +1409,7 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
             }
             ctx.wakeLoop();
             appendI32(reply, kProtocolVersion);
+            appendString(reply, ctx.installId);  // An app that doesn't know it stops reading at the version.
             sendResponse(fd, reqId, kStatusOk, reply);
             return;
         }
@@ -1523,24 +1545,6 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
                 }
             }
 
-            auto hottestC = [&](const std::vector<std::string>& zones) -> int32_t {
-                bool found = false;
-                int32_t maxRaw = INT32_MIN;
-                for (const auto& z : zones) {
-                    if (z.empty()) continue;
-                    if (ctx.readFileOp(ctx, z, content, kMaxReadFileBytes) != ReadFileResult::Ok) continue;
-                    int32_t raw = 0;
-                    if (!parseExactInt32(content, raw)) continue;
-                    if (!found || raw > maxRaw) {
-                        maxRaw = raw;
-                        found = true;
-                    }
-                }
-                if (!found) return INT32_MIN;
-                int64_t a = maxRaw < 0 ? -static_cast<int64_t>(maxRaw) : static_cast<int64_t>(maxRaw);
-                return (a >= 1000) ? (maxRaw / 1000) : maxRaw;
-            };
-
             auto hottestMilliC = [&](const std::vector<std::string>& zones) -> int32_t {
                 bool found = false;
                 int32_t maxMilli = INT32_MIN;
@@ -1556,6 +1560,13 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
                     }
                 }
                 return found ? maxMilli : INT32_MIN;
+            };
+
+            // Compared in one unit after each reading is checked, as ThermalZones does: a sensor stuck at 9999999
+            // would otherwise be the hottest one.
+            auto hottestC = [&](const std::vector<std::string>& zones) -> int32_t {
+                int32_t milli = hottestMilliC(zones);
+                return milli == INT32_MIN ? milli : milli / 1000;
             };
 
             int32_t cpuC = hottestC(cpuZones);
@@ -1723,6 +1734,9 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
             ctx.wakeLoop();
             return;
         }
+        case kOpOpenKeyboard:
+            runKeyboard(ctx, fd, reqId, payload);  // Answers once the devices exist, then keeps the connection.
+            return;
         default: {
             (void)isControlFd;
             sendResponse(fd, reqId, kStatusUnknownOp, reply);
@@ -1740,6 +1754,7 @@ bool isSlowOp(uint32_t op) {
         case kOpForceStopPackage:
         case kOpLockScreen:
         case kOpGetSfFlips:
+        case kOpOpenKeyboard:
             return true;
         default:
             return false;
@@ -1802,7 +1817,8 @@ int computePollTimeoutMs(DaemonContext& ctx, int64_t now) {
         consider(ctx.broadcastRefreezeAtMs);
     }
     if (ctx.controlFd >= 0) {
-        if (ctx.interactive && ctx.suppressionActive && ctx.nextStockCheckAtMs > 0) {
+        // tickTimers skips the check while stock is thawed; a due one would make this loop spin until the refreeze.
+        if (ctx.interactive && ctx.suppressionActive && !ctx.broadcastThawed && ctx.nextStockCheckAtMs > 0) {
             consider(ctx.nextStockCheckAtMs);
         }
     } else if (ctx.everRegistered && ctx.disconnectedAtMs > 0 && !ctx.restoreRequested) {
@@ -2001,6 +2017,8 @@ void parseArgs(int argc, char** argv, DaemonContext& ctx) {
             ctx.serviceComponent = arg.substr(20);
         } else if (arg.rfind("--start-action=", 0) == 0) {
             ctx.startAction = arg.substr(15);
+        } else if (arg.rfind("--install=", 0) == 0) {
+            ctx.installId = arg.substr(10);
         }
     }
     if (ctx.allowedAppUid == 0) {
@@ -2061,6 +2079,8 @@ int main(int argc, char** argv) {
 
     LOGI("VoimaPanelDaemon started (pid=%d, appPkg=%s, appUid=%u)",
          getpid(), ctx.appPkg.c_str(), ctx.allowedAppUid);
+
+    removeKeyMap();  // A daemon that was killed with the keyboard open left it.
 
     std::thread stockWorker(runStockWorker, std::ref(ctx));
 
@@ -2170,6 +2190,7 @@ int main(int argc, char** argv) {
         std::lock_guard<std::mutex> lock(ctx.mu);
         ctx.stockWorkerStop = true;
         ctx.stockEpoch.fetch_add(1);  // Cancel an in-flight suppression at its next step.
+        if (ctx.keyboardFd >= 0) shutdown(ctx.keyboardFd, SHUT_RDWR);  // An open keyboard ends here.
         ctx.cv.notify_all();
     }
     stockWorker.join();

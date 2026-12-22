@@ -43,11 +43,21 @@ data class CpuPolicy(
 /** The GPU's power levels: level 0 is the fastest, the last level the slowest. */
 data class GpuTable(val dir: String, val freqsHz: List<Long>) {
     val slowest: Int get() = freqsHz.lastIndex
+
+    /**
+     * The slowest level the GPU may drop to by itself. The kernel's governor sees a bursty 60 fps game as 75 % busy at
+     * 125 MHz and stays there, although frames come late; at 220 MHz they don't, for the same power.
+     */
+    val floor: Int get() = freqsHz.indexOfLast { it >= FLOOR_HZ }.takeIf { it >= 0 } ?: slowest
     fun khz(level: Int): Int = (freqsHz[level] / 1000).toInt()
 
     /** The level whose clock is closest to [khz]; the faster one on a tie. */
     fun level(khz: Double): Int = freqsHz.indices.minBy { abs(freqsHz[it] / 1000.0 - khz) }
     fun level(khz: Int): Int = level(khz.toDouble())
+
+    private companion object {
+        const val FLOOR_HZ = 200_000_000L
+    }
 }
 
 /** Temperature files of the CPU, GPU, battery and skin/board thermal zones. */
@@ -62,11 +72,16 @@ data class ThermalZones(
     fun batteryC(fs: SysFs): Double? = hottestDouble(fs, battery)
     fun skinC(fs: SysFs): Double? = hottestDouble(fs, skin)
 
-    private fun hottest(fs: SysFs, paths: List<String>): Int? =
-        paths.mapNotNull { fs.read(it)?.toIntOrNull() }.maxOrNull()?.let { if (abs(it) >= 1000) it / 1000 else it }
+    private fun hottest(fs: SysFs, paths: List<String>): Int? = hottestDouble(fs, paths)?.toInt()
 
-    private fun hottestDouble(fs: SysFs, paths: List<String>): Double? =
-        paths.mapNotNull { fs.read(it)?.toIntOrNull()?.let(::parseTempC) }.maxOrNull()
+    private fun hottestDouble(fs: SysFs, paths: List<String>): Double? {
+        var max: Double? = null
+        for (path in paths) {
+            val temp = fs.read(path)?.toIntOrNull()?.let(::parseTempC) ?: continue
+            if (max == null || temp > max) max = temp
+        }
+        return max
+    }
 
     companion object {
         internal fun parseTempC(raw: Int): Double? {
@@ -174,16 +189,38 @@ object FanNodes {
     const val PERIOD_DEFAULT = 50_000
 
     fun period(fs: SysFs): Int = fs.read(PERIOD)?.toIntOrNull()?.takeIf { it > 0 } ?: PERIOD_DEFAULT
-    fun duty(percent: Int, period: Int): Int = period * percent.coerceIn(0, 100) / 100
-    fun percent(duty: Int, period: Int): Int = (duty * 100 / period).coerceIn(0, 100)
+    fun duty(percent: Int, period: Int): Int {
+        if (period <= 0) return 0
+        return ((period.toLong() * percent.coerceIn(0, 100)) / 100L).toInt()
+    }
+    fun percent(duty: Int, period: Int): Int {
+        if (period <= 0) return 0
+        return ((duty.toLong() * 100L) / period.toLong()).toInt().coerceIn(0, 100)
+    }
 }
 
 /** The kernel's CPU list format: `0-7`, `0-5,7`; also the space-separated form of `related_cpus`. */
 object CpuList {
-    fun parse(text: String?): List<Int> = text.orEmpty().split(',', ' ', '\n', '\t').filter { it.isNotBlank() }.flatMap { part ->
-        val bounds = part.trim().split('-')
-        val from = bounds[0].toIntOrNull() ?: return@flatMap emptyList()
-        val to = if (bounds.size == 2) bounds[1].toIntOrNull() ?: return@flatMap emptyList() else from
-        (from..to).toList()
-    }.distinct().sorted()
+    private const val MAX_CPU_ID = 1023
+
+    fun parse(text: String?): List<Int> {
+        if (text.isNullOrBlank()) return emptyList()
+        val out = mutableListOf<Int>()
+        for (raw in text.split(',', ' ', '\n', '\t')) {
+            val part = raw.trim()
+            if (part.isEmpty()) continue
+            val dash = part.indexOf('-')
+            if (dash < 0) {
+                val cpu = part.toIntOrNull() ?: continue
+                if (cpu in 0..MAX_CPU_ID) out.add(cpu)
+            } else if (part.indexOf('-', dash + 1) < 0) {
+                val from = part.substring(0, dash).toIntOrNull() ?: continue
+                val to = part.substring(dash + 1).toIntOrNull() ?: continue
+                if (from in 0..to && to <= MAX_CPU_ID) {
+                    for (cpu in from..to) out.add(cpu)
+                }
+            }
+        }
+        return out.distinct().sorted()
+    }
 }

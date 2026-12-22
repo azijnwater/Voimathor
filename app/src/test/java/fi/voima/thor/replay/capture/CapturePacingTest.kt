@@ -32,6 +32,23 @@ class CapturePacingTest {
         assertEquals(tickUs, clock.stamp(TICK_FRAMES, 5 * tickUs, drained = false))
     }
 
+    @Test fun fullBufferBurstAfterIdleSilenceReAnchorsForward() {
+        val clock = AudioClock(SAMPLE_RATE)
+        assertEquals(0L, clock.stamp(TICK_FRAMES, tickUs, drained = true))
+        clock.noteIdle()
+        // 10 s later, a full 2-tick burst arrives (drained = false). Must stamp near 10 s, not 0.1 s.
+        val afterSilence = clock.stamp(2 * TICK_FRAMES, 10_200_000L, drained = false)
+        assertEquals(10_000_000L, afterSilence)
+    }
+
+    @Test fun briefIdlePollDoesNotJitterOrMoveBackwards() {
+        val clock = AudioClock(SAMPLE_RATE)
+        assertEquals(0L, clock.stamp(TICK_FRAMES, tickUs, drained = true))
+        clock.noteIdle()
+        // Brief 50 ms empty poll (< maxDriftUs): keeps steady frame count without jumping.
+        assertEquals(tickUs, clock.stamp(TICK_FRAMES, 2 * tickUs + 50_000L, drained = false))
+    }
+
     @Test fun aSmallWobbleDoesNotReAnchor() {
         val clock = AudioClock(SAMPLE_RATE)
         clock.stamp(TICK_FRAMES, tickUs, drained = true)

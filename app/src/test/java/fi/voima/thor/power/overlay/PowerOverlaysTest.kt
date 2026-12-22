@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import fi.voima.thor.power.facade.PowerSample
 import fi.voima.thor.core.helper.HelperStatus
+import fi.voima.thor.power.store.OverlayElement
 import fi.voima.thor.power.store.OverlayPosition
 import fi.voima.thor.power.store.PowerSettings
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +21,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 private class FakeWindow : WindowHost {
     var adds = 0
@@ -35,6 +39,8 @@ private class FakeWindow : WindowHost {
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class PowerOverlaysTest {
     private val windows = mutableMapOf<String, FakeWindow>()
     private val created = mutableListOf<FakeWindow>()
@@ -228,6 +234,38 @@ class PowerOverlaysTest {
         assertEquals(1520 to 0, w.spec!!.x to w.spec!!.y)
     }
 
+    /** B or Home closes the preview under a finger that is still down; its gesture never reports an end. */
+    @Test fun aPreviewClosedMidDragDropsTheOverlayThere() = runTest {
+        set(PowerSettings(overlay = true))
+        val o = overlays()
+        o.setPreview(true)
+        o.measured(IntSize(400, 60))
+        o.drag(Offset(100f, 40f))
+        o.setPreview(false)
+        assertEquals(listOf<PowerWrite>(PowerWrite.Position(OverlayPosition(155, 95))), writes)
+
+        set(PowerSettings(overlay = true, overlayPosition = OverlayPosition(155, 95)))
+        set(PowerSettings(overlay = true, overlayPosition = null))
+        assertEquals("Reset moves it back", 55 to 55, overlayWindow().spec!!.x to overlayWindow().spec!!.y)
+    }
+
+    @Test fun hidingOverlayMidDragWithoutSetPreviewClearsDragState() = runTest {
+        set(PowerSettings(overlay = true))
+        val o = overlays()
+        o.setPreview(true)
+        o.measured(IntSize(400, 60))
+        o.drag(Offset(100f, 40f))
+
+        // Overlay hides directly (e.g. overlay grant revoked) without setPreview(false) being called.
+        set(PowerSettings(overlay = true), grant = false)
+        assertEquals(listOf<PowerWrite>(PowerWrite.Position(OverlayPosition(155, 95))), writes)
+
+        // When overlay returns, Reset must move it back (dragged was cleared, not stuck non-null).
+        set(PowerSettings(overlay = true, overlayPosition = OverlayPosition(155, 95)), grant = true)
+        set(PowerSettings(overlay = true, overlayPosition = null), grant = true)
+        assertEquals("Reset must still work after mid-drag hide", 55 to 55, overlayWindow().spec!!.x to overlayWindow().spec!!.y)
+    }
+
     @Test fun aSavedPositionIsKeptOnScreen() = runTest {
         set(PowerSettings(overlay = true, overlayPosition = OverlayPosition(1900, 1070)))
         val o = overlays()
@@ -250,5 +288,105 @@ class PowerOverlaysTest {
         banners.tryEmit("Hades · Max")
         assertTrue(notices.isEmpty())
         assertTrue(created.isEmpty())
+    }
+
+    @Test fun steadySampleTicksDoNotQueryTopScreenOrRelayout() = runTest {
+        var screenQueries = 0
+        set(PowerSettings(overlay = true))
+        val o = PowerOverlays(
+            state, sample, banners, combos,
+            watchShortcut = { watched += it },
+            writes = { writes += it },
+            windows = { _: @Composable () -> Unit -> FakeWindow().also { created += it } },
+            notice = { notices += it },
+            screen = { screenQueries++; IntSize(1920, 1080) },
+            insetPx = 55,
+            gameName = { "Hades" },
+            clock = { testScheduler.currentTime },
+        )
+        o.start(CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        o.measured(IntSize(400, 60))
+        val queriesAfterShow = screenQueries
+
+        for (i in 1..20) {
+            sample.value = PowerSample(fps = 50.0 + (i % 10), cpuC = 60 + (i % 5))
+        }
+        assertEquals("steady 1 Hz sample updates must not recreate WindowContext via screen()", queriesAfterShow, screenQueries)
+
+        // Changing saved position still updates the window spec immediately.
+        set(PowerSettings(overlay = true, overlayPosition = OverlayPosition(1900, 1070)))
+        assertEquals(1520 to 1020, overlayWindow().spec!!.x to overlayWindow().spec!!.y)
+        assertTrue(screenQueries > queriesAfterShow)
+    }
+
+    @Test fun displayChangeReclampsOverlayPosition() = runTest {
+        var screenSize = IntSize(1920, 1080)
+        set(PowerSettings(overlay = true, overlayPosition = OverlayPosition(1500, 100)))
+        val o = PowerOverlays(
+            state, sample, banners, combos,
+            watchShortcut = { watched += it },
+            writes = { writes += it },
+            windows = { _: @Composable () -> Unit -> FakeWindow().also { created += it } },
+            notice = { notices += it },
+            screen = { screenSize },
+            insetPx = 55,
+            gameName = { "Hades" },
+            clock = { testScheduler.currentTime },
+        )
+        o.start(CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        o.measured(IntSize(400, 60))
+        assertEquals(1500 to 100, overlayWindow().spec!!.x to overlayWindow().spec!!.y)
+
+        // Top screen rotates to portrait (1080x1920): display change re-clamps x inside the narrower width.
+        screenSize = IntSize(1080, 1920)
+        o.onDisplayChanged()
+        assertEquals(680 to 100, overlayWindow().spec!!.x to overlayWindow().spec!!.y)
+    }
+
+    @Test fun switchingGamesDropsTheLastGamesFps() = runTest {
+        val o = overlays()
+        set(PowerSettings(overlay = true, overlayElements = setOf(OverlayElement.FPS)))
+        sample.value = PowerSample(fps = 63.0)
+        runCurrent()
+        assertEquals("63", o.cells.value.single().value)
+
+        set(PowerSettings(overlay = true, overlayElements = setOf(OverlayElement.FPS)), game = "com.example.second")
+        runCurrent()
+        assertEquals("--", o.cells.value.single().value)
+
+        sample.value = PowerSample(fps = 30.0)
+        runCurrent()
+        assertEquals("30", o.cells.value.single().value)
+        o.stop()
+    }
+
+    @Test fun reopeningOverlayDoesNotReplayPreviousGamesStaleSampleIntoNewGameTrend() = runTest {
+        val elems = setOf(
+            fi.voima.thor.power.store.OverlayElement.FPS,
+            fi.voima.thor.power.store.OverlayElement.FPS_TREND,
+            fi.voima.thor.power.store.OverlayElement.CPU_TEMP,
+        )
+        set(PowerSettings(overlay = true, overlayElements = elems), game = "com.gameA")
+        val o = overlays()
+        sample.value = PowerSample(fps = 60.0, cpuC = 82)
+        assertEquals("60", o.cells.value.first { it.label == "FPS" }.value)
+
+        // Game A exits: overlay hides while StateFlow still holds Game A's last sample.
+        set(PowerSettings(overlay = true, overlayElements = elems), game = null)
+        assertFalse(overlayWindow().shown)
+
+        // Game B opens before a new sample arrives: must not flash Game A's 60 FPS / 82°C or poison Game B's average.
+        set(PowerSettings(overlay = true, overlayElements = elems), game = "com.gameB")
+        val beforeFresh = o.cells.value.associateBy { it.label }
+        assertEquals("--", beforeFresh.getValue("FPS").value)
+        assertEquals("--", beforeFresh.getValue("Avg").value)
+        assertEquals("--", beforeFresh.getValue("CPU temp").value)
+
+        // First fresh sample for Game B arrives: trend average reflects only Game B (30 FPS), not (60+30)/2 = 45.
+        sample.value = PowerSample(fps = 30.0, cpuC = 55)
+        val afterFresh = o.cells.value.associateBy { it.label }
+        assertEquals("30", afterFresh.getValue("FPS").value)
+        assertEquals("30", afterFresh.getValue("Avg").value)
+        assertEquals("55°C", afterFresh.getValue("CPU temp").value)
     }
 }

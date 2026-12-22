@@ -1,5 +1,6 @@
 package fi.voima.thor.power.store
 
+import fi.voima.thor.core.str
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.device.PowerPlans
@@ -103,8 +104,8 @@ internal object PowerJson {
     fun curve(text: String?): List<FanPoint> = text.orEmpty().split(',').mapNotNull { pair ->
         val parts = pair.split(':')
         if (parts.size != 2) return@mapNotNull null
-        val t = parts[0].trim().toDoubleOrNull() ?: return@mapNotNull null
-        val p = parts[1].trim().toDoubleOrNull() ?: return@mapNotNull null
+        val t = parts[0].trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+        val p = parts[1].trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
         FanPoint(Math.round(t).toInt(), Math.round(p).toInt())
     }
 

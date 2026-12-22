@@ -11,7 +11,7 @@ import java.lang.reflect.Method
 
 /**
  * The helper's [SettingsWriter]: calls the settings provider in this process, as `content call` does, so no process
- * starts per write (section 6). The provider is acquired at the first write and kept; a failed call drops it and the
+ * starts per write. The provider is acquired at the first write and kept; a failed call drops it and the
  * next write acquires it again. Runs as uid 0, which the provider lets write.
  */
 class ProviderSettings : SettingsWriter, Closeable {

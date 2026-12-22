@@ -1,10 +1,14 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.ProblemLog
 import fi.voima.thor.core.Problem
 import fi.voima.thor.power.auto.AutoStatus
+import fi.voima.thor.power.auto.FrameGen
 import fi.voima.thor.power.auto.FrameTarget
+import kotlin.math.roundToInt
 import fi.voima.thor.power.device.CustomGovernor
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.Limits
@@ -93,19 +97,19 @@ interface PowerEnv {
 /** Saved setups import's outcome: "Imported N setups", or why nothing was. */
 sealed interface ImportResult {
     data class Imported(val count: Int) : ImportResult {
-        val text: String get() = if (count == 1) "Imported 1 setup" else "Imported $count setups"
+        val text: String get() = if (count == 1) str(R.string.imported_1_setup) else str(R.string.imported_x_setups, count)
     }
     data class Failed(val reason: String) : ImportResult
 
     companion object {
-        const val NOT_SETUPS = "Not a setups file"
-        const val NOTHING = "Nothing to import"
-        fun otherSoc(soc: String) = "These setups are for another chip ($soc)"
+        val NOT_SETUPS: String get() = str(R.string.not_a_setups_file)
+        val NOTHING: String get() = str(R.string.nothing_to_import)
+        fun otherSoc(soc: String) = str(R.string.these_setups_are_for_another_chip_x, soc)
     }
 }
 
 /**
- * Section 17: start, state, setters and hooks over the parts. Setters store; while power runs they also nudge the
+ * Power's start, state, setters and hooks over the parts. Setters store; while power runs they also nudge the
  * engine, which applies within a tick. Before setup is finished (or while blocked) setters only store.
  */
 class PowerCore(
@@ -136,11 +140,40 @@ class PowerCore(
 
     private enum class PendingSetting { OVERLAY, PER_GAME }
 
-    // PowerState only projects fanPercent from live; distinctUntilChanged stops 1 Hz PowerState churn when fan % is steady.
+    // The controls show whole frames per second. Auto still uses the precise rates.
     private val parts: List<Flow<Any?>> = listOf(
-        store.state, engine.desired, engine.problem, engine.autoFan, helper, auto, game, tables,
+        store.state, engine.desired, engine.problem, engine.autoFan, helper,
+        auto.distinctUntilChanged(::sameAutoForState), game, tables,
         live.map { it.fanPercent }.distinctUntilChanged(), blocked, grants,
     )
+
+    private fun sameAutoForState(a: AutoStatus?, b: AutoStatus?): Boolean {
+        if (a === b) return true
+        if (a == null || b == null) return false
+        return a.pkg == b.pkg &&
+            a.key == b.key &&
+            a.target == b.target &&
+            a.gpuLevel == b.gpuLevel &&
+            a.gpuMhz == b.gpuMhz &&
+            a.parked == b.parked &&
+            a.cooling == b.cooling &&
+            a.notRendering == b.notRendering &&
+            a.capLifted == b.capLifted &&
+            sameFrameGenForState(a.frameGen, b.frameGen)
+    }
+
+    private fun sameFrameGenForState(a: FrameGen?, b: FrameGen?): Boolean {
+        if (a === b) return true
+        if (a == null || b == null) return false
+        return a.multiplier == b.multiplier &&
+            a.source == b.source &&
+            a.overlay == b.overlay &&
+            a.droppedPercent == b.droppedPercent &&
+            roundFps(a.realFps) == roundFps(b.realFps) &&
+            roundFps(a.outputFps) == roundFps(b.outputFps)
+    }
+
+    private fun roundFps(v: Double): Int = if (v.isFinite()) v.roundToInt() else Int.MIN_VALUE
 
     private val compose = {
         val s = store.value
@@ -267,7 +300,8 @@ class PowerCore(
     }
 
     /** Replaces all power settings at once (e.g. config import) and nudges the engine if running. */
-    fun replaceSettings(next: fi.voima.thor.power.store.PowerSettings) {
+    @Synchronized fun replaceSettings(next: fi.voima.thor.power.store.PowerSettings) {
+        clearPending()
         store.update { next }
         if (running) {
             engine.setRun(store.value.manage)
@@ -371,13 +405,13 @@ class PowerCore(
     }
 
     /** The `voimathor-power-setups` JSON of every saved setup; null when there are none. */
-    fun exportSetups(): String? = store.value.setups.takeIf { it.isNotEmpty() }?.let { SetupFile.export(Thor.SOC, it) }
+    fun exportSetups(): String? = store.value.setups.takeIf { it.isNotEmpty() }?.let { SetupFile.export(Thor.soc(), it) }
 
     /**
-     * Either format of section 14. Adds every setup, " (2)", " (3)"... on a name clash, each value moved to the
+     * Reads both export formats. Adds every setup, " (2)", " (3)"... on a name clash, each value moved to the
      * nearest real table entry (kept as read while the tables aren't read yet; the mode caps snap them when applied).
      */
-    fun importSetups(json: String): ImportResult = when (val read = SetupFile.read(json, Thor.SOC)) {
+    fun importSetups(json: String): ImportResult = when (val read = SetupFile.read(json, Thor.soc())) {
         SetupFileRead.NotSetups -> ImportResult.Failed(ImportResult.NOT_SETUPS)
         is SetupFileRead.OtherSoc -> ImportResult.Failed(ImportResult.otherSoc(read.soc))
         is SetupFileRead.Setups -> if (read.setups.isEmpty()) ImportResult.Failed(ImportResult.NOTHING) else {
@@ -404,7 +438,7 @@ class PowerCore(
         if (running) engine.onRealWake()
     }
 
-    /** Section 18's text. Reads the device; call it off the main thread. */
+    /** The power diagnostics text. Reads the device; call it off the main thread. */
     fun diagnosticsText(nameOnlySavedGames: Boolean = false): String {
         val st = state.value
         return PowerDiagnostics.text(

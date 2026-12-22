@@ -1,5 +1,9 @@
 package fi.voima.thor.panel.model
 
+import fi.voima.thor.core.str
+import androidx.annotation.StringRes
+import fi.voima.thor.R
+
 /** Logical grouping for organizing quick-toggle tiles in the editor and registry. */
 enum class TileCategory {
     DISPLAY,
@@ -17,7 +21,7 @@ enum class TileCategory {
  */
 enum class PanelTile(
     val key: String,
-    val defaultLabel: String,
+    @StringRes private val defaultLabelRes: Int,
     val defaultOn: Boolean,
     val category: TileCategory,
     val isHostTile: Boolean = false,
@@ -26,7 +30,7 @@ enum class PanelTile(
 ) {
     FOCUS_LOCK(
         key = "focus_lock",
-        defaultLabel = "Auto-lock",
+        defaultLabelRes = R.string.auto_lock,
         defaultOn = true,
         category = TileCategory.DISPLAY,
         dualScreenOnly = true,
@@ -34,110 +38,110 @@ enum class PanelTile(
     ),
     PERFORMANCE_MODE(
         key = "performance_mode",
-        defaultLabel = "Performance",
+        defaultLabelRes = R.string.performance,
         defaultOn = true,
         category = TileCategory.PERFORMANCE,
         supportsLongPress = true,
     ),
     FAN_CONTROL(
         key = "fan_control",
-        defaultLabel = "Fan Control",
+        defaultLabelRes = R.string.fan_control,
         defaultOn = true,
         category = TileCategory.PERFORMANCE,
         supportsLongPress = true,
     ),
     CLEAR_MEMORY(
         key = "clear_memory",
-        defaultLabel = "Clean Memory",
+        defaultLabelRes = R.string.clean_memory,
         defaultOn = true,
         category = TileCategory.PERFORMANCE,
     ),
     CONTROLLER_STYLE(
         key = "controller_style",
-        defaultLabel = "Controller Layout",
+        defaultLabelRes = R.string.controller_layout,
         defaultOn = true,
         category = TileCategory.CONTROLS,
         supportsLongPress = true,
     ),
     CHARGING_SEPARATION(
         key = "charging_separation",
-        defaultLabel = "Direct Power Supply",
+        defaultLabelRes = R.string.direct_power_supply,
         defaultOn = true,
         category = TileCategory.POWER,
         supportsLongPress = true,
     ),
     VIBRATION(
         key = "vibration",
-        defaultLabel = "System Vibration",
+        defaultLabelRes = R.string.system_vibration,
         defaultOn = true,
         category = TileCategory.CONTROLS,
         supportsLongPress = true,
     ),
     AMBIENT_LIGHT(
         key = "ambient_light",
-        defaultLabel = "Stick Lights",
+        defaultLabelRes = R.string.stick_lights,
         defaultOn = true,
         category = TileCategory.POWER,
         supportsLongPress = true,
     ),
     FORCE_LANDSCAPE(
         key = "force_landscape",
-        defaultLabel = "Force Landscape",
+        defaultLabelRes = R.string.force_landscape,
         defaultOn = true,
         category = TileCategory.DISPLAY,
     ),
     THEME_MODE(
         key = "theme_mode",
-        defaultLabel = "Theme Mode",
+        defaultLabelRes = R.string.theme_mode,
         defaultOn = true,
         category = TileCategory.DISPLAY,
         supportsLongPress = true,
     ),
     REFRESH_RATE(
         key = "refresh_rate",
-        defaultLabel = "Refresh Rate",
+        defaultLabelRes = R.string.refresh_rate,
         defaultOn = false,
         category = TileCategory.DISPLAY,
         supportsLongPress = true,
     ),
     WIFI(
         key = "wifi",
-        defaultLabel = "Wi-Fi",
+        defaultLabelRes = R.string.wi_fi,
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
         supportsLongPress = true,
     ),
     BLUETOOTH(
         key = "bluetooth",
-        defaultLabel = "Bluetooth",
+        defaultLabelRes = R.string.bluetooth,
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
         supportsLongPress = true,
     ),
     DO_NOT_DISTURB(
         key = "do_not_disturb",
-        defaultLabel = "Do Not Disturb",
+        defaultLabelRes = R.string.do_not_disturb,
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
         supportsLongPress = true,
     ),
     AIRPLANE_MODE(
         key = "airplane_mode",
-        defaultLabel = "Airplane Mode",
+        defaultLabelRes = R.string.airplane_mode,
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
         supportsLongPress = true,
     ),
     SCREEN_CAST(
         key = "screen_cast",
-        defaultLabel = "Screen Cast",
+        defaultLabelRes = R.string.screen_cast,
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
         supportsLongPress = true,
     ),
     MUTE(
         key = "mute",
-        defaultLabel = "Media Mute",
+        defaultLabelRes = R.string.media_mute,
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
         isHostTile = true,
@@ -145,7 +149,7 @@ enum class PanelTile(
     ),
     NIGHT_LIGHT(
         key = "night_light",
-        defaultLabel = "Night Light",
+        defaultLabelRes = R.string.night_light,
         defaultOn = false,
         category = TileCategory.DISPLAY,
         isHostTile = true,
@@ -153,28 +157,28 @@ enum class PanelTile(
     ),
     TOUCH_LOCK(
         key = "touch_lock",
-        defaultLabel = "Touch Lock",
+        defaultLabelRes = R.string.touch_lock,
         defaultOn = false,
         category = TileCategory.DISPLAY,
         dualScreenOnly = true,
     ),
     SCREENSHOT(
         key = "screenshot",
-        defaultLabel = "Screenshot",
+        defaultLabelRes = R.string.screenshot,
         defaultOn = false,
         category = TileCategory.CAPTURE,
         supportsLongPress = true,
     ),
     SCREEN_RECORD(
         key = "screen_record",
-        defaultLabel = "Record Screen",
+        defaultLabelRes = R.string.record_screen,
         defaultOn = false,
         category = TileCategory.CAPTURE,
         supportsLongPress = true,
     ),
     INSTANT_REPLAY(
         key = "instant_replay",
-        defaultLabel = "Instant Replay",
+        defaultLabelRes = R.string.instant_replay,
         defaultOn = true,
         category = TileCategory.CAPTURE,
         isHostTile = true,
@@ -182,7 +186,7 @@ enum class PanelTile(
     ),
     PERF_OVERLAY(
         key = "perf_overlay",
-        defaultLabel = "Performance Overlay",
+        defaultLabelRes = R.string.performance_overlay,
         defaultOn = false,
         category = TileCategory.PERFORMANCE,
         isHostTile = true,
@@ -190,14 +194,14 @@ enum class PanelTile(
     ),
     CLOSE_GAME(
         key = "close_game",
-        defaultLabel = "Close Game",
+        defaultLabelRes = R.string.close_game,
         defaultOn = false,
         category = TileCategory.PERFORMANCE,
         isHostTile = true,
     ),
     FPS_TARGET(
         key = "fps_target",
-        defaultLabel = "FPS Target",
+        defaultLabelRes = R.string.fps_target,
         defaultOn = false,
         category = TileCategory.PERFORMANCE,
         isHostTile = true,
@@ -205,7 +209,7 @@ enum class PanelTile(
     ),
     WIRELESS_DEBUGGING(
         key = "wireless_debugging",
-        defaultLabel = "Wireless Debugging",
+        defaultLabelRes = R.string.wireless_debugging,
         defaultOn = false,
         category = TileCategory.CONNECTIVITY,
         isHostTile = true,
@@ -213,58 +217,59 @@ enum class PanelTile(
     ),
     SWAP_SCREENS(
         key = "swap_screens",
-        defaultLabel = "Swap Screens",
+        defaultLabelRes = R.string.swap_screens,
         defaultOn = false,
         category = TileCategory.DISPLAY,
+        supportsLongPress = true,
     ),
     TRIGGER_MODE(
         key = "trigger_mode",
-        defaultLabel = "Trigger Mode",
+        defaultLabelRes = R.string.trigger_mode,
         defaultOn = false,
         category = TileCategory.CONTROLS,
         supportsLongPress = true,
     ),
     CHARGE_LIMIT_80(
         key = "charge_limit_80",
-        defaultLabel = "Charge Limit",
+        defaultLabelRes = R.string.charge_limit,
         defaultOn = false,
         category = TileCategory.POWER,
         supportsLongPress = true,
     ),
     GAMEPAD_MOUSE_MODE(
         key = "gamepad_mouse_mode",
-        defaultLabel = "Mouse Mode",
+        defaultLabelRes = R.string.mouse_mode,
         defaultOn = false,
         category = TileCategory.CONTROLS,
     ),
     KEY_MAPPER(
         key = "key_mapper",
-        defaultLabel = "Key Mapper",
+        defaultLabelRes = R.string.key_mapper,
         defaultOn = false,
         category = TileCategory.CONTROLS,
     ),
     KEEP_SCREEN_ON(
         key = "keep_screen_on",
-        defaultLabel = "Keep Screen On",
+        defaultLabelRes = R.string.keep_screen_on,
         defaultOn = false,
         category = TileCategory.DISPLAY,
         supportsLongPress = true,
     ),
     PREVENT_ACCIDENTAL_HOME(
         key = "prevent_accidental_home",
-        defaultLabel = "Home Lock",
+        defaultLabelRes = R.string.home_lock,
         defaultOn = false,
         category = TileCategory.CONTROLS,
     ),
     CLEAR_ALL_TASKS(
         key = "clear_all_tasks",
-        defaultLabel = "Clear All Tasks",
+        defaultLabelRes = R.string.clear_all_tasks,
         defaultOn = false,
         category = TileCategory.PERFORMANCE,
     ),
     SLEEP(
         key = "sleep",
-        defaultLabel = "Sleep Now",
+        defaultLabelRes = R.string.sleep_now,
         defaultOn = true,
         category = TileCategory.POWER,
         isHostTile = true,
@@ -272,18 +277,27 @@ enum class PanelTile(
     ),
     DISPLAYS_OFF(
         key = "displays_off",
-        defaultLabel = "Turn off displays",
+        defaultLabelRes = R.string.turn_off_displays,
         defaultOn = true,
         category = TileCategory.DISPLAY,
     ),
     MIC_MUTE(
         key = "mic_mute",
-        defaultLabel = "Mute Mic",
+        defaultLabelRes = R.string.mute_mic,
         defaultOn = true,
         category = TileCategory.CONNECTIVITY,
         supportsLongPress = true,
     ),
+    KEYBOARD(
+        key = "keyboard",
+        defaultLabelRes = R.string.keyboard,
+        defaultOn = false,
+        category = TileCategory.CONTROLS,
+    ),
     ;
+
+    val defaultLabel: String get() = str(defaultLabelRes)
+
 
     companion object {
         private val byKey: Map<String, PanelTile> = entries.associateBy { it.key }

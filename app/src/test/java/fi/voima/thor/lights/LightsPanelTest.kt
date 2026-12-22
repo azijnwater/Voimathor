@@ -10,8 +10,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
-/** Section 10: what the panel's tile and Lights dialog show for each state. */
+/** What the panel's tile and Lights dialog show for each state. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class LightsPanelTest {
     private val mine = Look(same = false, left = Rgb.parse("#00E6FF")!!, right = Rgb.parse("#3F6BFF")!!)
     private val myColours = Preset("mine", Presets.MY_COLOURS, mine)

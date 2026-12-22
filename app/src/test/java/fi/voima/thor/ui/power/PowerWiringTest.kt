@@ -19,7 +19,6 @@ import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.GameSettings
 import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.ShortcutButtons
-import fi.voima.thor.ui.setup.modeLimits
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -30,15 +29,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /** What the Power pages, the wizard and the tile entry show and keep, from the facade's values. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class PowerPagesLogicTest {
     private val tables = Tables.read(FakeThor.fs())
-
-    @Test fun wizardShowsTheBigCoreAndGpuLimitEachModeSets() {
-        assertEquals("1804 MHz" to "348 MHz", modeLimits(PowerMode.BATTERY_SAVER, Limits(), tables))
-        assertEquals("3187 MHz" to "719 MHz", modeLimits(PowerMode.MAX, Limits(), tables))
-        assertEquals("2419 MHz" to "492 MHz", modeLimits(PowerMode.CUSTOM, Limits(mapOf(7 to 2419200), 492000), tables))
-        assertEquals("-" to "-", modeLimits(PowerMode.MAX, Limits(), null))
-    }
 
     @Test fun curvePointsStayBetweenTheirNeighboursAndInRange() {
         val c = listOf(FanPoint(30, 40), FanPoint(50, 50), FanPoint(80, 80), FanPoint(90, 100))
@@ -83,6 +77,7 @@ class PowerPagesLogicTest {
         assertNull(blockedLine(Blocked.SETUP))
         assertEquals("Another power app is installed. Uninstall it to use these controls.", blockedLine(Blocked.STANDALONE))
         assertTrue(blockedLine(Blocked.NOT_THOR)!!.contains("AYN Thor only"))
+        assertEquals(LITE_POWER, blockedLine(Blocked.LITE))
     }
 
     @Test fun clustersAndSetupsReadAsSmallMidBig() {

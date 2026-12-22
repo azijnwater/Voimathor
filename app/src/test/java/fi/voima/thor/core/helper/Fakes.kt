@@ -17,6 +17,9 @@ class FakeDevice(val fs: FakeFs = FakeThor.fs()) : DeviceIo {
     var outputs: (String) -> ShellResult? = { ShellResult(0, null) }
     val readOnly = mutableSetOf<String>()
     val chmodFails = mutableSetOf<String>()
+    var commandLines: List<String> = emptyList()
+
+    override fun commandLines(): List<String> = commandLines
 
     override fun read(path: String): String? = fs.read(path)
     override fun list(dir: String): List<String> = fs.list(dir)

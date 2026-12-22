@@ -68,13 +68,15 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [33], qualifiers = "w880dp-h920dp-port-xxhdpi")
-class SetupDualScreenShotTest {
+open class SetupDualScreenShotTest {
+    protected open val suffix = ""
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val ctx: Context = ApplicationProvider.getApplicationContext()
 
     @Before fun setUp() {
         ShotTheme.apply()
         LightsUiFakes.install(ctx, started = false, manage = false, setupDone = false)
+        fi.voima.thor.panel.host.ReplayPanelContract.delegate = FakeReplayPanel()
         ReplaySettings.resetForTest()
         VoimaPower.of(ctx).setFanMode(null)
         val runtime = PanelRuntime.get(ctx)
@@ -91,6 +93,7 @@ class SetupDualScreenShotTest {
 
     @After fun tearDown() {
         LightsUiFakes.uninstall()
+        fi.voima.thor.panel.host.ReplayPanelContract.delegate = null
         ReplaySettings.resetForTest()
         VoimaPower.of(ctx).setFanMode(null)
         val runtime = PanelRuntime.get(ctx)
@@ -123,7 +126,7 @@ class SetupDualScreenShotTest {
         val root = rule.activity.window.decorView
         val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         root.draw(Canvas(bmp))
-        File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File(dir, "$name$suffix.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     private fun advanceFooter() {
@@ -133,14 +136,14 @@ class SetupDualScreenShotTest {
             "Turn on instant replay",
             "Turn on sleep",
             "Start using Voimathor",
-        ).first { t ->
-            rule.onAllNodesWithText(t).fetchSemanticsNodes().isNotEmpty()
-        }
+        ).first { onScreen(shown(it, ::onScreen)) }
         choose(label)
     }
 
+    private fun onScreen(text: String) = rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+
     private fun choose(label: String) {
-        rule.onAllNodesWithText(label).onFirst().performSemanticsAction(SemanticsActions.OnClick)
+        rule.onAllNodesWithText(shown(label, ::onScreen)).onFirst().performSemanticsAction(SemanticsActions.OnClick)
         settle()
     }
 
@@ -161,11 +164,12 @@ class SetupDualScreenShotTest {
             }
         }
         settle()
+        choose("Continue")
         choose("Let's go")
-        snap("02_access_grant_all", dir)
+        snap("03_access_grant_all", dir)
     }
 
-    @Test fun renderAllTenDualScreenSteps() {
+    @Test fun renderEveryStepOnBothScreens() {
         val dir = outDir()
         rule.mainClock.autoAdvance = false
         rule.setContent {
@@ -235,41 +239,36 @@ class SetupDualScreenShotTest {
         }
         settle()
 
-        val names = listOf(
-            "01_welcome",
-            "02_access",
-            "03_meet_panel",
-            "04_pick_look",
-            "05_customize_tiles",
-            "06_cooling",
-            "07_lights",
-            "08_replay",
-            "09_sleep",
-            "10_finish",
-        )
-        names.forEachIndexed { i, name ->
-            if (name == "04_pick_look") {
-                // Capture default Stock Dark, then switch to Voimathor theme to verify live Display 4 update!
-                snap("${name}_stock_dark", dir)
-                rule.onAllNodesWithText("Voimathor").onLast().performSemanticsAction(SemanticsActions.OnClick)
-                settle()
-                snap(name, dir)
-            } else if (name == "07_lights") {
-                snap("${name}_stock", dir)
-                choose("Ember")
-                snap(name, dir)
-            } else if (name == "08_replay" || name == "09_sleep") {
-                val toggle = if (name == "08_replay") "Instant replay" else "Manage sleep"
-                choose(toggle)
-                snap("${name}_off", dir)
-                choose(toggle)
-                snap(name, dir)
-            } else {
-                snap(name, dir)
-            }
-            if (i < names.lastIndex) {
-                advanceFooter()
-            }
+        fun step(number: Int, name: String, variants: (String) -> Unit = {}) {
+            val file = "%02d_%s".format(number, name)
+            variants(file)
+            snap(file, dir)
         }
+        step(1, "language"); advanceFooter()
+        step(2, "welcome"); advanceFooter()
+        step(3, "access"); advanceFooter()
+        step(4, "meet_panel"); advanceFooter()
+        step(5, "pick_look") {
+            snap("${it}_stock_dark", dir)
+            rule.onAllNodesWithText("Voimathor").onLast().performSemanticsAction(SemanticsActions.OnClick)
+            settle()
+        }
+        advanceFooter()
+        step(6, "your_panel"); advanceFooter()
+        step(7, "both_screens") { snap("${it}_off", dir); choose("Keyboard tile"); }
+        advanceFooter()
+        step(8, "power_fan"); advanceFooter()
+        step(9, "lights") { snap("${it}_stock", dir); choose("Ember") }
+        advanceFooter()
+        step(10, "replay") { choose("Instant replay"); snap("${it}_off", dir); choose("Instant replay") }
+        advanceFooter()
+        step(11, "sleep") { choose("Manage sleep"); snap("${it}_off", dir); choose("Manage sleep") }
+        advanceFooter()
+        step(12, "finish")
     }
+}
+
+@Config(sdk = [33], qualifiers = "zh-rCN-w880dp-h920dp-port-xxhdpi")
+class SetupDualScreenShotChineseTest : SetupDualScreenShotTest() {
+    override val suffix = "_zh"
 }

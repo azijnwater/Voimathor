@@ -1,6 +1,14 @@
 package fi.voima.thor
 
+import android.content.ActivityNotFoundException
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.Signature
+import fi.voima.thor.core.BuiltFor
+import fi.voima.thor.core.Thor
+import fi.voima.thor.core.ThorModel
+import fi.voima.thor.update.InstallResultReceiver
 import fi.voima.thor.update.Release
 import fi.voima.thor.update.ReleaseApk
 import fi.voima.thor.update.TopApp
@@ -9,6 +17,7 @@ import fi.voima.thor.update.ReleaseSource
 import fi.voima.thor.update.UpdateAction
 import fi.voima.thor.update.UpdateChannel
 import fi.voima.thor.update.UpdateFailure
+import fi.voima.thor.update.UpdateNotice
 import fi.voima.thor.update.UpdateProblem
 import fi.voima.thor.update.UpdateState
 import fi.voima.thor.update.Updater
@@ -30,6 +39,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import kotlinx.coroutines.flow.first
@@ -43,6 +53,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class UpdaterTest {
+    @get:Rule val builtFor = BuiltFor(ThorModel.THOR)
+
     @Test fun versionsParseFromTagsAndCompareNumerically() {
         assertEquals(Version(1, 2, 3), Version.parse("v1.2.3"))
         assertEquals(Version(0, 10, 0), Version.parse("0.10.0"))
@@ -95,6 +107,10 @@ class UpdaterTest {
         val newest = newestRelease(list)!!
         assertEquals(Version(1, 0, 3), newest.version)
         assertTrue(newest.prerelease)
+        // The Thor Lite test published with a full release is not one the updater sees.
+        val withLite = "[" + entry("v1.4.0") + "," + entry("lite-1.4.0", prerelease = true) + "," + entry("v1.3.4", prerelease = true) + "]"
+        assertEquals("https://api.github.com/v1.4.0", newestRelease(withLite)!!.apk.apiUrl)
+        assertNull(newestRelease("[" + entry("lite-1.4.0", prerelease = true) + "]"))
         // A full release published after the last nightly is the newest on Nightly too.
         val withStable = "[" + entry("v1.1.0") + "," + entry("v1.0.3", prerelease = true) + "]"
         assertEquals(Release(Version(1, 1, 0), ReleaseApk("Voimathor.apk", 10, null, "https://api.github.com/v1.1.0")), newestRelease(withStable))
@@ -276,7 +292,7 @@ class UpdaterTest {
             UpdateState.Failed(UpdateProblem.OFFLINE, "No address associated with hostname").row().detail,
         )
         // A debug build offers no step at all.
-        assertNull(UpdateState.Off.row().action)
+        assertNull(UpdateState.Off.DEBUG.row().action)
     }
 
     @Test fun sameKeyIncludesRotationHistory() {
@@ -350,7 +366,7 @@ class UpdaterTest {
         // A way back is asked about at once, before any download.
         awaitTrue("waiting") { updater.waiting.value == offered }
 
-        updater.install()
+        updater.install(offered.key)
         awaitTrue("installed") { synchronized(device.installs) { device.installs.isNotEmpty() } }
         assertEquals(listOf("0.9.0-stable.apk"), device.installs)
         assertEquals(1, device.copiesAtInstall)
@@ -364,8 +380,8 @@ class UpdaterTest {
         val source = FakeSource(stable090, own = ownNightly)
         val updater = Updater(app, source, enabled = true, device = device)
         updater.checkNow()
-        updater.awaitState { it is UpdateState.Available }
-        updater.install()
+        val offered = updater.awaitState { it is UpdateState.Available } as UpdateState.Available
+        updater.install(offered.release.key)
         assertEquals(UpdateState.SwitchLater(here, Version(0, 9, 0)), updater.awaitState { it is UpdateState.SwitchLater })
         assertEquals(emptyList<String>(), device.installs)
         awaitTrue("nothing waits") { updater.waiting.value == null }
@@ -376,13 +392,33 @@ class UpdaterTest {
         assertEquals(1, synchronized(source.downloads) { source.downloads.size })
     }
 
+    @Test fun theLiteTestNeverChecksDownloadsOrInstalls() {
+        freshPrefs()
+        Thor.builtFor = ThorModel.LITE
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val source = object : ReleaseSource by FakeSource(release(next), nightly = release(next, true)) {
+            override fun newest(channel: UpdateChannel): Release? = release(next).also { asked.incrementAndGet() }
+        }
+        val device = FakeDevice(facts(next))
+        val updater = Updater(app, source, enabled = true, device = device)
+        updater.start()
+        updater.checkNow()
+        updater.setChannel(UpdateChannel.NIGHTLY)
+        updater.install(next)
+        Thread.sleep(500)
+        assertEquals(UpdateState.Off.LITE, updater.state.value)
+        assertEquals(0, asked.get())
+        assertEquals(emptyList<String>(), device.installs)
+        assertNull(updater.waiting.value)
+    }
+
     @Test fun aLowerVersionCodeIsRefused() {
         freshPrefs()
         val device = FakeDevice(facts(next, code = BuildConfig.VERSION_CODE - 1L))
         val updater = Updater(app, FakeSource(release(next)), enabled = true, device = device)
         updater.checkNow()
         updater.awaitState { it is UpdateState.Available }
-        updater.install()
+        updater.install(next)
         val failed = updater.awaitState { it is UpdateState.Failed } as UpdateState.Failed
         assertEquals(UpdateProblem.BAD_RELEASE, failed.problem)
         assertEquals(emptyList<String>(), device.installs)
@@ -409,14 +445,152 @@ class UpdaterTest {
         assertEquals(nightlyNext, updater.waiting.value)
 
         // Later: neither asks again today.
-        updater.later()
+        updater.later(nightlyNext.key)
         awaitTrue("snoozed") { updater.waiting.value == null && shadow.allNotifications.isEmpty() }
         assertTrue(updater.state.value is UpdateState.Ready)
         assertEquals(emptyList<String>(), device.installs)
 
         // Install (the notification's or the window's) installs it.
-        updater.install()
+        updater.install(next)
         awaitTrue("installed") { synchronized(device.installs) { device.installs.isNotEmpty() } }
         assertEquals(listOf("$next.apk"), device.installs)
+    }
+
+    @Test fun anOldInstallActionCannotInstallTheReleaseFoundAfterRestart() {
+        freshPrefs()
+        val newer = here.copy(patch = here.patch + 2).toString()
+        val device = FakeDevice(facts(newer))
+        val source = FakeSource(release(newer))
+        val updater = Updater(app, source, enabled = true, device = device)
+        UpdateNotice.post(app, release(next))
+        runBlocking { updater.install(next)!!.join() }
+        val notifications = org.robolectric.Shadows.shadowOf(app.getSystemService(android.app.NotificationManager::class.java))
+        assertTrue(notifications.allNotifications.isEmpty())
+        assertEquals(emptyList<String>(), device.installs)
+        assertEquals(emptyList<String>(), source.downloads)
+        assertEquals(UpdateState.Available(release(newer)), updater.state.value)
+        runBlocking { updater.install(newer)!!.join() }
+        assertEquals(listOf("$newer.apk"), device.installs)
+    }
+
+    @Test fun aReadyDownloadStillNeedsConfirmationForThatRelease() {
+        freshPrefs()
+        val device = FakeDevice(facts(next))
+        val updater = Updater(app, FakeSource(release(next)), enabled = true, device = device)
+        updater.start()
+        updater.awaitState { it is UpdateState.Ready }
+        runBlocking { updater.install(release(next).copy(toStable = true).key)!!.join() }
+        assertTrue(device.installs.isEmpty())
+        assertEquals(UpdateState.Ready(release(next)), updater.state.value)
+    }
+
+    @Test fun replacingANotificationDoesNotRetargetItsActions() {
+        val shadow = org.robolectric.Shadows.shadowOf(app.getSystemService(android.app.NotificationManager::class.java))
+        fun actionsFor(version: String): List<android.app.PendingIntent> {
+            UpdateNotice.post(app, release(version))
+            val notice = shadow.allNotifications.single()
+            return notice.actions.map { it.actionIntent } + notice.deleteIntent
+        }
+        val original = actionsFor(here.toString())
+        val replacement = actionsFor(next)
+        original.zip(replacement).forEach { (old, new) ->
+            assertFalse(old == new)
+            assertEquals(here.toString(), org.robolectric.Shadows.shadowOf(old).savedIntent.identifier)
+            assertEquals(next, org.robolectric.Shadows.shadowOf(new).savedIntent.identifier)
+        }
+    }
+
+    /** Android keeps the notification when it ends the app, so Later can be the first thing a new process hears. */
+    @Test fun laterOnANotificationFromAnEarlierProcessIsKept() {
+        freshPrefs()
+        val shadow = org.robolectric.Shadows.shadowOf(app.getSystemService(android.app.NotificationManager::class.java))
+        val ready = release(next)
+        UpdateNotice.post(app, ready)
+        val later = shadow.allNotifications.single().actions.single { it.title == "Later" }.actionIntent
+        fi.voima.thor.update.UpdateNoticeReceiver().onReceive(app, org.robolectric.Shadows.shadowOf(later).savedIntent)
+
+        val updater = Updater(app, FakeSource(stable = ready), enabled = true, device = FakeDevice(facts(next)))
+        updater.start()
+        updater.awaitState { it is UpdateState.Ready }
+        Thread.sleep(200)
+        assertEquals(null, updater.waiting.value)
+        assertTrue(shadow.allNotifications.isEmpty())
+    }
+
+    @Test fun readyReleaseEvictedFromCacheReDownloadsBeforeInstalling() {
+        freshPrefs()
+        val device = FakeDevice(facts(next))
+        val source = FakeSource(stable = release(next))
+        val updater = Updater(app, source, enabled = true, device = device)
+        updater.start()
+        updater.awaitState { it is UpdateState.Ready }
+        assertEquals(1, synchronized(source.downloads) { source.downloads.size })
+
+        // Simulate Android evicting the cached APK before the user taps Install.
+        val cached = File(File(app.cacheDir, "updates"), "$next.apk")
+        assertTrue(cached.delete())
+        assertFalse(cached.exists())
+
+        updater.install(next)
+        awaitTrue("re-downloaded and installed") { synchronized(device.installs) { device.installs.isNotEmpty() } }
+        assertEquals(2, synchronized(source.downloads) { source.downloads.size })
+        assertEquals(listOf("$next.apk"), device.installs)
+    }
+
+    private fun pendingAction() = Intent()
+        .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+
+    @Test fun missingInstallerConfirmationClearsTheReopenRequestAndAllowsRetry() {
+        val prefs = app.getSharedPreferences("voima_update", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putLong("reopenAfterInstall", System.currentTimeMillis()).commit()
+        val installer = app.packageManager.packageInstaller
+        val id = installer.createSession(PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL))
+        assertTrue(installer.getSessionInfo(id) != null)
+        InstallResultReceiver().onReceive(app, pendingAction().putExtra(PackageInstaller.EXTRA_SESSION_ID, id))
+        assertNull(installer.getSessionInfo(id))
+        assertEquals(0L, prefs.getLong("reopenAfterInstall", 0L))
+        assertEquals(UpdateAction.CHECK, Updater.get(app).state.value.row().action)
+    }
+
+    @Test fun unavailableInstallerConfirmationReportsFailureInsteadOfCrashing() {
+        val result = pendingAction().putExtra(Intent.EXTRA_INTENT, Intent("confirm"))
+        for (error in listOf(ActivityNotFoundException(), SecurityException())) {
+            val context = object : ContextWrapper(app) {
+                override fun startActivity(intent: Intent) = throw error
+            }
+            InstallResultReceiver().onReceive(context, result)
+            assertEquals(UpdateProblem.INSTALL_FAILED, (Updater.get(app).state.value as UpdateState.Failed).problem)
+        }
+    }
+
+    @Test fun availableInstallerConfirmationOpensInANewTask() {
+        val updater = Updater.get(app)
+        val before = updater.state.value
+        val result = pendingAction().putExtra(Intent.EXTRA_INTENT, Intent("confirm"))
+        var opened: Intent? = null
+        val context = object : ContextWrapper(app) {
+            override fun startActivity(intent: Intent) { opened = intent }
+        }
+        InstallResultReceiver().onReceive(context, result)
+        assertEquals("confirm", opened?.action)
+        assertTrue(opened!!.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        assertEquals(before, updater.state.value)
+    }
+
+    @Test fun installFailedClearsStaleReopenTimestamp() {
+        freshPrefs()
+        val device = FakeDevice(facts(next))
+        val updater = Updater(app, FakeSource(stable = release(next)), enabled = true, device = device)
+        updater.windowOpen = true
+        updater.checkNow()
+        updater.awaitState { it is UpdateState.Available }
+        updater.install(next)
+        awaitTrue("installed") { synchronized(device.installs) { device.installs.isNotEmpty() } }
+        val prefs = app.getSharedPreferences("voima_update", android.content.Context.MODE_PRIVATE)
+        assertTrue("reopen timestamp should be recorded on commit", prefs.getLong("reopenAfterInstall", 0L) > 0L)
+
+        updater.installFailed("user cancelled")
+        assertEquals(0L, prefs.getLong("reopenAfterInstall", 0L))
+        assertTrue(updater.state.value is UpdateState.Failed)
     }
 }

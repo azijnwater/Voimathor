@@ -9,11 +9,42 @@ import android.os.SystemClock
 import android.util.Log
 import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
+import fi.voima.thor.core.hangUp
 import fi.voima.thor.core.root.RootClient
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.Closeable
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+
+/** One connection to the daemon; a test puts its own daemon behind it. */
+internal class DaemonConnection(
+    val input: InputStream,
+    val output: OutputStream,
+    /** How long a read may wait, in milliseconds; 0 waits for ever. */
+    val setTimeout: (Int) -> Unit = {},
+    private val end: () -> Unit,
+) : Closeable {
+    override fun close() = end()
+}
+
+/** Null when no daemon listens. */
+private fun connectToDaemon(timeoutMs: Int): DaemonConnection? {
+    val sock = LocalSocket()
+    return try {
+        sock.connect(LocalSocketAddress(DaemonProtocol.SOCKET_NAME, LocalSocketAddress.Namespace.ABSTRACT))
+        sock.soTimeout = timeoutMs
+        DaemonConnection(sock.inputStream, sock.outputStream, { sock.soTimeout = it }) { sock.hangUp() }
+    } catch (_: IOException) {
+        runCatching { sock.close() }
+        null
+    }
+}
 
 /**
  * Client for the native C++ PIE daemon (`libvoima_panel_daemon.so`) over Linux abstract
@@ -26,30 +57,52 @@ import java.util.concurrent.atomic.AtomicInteger
  * - Bootstraps the daemon via `RootClient` (`PServerBinder`) with single-flight protection and a
  *   1.5 s spawn cooldown.
  */
-class PanelDaemonClient(
+class PanelDaemonClient internal constructor(
     private val context: Context,
     private val root: RootClient = RootClient.shared,
     private val serviceComponent: String = DEFAULT_SERVICE_COMPONENT,
     private val startAction: String = DEFAULT_START_ACTION,
+    private val connect: (timeoutMs: Int) -> DaemonConnection? = ::connectToDaemon,
 ) {
     private val controlLock = Any()
-    private var controlSocket: LocalSocket? = null
+    private var controlSocket: DaemonConnection? = null
     private val reqIdGen = AtomicInteger(1)
 
     private val spawning = AtomicBoolean(false)
-    private val spawnGeneration = AtomicInteger(0)
+    private val spawnAttempts = AtomicInteger(0)
     @Volatile private var lastSpawnAttemptElapsedMs: Long = 0L
     @Volatile private var permissionsBootstrapped: Boolean = false
     @Volatile private var lastReplaceStock: Boolean = true
-    @Volatile private var connected: Boolean = false
+    private val _connection = MutableStateFlow(false)
+
+    /** Follows [isConnected], also when a retry or a wake brings the daemon back. */
+    val connection: StateFlow<Boolean> = _connection.asStateFlow()
+
+    /** Changes with every install, so it tells a daemon this app started from one an earlier install left running. */
+    private val installId: String by lazy {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString() }.getOrDefault("")
+    }
+    @Volatile private var daemonInstallId: String = ""
+    private val replacedOutdated = AtomicBoolean(false)
+
+    // What this process last asked of the daemon, null before it asked. A newly started daemon has to hear it, and one
+    // that lives on may have missed it with the socket, so every registration repeats it ([repeatState]).
+    @Volatile private var suppressionActive: Boolean? = null
+    @Volatile private var interactive: Boolean? = null
+
+    /** "Takeover off" has not reached a daemon yet. It starts the stock service each time, so it isn't repeated without need. */
+    @Volatile private var handBackLost = false
 
     val isConnected: Boolean
-        get() = connected
+        get() = _connection.value
+
+    /** How often this process tried to start the daemon. */
+    internal val startAttempts: Int get() = spawnAttempts.get()
 
     /** Records a real change of the control connection for the bug report's recent events. */
     private fun markConnected(now: Boolean) {
-        if (connected == now) return
-        connected = now
+        if (_connection.value == now) return
+        _connection.value = now
         PanelEvents.record("Panel helper", if (now) "connected" else "disconnected")
     }
 
@@ -63,7 +116,11 @@ class PanelDaemonClient(
             return true
         }
         if (tryConnectAndRegister(replaceStockPreferred)) {
-            return true
+            if (daemonInstallId == installId || !replacedOutdated.compareAndSet(false, true)) return true
+            if (!endOutdatedDaemon()) {
+                // Even a refused shutdown closes the control socket. Restore takeover only after reconnecting.
+                return isConnected || tryConnectAndRegister(replaceStockPreferred)
+            }
         }
         bootstrapPermissionsOnce()
         if (!spawnDaemon()) {
@@ -71,9 +128,26 @@ class PanelDaemonClient(
         }
         repeat(SPAWN_POLL_ATTEMPTS) {
             SystemClock.sleep(SPAWN_POLL_INTERVAL_MS)
-            if (tryConnectAndRegister(replaceStockPreferred)) {
-                return true
-            }
+            if (tryConnectAndRegister(replaceStockPreferred)) return true
+        }
+        return false
+    }
+
+    /**
+     * An app update leaves the old daemon running, and only one can hold the socket. It gives the stock panel back
+     * first: nothing thaws that one for the screen broadcasts until the new daemon runs. False when the old daemon stays,
+     * because it didn't answer that or didn't exit: an old daemon is better than none beside a frozen stock panel.
+     */
+    private fun endOutdatedDaemon(): Boolean {
+        Log.i(TAG, "The daemon belongs to another install; replacing it")
+        if (!requestStockResume() || !shutdown()) {
+            Log.w(TAG, "The old daemon stays")
+            return false
+        }
+        repeat(EXIT_POLL_ATTEMPTS) {
+            val still = connect(TRANSIENT_TIMEOUT_MS) ?: return true
+            runCatching { still.close() }
+            SystemClock.sleep(SPAWN_POLL_INTERVAL_MS)
         }
         return false
     }
@@ -133,6 +207,7 @@ class PanelDaemonClient(
     }
 
     fun setDeviceInteractive(interactive: Boolean): Boolean {
+        this.interactive = interactive
         val payload = PayloadWriter().writeBool(interactive).toByteArray()
         return callControl(DaemonOp.SET_DEVICE_INTERACTIVE, payload)?.isOk == true
     }
@@ -211,8 +286,12 @@ class PanelDaemonClient(
     }
 
     fun setStockSuppressionActive(active: Boolean): Boolean {
+        suppressionActive = active
+        handBackLost = !active
         val payload = PayloadWriter().writeBool(active).toByteArray()
-        return callControl(DaemonOp.SET_STOCK_SUPPRESSION_ACTIVE, payload)?.isOk == true
+        val resp = callControl(DaemonOp.SET_STOCK_SUPPRESSION_ACTIVE, payload) ?: return false
+        handBackLost = false
+        return resp.isOk
     }
 
     fun isStockAssistantActive(): Boolean? {
@@ -232,9 +311,33 @@ class PanelDaemonClient(
      * once the daemon has verified that the stock TccServices is running again.
      */
     fun resumeStockAssistant(): Boolean {
+        suppressionActive = false
+        handBackLost = true
+        return requestStockResume()
+    }
+
+    /** The reply status covers the request. Its payload says whether the stock service actually started. */
+    private fun requestStockResume(): Boolean {
         val resp = callTransient(DaemonOp.RESUME_STOCK_ASSISTANT) ?: return false
+        handBackLost = false
         if (!resp.isOk) return false
         return runCatching { PayloadReader(resp.payload).readBool() }.getOrDefault(false)
+    }
+
+    /**
+     * Makes the virtual keyboard and mouse. They live as long as the connection this returns, which takes
+     * [KeyboardRecord]s. Null when the daemon can't make them.
+     */
+    internal fun openKeyboard(ourInputMethod: String, playersInputMethod: String): DaemonConnection? {
+        val connection = connect(CONTROL_TIMEOUT_MS) ?: return null
+        val opened = runCatching {
+            val payload = PayloadWriter().writeString(ourInputMethod).writeString(playersInputMethod).toByteArray()
+            DaemonCodec.writeRequest(connection.output, DaemonRequest(DaemonOp.OPEN_KEYBOARD, reqIdGen.getAndIncrement(), payload))
+            DaemonCodec.readResponse(connection.input).isOk
+        }.getOrDefault(false)
+        if (opened) return connection
+        runCatching { connection.close() }
+        return null
     }
 
     fun setStockFrozenForBroadcast(frozen: Boolean): Boolean {
@@ -286,7 +389,7 @@ class PanelDaemonClient(
             runCatching { controlSocket?.close() }
             controlSocket = null
             markConnected(false)
-            val sock = openSocket(CONTROL_TIMEOUT_MS) ?: return false
+            val sock = connect(CONTROL_TIMEOUT_MS) ?: return false
             return try {
                 val payload = buildRegisterClientPayload(
                     appPackage = context.packageName,
@@ -294,18 +397,21 @@ class PanelDaemonClient(
                     replaceStockPreferred = replaceStockPreferred,
                 )
                 val req = DaemonRequest(DaemonOp.REGISTER_CLIENT, reqIdGen.getAndIncrement(), payload)
-                DaemonCodec.writeRequest(sock.outputStream, req)
-                val resp = DaemonCodec.readResponse(sock.inputStream)
+                DaemonCodec.writeRequest(sock.output, req)
+                val resp = DaemonCodec.readResponse(sock.input)
                 if (!resp.isOk || resp.reqId != req.reqId) {
                     runCatching { sock.close() }
                     false
                 } else {
-                    val version = PayloadReader(resp.payload).readI32()
+                    val reply = PayloadReader(resp.payload)
+                    val version = reply.readI32()
                     if (version != DaemonProtocol.PROTOCOL_VERSION) {
                         Log.w(TAG, "Daemon protocol version mismatch: $version")
                         runCatching { sock.close() }
                         false
                     } else {
+                        daemonInstallId = if (reply.remaining > 0) reply.readString() else ""
+                        repeatState(sock)
                         controlSocket = sock
                         markConnected(true)
                         true
@@ -328,7 +434,7 @@ class PanelDaemonClient(
         }
         try {
             lastSpawnAttemptElapsedMs = now
-            spawnGeneration.incrementAndGet()
+            spawnAttempts.incrementAndGet()
             val binary = File(context.applicationInfo.nativeLibraryDir, DAEMON_BINARY_NAME)
             if (!binary.isFile) {
                 Log.w(TAG, "Native daemon binary missing at ${binary.absolutePath}")
@@ -344,6 +450,7 @@ class PanelDaemonClient(
                 append(" --stock-pkg=").append(RootClient.quote(Thor.STOCK_ASSISTANT))
                 append(" --service-component=").append(RootClient.quote(serviceComponent))
                 append(" --start-action=").append(RootClient.quote(startAction))
+                append(" --install=").append(RootClient.quote(installId))
                 append(" </dev/null >/dev/null 2>&1 &\n")
             }
             val res = root.runScript(deDir, LAUNCHER_SCRIPT_NAME, scriptBody)
@@ -357,14 +464,27 @@ class PanelDaemonClient(
         }
     }
 
+    /** Says again what the daemon may have missed. With the takeover on, its own check then freezes the stock panel within 5 s. */
+    private fun repeatState(sock: DaemonConnection) {
+        interactive?.let { exchange(sock, DaemonOp.SET_DEVICE_INTERACTIVE, PayloadWriter().writeBool(it).toByteArray()) }
+        val takeover = suppressionActive ?: return
+        if (!takeover && !handBackLost) return
+        exchange(sock, DaemonOp.SET_STOCK_SUPPRESSION_ACTIVE, PayloadWriter().writeBool(takeover).toByteArray())
+        handBackLost = false
+    }
+
+    /** One request and its reply on [sock]. Null when the reply belongs to another request. */
+    private fun exchange(sock: DaemonConnection, op: Int, payload: ByteArray): DaemonResponse? {
+        val req = DaemonRequest(op, reqIdGen.getAndIncrement(), payload)
+        DaemonCodec.writeRequest(sock.output, req)
+        return DaemonCodec.readResponse(sock.input).takeIf { it.reqId == req.reqId }
+    }
+
     private fun callControl(op: Int, payload: ByteArray = ByteArray(0)): DaemonResponse? {
         synchronized(controlLock) {
             val sock = controlSocket ?: return null
-            val req = DaemonRequest(op, reqIdGen.getAndIncrement(), payload)
             return try {
-                DaemonCodec.writeRequest(sock.outputStream, req)
-                val resp = DaemonCodec.readResponse(sock.inputStream)
-                if (resp.reqId != req.reqId) null else resp
+                exchange(sock, op, payload)
             } catch (e: IOException) {
                 // The daemon reads a closed control socket as this app dying and starts crash
                 // recovery, so register again at once on a fresh socket.
@@ -379,28 +499,13 @@ class PanelDaemonClient(
     }
 
     private fun callTransient(op: Int, payload: ByteArray = ByteArray(0)): DaemonResponse? {
-        val sock = openSocket(TRANSIENT_TIMEOUT_MS) ?: return null
+        val sock = connect(TRANSIENT_TIMEOUT_MS) ?: return null
         return try {
-            val req = DaemonRequest(op, reqIdGen.getAndIncrement(), payload)
-            DaemonCodec.writeRequest(sock.outputStream, req)
-            val resp = DaemonCodec.readResponse(sock.inputStream)
-            if (resp.reqId != req.reqId) null else resp
+            exchange(sock, op, payload)
         } catch (e: IOException) {
             null
         } finally {
             runCatching { sock.close() }
-        }
-    }
-
-    private fun openSocket(timeoutMs: Int): LocalSocket? {
-        val sock = LocalSocket()
-        return try {
-            sock.connect(LocalSocketAddress(DaemonProtocol.SOCKET_NAME, LocalSocketAddress.Namespace.ABSTRACT))
-            sock.soTimeout = timeoutMs
-            sock
-        } catch (_: IOException) {
-            runCatching { sock.close() }
-            null
         }
     }
 
@@ -413,6 +518,8 @@ class PanelDaemonClient(
         const val SPAWN_COOLDOWN_MS: Long = 1_500L
         const val SPAWN_POLL_ATTEMPTS: Int = 15
         const val SPAWN_POLL_INTERVAL_MS: Long = 50L
+        /** The daemon finishes the stock step it is in before it exits, which can take a few seconds. */
+        private const val EXIT_POLL_ATTEMPTS: Int = 80
         const val DEFAULT_SERVICE_COMPONENT: String = "fi.voima.thor/fi.voima.thor.panel.service.ThorPanelService"
         const val DEFAULT_START_ACTION: String = "fi.voima.thor.panel.action.START"
         const val MAX_BATCH_READ_COUNT: Int = 128

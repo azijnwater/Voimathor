@@ -12,7 +12,9 @@ import fi.voima.thor.power.device.Bursts
 import fi.voima.thor.power.device.FrameProbe
 import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.GpuPeriodicity
 import fi.voima.thor.power.device.OverlayLayer
+import fi.voima.thor.power.device.Periodicity
 import fi.voima.thor.power.device.HandBackState
 import fi.voima.thor.power.device.Step
 import fi.voima.thor.power.helper.HoldCombo
@@ -139,7 +141,7 @@ object Wire {
 
 class ProtocolException(message: String) : Exception(message)
 
-/** Who holds the helper (section 16 of lights.md). The helper hands back each owner that has sent it a request. */
+/** Who holds the helper. The helper hands back each owner that has sent it a request. */
 /** Input is the controller shortcuts: they hold the helper for its button reader alone, so they work without power. */
 enum class HelperOwner(val wire: String) { POWER("power"), LIGHTS("lights"), INPUT("input") }
 
@@ -148,7 +150,7 @@ sealed interface Request {
     /** The owner whose state this request changes; null for requests any owner may send. */
     val owner: HelperOwner?
         get() = when (this) {
-            Ping, is Read, is Shell, is Release, LightsStats -> null
+            Ping, is Read, is Shell, is Release, LightsStats, GameIdentity -> null
             is LightsLook, is LightsInputs, LightsStop, is LightsPut, is LightsLedger -> HelperOwner.LIGHTS
             is Holds, is Live -> HelperOwner.INPUT
             else -> HelperOwner.POWER
@@ -185,6 +187,9 @@ sealed interface Request {
     /** Reply: the command's first stdout line, or null when it printed nothing. */
     data class Shell(val command: String) : Request
 
+    /** Reply: which Windows game runs, from [fi.voima.thor.power.device.GameIdentity], or null. */
+    data object GameIdentity : Request
+
     /** A duty to keep the fan at, or null for "vendor": stop driving it. */
     data class Fan(val duty: Int?) : Request
 
@@ -207,7 +212,14 @@ sealed interface Request {
      * Reply: the game layer's [FrameRead] since the last read, or nothing when the layer isn't there. With [probe] it
      * also looks for frame generation; with [overlay] it also returns that layer's window.
      */
-    data class Frames(val pkg: String, val targetFps: Int, val refreshHz: Int, val probe: Boolean = false, val overlay: String? = null) : Request
+    data class Frames(
+        val pkg: String,
+        val targetFps: Int,
+        val refreshHz: Int,
+        val probe: Boolean = false,
+        val overlay: String? = null,
+        val gpuSweep: Boolean = false,
+    ) : Request
 
     /** Turn TimeStats off and clear it. */
     data object FramesStop : Request
@@ -225,13 +237,14 @@ sealed interface Request {
             is Read -> listOf("read") + paths
             is Apply -> listOf("apply") + steps.flatMap { StepCodec.fields(it) }
             is Shell -> listOf("sh", command)
+            GameIdentity -> listOf("identity")
             is Fan -> listOf("fan", duty?.toString() ?: VENDOR)
             is Ledger -> listOf("ledger") + LedgerCodec.fields(state)
             is Shortcut -> listOf("keys") + codes.sorted().map { it.toString() }
             is Holds -> listOf("holds") + combos.map { c -> "${c.id}:${c.holdMs}:" + c.codes.sorted().joinToString(",") }
             is Live -> listOf("live", flag(on))
             is Capture -> listOf("capture", if (on) "on" else "off")
-            is Frames -> listOf("frames", pkg, "$targetFps", "$refreshHz", flag(probe), overlay)
+            is Frames -> listOf("frames", pkg, "$targetFps", "$refreshHz", flag(probe), overlay, flag(gpuSweep))
             FramesStop -> listOf("frames-stop")
         },
     )
@@ -280,8 +293,9 @@ sealed interface Request {
                 "holds" -> Holds(args.map { combo(it) })
                 "live" -> Live(flag(0))
                 "capture" -> Capture(arg(0) == "on")
-                "frames" -> Frames(arg(0), int(1), int(2), args.getOrNull(3) == "1", args.getOrNull(4))
+                "frames" -> Frames(arg(0), int(1), int(2), args.getOrNull(3) == "1", args.getOrNull(4), args.getOrNull(5) == "1")
                 "frames-stop" -> FramesStop
+                "identity" -> GameIdentity
                 else -> throw ProtocolException("unknown request ${f.firstOrNull()}")
             }
         }
@@ -375,6 +389,7 @@ internal object StepCodec {
 internal object LedgerCodec {
     fun fields(s: HandBackState): List<String> = buildList {
         if (s.fanDriven) add("fan")
+        s.fanBefore?.let { add("fan-before=$it") }
         s.perfModeBefore?.let { add("perf=$it") }
         s.framePackages.sorted().forEach { add("frame=$it") }
         s.governors.toSortedMap().forEach { (id, g) -> add("gov=$id:$g") }
@@ -385,6 +400,7 @@ internal object LedgerCodec {
         val frames = mutableSetOf<String>()
         val governors = mutableMapOf<Int, String>()
         var perf: Int? = null
+        var fanBefore: Int? = null
         for (f in fields) {
             val field = f ?: throw ProtocolException("null ledger field")
             val key = field.substringBefore('=')
@@ -392,6 +408,7 @@ internal object LedgerCodec {
             when {
                 '=' !in field -> flags += field
                 key == "frame" -> frames += value
+                key == "fan-before" -> fanBefore = value.toIntOrNull() ?: throw ProtocolException("bad fan $value")
                 key == "perf" -> perf = value.toIntOrNull() ?: throw ProtocolException("bad perf $value")
                 key == "gov" -> governors[value.substringBefore(':').toIntOrNull() ?: throw ProtocolException("bad gov $value")] =
                     value.substringAfter(':')
@@ -401,6 +418,7 @@ internal object LedgerCodec {
             governors = governors,
             framePackages = frames,
             fanDriven = "fan" in flags,
+            fanBefore = fanBefore,
             perfModeBefore = perf,
         )
     }
@@ -456,9 +474,10 @@ internal object LightsCodec {
 
 internal object FrameCodec {
     private const val WINDOW = 4
-    private const val FIELDS = WINDOW + 9
+    private const val LEGACY_FIELDS = WINDOW + 9
+    private const val FIELDS = WINDOW + 15
 
-    /** The window, then the probe (a flag and six fields) and the overlay's frames and fps; nothing for no read. */
+    /** The window, then the probe (a flag and twelve fields) and the overlay's frames and fps; nothing for no read. */
     fun fields(r: FrameRead?): List<String?> {
         if (r == null) return emptyList()
         val w = r.window
@@ -470,32 +489,49 @@ internal object FrameCodec {
                 p?.bursts?.frames?.toString(), p?.bursts?.bursts?.toString(),
                 p?.overlay?.name, p?.overlay?.fps?.toString(),
             ) +
-            listOf(r.overlay?.frames?.toString(), r.overlay?.fps?.toString())
+            listOf(r.overlay?.frames?.toString(), r.overlay?.fps?.toString()) +
+            listOf(
+                p?.periodicity?.multiplier?.toString(), p?.periodicity?.lagCorr?.toString(), p?.periodicity?.splitMs?.toString(),
+                p?.gpuPeriodicity?.multiplier?.toString(), p?.gpuPeriodicity?.lagCorr?.toString(), p?.gpuPeriodicity?.ratio?.toString(),
+            )
     }
 
-    /** Also reads the three-field window of a helper started by an older build. */
+    /** Also reads the three-field and legacy 13-field replies of a helper started by an older build. */
     fun parse(fields: List<String?>): FrameRead? {
         if (fields.isEmpty()) return null
-        if (fields.size != 3 && fields.size != FIELDS) throw ProtocolException("bad frames reply")
+        if (fields.size != 3 && fields.size != LEGACY_FIELDS && fields.size != FIELDS) throw ProtocolException("bad frames reply")
         fun long(i: Int) = fields[i]?.toLongOrNull() ?: throw ProtocolException("bad frames")
         val window = FrameWindow(
             long(0),
-            fields[1]?.toDoubleOrNull() ?: throw ProtocolException("bad fps"),
+            fields[1]?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: throw ProtocolException("bad fps"),
             long(2),
             if (fields.size > 3) long(3) else 0,
         )
         if (fields.size == 3) return FrameRead(window)
         fun int(i: Int) = fields[i]?.toIntOrNull()
+        fun dbl(i: Int) = fields[i]?.toDoubleOrNull()?.takeIf { it.isFinite() }
         val probe = if (fields[4] == "1") {
+            val periodicity = if (fields.size == FIELDS) {
+                int(13)?.let { m -> dbl(14)?.let { c -> dbl(15)?.let { s -> Periodicity(m, c, s) } } }
+            } else {
+                null
+            }
+            val gpuPeriodicity = if (fields.size == FIELDS) {
+                int(16)?.let { m -> dbl(17)?.let { c -> dbl(18)?.let { r -> GpuPeriodicity(m, c, r) } } }
+            } else {
+                null
+            }
             FrameProbe(
                 fates = int(5)?.let { p -> int(6)?.let { d -> BufferFates(p, d) } },
                 bursts = int(7)?.let { f -> int(8)?.let { b -> Bursts(f, b) } },
-                overlay = fields[9]?.let { n -> fields[10]?.toDoubleOrNull()?.let { OverlayLayer(n, it) } },
+                overlay = fields[9]?.let { n -> dbl(10)?.let { OverlayLayer(n, it) } },
+                periodicity = periodicity,
+                gpuPeriodicity = gpuPeriodicity,
             )
         } else {
             null
         }
-        val overlay = fields[11]?.toLongOrNull()?.let { f -> fields[12]?.toDoubleOrNull()?.let { FrameWindow(f, it, 0) } }
+        val overlay = fields[11]?.toLongOrNull()?.let { f -> dbl(12)?.let { FrameWindow(f, it, 0) } }
         return FrameRead(window, probe, overlay)
     }
 }

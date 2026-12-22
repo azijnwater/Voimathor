@@ -110,6 +110,7 @@ class ScreenBlankingHost(
     private val ipcExecutor: Executor = defaultIpcExecutor(),
     private val onDisplaysOffChanged: ((Boolean) -> Unit)? = null,
     private val isTouchLocked: () -> Boolean = { false },
+    private val onWokenByKey: () -> Unit = {},
     private val nowElapsedMs: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -229,6 +230,7 @@ class ScreenBlankingHost(
         runOnMain {
             if (state.shouldWakeOnInput(nowElapsedMs())) {
                 setDisplaysOff(false)
+                onWokenByKey()
             }
         }
     }

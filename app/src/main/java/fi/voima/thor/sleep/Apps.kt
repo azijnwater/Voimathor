@@ -1,5 +1,8 @@
 package fi.voima.thor.sleep
 
+import androidx.annotation.StringRes
+import fi.voima.thor.core.str
+import fi.voima.thor.R
 import java.util.concurrent.atomic.AtomicInteger
 
 /** An installed package as the apps part sees it. */
@@ -53,19 +56,24 @@ object SyncthingFork {
 }
 
 /** [text] is the page's word, [said] the log's, [action] the broadcast that puts BasicSync in this mode. */
-enum class BasicSyncMode(val wire: String, val text: String, val said: String, val action: String) {
-    AUTO("AUTO_MODE", "Auto", "Auto", BasicSync.AUTO_MODE),
-    STARTED("MANUAL_MODE_STARTED", "Manual", "manually started", BasicSync.START),
-    STOPPED("MANUAL_MODE_STOPPED", "Manual", "manually stopped", BasicSync.STOP);
+enum class BasicSyncMode(val wire: String, @StringRes private val textRes: Int, val said: String, val action: String) {
+    AUTO("AUTO_MODE", R.string.auto, "Auto", BasicSync.AUTO_MODE),
+    STARTED("MANUAL_MODE_STARTED", R.string.manual, "manually started", BasicSync.START),
+    STOPPED("MANUAL_MODE_STOPPED", R.string.manual, "manually stopped", BasicSync.STOP);
+
+    val text: String get() = str(textRes)
 
     companion object {
         fun of(wire: String?) = entries.firstOrNull { it.wire == wire }
     }
 }
 
-enum class RunState(val text: String) {
-    RUNNING("running"), NOT_RUNNING("stopped"), PAUSED("paused"), STARTING("starting"), STOPPING("stopping"),
-    IMPORTING("importing"), EXPORTING("exporting");
+enum class RunState(@StringRes private val textRes: Int) {
+    RUNNING(R.string.sync_running), NOT_RUNNING(R.string.sync_stopped), PAUSED(R.string.sync_paused),
+    STARTING(R.string.sync_starting), STOPPING(R.string.sync_stopping),
+    IMPORTING(R.string.sync_importing), EXPORTING(R.string.sync_exporting);
+
+    val text: String get() = str(textRes)
 
     companion object {
         fun of(wire: String?) = entries.firstOrNull { it.name == wire }
@@ -96,7 +104,7 @@ data class BasicSyncState(
     val stoppedForSleep: Boolean
         get() = mode == BasicSyncMode.STOPPED && (run == RunState.NOT_RUNNING || run == RunState.PAUSED)
 
-    /** Section 9's completion rule for one report. Anything unknown means not finished. */
+    /** Whether one report says the sync is finished. Anything unknown means not finished. */
     val finished: Boolean
         get() = run == RunState.RUNNING &&
             blockedReasons?.isEmpty() == true &&
@@ -106,7 +114,7 @@ data class BasicSyncState(
     /** The page's text: "Auto, running", "Manual, stopped". */
     val text: String
         get() = listOfNotNull(mode?.text, run?.text).joinToString(", ").replaceFirstChar { it.uppercase() }
-            .ifEmpty { "State unknown" }
+            .ifEmpty { str(R.string.state_unknown) }
 
     companion object {
         private val MUST_BE_ZERO = listOf(

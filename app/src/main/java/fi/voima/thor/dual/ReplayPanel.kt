@@ -1,5 +1,8 @@
 package fi.voima.thor.dual
 
+import fi.voima.thor.R
+import fi.voima.thor.core.Words
+import fi.voima.thor.core.str
 import android.content.Context
 import fi.voima.thor.panel.host.ReplayPanelContract
 import fi.voima.thor.panel.host.ReplayPanelDelegate
@@ -28,12 +31,12 @@ object ReplayPanel {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         private val settings = replay.settings.state
 
-        override val tile = combine(replay.status, settings) { s, p -> ReplayTileLook.of(s, p).let { ReplayTileState(it.label, it.lit) } }
+        override val tile = combine(replay.status, settings, Words.language) { s, p, _ -> ReplayTileLook.of(s, p).let { ReplayTileState(it.label, it.lit) } }
             .stateIn(scope, SharingStarted.Eagerly, ReplayTileLook.of(replay.status.value, settings.value).let { ReplayTileState(it.label, it.lit) })
 
         override val enabled = settings.map { it.enabled }.stateIn(scope, SharingStarted.Eagerly, settings.value.enabled)
 
-        override val saveOptions = combine(replay.status, settings) { s, p -> options(ReplayTileLook.saveChoices(s, p)) }
+        override val saveOptions = combine(replay.status, settings, Words.language) { s, p, _ -> options(ReplayTileLook.saveChoices(s, p)) }
             .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
         override val defaultOption = settings.map { it.length.ordinal }.stateIn(scope, SharingStarted.Eagerly, settings.value.length.ordinal)
@@ -41,9 +44,11 @@ object ReplayPanel {
         override val messages = replay.messages
 
         override fun press() = replay.press()
-        override fun save(optionId: Int) = replay.save(ClipLength.entries[optionId])
+        override fun save(optionId: Int) {
+            ClipLength.entries.getOrNull(optionId)?.let { replay.save(it) }
+        }
         override fun setEnabled(enabled: Boolean) = replay.setEnabled(enabled)
 
-        private fun options(lengths: List<ClipLength>) = lengths.map { ReplaySaveOption(it.ordinal, "Save last ${it.label}") }
+        private fun options(lengths: List<ClipLength>) = lengths.map { ReplaySaveOption(it.ordinal, str(R.string.save_last_x, it.label)) }
     }
 }

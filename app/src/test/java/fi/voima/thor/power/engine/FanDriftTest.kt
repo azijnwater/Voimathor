@@ -194,4 +194,12 @@ class FanDriftTest {
         assertEquals(sent + 3, port.fans.size)
         assertTrue(port.fans.drop(sent).all { it == held })
     }
+
+    @Test fun recordUsesVendorFanModeWithoutShell() {
+        port.settings["fan_mode"] = "4"
+        store.setFanMode(FanMode.QUIET)
+        running()
+        assertEquals(4, store.ledger.fanBefore)
+        assertTrue(port.shells.none { "fan_mode" in it })
+    }
 }

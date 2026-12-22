@@ -58,6 +58,7 @@ import fi.voima.thor.power.store.PowerStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -81,20 +82,22 @@ import kotlinx.coroutines.launch
 
 /** Auto's helper reads, keeping the last shown rate (an overlay's when one was read) so the sample can show it. */
 class RecordingAutoIo(private val io: AutoIo) : AutoIo by io {
-    @Volatile var lastFps: Double? = null
-        private set
+    @Volatile private var last: Pair<String, Double>? = null
 
-    override fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean, overlay: String?): FrameRead? =
-        io.frames(pkg, targetFps, refreshHz, probe, overlay).also { lastFps = it?.let { r -> r.overlay?.fps ?: r.window.fps } }
+    /** The last rate measured for [pkg]. Null until the first read after a switch, so the last game's rate never shows. */
+    fun fps(pkg: String?): Double? = last?.takeIf { it.first == pkg }?.second
+
+    override fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean, overlay: String?, gpuSweep: Boolean): FrameRead? =
+        io.frames(pkg, targetFps, refreshHz, probe, overlay, gpuSweep).also { last = it?.let { r -> pkg to (r.overlay?.fps ?: r.window.fps) } }
 
     override fun framesStop() {
-        lastFps = null
+        last = null
         io.framesStop()
     }
 }
 
 /** Builds power's parts on Android and wires them together. Everything that decides lives in the parts. */
-class PowerHost(context: Context) {
+class PowerHost(context: Context, private val client: HelperClient = HelperClient.of(context)) {
     private val app = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val pm = app.getSystemService(PowerManager::class.java)
@@ -106,17 +109,21 @@ class PowerHost(context: Context) {
 
     @Volatile private var cachedBattery: BatterySticky? = null
     @Volatile private var cachedThermalStatus: Int = runCatching { pm.currentThermalStatus }.getOrDefault(0)
+    private val vendorFanModeFlow = MutableStateFlow<Int?>(null)
+    private val screenOnFlow = MutableStateFlow(false)
+    @Volatile private var cachedPerfMode: Int? = null
 
     private val store = PowerStore.open(app)
-    private val client = HelperClient.of(app)
     private val helperStatus = client.status(HelperOwner.POWER)
     private val loop = ExecutorLoop()
 
     private val refresh = RefreshReader {
         RefreshRates(system(PowerPlans.REFRESH_PEAK), system(PowerPlans.REFRESH_MIN))
     }
+    @Volatile private var cachedModesHz: List<Float>? = null
     private val mainDisplay = object : MainDisplay {
-        override fun modesHz() = displays.getDisplay(MAIN_DISPLAY)?.supportedModes?.map { it.refreshRate }.orEmpty()
+        override fun modesHz(): List<Float> = cachedModesHz
+            ?: displays.getDisplay(MAIN_DISPLAY)?.supportedModes?.map { it.refreshRate }?.also { cachedModesHz = it }.orEmpty()
         override fun currentHz() = displays.getDisplay(MAIN_DISPLAY)?.refreshRate
     }
     @Volatile private var cachedHz: Int? = null
@@ -135,6 +142,7 @@ class PowerHost(context: Context) {
 
     private val autoIo = RecordingAutoIo(HelperAutoIo(client))
     private var autoRunning: () -> Boolean = { false }
+    private var foreground: () -> String? = { null }
 
     private val sampler = Sampler(
         paths = { SamplePaths.resolve(RealSysFs) },
@@ -144,7 +152,7 @@ class PowerHost(context: Context) {
         direct = ::readDirect,
         battery = ::battery,
         thermal = { cachedThermalStatus },
-        fps = { autoIo.lastFps.takeIf { autoRunning() } },
+        fps = { autoIo.fps(foreground()).takeIf { autoRunning() } },
         now = elapsed,
         docked = ::docked,
         nativeCore = ::samplePowerNative,
@@ -165,8 +173,8 @@ class PowerHost(context: Context) {
 
     private val engine = PowerEngine(
         store, HelperPort(client, scope, ::readViaDaemon), RealSysFs, sampler, loop, AndroidPowerWakeLock(pm),
-        vendorFanMode = { system(FanPlans.KEY_MODE)?.trim()?.toIntOrNull() },
-        vendorPerfMode = { system(PowerPlans.PERF_MODE)?.trim()?.toIntOrNull() },
+        vendorFanMode = { vendorFanModeFlow.value ?: system(FanPlans.KEY_MODE)?.trim()?.toIntOrNull() },
+        vendorPerfMode = { cachedPerfMode ?: system(PowerPlans.PERF_MODE)?.trim()?.toIntOrNull() },
         now = SystemClock::elapsedRealtime,
         log = { Log.i(FAN_TAG, it) },
     )
@@ -187,7 +195,7 @@ class PowerHost(context: Context) {
 
     private val _banners = MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
-    /** Banner texts for unit 6's banner window, when a game with its own settings comes or goes. */
+    /** Banner texts for the notice banner, when a game with its own settings comes or goes. */
     val banners: SharedFlow<String> = _banners.asSharedFlow()
 
     val sample = sampler.sample
@@ -200,7 +208,7 @@ class PowerHost(context: Context) {
 
     private val env = object : PowerEnv {
         override fun blocked() = PowerGate.check(
-            thor = Thor.supported(),
+            model = Thor.model(),
             standalone = standaloneInstalled(app),
             setupDone = VoimaSettings.get(app).value.onboardingDone,
         )
@@ -213,6 +221,7 @@ class PowerHost(context: Context) {
 
     init {
         autoRunning = { auto.status.value != null }
+        foreground = { game.value }
         engine.addTickListener { detect() }
         engine.addStopListener { forgetGame() }
         auto.attach()
@@ -222,19 +231,23 @@ class PowerHost(context: Context) {
         )
         scope.launch {
             client.pushes.filter { it is HelperPush.Chord }.collect {
-                core.setShortcut((it as HelperPush.Chord).codes)
-                _capturing.value = false
+                onChordPush((it as HelperPush.Chord).codes)
             }
         }
-        scope.launch { systemIntFlow(FanPlans.KEY_MODE).collect { engine.vendorFanChanged() } }
+        scope.launch {
+            systemIntFlow(FanPlans.KEY_MODE).collect {
+                vendorFanModeFlow.value = it
+                engine.vendorFanChanged()
+            }
+        }
+        scope.launch {
+            systemIntFlow(PowerPlans.PERF_MODE).collect {
+                cachedPerfMode = it
+            }
+        }
         scope.launch {
             core.state.map { it.modeInEffect }.distinctUntilChanged().drop(1).collect {
                 PanelEvents.record("Power", "mode in effect: ${PowerDiagnostics.modeName(it)}")
-            }
-        }
-        scope.launch {
-            sampler.collectors.map { it > 0 }.distinctUntilChanged().collect { want ->
-                loop.post { sampleTimer(want) }
             }
         }
     }
@@ -262,13 +275,14 @@ class PowerHost(context: Context) {
      */
     fun start(): Boolean {
         val ok = core.start()
-        if (VoimaSettings.get(app).value.onboardingDone) enableTile()
+        if (VoimaSettings.get(app).value.onboardingDone && !Thor.isLite()) enableTile()
         main.post { surfaces(ok) }
         return ok
     }
 
     /** Resets power settings, learned Auto memory, and stops active overlays / engine management. */
     fun reset() {
+        cancelCapture(notifyHelper = true)
         autoMemory.clear()
         core.reset()
         main.post { surfaces(false) }
@@ -318,16 +332,44 @@ class PowerHost(context: Context) {
         runCatching { pm.setComponentEnabledSetting(component, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP) }
     }
 
+    /** One request for a chord. A failure or timeout ends only its own, so a late one leaves a newer request waiting. */
+    private class CaptureAttempt { var timeout: Job? = null }
+
+    private val captureLock = Any()
+    private var attempt: CaptureAttempt? = null
+
+    /** Ends [only], or whichever attempt waits when null. False when that one no longer waits. */
+    private fun endCapture(only: CaptureAttempt? = null, tellHelper: Boolean): Boolean = synchronized(captureLock) {
+        val waiting = attempt ?: return false
+        if (only != null && only !== waiting) return false
+        attempt = null
+        waiting.timeout?.cancel()
+        _capturing.value = false
+        // Posted under the lock, so it can't overtake the start of a newer attempt.
+        if (tellHelper) loop.post { client.capture(false) }
+        true
+    }
+
+    internal fun cancelCapture(notifyHelper: Boolean) {
+        endCapture(tellHelper = notifyHelper && helperStatus.value is HelperStatus.Up)
+    }
+
+    internal fun onChordPush(codes: List<Int>) {
+        if (endCapture(tellHelper = false)) core.setShortcut(codes)
+    }
+
     /** Asks the helper for the next chord, saved as the shortcut when it comes. False when the helper isn't running. */
     fun captureShortcut(): Boolean {
         if (helperStatus.value !is HelperStatus.Up) return false
-        _capturing.value = true
-        loop.post { if (client.capture(true).isFailure) _capturing.value = false }
-        scope.launch {
-            delay(CAPTURE_WAIT_MS)
-            if (_capturing.value) {
-                _capturing.value = false
-                loop.post { client.capture(false) }
+        synchronized(captureLock) {
+            attempt?.timeout?.cancel()
+            val mine = CaptureAttempt()
+            attempt = mine
+            _capturing.value = true
+            loop.post { if (client.capture(true).isFailure) endCapture(mine, tellHelper = false) }
+            mine.timeout = scope.launch {
+                delay(CAPTURE_WAIT_MS)
+                endCapture(mine, tellHelper = true)
             }
         }
         return true
@@ -343,9 +385,9 @@ class PowerHost(context: Context) {
         )
     }
 
-    fun panelDelegate(): PanelDelegate = PanelDelegate(core, systemIntFlow(FanPlans.KEY_MODE), scope)
+    fun panelDelegate(): PanelDelegate = PanelDelegate(core, vendorFanModeFlow, scope)
 
-    /** Section 13's readings: read once on collection, the live rows again every 2 s. */
+    /** The Device health readings: read once on collection, the live rows again every 2 s. */
     fun device(): Flow<DeviceReport> = combine(
         flow {
             var r = deviceReader.full()
@@ -364,17 +406,16 @@ class PowerHost(context: Context) {
         loop.post { saveWritesBaseline() }
         scope.launch {
             helperStatus.collect {
-                if (it is HelperStatus.Up) loop.post {
-                    readTables()
-                    saveWritesBaseline()
+                if (it is HelperStatus.Up) {
+                    loop.post {
+                        readTables()
+                        saveWritesBaseline()
+                    }
+                } else {
+                    cancelCapture(notifyHelper = false)
                 }
             }
         }
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-        }
-        app.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         app.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let {
             cachedBattery = parseBatteryIntent(it)
         }
@@ -396,20 +437,37 @@ class PowerHost(context: Context) {
     }
 
     private val displayListener = object : DisplayManager.DisplayListener {
-        override fun onDisplayAdded(displayId: Int) { cachedDocked = null; cachedHzAt = 0L }
-        override fun onDisplayRemoved(displayId: Int) { cachedDocked = null; cachedHzAt = 0L }
+        override fun onDisplayAdded(displayId: Int) { cachedDocked = null; cachedHzAt = 0L; cachedModesHz = null }
+        override fun onDisplayRemoved(displayId: Int) { cachedDocked = null; cachedHzAt = 0L; cachedModesHz = null }
         override fun onDisplayChanged(displayId: Int) {
-            if (displayId == MAIN_DISPLAY) cachedHzAt = 0L
+            if (displayId == MAIN_DISPLAY) {
+                cachedHzAt = 0L
+                cachedModesHz = null
+                if (overlaysStarted) overlays.onDisplayChanged()
+            }
             cachedDocked = null
         }
     }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
-            when (intent.action) {
-                Intent.ACTION_SCREEN_OFF -> if (!pm.isInteractive) engine.setScreen(false)
-                Intent.ACTION_SCREEN_ON -> if (pm.isInteractive) engine.setScreen(true)
-            }
+            val on = intent.action == Intent.ACTION_SCREEN_ON
+            if (on != pm.isInteractive) return
+            screenOnFlow.value = on
+            engine.setScreen(on)
+        }
+    }
+
+    init {
+        // Pages can request readings before setup allows the power engine to start.
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        app.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        screenOnFlow.value = pm.isInteractive
+        scope.launch {
+            sampler.needsTimer(screenOnFlow).collect { want -> loop.post { sampleTimer(want) } }
         }
     }
 
@@ -443,9 +501,7 @@ class PowerHost(context: Context) {
     }
 
     private fun readTables() {
-        val t = Tables.read(RealSysFs)
-        val now = tables.value
-        if (now == null || t.policies.size >= now.policies.size) tables.value = t
+        tables.value = mergeTables(tables.value, Tables.read(RealSysFs))
     }
 
     private var cancelSample: (() -> Unit)? = null
@@ -574,6 +630,15 @@ class PowerHost(context: Context) {
         private fun rootOnly(path: String) = path.startsWith(FanNodes.DIR) || "/kgsl" in path
 
         fun standaloneInstalled(context: Context): Boolean = Conflict.POWER.installed(context)
+
+        /** Preserves already-discovered CPU policies, GPU table, and possible cores when a re-read is partial. */
+        internal fun mergeTables(current: Tables?, fresh: Tables): Tables {
+            if (current == null) return fresh
+            val policies = if (fresh.policies.size >= current.policies.size) fresh.policies else current.policies
+            val gpu = fresh.gpu ?: current.gpu
+            val possible = if (fresh.possible.size >= current.possible.size) fresh.possible else current.possible
+            return Tables(policies, gpu, possible)
+        }
     }
 }
 

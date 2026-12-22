@@ -1,5 +1,6 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.core.ThorModel
 import fi.voima.thor.power.auto.AutoStatus
 import fi.voima.thor.power.auto.FrameOffer
 import fi.voima.thor.power.auto.ResolvedTarget
@@ -12,7 +13,14 @@ import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.PowerSettings
 
 /** Why power can't run at all. */
-enum class Blocked { NOT_THOR, STANDALONE, SETUP }
+enum class Blocked {
+    NOT_THOR,
+
+    /** A Thor Lite: no limit, curve or guard here was measured on one, so its clocks and fan stay AYN's. */
+    LITE,
+    STANDALONE,
+    SETUP,
+}
 
 enum class Grant { USAGE_ACCESS, OVERLAY }
 
@@ -24,15 +32,16 @@ data class Grants(val usageAccess: Boolean = false, val overlay: Boolean = false
 }
 
 object PowerGate {
-    fun check(thor: Boolean, standalone: Boolean, setupDone: Boolean): Blocked? = when {
-        !thor -> Blocked.NOT_THOR
+    fun check(model: ThorModel?, standalone: Boolean, setupDone: Boolean): Blocked? = when {
+        model == null -> Blocked.NOT_THOR
+        model == ThorModel.LITE -> Blocked.LITE
         standalone -> Blocked.STANDALONE
         !setupDone -> Blocked.SETUP
         else -> null
     }
 }
 
-/** Section 17's state snapshot: everything the Power pages, Home, the wizard, the panel and the tile show. */
+/** Power's state snapshot: everything the Power pages, Home, the wizard, the panel and the tile show. */
 data class PowerState(
     /** Null when power may run. */
     val blocked: Blocked?,

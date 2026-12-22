@@ -1,5 +1,8 @@
 package fi.voima.thor.sleep
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
+
 /** One reading of the battery. Each value is null when it can't be read; charge and capacities are in µAh. */
 data class BatteryNow(
     val percent: Int?,
@@ -94,8 +97,8 @@ data class SleepSession(
     /** Why it doesn't count towards the averages, or null when it does. */
     val notCountedReason: String?
         get() = when {
-            charged -> "It charged during this sleep, so it does not count towards the averages."
-            durationMs < MIN_COUNTED_MS -> "Shorter than 3 hours, so it does not count towards the averages."
+            charged -> str(R.string.it_charged_during_this_sleep_so_it_does_not)
+            durationMs < MIN_COUNTED_MS -> str(R.string.shorter_than_3_hours_so_it_does_not_count)
             else -> null
         }
 
@@ -220,7 +223,7 @@ interface SessionStore {
 }
 
 /**
- * Section 10's sessions: one from each real screen-off to the next real wake. Called from the lid thread and the
+ * Battery sessions: one from each real screen-off to the next real wake. Called from the lid thread and the
  * facade, so every entry point is synchronized.
  */
 class BatterySessions(private val store: SessionStore, private val source: BatterySource) {

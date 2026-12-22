@@ -25,6 +25,9 @@ object TopScreen {
         return homes.toSet() + setOf(context.packageName, "com.android.systemui", "android")
     }
 
+    private val DISPLAY_ID = Regex("""displayId=(\d+)""")
+    private val TOP_ACTIVITY = Regex("""topActivity=ComponentInfo\{([^/}]+)/""")
+
     /**
      * The package of the topmost visible task on [displayId] in `cmd activity stack list` output (root tasks in
      * z-order, each `RootTask ... displayId=N` followed by its `taskId=...: ... visible=true topActivity=ComponentInfo{pkg/cls}`
@@ -35,11 +38,11 @@ object TopScreen {
         for (raw in lines) {
             val line = raw.trim()
             if (line.startsWith("RootTask")) {
-                display = Regex("""displayId=(\d+)""").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+                display = DISPLAY_ID.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: -1
                 continue
             }
             if (display != displayId || !line.startsWith("taskId=") || "visible=true" !in line) continue
-            val pkg = Regex("""topActivity=ComponentInfo\{([^/}]+)/""").find(line)?.groupValues?.get(1) ?: continue
+            val pkg = TOP_ACTIVITY.find(line)?.groupValues?.get(1) ?: continue
             if (pkg !in excluded) return pkg
         }
         return null

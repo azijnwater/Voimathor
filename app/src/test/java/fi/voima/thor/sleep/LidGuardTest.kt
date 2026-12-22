@@ -5,6 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** Virtual time: [advance] runs due tasks in time order, including tasks they schedule. */
 class FakeClock : Scheduler {
@@ -420,6 +423,8 @@ class ChargingSeparationTest {
 }
 
 /** The lid and conditions plugged into the sleep cycle through [CoreSteps]. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class LidInTheCycleTest {
     private class Rig(settings: SleepSettings) : SleepDevice {
         var screen = true

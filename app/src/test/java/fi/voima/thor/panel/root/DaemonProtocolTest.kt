@@ -103,7 +103,8 @@ class DaemonProtocolTest {
         assertTrue(DaemonOp.isValid(DaemonOp.READ_FILES_BATCH))
         assertTrue(DaemonOp.isValid(DaemonOp.SAMPLE_POWER))
         assertFalse(DaemonOp.isValid(0))
-        assertFalse(DaemonOp.isValid(21))
+        assertTrue(DaemonOp.isValid(DaemonOp.OPEN_KEYBOARD))
+        assertFalse(DaemonOp.isValid(22))
 
         assertTrue(DaemonOp.isSlowOp(DaemonOp.PUT_SYSTEM_SETTING))
         assertTrue(DaemonOp.isSlowOp(DaemonOp.IS_STOCK_ASSISTANT_ACTIVE))

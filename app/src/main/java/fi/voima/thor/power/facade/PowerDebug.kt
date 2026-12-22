@@ -3,7 +3,7 @@ package fi.voima.thor.power.facade
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.games.Banner
 
-/** Section 12's debug receiver ops, for the receiver to call at cutover. */
+/** What the debug receiver's `profile` and `power` ops do. */
 object PowerDebug {
     /** `profile <AUTO|MAX|BALANCED|SAVER|CUSTOM>`: sets the mode and returns the state line, or why it didn't. */
     fun profile(core: PowerCore, arg: String?): String {

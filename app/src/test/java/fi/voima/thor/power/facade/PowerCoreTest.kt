@@ -3,9 +3,13 @@ package fi.voima.thor.power.facade
 import android.content.Context
 import android.service.quicksettings.Tile
 import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.core.ThorModel
 import fi.voima.thor.power.auto.AutoStatus
+import fi.voima.thor.power.auto.FrameGen
+import fi.voima.thor.power.auto.FrameTarget
 import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.device.FrameGenSource
 import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.engine.Desired
@@ -20,9 +24,13 @@ import fi.voima.thor.power.store.QuickMenuScope
 import fi.voima.thor.dual.HostPanelTiles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -59,9 +67,13 @@ class FakeEnv : PowerEnv {
     var blocked: Blocked? = null
     var grants = Grants()
     var hz: Int? = 120
+    var screenHzCalls = 0
     override fun blocked() = blocked
     override fun grants() = grants
-    override fun screenHz() = hz
+    override fun screenHz(): Int? {
+        screenHzCalls++
+        return hz
+    }
     override fun screenOn() = true
 }
 
@@ -269,6 +281,26 @@ class PowerCoreTest {
         assertNull(fi.voima.thor.panel.host.PowerPanelContract.delegate)
     }
 
+    @Test fun panelUninstallCancelsCollectorsAndVendorObserver() {
+        val parent = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        var active = 0
+        val vendor = callbackFlow<Int?> {
+            active++
+            trySend(4)
+            awaitClose { active-- }
+        }
+        val panel = PanelDelegate(core, vendor, parent)
+        assertEquals(1, active)
+        panel.install()
+        panel.uninstall()
+        assertEquals("uninstall must cancel vendor flow and its ContentObserver", 0, active)
+        // Parent scope remains alive for future delegates.
+        val next = PanelDelegate(core, vendor, parent)
+        assertEquals(1, active)
+        next.uninstall()
+        assertEquals(0, active)
+    }
+
     private fun owner() {
         store.setQuickMenuScope(QuickMenuScope.THIS_GAME)
         store.setPerGame(true)
@@ -344,9 +376,95 @@ class PowerCoreTest {
     }
 
     @Test fun gate() {
-        assertEquals(Blocked.NOT_THOR, PowerGate.check(thor = false, standalone = true, setupDone = false))
-        assertEquals(Blocked.STANDALONE, PowerGate.check(thor = true, standalone = true, setupDone = false))
-        assertEquals(Blocked.SETUP, PowerGate.check(thor = true, standalone = false, setupDone = false))
-        assertNull(PowerGate.check(thor = true, standalone = false, setupDone = true))
+        assertEquals(Blocked.NOT_THOR, PowerGate.check(model = null, standalone = true, setupDone = false))
+        assertEquals(Blocked.STANDALONE, PowerGate.check(model = ThorModel.THOR, standalone = true, setupDone = false))
+        assertEquals(Blocked.SETUP, PowerGate.check(model = ThorModel.THOR, standalone = false, setupDone = false))
+        assertNull(PowerGate.check(model = ThorModel.THOR, standalone = false, setupDone = true))
+        assertEquals(Blocked.LITE, PowerGate.check(model = ThorModel.LITE, standalone = false, setupDone = true))
+    }
+
+    @Test fun steadyFrameGenSubIntegerJitterDoesNotReemitPowerState() {
+        val target = FrameTarget.resolve(FrameShare.HALF, 120)
+        fun status(realFps: Double, outputFps: Double = 60.0, shownFps: Double = outputFps, gpuLevel: Int = 3) =
+            AutoStatus(
+                pkg = "com.g",
+                key = "com.g",
+                target = target,
+                gpuLevel = gpuLevel,
+                gpuMhz = 500,
+                parked = false,
+                cooling = false,
+                notRendering = false,
+                frameGen = FrameGen(2, realFps, outputFps, FrameGenSource.GAME_LAYER, shownFps = shownFps),
+                capLifted = true,
+            )
+
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        var emissions = 0
+        val job = scope.launch { core.state.collect { emissions++ } }
+        try {
+            // Initial frame-gen activation emits once.
+            val beforeStartEmissions = emissions
+            val beforeStartHz = env.screenHzCalls
+            auto.value = status(realFps = 30.0, outputFps = 60.0)
+            assertEquals(beforeStartEmissions + 1, emissions)
+            assertEquals(beforeStartHz + 1, env.screenHzCalls)
+
+            // 19 ticks of sub-integer FPS jitter around 30/60 must not re-compose PowerState or re-query screenHz.
+            val steadyEmissions = emissions
+            val steadyHz = env.screenHzCalls
+            for (i in 1..19) {
+                val delta = ((i % 7) - 3) * 0.1 // -0.3 .. +0.3, all round to 30 / 60
+                auto.value = status(realFps = 30.0 + delta, outputFps = 60.0 + delta)
+            }
+            assertEquals(steadyEmissions, emissions)
+            assertEquals(steadyHz, env.screenHzCalls)
+
+            // A real integer change in realFps or gpuLevel emits immediately.
+            auto.value = status(realFps = 28.0, outputFps = 60.0)
+            assertEquals(steadyEmissions + 1, emissions)
+            assertEquals(28, core.state.value.auto?.frameGen?.realFps?.toInt())
+
+            auto.value = status(realFps = 28.0, outputFps = 60.0, gpuLevel = 4)
+            assertEquals(steadyEmissions + 2, emissions)
+            assertEquals(4, core.state.value.auto?.gpuLevel)
+
+            // Non-finite FPS does not throw.
+            auto.value = status(realFps = Double.NaN, outputFps = 60.0)
+            assertEquals(steadyEmissions + 3, emissions)
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test fun mergeTablesPreservesGpuAndPoliciesAcrossPartialRereads() {
+        val full = Tables.read(FakeThor.fs())
+        assertTrue(full.policies.isNotEmpty())
+        assertTrue(full.gpu != null)
+
+        // A transient re-read with the same policy count but missing GPU table must keep the prior GPU table.
+        val missingGpu = full.copy(gpu = null)
+        val merged1 = PowerHost.mergeTables(full, missingGpu)
+        assertEquals(full.gpu, merged1.gpu)
+        assertEquals(full.policies, merged1.policies)
+
+        // A re-read with fewer policies but a newly discovered GPU table keeps both.
+        val partialStart = Tables(full.policies, gpu = null, possible = full.possible)
+        val lateGpuOnly = Tables(full.policies.take(1), gpu = full.gpu, possible = emptyList())
+        val merged2 = PowerHost.mergeTables(partialStart, lateGpuOnly)
+        assertEquals(full.policies, merged2.policies)
+        assertEquals(full.gpu, merged2.gpu)
+        assertEquals(full.possible, merged2.possible)
+    }
+
+    @Test fun replaceSettingsClearsPendingGrantRequest() {
+        assertEquals(Grant.USAGE_ACCESS, core.setOverlay(true))
+        assertFalse(store.value.overlay)
+
+        // Importing settings with overlay=false clears the pending grant request.
+        core.replaceSettings(store.value.copy(overlay = false))
+        env.grants = Grants(usageAccess = true, overlay = true)
+        assertNull(core.onResume())
+        assertFalse("onResume must not flip overlay on after replaceSettings", store.value.overlay)
     }
 }

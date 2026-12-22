@@ -1,7 +1,9 @@
 package fi.voima.thor.ui.assistant
 
+import androidx.annotation.StringRes
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -19,7 +21,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** "Opens on": the last page the panel showed, or always one page. */
-internal enum class OpensOn(val label: String) { LAST("Last page"), MODE("Mode"), SETTINGS("Settings") }
+internal enum class OpensOn(@StringRes private val labelRes: Int) {
+    LAST(R.string.last_page), MODE(R.string.mode), SETTINGS(R.string.settings);
+
+    val label: String get() = str(labelRes)
+}
 
 internal fun opensOn(rememberLastTab: Boolean, layout: PanelLayout): OpensOn = when {
     !layout.modePageShown -> OpensOn.SETTINGS
@@ -30,23 +36,23 @@ internal fun opensOn(rememberLastTab: Boolean, layout: PanelLayout): OpensOn = w
 
 /** On Bottom screen: what the AYN button does and where the panel opens; with Advanced settings, the panel's buttons. */
 @Composable
-internal fun ButtonSections(panel: PanelSettings, s: PanelSettingsSnapshot) {
-    val layout by panel.runtime.layout.collectAsState()
+internal fun ButtonSections(panel: PanelSettings, s: PanelSettingsSnapshot, layout: PanelLayout, connected: Boolean) {
     val scope = rememberCoroutineScope()
     var switching by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val controlsEnabled = s.replaceStock && !switching
+    val needsPanel = if (s.replaceStock) null else str(R.string.use_this_panel_for_the_ayn_button_first)
 
-    Section("AYN button") {
+    Section(str(R.string.ayn_button)) {
         ToggleRow(
-            "Use this panel for the AYN button",
+            str(R.string.use_this_panel_for_the_ayn_button),
             s.replaceStock,
             enabled = !switching,
             detail = when {
-                switching -> "Switching panels…"
-                failed || (panel.helperConnected && s.replaceStock != panel.stockDisabled) ->
-                    "The switch didn't go through. Try Reconnect above."
-                !s.replaceStock -> "The AYN button opens the stock panel."
+                switching -> str(R.string.switching_panels)
+                failed && !connected -> str(R.string.the_switch_didnt_go_through_try_reconnect)
+                failed || (connected && s.replaceStock != panel.stockDisabled) -> str(R.string.the_switch_didnt_go_through_try_again)
+                !s.replaceStock -> str(R.string.the_ayn_button_opens_the_stock_panel)
                 else -> null
             },
         ) { replace ->
@@ -60,39 +66,47 @@ internal fun ButtonSections(panel: PanelSettings, s: PanelSettingsSnapshot) {
                 }
             }
         }
-        val needsPanel = if (s.replaceStock) null else "Use this panel for the AYN button first."
         ToggleRow(
-            "Press to open or close the panel",
+            str(R.string.press_to_open_or_close_the_panel),
             s.hwShortPressEnabled,
-            detail = needsPanel ?: "A press also wakes the bottom screen in Top only mode.",
+            detail = needsPanel ?: str(R.string.a_press_also_wakes_the_bottom_screen_in_top),
             enabled = controlsEnabled,
         ) { v -> panel.write { hwShortPressEnabled = v } }
         ToggleRow(
-            "Hold turns off the bottom screen",
+            str(R.string.hold_turns_off_the_bottom_screen),
             s.hwLongPressEnabled,
             detail = needsPanel,
             enabled = controlsEnabled,
         ) { v -> panel.write { hwLongPressEnabled = v } }
     }
 
-    Section("Opening") {
+    Section(str(R.string.keyboard)) {
+        ToggleRow(
+            str(R.string.use_it_for_every_text_field),
+            s.keyboardForTextFields,
+            detail = needsPanel ?: str(R.string.in_place_of_androids_keyboard),
+            enabled = controlsEnabled,
+        ) { v -> panel.write { keyboardForTextFields = v } }
+    }
+
+    Section(str(R.string.opening)) {
         if (layout.modePageShown) {
-            ChoiceRow("Opens on", null, OpensOn.entries, opensOn(s.rememberLastTab, layout), { it.label }) { v ->
+            ChoiceRow(str(R.string.opens_on), null, OpensOn.entries, opensOn(s.rememberLastTab, layout), { it.label }) { v ->
                 if (v != OpensOn.LAST) {
                     panel.runtime.updateLayout { it.copy(startPage = if (v == OpensOn.SETTINGS) StartPage.SETTINGS else StartPage.MODE) }
                 }
                 panel.write { rememberLastTab = v == OpensOn.LAST }
             }
         } else {
-            SettingRow("Opens on Settings", "The Mode page is off, so the panel has only its tiles.")
+            SettingRow(str(R.string.opens_on_settings), str(R.string.the_mode_page_is_empty_so_the_panel_has))
         }
-        ToggleRow("Reopen on the last tile page", s.rememberLastQuickTogglePage) { v ->
+        ToggleRow(str(R.string.reopen_on_the_last_tile_page), s.rememberLastQuickTogglePage) { v ->
             panel.write { rememberLastQuickTogglePage = v }
         }
     }
 
-    if (advanced()) Section("Panel buttons") {
-        ToggleRow("Recent apps button", s.showTasksButton) { v -> panel.write { showTasksButton = v } }
-        ToggleRow("Edit button", s.showEditButton, detail = "Opens Edit tiles from the panel.") { v -> panel.write { showEditButton = v } }
+    if (advanced()) Section(str(R.string.panel_buttons)) {
+        ToggleRow(str(R.string.recent_apps_button), s.showTasksButton) { v -> panel.write { showTasksButton = v } }
+        ToggleRow(str(R.string.edit_button), s.showEditButton, detail = str(R.string.opens_edit_panel_from_the_panel)) { v -> panel.write { showEditButton = v } }
     }
 }

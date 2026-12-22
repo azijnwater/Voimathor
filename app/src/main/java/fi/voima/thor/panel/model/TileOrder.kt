@@ -10,6 +10,8 @@ data class TileOrderState(
     val order: List<String>,
     val disabled: Set<String>,
     val known: Set<String>,
+    /** Tiles that start a new page even when the page before them has room. */
+    val pageStarts: Set<String> = emptySet(),
 ) {
     /** Keys currently enabled in [order] order. */
     fun enabledKeys(supportedKeys: Set<String> = PanelTile.allKeys): List<String> =
@@ -20,6 +22,9 @@ data class TileOrderState(
 
     /** Serialized CSV for `disabled_quick_tiles`. */
     fun disabledCsv(): String = TileOrder.toCsv(disabled)
+
+    /** Serialized CSV for `quick_tile_page_starts`. */
+    fun pageStartsCsv(): String = TileOrder.toCsv(order.filter { it in pageStarts })
 
     /** Serialized CSV for `known_quick_tiles`. */
     fun knownCsv(): String = TileOrder.toCsv(known)
@@ -67,6 +72,7 @@ object TileOrder {
         knownCsv: String?,
         supportedKeys: Set<String> = PanelTile.allKeys,
         extraSupportedKeys: Set<String> = emptySet(),
+        pageStartsCsv: String? = null,
     ): TileOrderState {
         val allSupported = LinkedHashSet<String>(supportedKeys.size + extraSupportedKeys.size).apply {
             addAll(supportedKeys)
@@ -124,6 +130,7 @@ object TileOrder {
             order = orderedList,
             disabled = normalizedDisabled.toSet(),
             known = updatedKnown.toSet(),
+            pageStarts = parseCsv(pageStartsCsv).filterTo(LinkedHashSet()) { it in knownRecognized },
         )
     }
 
@@ -150,6 +157,12 @@ object TileOrder {
             nextDisabled.add(key)
         }
         return state.copy(disabled = nextDisabled.toSet())
+    }
+
+    /** Puts a tile that isn't on the panel behind the others, so no tile the player knows moves for it. */
+    fun addLast(state: TileOrderState, key: String): TileOrderState {
+        if (key !in state.order || key !in state.disabled) return state
+        return state.copy(order = state.order - key + key, disabled = state.disabled - key, pageStarts = state.pageStarts - key)
     }
 
     /** Place at a final visible index without disturbing hidden keys relative to other unaffected keys. */
@@ -184,6 +197,40 @@ object TileOrder {
         val tile = PanelTile.fromKey(key)
         if (tile != null && tile.dualScreenOnly && !dualScreenMode) return@filter false
         true
+    }
+
+    /**
+     * The [visible] tiles in pages of at most [perPage]. A page starts where the last one is full or at one of
+     * [TileOrderState.pageStarts]; when that tile isn't shown now, at the next one that is.
+     */
+    fun pages(state: TileOrderState, visible: List<String>, perPage: Int): List<List<String>> {
+        val shown = visible.toSet()
+        val out = mutableListOf(mutableListOf<String>())
+        var start = false
+        for (key in state.order) {
+            if (key in state.pageStarts && key !in state.disabled) start = true
+            if (key !in shown) continue
+            if (out.last().isNotEmpty() && (start || out.last().size >= perPage.coerceAtLeast(1))) out += mutableListOf<String>()
+            start = false
+            out.last() += key
+        }
+        return out
+    }
+
+    /**
+     * [state] with exactly the tiles of [pages] on the panel, of the [visible] ones. Tiles that aren't shown now, such as
+     * one that needs both screens, keep their setting and follow behind. A page that is full needs no mark for the next.
+     */
+    fun withPages(state: TileOrderState, pages: List<List<String>>, visible: Set<String>, perPage: Int): TileOrderState {
+        val filled = pages.filter { it.isNotEmpty() }
+        val placed = filled.flatten()
+        if (placed.isEmpty()) return state
+        val starts = filled.zipWithNext { a, b -> b.first().takeIf { a.size < perPage } }.filterNotNull().toSet()
+        return state.copy(
+            order = placed + state.order.filter { it !in placed },
+            disabled = state.disabled - placed.toSet() + (visible - placed.toSet()),
+            pageStarts = starts,
+        )
     }
 
     /** Number of carousel pages needed for [tileCount] tiles at [perPage] tiles per page (minimum 1). */

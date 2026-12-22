@@ -12,6 +12,8 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -110,8 +112,8 @@ class SystemBackupResetUiTest {
         assertTrue("Expected onResetAll callback to be invoked", resetCalled)
         assertFalse("Expected onboardingDone=false after reset", core.settings.value.onboardingDone)
         assertFalse("Expected oledIdleAutoDim=false after reset", PanelRuntime.get(ctx).oledIdleAutoDim)
-        // Fresh SetupWizard Welcome step is now displayed
-        rule.onNodeWithText("Welcome to Voimathor").assertIsDisplayed()
+        // Setup starts again at its first step.
+        rule.onNodeWithText("简体中文").assertIsDisplayed()
     }
 
     @Test
@@ -141,6 +143,17 @@ class SystemBackupResetUiTest {
 
         assertTrue(PanelRuntime.get(ctx).oledIdleAutoDim)
         assertEquals(ClipLength.M5, ReplaySettings.get(ctx).value.length)
-        rule.onNodeWithText(fi.voima.thor.core.settings.AppConfigBackup.RESTORED).assertIsDisplayed()
+        // On the page, and in the notice banner's own window.
+        rule.onAllNodesWithText(fi.voima.thor.core.settings.AppConfigBackup.RESTORED).onFirst().assertIsDisplayed()
+    }
+
+    /** Android's file picker is an app of its own, and a player can have removed or disabled it. */
+    @Test
+    fun saveAndLoadDoNotCrashWithoutAFilePicker() {
+        org.robolectric.Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).checkActivities(true)
+        rule.setContent { VoimaTheme { Column { BackupAndResetSection(onResetAll = {}) } } }
+        rule.onNodeWithText("Save config").performClick()
+        rule.onNodeWithText("Load config").performClick()
+        rule.waitForIdle()
     }
 }

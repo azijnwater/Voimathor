@@ -43,7 +43,10 @@ object DaemonOp {
     const val READ_FILES_BATCH: Int = 19
     const val SAMPLE_POWER: Int = 20
 
-    fun isValid(op: Int): Boolean = op in PING..SAMPLE_POWER
+    /** Our input method and the player's. After the reply the connection carries [KeyboardRecord]s until it ends. */
+    const val OPEN_KEYBOARD: Int = 21
+
+    fun isValid(op: Int): Boolean = op in PING..OPEN_KEYBOARD
 
     fun isSlowOp(op: Int): Boolean = when (op) {
         PUT_SYSTEM_SETTING,
@@ -53,8 +56,30 @@ object DaemonOp {
         FORCE_STOP_PACKAGE,
         LOCK_SCREEN,
         GET_SF_FLIPS,
+        OPEN_KEYBOARD,
         -> true
         else -> false
+    }
+}
+
+/** What the open keyboard sends: a type and two signed 16-bit values. `voima_panel_keyboard.h` reads them. */
+object KeyboardRecord {
+    const val SIZE: Int = 5
+    const val KEY: Int = 1
+    const val MOVE: Int = 2
+    const val BUTTON: Int = 3
+    const val WHEEL: Int = 4
+    const val RELEASE_ALL: Int = 5
+
+    /** The app put the player's input method back itself. Without it the daemon does when the connection ends. */
+    const val CLOSED: Int = 6
+
+    fun encode(into: ByteArray, at: Int, type: Int, a: Int = 0, b: Int = 0) {
+        into[at] = type.toByte()
+        into[at + 1] = a.toByte()
+        into[at + 2] = (a shr 8).toByte()
+        into[at + 3] = b.toByte()
+        into[at + 4] = (b shr 8).toByte()
     }
 }
 

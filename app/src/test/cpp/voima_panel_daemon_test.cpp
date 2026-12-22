@@ -320,6 +320,35 @@ void testRefreezeSkipsVerificationWhenSuppressionOff() {
     CHECK(countLog("tcc-check") == 0);
 }
 
+// Before setup is finished, and with the takeover off, AYN's panel is the player's only one: it must keep running.
+void testRefreezeStopsStockOnlyWhileItIsTakenOver() {
+    pid_t stock = fork();
+    if (stock == 0) {
+        while (true) pause();
+    }
+    CHECK(stock > 0);
+    {
+        Harness h;
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            h.ctx.stockPkg = readProcCmdline(stock);
+            h.ctx.cachedStockPid = stock;
+        }
+        setSuppressionActive(h.ctx, false);
+        CHECK(setStockFrozenForBroadcast(h.ctx, false));
+        CHECK(setStockFrozenForBroadcast(h.ctx, true));
+        sleepMs(50);
+        CHECK(readProcState(stock) != 'T');
+
+        setSuppressionActive(h.ctx, true);
+        CHECK(setStockFrozenForBroadcast(h.ctx, true));
+        sleepMs(50);
+        CHECK(readProcState(stock) == 'T');
+    }
+    kill(stock, SIGKILL);
+    waitpid(stock, nullptr, 0);
+}
+
 void testWorkerStopReleasesWaiters() {
     bool result = true;
     {
@@ -376,9 +405,17 @@ void testRegisterAndUpdateWatchdogAcceptBothLegacyAndCompactPayloads() {
         return static_cast<int32_t>(readU32(hdr + 4));
     };
 
-    // 1) Compact REGISTER_CLIENT (without trailing reserved byte) succeeds.
+    // 1) Compact REGISTER_CLIENT (without trailing reserved byte) succeeds. The reply starts with the version, which is
+    //    all an older app reads, and then names the install that started this daemon.
+    char started[] = "--install=1766361600000";
+    char* args[] = {started, started};
+    parseArgs(2, args, ctx);
     handleRequest(ctx, sp[0], true, kOpRegisterClient, 1, registerPayload());
-    CHECK(readStatus(sp[1]) == kStatusOk);
+    uint8_t first[12 + 4 + 4 + 13]{};
+    CHECK(recv(sp[1], first, sizeof(first), 0) == static_cast<ssize_t>(sizeof(first)));
+    CHECK(static_cast<int32_t>(readU32(first + 4)) == kStatusOk);
+    CHECK(static_cast<int32_t>(readU32(first + 12)) == kProtocolVersion);
+    CHECK(std::string(reinterpret_cast<char*>(first + 20), 13) == "1766361600000");
     CHECK(ctx.controlFd == sp[0]);
 
     // 2) Legacy REGISTER_CLIENT (with trailing reserved byte) succeeds.
@@ -553,6 +590,8 @@ void testProcStatTruncationAndParsingHelpers() {
     CHECK(parseLeadingInt("43 %", v) && v == 43);
     CHECK(parseLeadingInt("  100%", v) && v == 100);
     CHECK(!parseLeadingInt("no-digits", v));
+    CHECK(!parseLeadingInt("-15 %", v));
+    CHECK(parseLeadingInt("999999999999999", v) && v >= 100);
 
     // parseThermalMilliC (exact ThermalZones.parseTempC rules)
     int32_t mc = 0;
@@ -733,6 +772,26 @@ void testSamplePowerSocketRoundTrip() {
         CHECK(id0 == 0 && b0 == 36 && t0 == 81);
         CHECK(id1 == 7 && b1 == 310 && t1 == 660);
 
+        // A broken sensor or another unit among the zones: Auto and the fan follow these, so only real temperatures count.
+        gFakeFiles["/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"] = "-15 %\n";
+        gFakeFiles["/sys/class/thermal/thermal_zone0/temp"] = "9999999\n";
+        gFakeFiles["/sys/class/thermal/thermal_zone1/temp"] = "72\n";
+        gFakeFiles["/sys/class/thermal/thermal_zone2/temp"] = "-273000\n";
+        handleRequest(ctx, sp[0], true, kOpSamplePower, 12, req);
+        CHECK(readFrame(sp[1], status, body));
+        CHECK(status == kStatusOk);
+        PayloadReader br{body.data(), body.size()};
+        CHECK(br.readI32(gpuBusy) && gpuBusy == -1);
+        CHECK(br.readI32(cpuC) && cpuC == 72);
+        CHECK(br.readI32(gpuC) && gpuC == INT32_MIN);
+
+        // 72 degrees against 55000 millidegrees.
+        gFakeFiles["/sys/class/thermal/thermal_zone0/temp"] = "55000\n";
+        handleRequest(ctx, sp[0], true, kOpSamplePower, 13, req);
+        CHECK(readFrame(sp[1], status, body));
+        PayloadReader mr{body.data(), body.size()};
+        CHECK(mr.readI32(gpuBusy) && mr.readI32(cpuC) && cpuC == 72);
+
         // Absent fields + readProcStat=false.
         std::vector<uint8_t> emptyReq;
         appendString(emptyReq, "");
@@ -799,9 +858,131 @@ void testSamplePowerSocketRoundTrip() {
     }
 }
 
+// A stock check that falls due while stock is thawed waits for the refreeze, so the loop sleeps until then.
+void testDueStockCheckDoesNotSpinWhileThawed() {
+    DaemonContext ctx;
+    int64_t now = nowMonotonicMs();
+    ctx.everRegistered = true;
+    ctx.controlFd = 1000;
+    ctx.interactive = true;
+    ctx.suppressionActive = true;
+    ctx.nextStockCheckAtMs = now - 10;
+    CHECK(computePollTimeoutMs(ctx, now) == 0);
+
+    ctx.broadcastThawed = true;
+    ctx.broadcastRefreezeAtMs = now + 300;
+    CHECK(computePollTimeoutMs(ctx, now) == 300);
+
+    ctx.broadcastThawed = false;
+    ctx.broadcastRefreezeAtMs = 0;
+    CHECK(computePollTimeoutMs(ctx, now) == 0);
+    ctx.controlFd = -1;
+}
+
+// ---- Keyboard and touchpad ----
+
+std::vector<struct input_event> drainEvents(int fd) {
+    std::vector<struct input_event> out;
+    struct input_event e {};
+    while (read(fd, &e, sizeof(e)) == static_cast<ssize_t>(sizeof(e))) {
+        if (e.type != EV_SYN) out.push_back(e);
+    }
+    return out;
+}
+
+void sendRecord(int fd, uint8_t type, int16_t a, int16_t b) {
+    uint8_t r[kRecordSize] = {type, static_cast<uint8_t>(a & 0xFF), static_cast<uint8_t>((a >> 8) & 0xFF),
+                              static_cast<uint8_t>(b & 0xFF), static_cast<uint8_t>((b >> 8) & 0xFF)};
+    CHECK(write(fd, r, sizeof(r)) == static_cast<ssize_t>(sizeof(r)));
+}
+
+struct FakeDevices {
+    int keys[2];
+    int mouse[2];
+    int link[2];
+    VirtualInput input;
+    FakeDevices() {
+        CHECK(pipe2(keys, O_NONBLOCK) == 0);
+        CHECK(pipe2(mouse, O_NONBLOCK) == 0);
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, link) == 0);
+        input.keyboard = keys[1];
+        input.mouse = mouse[1];
+    }
+    ~FakeDevices() {
+        for (int fd : {keys[0], keys[1], mouse[0], mouse[1], link[0]}) close(fd);
+    }
+};
+
+void testLostKeyboardConnectionReleasesEverything() {
+    FakeDevices d;
+    sendRecord(d.link[1], kRecordKey, KEY_W, 1);
+    sendRecord(d.link[1], kRecordKey, KEY_LEFTSHIFT, 1);
+    sendRecord(d.link[1], kRecordButton, 1, 1);
+    // A record cut off by the crash changes nothing.
+    uint8_t half[2] = {kRecordKey, KEY_A};
+    CHECK(write(d.link[1], half, sizeof(half)) == 2);
+    close(d.link[1]);
+    CHECK(!pumpRecords(d.link[0], d.input));
+    CHECK(d.input.downCount() == 0);
+    auto keys = drainEvents(d.keys[0]);
+    CHECK(keys.size() == 4);
+    CHECK(keys[0].code == KEY_W && keys[0].value == 1);
+    CHECK(keys[2].value == 0 && keys[3].value == 0);
+    auto mouse = drainEvents(d.mouse[0]);
+    CHECK(mouse.size() == 2 && mouse[1].code == BTN_RIGHT && mouse[1].value == 0);
+}
+
+void testKeyboardRecords() {
+    FakeDevices d;
+    sendRecord(d.link[1], kRecordKey, KEY_A, 1);
+    sendRecord(d.link[1], kRecordKey, KEY_A, 1);  // Already down.
+    sendRecord(d.link[1], kRecordKey, KEY_A, 0);
+    sendRecord(d.link[1], kRecordKey, KEY_A, 0);  // Already up.
+    sendRecord(d.link[1], kRecordKey, KEY_POWER, 1);
+    sendRecord(d.link[1], kRecordKey, KEY_Q, 1);
+    sendRecord(d.link[1], kRecordKey, -5, 1);
+    sendRecord(d.link[1], kRecordButton, 9, 1);
+    sendRecord(d.link[1], kRecordMove, -300, 7);
+    sendRecord(d.link[1], kRecordWheel, 0, -2);
+    sendRecord(d.link[1], kRecordClosed, 0, 0);
+    close(d.link[1]);
+    CHECK(pumpRecords(d.link[0], d.input));
+    CHECK(drainEvents(d.keys[0]).size() == 2);
+    auto mouse = drainEvents(d.mouse[0]);
+    CHECK(mouse.size() == 3);
+    CHECK(mouse[0].code == REL_X && mouse[0].value == -300);
+    CHECK(mouse[1].code == REL_Y && mouse[1].value == 7);
+    CHECK(mouse[2].code == REL_WHEEL && mouse[2].value == -2);
+}
+
+void testKeyboardKeysAndMap() {
+    // Linux's Q makes Android restart apps; its stand-in types Q instead.
+    CHECK(!isKeyboardKey(KEY_Q));
+    CHECK(isKeyboardKey(kStandInForQ));
+    for (int k : {KEY_W, KEY_ESC, KEY_SPACE, KEY_LEFTALT, KEY_F1, KEY_F10, KEY_F11, KEY_F12, KEY_UP, KEY_DELETE, KEY_BACK, KEY_HOMEPAGE, KEY_APPSELECT}) CHECK(isKeyboardKey(k));
+    for (int k : {0, KEY_POWER, KEY_SLEEP, KEY_SYSRQ, KEY_VOLUMEUP, KEY_WAKEUP}) CHECK(!isKeyboardKey(k));
+    CHECK(withStandInForQ("type FULL\n\nkey A {\n}\n") == "type FULL\n\nmap key 183 Q\n\nkey A {\n}\n");
+    CHECK(withStandInForQ("nothing here").empty());
+}
+
+void testInputMethodRestoreDecision() {
+    const std::string ours = "fi.voima.thor/.panel.keyboard.KeyboardIme";
+    CHECK(needsInputMethodRestore(ours, ours));
+    CHECK(needsInputMethodRestore("", ours));
+    CHECK(needsInputMethodRestore("null", ours));
+    CHECK(!needsInputMethodRestore("com.example.keys/.Ime", ours));  // Theirs already, or picked meanwhile.
+    CHECK(isValidInputMethodId(ours));
+    CHECK(isValidInputMethodId("com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME"));
+    for (const char* bad : {"", "nopackage", "a.b/", "--user/0", "a.b/c;reboot", "a.b/c d"}) CHECK(!isValidInputMethodId(bad));
+}
+
 }  // namespace
 
 int main() {
+    testLostKeyboardConnectionReleasesEverything();
+    testKeyboardRecords();
+    testKeyboardKeysAndMap();
+    testInputMethodRestoreDecision();
     testFocusLockResetNeedsCleanSingleScreenRead();
     testStaleDisconnectIgnoredAfterReRegistration();
     testRegisterAndUpdateWatchdogAcceptBothLegacyAndCompactPayloads();
@@ -816,8 +997,10 @@ int main() {
     testSuppressRequestsCoalesce();
     testRefreezeRepliesWithoutWaitingForVerification();
     testRefreezeSkipsVerificationWhenSuppressionOff();
+    testRefreezeStopsStockOnlyWhileItIsTakenOver();
     testWorkerStopReleasesWaiters();
     testRequestAfterWorkerExitDoesNotHang();
+    testDueStockCheckDoesNotSpinWhileThawed();
     if (failures == 0) {
         printf("voima_panel_daemon_test: all passed\n");
         return 0;

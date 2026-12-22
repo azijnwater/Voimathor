@@ -28,7 +28,7 @@ data class AutoSample(
 /** The controller's output after a step. */
 data class AutoStep(val gpuLevel: Int, val park: Boolean, val cooling: Boolean, val notRendering: Boolean)
 
-/** Section 6's numbers per priority. */
+/** How cautious Auto is, per priority. */
 data class PriorityRule(val steadyTicks: Int, val busyUnder: Int, val lateAllowed: Int) {
     companion object {
         fun of(p: Priority) = when (p) {
@@ -40,7 +40,7 @@ data class PriorityRule(val steadyTicks: Int, val busyUnder: Int, val lateAllowe
 }
 
 /**
- * Section 6: holds [targetFps] at the lowest GPU level that keeps frames on time, and parks the big core while the
+ * Holds [targetFps] at the lowest GPU level that keeps frames on time, and parks the big core while the
  * game doesn't need it. Levels count from 0 (fastest) to [slowest]. Stepped once per second; ticks are seconds.
  * [fromMemory] says [startLevel] came from a remembered level, which a miss in the first 10 ticks forgets.
  */

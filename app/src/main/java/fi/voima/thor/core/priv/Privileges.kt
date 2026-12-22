@@ -1,5 +1,8 @@
 package fi.voima.thor.core.priv
 
+import fi.voima.thor.core.str
+import androidx.annotation.StringRes
+import fi.voima.thor.R
 import android.Manifest
 import android.app.AppOpsManager
 import android.content.Context
@@ -17,19 +20,28 @@ import fi.voima.thor.core.root.RootClient
  * and secure settings (the panel).
  * With PServer present, [grantAll] grants everything in one pass; each item also has a manual fallback.
  */
-enum class Grant(val title: String, val why: String) {
-    PSERVER("Root access", "Built into the Thor. Clocks, fan, radios and screens"),
-    OVERLAY("Display over other apps", "Bottom screen panel and in-game overlay"),
-    USAGE("Usage access", "Per-game settings"),
-    NOTIFICATIONS("Notifications", "Keeps Voimathor running"),
-    BATTERY("Unrestricted battery", "Keeps Voimathor running during sleep"),
-    SECURE_SETTINGS("Write secure settings", "Bottom screen toggles"),
-    SYSTEM_SETTINGS("Modify system settings", "Display modes and brightness"),
-    BLUETOOTH("Nearby devices", "Bluetooth toggle"),
+enum class Grant(@StringRes private val titleRes: Int, @StringRes private val whyRes: Int) {
+    PSERVER(R.string.root_access, R.string.built_into_the_thor_clocks_fan_radios_and),
+    OVERLAY(R.string.display_over_other_apps, R.string.bottom_screen_panel_and_in_game_overlay),
+    USAGE(R.string.usage_access, R.string.per_game_settings),
+    NOTIFICATIONS(R.string.notifications, R.string.keeps_voimathor_running),
+    BATTERY(R.string.unrestricted_battery, R.string.keeps_voimathor_running_during_sleep),
+    SECURE_SETTINGS(R.string.write_secure_settings, R.string.bottom_screen_toggles),
+    SYSTEM_SETTINGS(R.string.modify_system_settings, R.string.display_modes_and_brightness),
+    BLUETOOTH(R.string.nearby_devices, R.string.bluetooth_toggle);
+
+    val title: String get() = str(titleRes)
+    val why: String get() = str(whyRes)
 }
 
 object Privileges {
-    fun status(context: Context): Map<Grant, Boolean> = Grant.entries.associateWith { has(context, it) }
+    /** What [status] found the last time, for a page to show while it asks again. Empty before the first time. */
+    @Volatile var last: Map<Grant, Boolean> = emptyMap()
+        private set
+
+    /** Asks root, which can take seconds. Run off the main thread. */
+    fun status(context: Context): Map<Grant, Boolean> =
+        Grant.entries.associateWith { has(context, it) }.also { last = it }
 
     fun has(context: Context, g: Grant): Boolean = when (g) {
         Grant.PSERVER -> RootClient.shared.available()

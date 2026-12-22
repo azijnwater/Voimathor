@@ -1,5 +1,9 @@
 package fi.voima.thor.replay
 
+import fi.voima.thor.core.hangUp
+import fi.voima.thor.ui.fmt1
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.content.Context
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
@@ -11,6 +15,12 @@ import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.security.SecureRandom
 
+/** One capture session lifecycle, abstracted so [Replay] startup/cancellation races can be tested on the host. */
+internal interface SessionHandle {
+    fun start(): ReplayProblem?
+    fun stop()
+}
+
 /**
  * One run of the capture process feeding a [SegmentRing] owned by [Replay]. [start] launches the root process and
  * connects; a reader thread then moves every sample into the ring until [stop], or until the stream ends, which
@@ -21,13 +31,15 @@ class ReplaySession(
     private val prefs: ReplayPrefs,
     val ring: SegmentRing,
     private val onEnd: (ReplayProblem) -> Unit,
-) {
+) : SessionHandle {
+    private val stateLock = Any()
     private var socket: LocalSocket? = null
     private var reader: Thread? = null
     @Volatile private var stopping = false
 
     /** Blocks for up to a few seconds. Null once samples can flow, or why the session could not start. */
-    fun start(): ReplayProblem? {
+    override fun start(): ReplayProblem? {
+        if (stopping) return ReplayProblem.Stopped
         val budget = if (ring.inMemory) {
             SegmentRing.clipBytes(prefs.length.us, prefs.savedBitsPerSecond) + SPARE_BYTES
         } else {
@@ -44,16 +56,25 @@ class ReplaySession(
         val line = "CLASSPATH=$apk /system/bin/app_process /system/bin ${CaptureMain::class.java.name} ${args.toArgs().joinToString(" ")} >/dev/null 2>&1 &\n"
         if (RootClient.shared.runScript(app.filesDir, "replay_capture.sh", line).isFailure) return ReplayProblem.NoRoot
 
-        val s = connect(name) ?: return ReplayProblem.Capture
-        socket = s
-        reader = Thread({ readLoop(s) }, "replay-reader").apply { start() }
+        val s = connect(name) ?: return if (stopping) ReplayProblem.Stopped else ReplayProblem.Capture
+        synchronized(stateLock) {
+            if (stopping) {
+                runCatching { s.close() }
+                return ReplayProblem.Stopped
+            }
+            socket = s
+            reader = Thread({ readLoop(s) }, "replay-reader").apply { start() }
+        }
         return null
     }
 
-    fun stop() {
-        stopping = true
-        runCatching { socket?.close() }
-        runCatching { reader?.join(1_000) }
+    override fun stop() {
+        val (s, r) = synchronized(stateLock) {
+            stopping = true
+            socket to reader
+        }
+        runCatching { s?.hangUp() }
+        runCatching { r?.join(1_000) }
     }
 
     /** The capture process needs about a second to start its VM; keep trying for a few. */
@@ -137,19 +158,19 @@ sealed interface ReplayProblem {
     val message: String
 
     data object NoRoot : ReplayProblem {
-        override val message = "Replay needs the Thor's built-in root, which isn't answering. Open Voimathor, go to System > Permissions and setup and check again."
+        override val message: String get() = str(R.string.replay_needs_the_thors_built_in_root_which)
     }
 
     data class NoSpace(val needBytes: Long) : ReplayProblem {
         override val message: String
-            get() = "Replay needs %.1f GB free. Free up space, or pick a shorter length or lower quality.".format(needBytes / 1e9)
+            get() = str(R.string.replay_needs_x_gb_free, fmt1(needBytes / 1e9))
     }
 
     data object Capture : ReplayProblem {
-        override val message = "The screen recorder didn't start. Turn replay off and on; if it keeps failing, restart the Thor."
+        override val message: String get() = str(R.string.the_screen_recorder_didnt_start_turn_replay)
     }
 
     data object Stopped : ReplayProblem {
-        override val message = "Replay stopped unexpectedly. Turn it off and on to start it again."
+        override val message: String get() = str(R.string.replay_stopped_unexpectedly_turn_it_off_and)
     }
 }

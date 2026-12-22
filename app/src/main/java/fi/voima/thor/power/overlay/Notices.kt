@@ -66,6 +66,8 @@ class NoticePresenter(
         showing?.takeIf { it !== w }?.hide()
         w.show()
         if (!w.attached) {
+            hosts.remove(display)
+            w.remove()
             showing = null
             fallback(text)
             return

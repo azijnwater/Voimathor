@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.assistant
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
@@ -12,6 +14,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.BuildConfig
 import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.theme.ThorMetrics
@@ -45,6 +49,18 @@ internal fun rememberReconnector(panel: PanelSettings): Reconnector {
     return remember(panel) { Reconnector(panel) { block -> scope.launch { block() } } }
 }
 
+/** Use the live connection immediately, while the slower root and stock panel checks run. */
+@Composable
+internal fun PanelSettings.connectionStatus(): Boolean {
+    val connected by connection.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    LifecycleResumeEffect(this, connected) {
+        val job = scope.launch { refreshStatus() }
+        onPauseOrDispose { job.cancel() }
+    }
+    return connected
+}
+
 /**
  * The bottom screen panel's connection, on System > Diagnostics: whether the helper that draws the panel is running,
  * what it needs and what it replaced. When the helper is down, Reconnect comes first; when it is up, it stays available
@@ -53,52 +69,52 @@ internal fun rememberReconnector(panel: PanelSettings): Reconnector {
 @Composable
 internal fun PanelConnection(panel: PanelSettings) {
     val reconnect = rememberReconnector(panel)
-    val label = if (reconnect.busy) "Reconnecting…" else "Reconnect"
+    val connected = panel.connectionStatus()
+    val label = if (reconnect.busy) str(R.string.reconnecting) else str(R.string.reconnect)
 
-    if (!panel.helperConnected) {
+    if (!connected) {
         Section("") {
-            SettingRow("The panel is not connected", "The bottom screen panel and its tiles stay off until the helper runs.") {
+            SettingRow(str(R.string.the_panel_is_not_connected), str(R.string.the_bottom_screen_panel_and_its_tiles_stay)) {
                 PrimaryButton(label, enabled = !reconnect.busy) { reconnect.run() }
             }
         }
     }
 
-    Section("Bottom screen panel") {
-        SettingRow("Panel helper", "Draws the panel on the bottom screen.") {
+    Section(str(R.string.bottom_screen_panel)) {
+        SettingRow(str(R.string.panel_helper), str(R.string.draws_the_panel_on_the_bottom_screen)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusState(if (panel.helperConnected) "Connected" else "Disconnected", panel.helperConnected)
-                if (panel.helperConnected) {
+                StatusState(if (connected) str(R.string.connected) else str(R.string.disconnected), connected)
+                if (connected) {
                     Spacer(Modifier.width(12.dp))
                     SmallButton(label, enabled = !reconnect.busy) { reconnect.run() }
                 }
             }
         }
         StatusRow(
-            "Root access",
-            "Built into the Thor. Starts the helper and lets the panel take over the AYN button.",
-            if (panel.rootAvailable) "Available" else "Unavailable",
+            str(R.string.root_access),
+            str(R.string.built_into_the_thor_starts_the_helper_and),
+            if (panel.rootAvailable) str(R.string.available) else str(R.string.unavailable),
             panel.rootAvailable,
         )
         val stock = when {
-            !panel.helperConnected -> "Unknown"
-            panel.stockDisabled -> "Replaced"
-            else -> "Active"
+            !connected -> str(R.string.unknown)
+            panel.stockDisabled -> str(R.string.replaced)
+            else -> str(R.string.active)
         }
         StatusRow(
-            "Stock assistant",
-            "AYN's own panel. Replaced while this panel owns the AYN button.",
+            str(R.string.stock_assistant),
+            str(R.string.ayns_own_panel_replaced_while_this_panel),
             stock,
-            panel.helperConnected && panel.stockDisabled == panel.runtime.replaceStockPreferred,
+            connected && panel.stockDisabled == panel.runtime.takesOverStock,
         )
     }
 
-    Section("Device") {
+    Section(str(R.string.device)) {
         SettingRow(
-            "Displays (AYN Thor)",
-            "Top display ${Thor.TOP_DISPLAY}, bottom display ${Thor.BOTTOM_DISPLAY}; bottom " +
-                "${ThorMetrics.THOR_BOTTOM_WIDTH_PX}x${ThorMetrics.THOR_BOTTOM_HEIGHT_PX} at ${ThorMetrics.THOR_DPI.toInt()} dpi",
+            str(R.string.displays_ayn_thor),
+            str(R.string.top_display_x_bottom_display_x_bottom_x_x_x, Thor.TOP_DISPLAY, Thor.BOTTOM_DISPLAY, ThorMetrics.THOR_BOTTOM_WIDTH_PX, ThorMetrics.THOR_BOTTOM_HEIGHT_PX, ThorMetrics.THOR_DPI.toInt()),
         )
-        SettingRow("App version", "${BuildConfig.APPLICATION_ID} · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        SettingRow(str(R.string.app_version), "${BuildConfig.APPLICATION_ID} · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
     }
 }
 

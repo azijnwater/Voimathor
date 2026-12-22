@@ -1,5 +1,8 @@
 package fi.voima.thor.core.settings
 
+import fi.voima.thor.core.str
+import androidx.annotation.StringRes
+import fi.voima.thor.R
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,10 +25,13 @@ data class Settings(
 )
 
 /** Light, dark, or the system's night mode. */
-enum class AppTheme(val label: String) {
-    LIGHT("Light"),
-    DARK("Dark"),
-    SYSTEM("Follow system");
+enum class AppTheme(@StringRes private val labelRes: Int) {
+    LIGHT(R.string.light),
+    DARK(R.string.dark),
+    SYSTEM(R.string.follow_system);
+
+    val label: String get() = str(labelRes)
+
 
     fun dark(systemDark: Boolean): Boolean = this == DARK || this == SYSTEM && systemDark
 

@@ -14,11 +14,31 @@ import fi.voima.thor.update.UpdateProblem
 import fi.voima.thor.update.UpdateState
 import fi.voima.thor.update.Version
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.TimeZone
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class BugReportTest {
+    @Test fun onlyLiteReportsProbeTheHardware() {
+        var reads = 0
+        val probe = { reads++; "hardware" }
+        assertNull(BugReport.liteHardware(false, probe))
+        assertEquals(0, reads)
+        assertEquals("Thor Lite hardware" to "hardware", BugReport.liteHardware(true, probe))
+        assertEquals(1, reads)
+    }
+
+    @Test fun failedSectionsKeepTheErrorTypeWithoutCopyingPrivateDetails() {
+        val section = BugReport.liteHardware(true) { error("cannot read /sdcard/Download/secret.txt") }
+        assertEquals("Thor Lite hardware" to "Could not read: IllegalStateException", section)
+    }
+
     @Test fun oneTextWithTheAppTheDeviceAndEverySection() {
         val text = BugReport.text(
             about = listOf("App version" to "1.0.0 (100)", "Build type" to "release", "Build fingerprint" to "ayn/thor/kalama:13"),
@@ -51,6 +71,7 @@ class BugReportTest {
                 replaceStock = true,
                 pressOpensPanel = true,
                 holdTurnsBottomOff = false,
+                keyboardForTextFields = true,
                 panelStyle = "Voima Style",
                 font = "Fredoka",
                 theme = "Dark OLED (3)",
@@ -67,6 +88,7 @@ class BugReportTest {
             Use this panel for the AYN button: on
             Press opens or closes the panel: on
             Hold turns off the bottom screen: off
+            Keyboard for every text field: on
             Panel style: Voima Style
             Font: Fredoka
             Theme: Dark OLED (3)
@@ -252,7 +274,7 @@ class BugReportTest {
     @Test fun updaterStatesReadPlainly() {
         val release = Release(Version(1, 0, 2), ReleaseApk("Voimathor-1.0.2.apk", 1, null, "https://example.invalid/a"))
         assertEquals("1.0.2 available", BugReport.updaterText(UpdateState.Available(release)))
-        assertEquals("off in this build", BugReport.updaterText(UpdateState.Off))
+        assertEquals("off in this build", BugReport.updaterText(UpdateState.Off.DEBUG))
         assertEquals(
             "failed: Can't reach GitHub (timeout to <ip>)",
             BugReport.updaterText(UpdateState.Failed(UpdateProblem.OFFLINE, "timeout to 140.82.121.6")),

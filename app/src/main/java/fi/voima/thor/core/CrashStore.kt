@@ -14,14 +14,14 @@ data class Crash(val atMs: Long, val thread: String, val exception: String, val 
  */
 class CrashStore(private val file: File, private val now: () -> Long = System::currentTimeMillis) {
     @Synchronized fun record(thread: String, error: Throwable) {
-        val crash = Crash(now(), oneLine(thread), oneLine(error.javaClass.name), trace(error))
+        val crash = Crash(now(), scrubLine(thread), oneLine(error.javaClass.name), trace(error))
         val kept = (listOf(crash) + all()).take(KEEP)
+        val tmp = File(file.path + ".tmp")
         runCatching {
             file.parentFile?.mkdirs()
-            val tmp = File(file.path + ".tmp")
             tmp.writeText(kept.joinToString(SEPARATOR) { "${it.atMs}\n${it.thread}\n${it.exception}\n${it.trace}" })
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
+        }.onFailure { tmp.delete() }
     }
 
     /** Newest first; empty when there is no file or it can't be read. */
@@ -30,7 +30,8 @@ class CrashStore(private val file: File, private val now: () -> Long = System::c
         return text.split(SEPARATOR).mapNotNull { block ->
             val lines = block.split('\n', limit = 4)
             val at = lines.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
-            Crash(at, lines.getOrElse(1) { "" }, lines.getOrElse(2) { "" }, lines.getOrElse(3) { "" })
+            // Older files kept the original thread name. Clean it before reporting or saving it again.
+            Crash(at, scrubLine(lines.getOrElse(1) { "" }), lines.getOrElse(2) { "" }, lines.getOrElse(3) { "" })
         }.take(KEEP)
     }
 
@@ -46,15 +47,16 @@ class CrashStore(private val file: File, private val now: () -> Long = System::c
             first = false
             e = e.cause
         }
-        return lines.take(MAX_FRAMES).joinToString("\n") { ReportScrub.scrub(oneLine(it).take(MAX_LINE)) }
+        return lines.take(MAX_FRAMES).joinToString("\n", transform = ::scrubLine)
     }
+
+    private fun scrubLine(s: String) = ReportScrub.scrub(oneLine(ReportScrub.clipLine(s)))
 
     private fun oneLine(s: String) = s.replace('\n', ' ').replace('\r', ' ').replace(SEPARATOR_CHAR, ' ')
 
     companion object {
         const val KEEP = 3
         const val MAX_FRAMES = 40
-        private const val MAX_LINE = 300
         private const val SEPARATOR_CHAR = '\u001E'
         private const val SEPARATOR = "\n$SEPARATOR_CHAR\n"
         const val FILE_NAME = "crashes.txt"

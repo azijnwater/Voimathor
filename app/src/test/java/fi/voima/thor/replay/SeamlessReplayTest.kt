@@ -4,10 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
 
 class SeamlessReplayTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -295,5 +298,448 @@ class SeamlessReplayTest {
             assertTrue("non-monotonic audio at $i: ${emitted[i - 1].first} -> ${emitted[i].first}", dt > 0L)
             assertTrue("audio gap too large at $i: $dt us", dt <= 45_000L)
         }
+    }
+
+    @Test
+    fun `pre-roll audio from new session after quality change cannot invert audio PTS or poison new segment`() {
+        val ring = SegmentRing.inMemory(windowUs = 30 * sec, segmentUs = 10 * sec)
+        ring.setFormat(Track.VIDEO, fmt720)
+        ring.setFormat(Track.AUDIO, fmtAac)
+        ring.append(Record.Sample(Track.VIDEO, 0L, key = true, ByteArray(64)))
+        ring.append(Record.Sample(Track.AUDIO, 500_000L, key = false, ByteArray(16)))
+        ring.append(Record.Sample(Track.AUDIO, 9_950_000L, key = false, ByteArray(16)))
+        ring.append(Record.Sample(Track.VIDEO, 10_000_000L, key = false, ByteArray(64)))
+
+        // Quality change restarts capture after a 2 s gap.
+        ring.beginSession()
+        ring.setFormat(Track.VIDEO, fmt1080)
+        ring.setFormat(Track.AUDIO, fmtAac)
+        // Session 2 video keyframe arrives at 12.0s (bridged to 10.033333s).
+        ring.append(Record.Sample(Track.VIDEO, 12_000_000L, key = true, ByteArray(64)))
+        // Audio thread delivers a 100 ms pre-roll chunk stamped 11.9s (adjusted 9.933333s < 9.95s and < seg2.startUs).
+        ring.append(Record.Sample(Track.AUDIO, 11_900_000L, key = false, ByteArray(16)))
+        // Normal audio chunk at 12.05s (adjusted 10.083333s).
+        ring.append(Record.Sample(Track.AUDIO, 12_050_000L, key = false, ByteArray(16)))
+
+        val fullPlan = ring.plan(30 * sec)!!
+        val audioPts = mutableListOf<Long>()
+        val videoPts = mutableListOf<Long>()
+        fullPlan.forEachSample { s ->
+            if (s.track == Track.AUDIO) audioPts += s.ptsUs else videoPts += s.ptsUs
+        }
+        for (i in 1 until audioPts.size) {
+            assertTrue("audio PTS must stay strictly monotonic: ${audioPts[i - 1]} -> ${audioPts[i]}", audioPts[i] > audioPts[i - 1])
+        }
+        assertEquals(3, audioPts.size)
+        assertEquals(3, videoPts.size)
+        ring.release(fullPlan)
+    }
+
+    @Test
+    fun `interrupted disk write abandons failed stream so earlier footage stays readable and next keyframe recovers`() {
+        val dir = tmp.newFolder()
+        var failAfterBytes = Long.MAX_VALUE
+        val ring = SegmentRing(
+            dir = dir,
+            windowUs = 30 * sec,
+            segmentUs = 10 * sec,
+            openSegmentStream = { file ->
+                val raw = java.io.FileOutputStream(file)
+                object : java.io.FilterOutputStream(raw) {
+                    private var written = 0L
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        if (written + len > failAfterBytes) {
+                            val partial = (failAfterBytes - written).toInt().coerceAtLeast(0)
+                            if (partial > 0) {
+                                out.write(b, off, partial)
+                                written += partial
+                            }
+                            throw java.io.IOException("simulated ENOSPC")
+                        }
+                        out.write(b, off, len)
+                        written += len
+                    }
+                }
+            },
+        )
+        ring.setFormat(Track.VIDEO, fmt720)
+        // A failed first keyframe has no usable data and must not leave a file for each retry.
+        failAfterBytes = 50L
+        val firstWrite = runCatching { ring.append(Record.Sample(Track.VIDEO, 0L, key = true, ByteArray(400_000))) }
+        assertTrue(firstWrite.exceptionOrNull() is java.io.IOException)
+        assertTrue(dir.listFiles()!!.isEmpty())
+        assertNull(ring.plan(30 * sec))
+
+        failAfterBytes = Long.MAX_VALUE
+        // Write two healthy video samples and flush to disk.
+        ring.append(Record.Sample(Track.VIDEO, 0L, key = true, ByteArray(100)))
+        ring.append(Record.Sample(Track.VIDEO, 33_333L, key = false, ByteArray(100)))
+        ring.flush()
+
+        // Next huge write exceeds BufferedOutputStream (256 KiB) and fails mid-sample with IOException.
+        failAfterBytes = 300_000L
+        var failed = false
+        try {
+            ring.append(Record.Sample(Track.VIDEO, 66_666L, key = true, ByteArray(400_000)))
+        } catch (_: java.io.IOException) {
+            failed = true
+        }
+        assertTrue("expected simulated IOException", failed)
+
+        // Space freed: non-keyframe is ignored while awaiting fresh segment; next keyframe opens a clean new segment.
+        failAfterBytes = Long.MAX_VALUE
+        ring.append(Record.Sample(Track.VIDEO, 100_000L, key = false, ByteArray(100)))
+        ring.append(Record.Sample(Track.VIDEO, 133_333L, key = true, ByteArray(100)))
+
+        val plan = ring.plan(30 * sec)!!
+        val samples = buildList { plan.forEachSample { add(it) } }
+        assertEquals("two pre-failure samples plus recovered keyframe must read cleanly", 3, samples.size)
+        assertEquals(listOf(0L, 33_333L, 133_333L), samples.map { it.ptsUs })
+        ring.release(plan)
+    }
+
+    @Test
+    fun `clip writer rejects format-only muxer with zero video samples`() {
+        var threwFormatOnly = false
+        try {
+            ClipWriter.requireVideoWritten(muxerStarted = true, videoSamples = 0)
+        } catch (_: java.io.IOException) {
+            threwFormatOnly = true
+        }
+        assertTrue("muxerStarted=true with 0 video samples must fail", threwFormatOnly)
+
+        var threwUnstarted = false
+        try {
+            ClipWriter.requireVideoWritten(muxerStarted = false, videoSamples = 0)
+        } catch (_: java.io.IOException) {
+            threwUnstarted = true
+        }
+        assertTrue("muxerStarted=false with 0 video samples must fail", threwUnstarted)
+
+        // Valid clip with at least one video sample succeeds.
+        ClipWriter.requireVideoWritten(muxerStarted = true, videoSamples = 1)
+    }
+
+    @Test
+    fun `rapid toggles and overlapping saves reclaim slabs and delete disk ring directory on final release`() {
+        // 1. In-memory rapid quality/window toggles + overlapping save plans must bound slab allocations and reclaim pool.
+        val memRing = SegmentRing.inMemory(windowUs = 10 * sec, segmentUs = 2 * sec)
+        val formats = listOf(fmt720, fmt1080)
+        var pts = 0L
+        val payload = ByteArray(16_384)
+        val plans = mutableListOf<ClipPlan>()
+        for (cycle in 0 until 12) {
+            if (cycle > 0) memRing.beginSession()
+            memRing.setFormat(Track.VIDEO, formats[cycle % formats.size])
+            memRing.setWindowUs(if (cycle % 2 == 0) 6 * sec else 10 * sec)
+            for (f in 0 until 20) {
+                memRing.append(Record.Sample(Track.VIDEO, pts, key = (f % 10 == 0), payload))
+                pts += 50_000L
+            }
+            memRing.plan(5 * sec)?.let { plans += it }
+            if (plans.size > 2) memRing.release(plans.removeAt(0))
+        }
+        memRing.close()
+        plans.forEach { memRing.release(it) }
+        memRing.trimPool(0)
+        assertEquals("all pooled slabs must be dropped after trimPool(0)", 0, memRing.pooledSlabCount)
+        assertTrue("slab reuse must stay bounded across 12 rapid toggles (was ${memRing.allocatedSlabCount})", memRing.allocatedSlabCount <= 40)
+
+        // 2. Disk-backed ring closed while a save plan is still pinned must keep files until release, then delete its dir.
+        val diskDir = java.io.File(tmp.root, "disk-ring-stress")
+        val diskRing = SegmentRing(diskDir, windowUs = 10 * sec, segmentUs = 2 * sec, deleteDirOnClose = true)
+        diskRing.setFormat(Track.VIDEO, fmt720)
+        diskRing.append(Record.Sample(Track.VIDEO, 0L, key = true, ByteArray(1024)))
+        diskRing.append(Record.Sample(Track.VIDEO, 1_000_000L, key = false, ByteArray(1024)))
+        val pinned = diskRing.plan(10 * sec)!!
+        diskRing.close()
+        assertTrue("disk dir must remain while save plan is pinned", diskDir.exists())
+        val count = buildList { pinned.forEachSample { add(it) } }.size
+        assertEquals(2, count)
+        diskRing.release(pinned)
+        assertFalse("disk dir must be deleted once final pinned plan releases", diskDir.exists())
+    }
+
+    @Test
+    fun `failed openSegmentStream during session start or rotation keeps old segment readable and recovers`() {
+        val dir = tmp.newFolder()
+        var failNextOpen = false
+        val ring = SegmentRing(
+            dir = dir,
+            windowUs = 30 * sec,
+            segmentUs = 10 * sec,
+            openSegmentStream = { file ->
+                if (failNextOpen) {
+                    failNextOpen = false
+                    throw java.io.IOException("simulated open failure")
+                }
+                java.io.FileOutputStream(file)
+            },
+        )
+        ring.setFormat(Track.VIDEO, fmt720)
+        ring.append(Record.Sample(Track.VIDEO, 0L, key = true, ByteArray(100)))
+        ring.append(Record.Sample(Track.VIDEO, 5 * sec, key = false, ByteArray(100)))
+
+        // 1. Periodic rotation fails on openSegmentStream: old segment stays readable, ring awaits next keyframe.
+        failNextOpen = true
+        var rotationFailed = false
+        try {
+            ring.append(Record.Sample(Track.VIDEO, 11 * sec, key = true, ByteArray(100)))
+        } catch (_: java.io.IOException) {
+            rotationFailed = true
+        }
+        assertTrue("expected open failure on periodic rotation", rotationFailed)
+
+        // Old segment is still intact and readable immediately after the failed open.
+        val midPlan = ring.plan(30 * sec)!!
+        val midPts = buildList { midPlan.forEachSample { add(it.ptsUs) } }
+        assertEquals(listOf(0L, 5 * sec), midPts)
+        ring.release(midPlan)
+
+        // Non-keyframe after failed open is ignored; next keyframe opens a fresh segment cleanly.
+        ring.append(Record.Sample(Track.VIDEO, 12 * sec, key = false, ByteArray(100)))
+        ring.append(Record.Sample(Track.VIDEO, 13 * sec, key = true, ByteArray(100)))
+
+        // 2. beginSession() followed by failed openSegmentStream must keep awaitingSessionKeyframe=true.
+        ring.beginSession()
+        ring.setFormat(Track.VIDEO, fmt1080)
+        failNextOpen = true
+        var sessionOpenFailed = false
+        try {
+            ring.append(Record.Sample(Track.VIDEO, 1_000_000L, key = true, ByteArray(100)))
+        } catch (_: java.io.IOException) {
+            sessionOpenFailed = true
+        }
+        assertTrue("expected open failure on new session keyframe", sessionOpenFailed)
+
+        // Non-keyframe is still ignored; subsequent keyframe opens cleanly and bridges monotonically.
+        ring.append(Record.Sample(Track.VIDEO, 1_500_000L, key = false, ByteArray(100)))
+        ring.append(Record.Sample(Track.VIDEO, 2_000_000L, key = true, ByteArray(100)))
+
+        val finalPlan = ring.plan(30 * sec)!!
+        val finalPts = buildList { finalPlan.forEachSample { add(it.ptsUs) } }
+        assertEquals("old segment (2) + recovered rotation (1) + recovered session (1)", 4, finalPts.size)
+        for (i in 1 until finalPts.size) {
+            assertTrue("PTS must remain strictly monotonic: ${finalPts[i - 1]} -> ${finalPts[i]}", finalPts[i] > finalPts[i - 1])
+        }
+        ring.release(finalPlan)
+    }
+
+    @Test
+    fun `failed flush abandons broken disk stream and recovers on next keyframe`() {
+        val dir = tmp.newFolder()
+        var failFlush = false
+        val ring = SegmentRing(
+            dir = dir,
+            windowUs = 30 * sec,
+            segmentUs = 10 * sec,
+            openSegmentStream = { file ->
+                val raw = java.io.FileOutputStream(file)
+                object : java.io.FilterOutputStream(raw) {
+                    override fun flush() {
+                        if (failFlush) throw java.io.IOException("simulated flush ENOSPC")
+                        super.flush()
+                    }
+                }
+            },
+        )
+        ring.setFormat(Track.VIDEO, fmt720)
+        ring.append(Record.Sample(Track.VIDEO, 0L, key = true, ByteArray(100)))
+        ring.flush()
+
+        ring.append(Record.Sample(Track.VIDEO, 100_000L, key = false, ByteArray(100)))
+        failFlush = true
+        var flushFailed = false
+        try {
+            ring.flush()
+        } catch (_: java.io.IOException) {
+            flushFailed = true
+        }
+        assertTrue("expected simulated flush IOException", flushFailed)
+
+        // Space freed: non-keyframe is ignored while awaiting fresh segment; next keyframe opens a clean segment.
+        failFlush = false
+        ring.append(Record.Sample(Track.VIDEO, 200_000L, key = false, ByteArray(100)))
+        ring.append(Record.Sample(Track.VIDEO, 300_000L, key = true, ByteArray(100)))
+
+        val plan = ring.plan(30 * sec)!!
+        val pts = buildList { plan.forEachSample { add(it.ptsUs) } }
+        assertTrue("pre-failure keyframe must remain readable", 0L in pts)
+        assertTrue("recovered keyframe must be present", pts.last() > 100_000L)
+        for (i in 1 until pts.size) {
+            assertTrue("PTS must stay monotonic: ${pts[i - 1]} -> ${pts[i]}", pts[i] > pts[i - 1])
+        }
+        ring.release(plan)
+    }
+
+    @Test
+    fun `a partial frame on disk does not prevent saving the complete frames around it`() {
+        val ring = SegmentRing(tmp.newFolder(), windowUs = 30 * sec, segmentUs = 10 * sec, openSegmentStream = { file ->
+            val raw = java.io.FileOutputStream(file)
+            object : java.io.FilterOutputStream(raw) {
+                var room = 2 * RecordCodec.sampleSize(100).toInt() + RecordCodec.HEADER_SIZE + 3
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    val written = minOf(room, len)
+                    out.write(b, off, written)
+                    room -= written
+                    if (written < len) throw java.io.IOException("no space left")
+                }
+            }
+        })
+        ring.setFormat(Track.VIDEO, fmt720)
+        ring.append(Record.Sample(Track.VIDEO, 0L, key = true, ByteArray(100)))
+        ring.append(Record.Sample(Track.VIDEO, sec, key = false, ByteArray(100)))
+        ring.append(Record.Sample(Track.VIDEO, 5 * sec, key = true, ByteArray(100)))
+        ring.append(Record.Sample(Track.VIDEO, 11 * sec, key = true, ByteArray(100)))
+        val plan = ring.plan(30 * sec)!!
+        try {
+            assertEquals(listOf(0L, sec, 11 * sec), buildList { plan.forEachSample { add(it.ptsUs) } })
+        } finally {
+            ring.release(plan)
+            ring.close()
+        }
+    }
+
+    @Test
+    fun `rotate flush failure prunes unflushed keyframes past EOF so short clip plan still reads flushed footage`() {
+        val dir = tmp.newFolder()
+        var failWrites = false
+        val ring = SegmentRing(
+            dir = dir,
+            windowUs = 30 * sec,
+            segmentUs = 10 * sec,
+            openSegmentStream = { file ->
+                val raw = java.io.FileOutputStream(file)
+                object : java.io.FilterOutputStream(raw) {
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        if (failWrites) throw java.io.IOException("simulated ENOSPC on rotate flush")
+                        out.write(b, off, len)
+                    }
+                }
+            },
+        )
+        ring.setFormat(Track.VIDEO, fmt720)
+        // Keyframe 0 at t=0s is flushed to disk.
+        ring.append(Record.Sample(Track.VIDEO, 0L, key = true, ByteArray(100)))
+        ring.flush()
+
+        // Keyframe 1 at t=5s stays in the 256 KiB BufferedOutputStream; disk becomes full before rotate flushes it.
+        ring.append(Record.Sample(Track.VIDEO, 5 * sec, key = true, ByteArray(100)))
+        failWrites = true
+
+        // Rotate at t=11s: flush/close of segment 0 fails (so KF 1 never reaches disk), while segment 1 opens.
+        // Without trimming unflushed keyframes, plan(5s) would pick KF 1 (5s <= 11s-5s) pointing past EOF of segment 0.
+        ring.append(Record.Sample(Track.VIDEO, 11 * sec, key = true, ByteArray(100)))
+        failWrites = false
+        ring.flush()
+
+        val plan = ring.plan(5 * sec)!!
+        assertEquals("plan must fall back to flushed KF 0 once unflushed KF 1 is pruned", 0L, plan.startUs)
+        val pts = buildList { plan.forEachSample { add(it.ptsUs) } }
+        assertEquals(listOf(0L, 11 * sec), pts)
+        ring.release(plan)
+    }
+
+    @Test
+    fun `clip writer checks for a video track only when stop fails`() {
+        ClipWriter.finishMuxer(stop = {}, hasVideoTrack = { error("unexpected video check") })
+        val original = IllegalStateException("empty audio track")
+        ClipWriter.finishMuxer(stop = { throw original }, hasVideoTrack = { true })
+        val error = assertThrows(IllegalStateException::class.java) {
+            ClipWriter.finishMuxer(stop = { throw original }, hasVideoTrack = { false })
+        }
+        assertSame(original, error)
+    }
+
+    @Test
+    fun `clip writer reports the original stop error if the video check also fails`() {
+        val original = IllegalStateException("muxer failed")
+        val probe = IOException("unreadable output")
+        val error = assertThrows(IllegalStateException::class.java) {
+            ClipWriter.finishMuxer({ throw original }, { throw probe })
+        }
+        assertSame(original, error)
+        assertSame(probe, error.suppressed.single())
+    }
+
+    @Test
+    fun `concurrent disk ring rotation pruning and saves stay consistent and leave zero files on close`() {
+        val dir = java.io.File(tmp.root, "concurrent-disk-ring")
+        val ring = SegmentRing(dir = dir, windowUs = 4 * sec, segmentUs = 1 * sec, deleteDirOnClose = true)
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val savesCompleted = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val producer = Thread {
+            try {
+                val videoPayload = ByteArray(512) { 1 }
+                val audioPayload = ByteArray(128) { 2 }
+                var pts = 0L
+                ring.setFormat(Track.VIDEO, fmt720)
+                ring.setFormat(Track.AUDIO, fmtAac)
+                for (i in 0 until 200) {
+                    if (i > 0 && i % 50 == 0) {
+                        ring.beginSession()
+                        ring.setFormat(Track.VIDEO, if ((i / 50) % 2 == 0) fmt720 else fmt1080)
+                        ring.setFormat(Track.AUDIO, fmtAac)
+                    }
+                    val key = (i % 10 == 0)
+                    ring.append(Record.Sample(Track.VIDEO, pts, key = key, videoPayload))
+                    ring.append(Record.Sample(Track.AUDIO, pts + 10_000L, key = false, audioPayload))
+                    pts += 100_000L
+                    if (i % 7 == 0) Thread.yield()
+                }
+            } catch (t: Throwable) {
+                errors += t
+            } finally {
+                done.set(true)
+            }
+        }
+
+        val saver = Thread {
+            try {
+                while (!done.get() || savesCompleted.get() < 5) {
+                    val plan = ring.plan(3 * sec, flush = false)
+                    if (plan == null) {
+                        if (done.get()) break
+                        Thread.yield()
+                        continue
+                    }
+                    try {
+                        ring.flush()
+                        var lastVideo = Long.MIN_VALUE
+                        var lastAudio = Long.MIN_VALUE
+                        var videoCount = 0
+                        plan.forEachSample { s ->
+                            if (s.track == Track.VIDEO) {
+                                assertTrue("video PTS must be strictly monotonic", s.ptsUs > lastVideo)
+                                lastVideo = s.ptsUs
+                                videoCount++
+                            } else {
+                                assertTrue("audio PTS must be strictly monotonic", s.ptsUs > lastAudio)
+                                lastAudio = s.ptsUs
+                            }
+                        }
+                        assertTrue("every saved plan must have >= 1 video sample", videoCount > 0)
+                        savesCompleted.incrementAndGet()
+                    } finally {
+                        ring.release(plan)
+                    }
+                }
+            } catch (t: Throwable) {
+                errors += t
+            }
+        }
+
+        producer.start()
+        saver.start()
+        producer.join(10_000)
+        saver.join(10_000)
+        ring.close()
+
+        assertTrue("concurrent disk rotation/save errors: $errors", errors.isEmpty())
+        assertTrue("expected multiple concurrent saves to complete (got ${savesCompleted.get()})", savesCompleted.get() >= 5)
+        assertFalse("disk ring directory must be completely removed after close and release", dir.exists())
     }
 }

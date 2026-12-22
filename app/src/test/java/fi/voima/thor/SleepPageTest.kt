@@ -34,7 +34,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** The Sleep page writes sleep's settings, works with the D-pad, and no longer shows what sleep.md section 2 dropped. */
+/** The Sleep page writes sleep's settings, works with the D-pad, and doesn't show settings that were dropped. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -97,7 +97,7 @@ class SleepPageTest {
         rule.onNodeWithText("Copy diagnostics").assertExists()
     }
 
-    /** Section 2: the Battery Saver condition, daily sync, detailed diagnostics and the dropped integrations are gone. */
+    /** The Battery Saver condition, daily sync, detailed diagnostics and the dropped integrations are gone. */
     @Test fun droppedRowsAreGone() {
         show()
         frames()

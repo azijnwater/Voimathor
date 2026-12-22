@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.ui
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -56,9 +58,9 @@ data class PanelStatusBarState(
 )
 
 /**
- * Top status bar of the Thor bottom-screen panel (§3.2).
+ * Top status bar of the Thor bottom-screen panel.
  *
- * Left cluster: clock (tapping triggers Clean Memory) + active recording badge pill.
+ * Left cluster: clock (not a control) and, while recording, the pill that stops the recording.
  * Right cluster: Bluetooth icon, `<0.5 KB/s`-suppressed network speed, 4-level Wi-Fi icon,
  * and custom Canvas battery (`25 × 14` raw dp) + percentage.
  */
@@ -103,7 +105,7 @@ fun PanelStatusBar(
                             if (recordingStopInteractive) {
                                 Modifier
                                     .panelClick(onClick = onRecordingBadgeClick)
-                                    .semantics { contentDescription = "Stop recording ${state.recordingElapsedText}" }
+                                    .semantics { contentDescription = str(R.string.stop_recording_x, state.recordingElapsedText) }
                             } else {
                                 Modifier
                             },
@@ -147,7 +149,7 @@ fun PanelStatusBar(
                         .background(palette.accent),
                 )
                 Text(
-                    text = "Editing",
+                    text = str(R.string.editing),
                     color = palette.accent,
                     fontSize = 11.tsp,
                     fontWeight = FontWeight.SemiBold,
@@ -166,7 +168,7 @@ fun PanelStatusBar(
             if (state.bluetoothConnected && !islandExpanded) {
                 PanelIconImage(
                     icon = PanelIcons.bluetoothStatus,
-                    contentDescription = "Bluetooth connected",
+                    contentDescription = str(R.string.bluetooth_connected),
                     tint = palette.primary,
                     modifier = Modifier.size(16.tdp),
                 )
@@ -185,7 +187,7 @@ fun PanelStatusBar(
                 val blendMode = if (palette.isDark) BlendMode.Modulate else BlendMode.SrcIn
                 PanelIconImage(
                     icon = PanelIcons.forWifiLevel(state.wifiLevel),
-                    contentDescription = "Wi-Fi signal",
+                    contentDescription = str(R.string.wi_fi_signal),
                     colorFilter = ColorFilter.tint(palette.primary, blendMode),
                     modifier = Modifier.size(17.tdp),
                 )
@@ -210,7 +212,7 @@ fun PanelStatusBar(
                 }
                 if (remaining != null) {
                     Text(
-                        text = "${duration(remaining * 60_000L)} left",
+                        text = str(R.string.x_left, duration(remaining * 60_000L)),
                         color = if (palette.isDark) palette.tertiary else palette.secondary,
                         fontSize = 10.tsp,
                         fontWeight = FontWeight.Normal,
@@ -252,7 +254,7 @@ private fun PanelBatteryCanvas(
         modifier = modifier
             .size(width = 25.tdp, height = 14.tdp)
             .semantics {
-                contentDescription = if (charging) "Battery $level% charging" else "Battery $level%"
+                contentDescription = if (charging) str(R.string.battery_x_charging, level) else str(R.string.battery_x, level)
             },
     ) {
         val w = size.width

@@ -1,8 +1,8 @@
 # Voimathor UI spec
 
-The binding spec for every Voimathor surface: the top-screen app, the setup wizard with its Display 4 companion, the
-bottom panel, and the in-game overlay. It describes what ships. When the code and this file disagree, one of them is a
-bug.
+How every part of Voimathor looks and reads: the top-screen app, the setup wizard with its bottom-screen companion, the
+bottom panel and the in-game overlay. It describes the current code, which can be ahead of the latest release. When the
+code and this file disagree, one of them is wrong.
 
 The app's look follows Cocoon, the launcher on both Thor screens: a category rail on the left, cards of
 rows on the right, light surfaces, one blue accent and pill controls. Target: the AYN Thor top screen, 1920x1080 at
@@ -20,9 +20,37 @@ Every surface uses these words, in this order.
 | Vendor modes on the panel | Shown under the subtitle "Thor's own" while Voimathor does not manage power or fan |
 | Off | "Off", never "Turned off" |
 | AYN button | "Tap" opens or closes the panel; "Hold" turns the bottom screen off. Always "AYN button", never "AYN key" |
+| Keyboard | "Keyboard" for the bottom screen's own, with "Type", "Game" and "Touchpad"; "Android's keyboard" for the player's |
 | Seal | Voima. The app is Voimathor; "Thor" means the console |
 | Paths | `Bottom screen > Appearance`, with ">" as the only separator |
 | Missing reading | "–" (en dash), in muted text |
+
+## Languages
+
+- App text lives in `app/src/main/res/values/strings.xml`, and in Simplified Chinese in `app/src/main/res/values-zh-rCN/strings.xml`. Code reads
+  it with `str(R.string.name)` (`core/Words.kt`). A text without a translation shows in English.
+- Don't keep text in a `val` that is made once: it would stay in the old language after a switch. Use a getter, or keep
+  the string's id. Don't compare shown text in code; compare ids.
+- System > Appearance > Language and the first step of setup offer Follow system (the default), English and 简体中文, each
+  under its own name (`AppLanguage`, which also has the hello Voima says in it).
+  Android stores the pick. Backups include it. While Chinese shows, a row says the translation is experimental and
+  opens the public issues page.
+- `Words` asks Android for the picked language. The application's own resources don't have it while Voimathor's keyboard is
+  the selected input method: Android then gives the process the Thor's language
+  and reports no change. So it asks again when the Thor is unlocked and each time the panel or keyboard opens.
+- Bug reports, diagnostics, the sleep activity log and the changelog's notes are English in every language.
+
+| English | 简体中文 |
+|---|---|
+| Bottom screen, top screen | 下屏、上屏 |
+| Panel, tile | 面板、磁贴 |
+| Power, Performance | 电源、性能 |
+| Auto, Max, Balanced, Battery saver, Custom | 自动、最大、均衡、省电、自定义 |
+| Quiet, Thor's own | 安静、Thor 默认 |
+| Capture, Instant replay | 截图录制、即时回放 |
+| Sleep, Lights, Stick lights | 睡眠、灯光、摇杆灯 |
+| Overlay | 悬浮窗 |
+| Stable, Nightly | 稳定版、每夜版 |
 
 ## Principles
 
@@ -133,6 +161,7 @@ Below 600 dp of screen width (`compactWidth()` in `Components.kt`; the app on th
 - **ChoiceChips:** the segmented pill on its own, for one choice out of a set. Wraps when compact.
 - **CheckChip:** an on/off chip for picking several items. On is AccentFill with a check, off is a sunken pill.
 - **NavRow:** title, current value and the right arrow; opens a sub-page.
+- **A row for an app** has that app's own icon at 32 dp on its left (`AppIcon`), in Games and Swap Screens.
 - **ActionPill:** the look of a small button on a row whose whole surface is the action (Copy, Add, Allow).
 - **Stepper:** `− value +` pill; D-pad Left/Right step while the row is focused.
 - **Metric:** muted label over a bold number on a surface tile. Not focusable.
@@ -147,12 +176,12 @@ Below 600 dp of screen width (`compactWidth()` in `Components.kt`; the app on th
 | Screen | Contents |
 |---|---|
 | Home | **Live stats:** four tiles, CPU temp, Power draw (or Charging), Fan and Battery, one row of four (two by two when compact), then a "Device health" NavRow. **Power mode** chips sit directly under them, above the fold, with one line saying why the mode in effect differs from the pick. **Fan and sleep:** a Fan NavRow ("Auto, 38%") and a Sleep NavRow with its summary, both with icons. The full readings live in Device health. |
-| Bottom screen | The panel card: a live preview, "Panel tiles" with "8 tiles on 2 pages", and Edit tiles, Grid & labels, Show panel (Reconnect when the panel is not connected, with the state as a line under the title). Then, on the same page: an Appearance NavRow (style and theme as its value), **Media island**, **Show on the panel** (Network speed, Battery time left, Frame time graph; Bluetooth and Wi-Fi icons with Advanced settings), **AYN button**, **Opening**, **Readouts** (temperature unit). Advanced settings adds Panel buttons, the fps and CPU speed readouts, and the **Mode page** card. **Appearance:** A Style card (the two panel styles as picker cards), Font (five sample cards), Theme (Voimathor / Palettes / Stock). Custom opens its background, card and text swatches directly below the first group. Custom, Dark and Dark OLED share the accent picker there. Then Wallpaper, Transparency and blur, OLED protection (Pixel shift, Dim when idle). **Grid & labels:** Columns, Rows, Tile names (only from 5 columns, see the panel), FPS and refresh rate, Temperature and load; each limit says what to turn off for more room. **Edit tiles** is the full-screen dual-screen editor. |
+| Bottom screen | The panel card: a live preview, "Your panel" with "8 tiles on 2 pages", and Edit panel (Reconnect when the panel is not connected, with the state as a line under the title). Then, on the same page: an Appearance NavRow (style and theme as its value), a Swap Screens NavRow while its tile or the Swap button of the screen modes is on the panel (the apps that stay where they are), **Media island**, **Show on the panel** (Network speed, Battery time left; Bluetooth and Wi-Fi icons with Advanced settings), **AYN button**, **Opening**, **Readouts** (temperature unit). Advanced settings adds Panel buttons and the fps and CPU speed readouts. **Appearance:** A Style card (the two panel styles as picker cards), Font (five sample cards), Theme (Voimathor / Palettes / Stock). Custom has a row for Background, Cards and Text directly below the first group; Custom, Dark and Dark OLED have one for Accent. Each opens the colour picker under it: a hue bar, and saturation and brightness in one field. No line explains the result: the panel shows it. Then Wallpaper, Transparency and blur, OLED protection (Pixel shift, Dim when idle). **Edit panel** takes the whole screen, without the rail and app bar, and never scrolls as a whole (see "Edit panel" under Bottom panel). |
 | Power | Tabs: **Performance** (Manage power, the modes, Auto's frame target and refresh rate; the Custom chip and its clock limits, Priority, Park big cores, Saved profiles, the clock list and the Quick Settings tile need Advanced settings; Charging), **Fan** (profile chips ending in "Thor's own", so one chip is always selected; the live readings; Custom with its curve, and the preset curves, need Advanced settings), **Games** (per-game settings), **Overlay** (in-game overlay, its elements and look; Quick Access). |
 | Capture | **Instant replay:** the switch, Record (Always or Games only), Length, Quality, Audio. Games only waits for an app from Your games on the top screen. An empty list shows Open Your games in place of the ready message. **Screenshots:** "Screenshot captures" (Top screen, Bottom screen, Both screens, Ask every time), the default the panel's Screenshot tile uses, and joining both screens into one image. **Controller shortcuts:** the list with Add; each opens the editor dialog. **Save folders.** |
 | Sleep | Manage sleep; When to sleep (Sleep after and the conditions); During sleep; Lid; Apps and sync (only once a supported sync app is installed); Sleep history (Battery drain and Activity open as pages). |
 | Lights | The live stick preview with Manage lights, Same for both / Each stick, Brightness; presets; the look (effect, colours with the swatch picker, speed, while charging). |
-| System | Appearance (App theme with Light, Dark and Follow system); Advanced settings; Updates; This Thor (Permissions and setup, Device health, and Diagnostics with Advanced settings); Backup & reset; About (Changelog, Copy report for a bug, Credits; the version heads Updates). |
+| System | Appearance (App theme with Light, Dark and Follow system; Language, see "Languages"); Advanced settings; Updates; This Thor (Permissions and setup, Device health, and Diagnostics with Advanced settings); Backup & reset; About (Changelog, Copy report for a bug, Credits; the version heads Updates). |
 
 ### Depth and Advanced settings
 
@@ -168,29 +197,42 @@ in effect stays visible (the Custom power or fan mode while it runs, a game's ow
 
 Full screen and mandatory on first run. One linear walk with one subject per step:
 
-1. Welcome (Light, Dark or Follow system for the app, independent of the panel theme)
-2. Access (permissions)
-3. Your bottom panel (use Voimathor for the AYN button; music controls on the panel, which asks for notification
+1. Language (picker cards with each language's own name, and under Follow system the language it gives on this Thor. A pick
+   applies at once; Android rebuilds the window, and setup goes on at this step with the focus on the pick. No flags. The
+   cards stand three in a row, four once there are more than six, which holds about ten languages. Chinese shows the
+   experimental line, as in System.)
+2. Welcome (Light, Dark or Follow system for the app, independent of the panel theme)
+3. Access (permissions)
+4. Your bottom panel (use Voimathor for the AYN button; music controls on the panel, which asks for notification
    access, beside a picture of the panel's top with the island open on a sample track, "Do It" by underscores, whose
    cover is used with permission; no audio exists)
-4. Pick a look (style cards and a scrolling theme strip, with Custom visible if already selected. Fonts, custom
+5. Pick a look (style cards and a scrolling theme strip, with Custom visible if already selected. Fonts, custom
    colours, wallpaper and idle dimming stay in Bottom screen > Appearance.)
-5. Your panel tiles (tips for the current layout, including holding a tile for its settings, and the live tile editor)
-6. Fan & cooling (Auto with a Recommended badge, Balanced, Quiet, Performance, as picker cards of even height like
-   Pick a look's, and a line pointing to Power > Fan)
-7. Stick lights (Thor only)
-8. Replay & screenshots (Instant replay and the Screenshot tile target, with a pointer to Always and Games only in Capture)
-9. Sleep & lid (Manage sleep, Wi-Fi, Bluetooth, location, Battery Saver, Deep Doze and Pause the game).
+6. Your panel (the four ready-made layouts as Edit panel's small pictures, the one in use outlined; Edit panel; and that
+   holding a tile opens its settings. A customised panel matches none of the four and only changes with a pick.)
+7. Use both screens (the Keyboard tile, the keyboard for every text field and, while Swap is on the panel, which app stays
+   in place, meant for the game launcher; beside a picture of the keyboard, drawn by its own view without starting it).
+   The keyboard is off until the player turns it on. Its tile goes behind the others, and the panel turns to its page.
+   Setup doesn't offer what the panel already has, such as Swap on the Mode page.
+8. Power and fan (the power mode, with Auto picked and a line on a first run that it is on; the fan as Auto with a
+   Recommended badge, Balanced, Quiet and Performance, as picker cards of even height like Pick a look's. The power mode is
+   left out while Manage power is off. Custom shows only when it is in use.)
+9. Stick lights (Thor only)
+10. Replay & screenshots (Instant replay and the Screenshot tile target, with a pointer to Always and Games only in Capture)
+11. Sleep & lid (Manage sleep, Wi-Fi, Bluetooth, location, Battery Saver, Deep Doze and Pause the game).
     On first setup, all except Pause the game are preselected. Reruns show the saved choices.
-10. You're all set! (a shortcut sheet)
+12. You're all set! (a shortcut sheet, with the keyboard only when it was turned on)
 
 Steps that do not apply are left out (Cooling while another power app is installed, Stick lights off a Thor).
 
 - **Frame:** progress pills with "N of M", the step centred, and a footer mapping each action to a pad button:
-  B Back, Y Skip, A Continue.
+  B Back, Y Skip, A Continue. Down from a step's last row goes to A, never to Skip.
+  A, B and Y do the same right after a touch, when no control has the focus: setup itself holds it then.
 - Changes apply as they are made, so the effect shows at once (the bottom panel restyles as a style or theme is
   picked). Sleep previews the choices on the lower screen and saves them together on Continue or Turn on sleep.
-  Skip (Y) puts back everything the step changed.
+  Skip (Y) puts back everything the step changed, also after a new text size or language rebuilt the page. It can't after
+  Android ended the app.
+  Instant replay and Sleep wait for Continue; those picks stay when a new text size or language rebuilds the page.
 - Top-screen step text is calm and neutral. Voima speaks in the speech bubbles and on Display 4, warmly.
 - "Pick a look" says where it all lives afterwards: "All of it is in Bottom screen > Appearance later."
 - Every picture of the panel in setup is the panel itself (`ThorPanelScreen` on the live state, on Display 4 or through
@@ -200,27 +242,48 @@ Steps that do not apply are left out (Cooling while another power app is install
 
 ### Display 4 companion
 
-While setup runs with both screens live, Display 4 shows Voima: waving on Welcome, the real panel on the panel steps
-and on Fan & cooling (its Fan tile and card follow the pick), glowing in the stick colours on Lights, a recording dot on Replay, asleep on Sleep, cheering on Finish. The welcome
-says "Hi, I'm Voima!" and the "Both screens active" badge; the top screen has no matching pill.
+While setup runs with both screens live, Display 4 shows Voima: balancing a globe on Language and saying hello in the
+language in effect, with the other languages' hellos small below it, waving on Welcome, the real panel on the panel steps
+and on Power and fan (its Performance and Fan tiles follow the picks), glowing in the stick colours on Lights, a recording dot on Replay, asleep on Sleep, cheering on Finish. The welcome
+says "Hi, I'm Voima!" and the "Both screens active" badge; the top screen has no matching pill. Leaving
+Voimathor clears Display 4, and coming back shows the step with the choices made on it. It stays up while Android
+rebuilds the window for a new language or text size. With one screen, Voima stands on the step itself.
 
 ### Voima
 
-Voima is the seal, and there is one drawing: the official logo (`res/drawable/ic_launcher_foreground.xml`, from
-commit 94c455c5). The launcher icon, the header mark (`ic_mark.xml`) and the companion (`ui/setup/SetupSeal.kt`, which
+Voima is the seal, and there is one drawing: the official logo (`res/drawable/ic_launcher_foreground.xml`). The launcher icon, the header mark (`ic_mark.xml`) and the companion (`ui/setup/SetupSeal.kt`, which
 parses the logo's own path data) are that drawing at different sizes; the companion adds poses and expressions only.
 Voima appears in the header mark, the launcher icon, the wizard, and on Display 4 during setup. Nowhere else.
 
 ## Bottom panel (`panel/`, Display 4)
 
 The bottom panel is touch-only: it never accepts controller focus so gamepad input always stays with the game on the top
-screen. One layout for everyone: the FPS card, the tile grid with page dots, the temperature and fan cards and four
-gauges (or one line of readouts), and the bottom bar (Mode, Tasks / Recent apps, Settings, Edit / Edit tiles). The Mode
-page holds the display-mode buttons and the brightness and volume sliders.
+screen. It has two pages, Mode and Settings, and the bottom bar (Mode, Tasks / Recent apps, Settings, Edit / Edit panel). Each page
+is made of parts the player can place: the FPS card, the tiles, temperature, fan, the CPU, GPU, power and RAM gauges,
+readings in one line, screen modes, brightness and volume. To start with they stand as on AYN's panel: screen modes and
+sliders on Mode, the rest on Settings. The media island is not a part: it stays the pill at the top.
+
+### Edit panel
+
+Bottom screen > Edit panel, the panel's Edit button, or a hold on a card that does nothing else when held.
+
+- **The bottom screen is the panel itself.** Drag a part anywhere and the others make room while it moves. Tap one for its
+  handles: pulling a side makes its neighbour give way. While a part is held, the bar has two spots: the other page and
+  Remove. Holding it at the side of the page turns to the other page too.
+- **The top screen has what there is to pick:** layouts to start from, parts to add, and what the tapped part shows.
+- **Tiles** open with a tap on their box. They sort by dragging, and a neighbour moves once the tile is well over its place.
+  The page numbers and "+" under them are places to tap and to drop: a tile held on one turns to that page, and one let go
+  there goes to its end. On a full page the last tile takes the free place. Holding a tile at the side of the box for 0.6 s
+  turns the page too.
+- **One tile** is chosen with a tap, on either screen. It gets an outline, and the top screen has its Remove and the page
+  numbers to move it to.
+- Every step is saved at once. Undo on either screen takes it back, up to 30 steps. Done, B or closing the panel ends it.
+- While editing, nothing on the panel acts, and the controller only reaches the top screen.
+- With one screen on, or the app on the bottom screen, the panel to arrange is on the page itself.
 
 ### Styles (`panel/theme/PanelStyle.kt`)
 
-The panel has two styles. Both use the same layout and the same full theme list; a style changes only the font, the
+The panel has two styles. Both use the same parts and the same full theme list; a style changes only the font, the
 letter case and small details.
 
 | | AYN Style | Voima Style |
@@ -242,10 +305,11 @@ in **Voima Style**, which matches the app and is offered next to AYN Style in "P
 
 Bottom screen > Appearance > Font overrides the style's font: Style's own (the default), Roboto, Nunito, Fredoka or
 Atkinson Hyperlegible Next (`panel/theme/PanelFont.kt`). Stored as `panel_font` and backed up as `panelFont`. The
-bundled fonts are cut to Latin characters and load only while the panel is open.
+bundled fonts are cut to Latin characters and load only while the panel is open. Nunito is drawn heavier and Fredoka
+lighter than asked, so each looks as bold as Roboto does.
 
-Bugs fixed in both styles: the fan slider uses the shared panel slider with an absolute percent track, "Off" not "Turned Off", the shared unit formatter,
-"Thor's own" for vendor modes, the close tip's buttons ("Cancel" / "Turn off") and "AYN button".
+In both styles: the fan slider is the shared panel slider with an absolute percent track, the close tip's buttons are
+"Cancel" and "Turn off", and the words follow the glossary.
 
 ### Themes (`panel/theme/PanelTheme.kt`)
 
@@ -257,7 +321,7 @@ Every theme differs from the others at a glance. All of them are offered in both
 | Voimathor | Voimathor | the app's light grey and white with the fill blue |
 | | Dark | charcoal; custom accent (default Voimathor blue) |
 | | Dark OLED | true black cards on true black, outlined; custom accent |
-| | Custom | the player's background, card and text swatches; custom accent |
+| | Custom | the player's own background, card and text colours; custom accent |
 | Palettes | Forest | deep green with mint |
 | | Steel | mid slate grey with ice blue |
 | | Sunset | plum with coral |
@@ -272,9 +336,9 @@ Every theme differs from the others at a glance. All of them are offered in both
 | Stock | Follow system, Stock light, Stock dark | AYN's own palettes |
 
 Rules: text on cards is at least 4.5:1 in every theme (the stock light muted ink was darkened for this), and text on
-accent fills is at least 4.5:1 in every Voimathor theme; `PanelThemeTest.textAndFillsMeetContrast` checks both. Custom keeps the rules itself: text under 4.5:1 on the cards
-becomes white or ink, the status bar gets readable text on the background, and Appearance says so under the swatches,
-as it does for an accent under 3:1 on the cards. Its colours are stored as `custom_background_argb`,
+accent fills is at least 4.5:1 in every Voimathor theme; `PanelThemeTest.textAndFillsMeetContrast` checks both. Custom uses the
+colours exactly as picked, readable or not. Only the status bar, which has no colour of its own to pick, gets text that
+reads on the background. Its colours are stored as `custom_background_argb`,
 `custom_card_argb` and `custom_text_argb` and backed up as `customTheme`.
 
 Stored as `app_theme_mode`; ids never change meaning. Retired ids are migrated (`PanelThemeId.migrate`) when read, when
@@ -296,15 +360,24 @@ OLED with its custom accent kept. Unknown ids fall back to Stock dark.
   what needs the screen: a page or app that opens on the bottom screen, Touch lock, Turn off displays, Sleep, and a
   recording of the bottom screen. A screenshot of the bottom screen hides the panel for the capture only.
 - The status bar's extras (network speed, battery time left, Bluetooth and Wi-Fi icons) and the FPS card's frame-time
-  graph can be turned off in Bottom screen > Show on the panel. The graph estimates milliseconds per frame from
-  sampled FPS. It draws after two readings in an app from Power > Games > Your games. Elsewhere the card keeps its
-  FPS number and refresh switch and clears the graph history.
+  graph can be turned off in Bottom screen > Show on the panel. A new install starts without the network speed and the graph. The graph estimates milliseconds per frame from
+  sampled FPS and draws in every app once there are two samples.
 
 ### Tiles
 
 - Icons-only tiles are hard to tell apart, so they are drawn only from 5 columns (`PanelLayout.namesShown`). Below
   that the names show even when Tile names is off, and the Tile names switch is offered only from 5 columns (or while
   it is off, so it can be turned back on).
+
+### Keyboard (`panel/keyboard/`)
+
+- One bar with Type, Game and Touchpad, one tap apart, and an arrow that closes it.
+- Colours, corners and font are the panel's: cards for the bar and the touchpad, a tile's circle (dark themes) or a card (light
+  themes) for a key, the accent for what is pressed or chosen. The background is solid, also with a wallpaper.
+- The letters get the height. The pressed key shows above the thumb, and Enter says what it does.
+- Game shows every key at once, all letters alike. A modifier that is down is the accent; one that stays down also has a line
+  under its name, like caps lock in Type.
+- Settings: one toggle, Bottom screen > Keyboard > Use it for every text field.
 
 ### Dialogs
 

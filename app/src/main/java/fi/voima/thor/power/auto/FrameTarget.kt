@@ -16,7 +16,7 @@ data class ResolvedTarget(val running: FrameShare, val fps: Int, val screenHz: I
 }
 
 /**
- * Section 7 and power-target-fps.md. A saved [FrameShare] is a fixed rate, [REFERENCE_HZ] / divisor (120, 60, 40,
+ * The frame target. A saved [FrameShare] is a fixed rate, [REFERENCE_HZ] / divisor (120, 60, 40,
  * 30), not a share of the screen's rate now: switching the refresh rate leaves the target alone, and a target the
  * screen can't hold runs as the nearest faster one it can (120 on a 60 Hz screen runs at 60).
  */
@@ -39,13 +39,13 @@ object FrameTarget {
      * display 0 has a mode at that rate, else display 0's current mode rate. Null when neither gives one.
      */
     fun screenHz(rates: RefreshRates?, modesHz: List<Float>, currentHz: Float?): Int? {
-        val peak = rates?.peak?.trim()?.toFloatOrNull()
-        val min = rates?.min?.trim()?.toFloatOrNull()
+        val peak = rates?.peak?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() }
+        val min = rates?.min?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() }
         if (peak != null && min != null) {
             val set = maxOf(peak, min)
-            modesHz.firstOrNull { abs(it - set) < 1f }?.let { return it.roundToInt() }
+            modesHz.firstOrNull { it.isFinite() && abs(it - set) < 1f }?.let { return it.roundToInt() }
         }
-        return currentHz?.takeIf { it > 0f }?.roundToInt()
+        return currentHz?.takeIf { it.isFinite() && it > 0f }?.roundToInt()
     }
 
     /** Targets that [screenHz] can hold (the cap divides the rate evenly), at least 30 fps on an accepted cap, fastest first. */

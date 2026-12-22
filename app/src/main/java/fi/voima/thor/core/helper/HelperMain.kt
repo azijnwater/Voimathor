@@ -14,6 +14,7 @@ import fi.voima.thor.power.helper.DumpsysProcess
 import fi.voima.thor.power.helper.FanKeeper
 import fi.voima.thor.power.helper.FirstOf
 import fi.voima.thor.power.helper.SurfaceDump
+import fi.voima.thor.power.helper.TracefsGpuProbe
 import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.Executors
@@ -24,7 +25,7 @@ import kotlin.system.exitProcess
 /**
  * The root helper, run as root through PServer:
  * `CLASSPATH=<apk> app_process /system/bin fi.voima.thor.core.helper.HelperMain <socket> <app uid>`.
- * It serves one connection from the app's uid and lives exactly as long as it (power.md section 4). Runs without an
+ * It serves one connection from the app's uid and lives exactly as long as it. Runs without an
  * Application, like every root entry point.
  */
 object HelperMain {
@@ -75,8 +76,18 @@ object HelperMain {
             lights = LightsPlayer(
                 settings = settings,
                 now = SystemClock::elapsedRealtime,
-                temperatureC = { listOfNotNull(zones.cpuC(io), zones.gpuC(io)).maxOrNull()?.toDouble() },
+                temperatureC = {
+                    val c = zones.cpuC(io)
+                    val g = zones.gpuC(io)
+                    when {
+                        c != null && g != null -> maxOf(c, g).toDouble()
+                        c != null -> c.toDouble()
+                        g != null -> g.toDouble()
+                        else -> null
+                    }
+                },
             ),
+            gpuProbe = TracefsGpuProbe(),
         )
         val ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "helper-tick").apply { isDaemon = true } }
         val tickLock = Any()
@@ -125,6 +136,25 @@ object HelperMain {
     }
 }
 
+/** Caches a service binder while it stays alive; retries after an early-boot null and re-acquires after death. */
+internal class LiveBinderCache<T : Any>(
+    private val isAlive: (T) -> Boolean,
+    private val lookup: () -> T?,
+) {
+    @Volatile private var cached: T? = null
+
+    fun get(): T? {
+        val current = cached
+        if (current != null && isAlive(current)) return current
+        cached = null
+        return lookup()?.also { cached = it }
+    }
+
+    fun invalidate(failed: T) {
+        if (cached === failed) cached = null
+    }
+}
+
 /** SurfaceFlinger's binder `dump` into a pipe, so no `dumpsys` process starts. */
 object BinderDump : SurfaceDump {
     private const val SERVICE = "SurfaceFlinger"
@@ -139,23 +169,31 @@ object BinderDump : SurfaceDump {
         runCatching { ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_WRITE_ONLY) }.getOrNull()
     }
 
-    private val binder: IBinder? by lazy {
-        runCatching {
-            Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java).invoke(null, SERVICE) as IBinder?
-        }.getOrNull()
-    }
+    private val binderCache = LiveBinderCache<IBinder>(
+        isAlive = { runCatching { it.isBinderAlive }.getOrDefault(false) },
+        lookup = {
+            runCatching {
+                Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java).invoke(null, SERVICE) as IBinder?
+            }.getOrNull()
+        },
+    )
 
     override fun dump(args: List<String>): String? = runCatching {
-        val b = binder ?: return null
+        val b = binderCache.get() ?: return null
         // Control commands (-clear, -enable, -disable) produce no needed output; skip pipe + reader thread overhead.
         if (args.isNotEmpty() && args[0] == "--timestats" && "-dump" !in args) {
-            val sink = devNull
-            if (sink != null) {
-                b.dump(sink.fileDescriptor, args.toTypedArray())
-            } else {
-                ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_WRITE_ONLY).use { dn ->
-                    b.dump(dn.fileDescriptor, args.toTypedArray())
+            try {
+                val sink = devNull
+                if (sink != null) {
+                    b.dump(sink.fileDescriptor, args.toTypedArray())
+                } else {
+                    ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_WRITE_ONLY).use { dn ->
+                        b.dump(dn.fileDescriptor, args.toTypedArray())
+                    }
                 }
+            } catch (t: Throwable) {
+                binderCache.invalidate(b)
+                throw t
             }
             return ""
         }
@@ -177,9 +215,19 @@ object BinderDump : SurfaceDump {
         }
         try {
             b.dump(writeEnd.fileDescriptor, args.toTypedArray())
+        } catch (t: Throwable) {
+            binderCache.invalidate(b)
+            throw t
         } finally {
             writeEnd.close()
         }
-        future.get(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        try {
+            future.get(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (t: Throwable) {
+            future.cancel(true)
+            runCatching { readEnd.close() }
+            binderCache.invalidate(b)
+            throw t
+        }
     }.getOrNull()
 }

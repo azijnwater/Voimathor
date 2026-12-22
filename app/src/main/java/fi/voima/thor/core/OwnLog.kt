@@ -10,7 +10,6 @@ import java.util.concurrent.TimeUnit
  */
 object OwnLog {
     const val MAX_LINES = 100
-    private const val MAX_LINE = 300
     private const val TIMEOUT_MS = 3_000L
 
     /** `MM-dd HH:mm:ss.SSS  uid  pid  tid  L  Tag: message` from `-v threadtime -v uid`. */
@@ -22,34 +21,39 @@ object OwnLog {
             .redirectErrorStream(true)
             .start()
         try {
-            val lines = ArrayDeque<String>(MAX_LINES)
+            val lines = Recent(uid)
             val reader = Thread {
                 runCatching {
                     process.inputStream.bufferedReader().useLines { all ->
-                        all.forEach { raw ->
-                            val kept = keep(raw, uid) ?: return@forEach
-                            synchronized(lines) {
-                                if (lines.size == MAX_LINES) lines.removeFirst()
-                                lines.addLast(kept)
-                            }
-                        }
+                        all.forEach(lines::add)
                     }
                 }
             }.apply { isDaemon = true; start() }
             if (!process.waitFor(TIMEOUT_MS, TimeUnit.MILLISECONDS)) process.destroy()
             reader.join(TIMEOUT_MS)
-            return synchronized(lines) { lines.toList() }
+            return lines.scrubbed()
         } finally {
             process.destroy()
         }
     }
 
-    /** [raw] as `MM-dd HH:mm:ss.SSS pid tid L Tag: message`, scrubbed; null unless it is a log line of [uid]. */
-    fun keep(raw: String, uid: Int): String? {
-        val m = line.matchEntire(raw) ?: return null
-        val (time, who, pid, tid, level, rest) = m.destructured
-        if (who != uid.toString() && who != uidName(uid)) return null
-        return ReportScrub.scrub("$time $pid $tid $level $rest".take(MAX_LINE))
+    /** One report. Filter before counting lines and scrub only the ones that make it into the report. */
+    internal class Recent(uid: Int) {
+        private val numeric = uid.toString()
+        private val named = uidName(uid)
+        private val lines = ArrayDeque<String>(MAX_LINES)
+
+        fun add(raw: String) {
+            val match = line.matchEntire(raw) ?: return
+            val (time, who, pid, tid, level, rest) = match.destructured
+            if (who != numeric && who != named) return
+            synchronized(lines) {
+                if (lines.size == MAX_LINES) lines.removeFirst()
+                lines.addLast(ReportScrub.clipLine("$time $pid $tid $level $rest"))
+            }
+        }
+
+        fun scrubbed(): List<String> = synchronized(lines) { lines.toList() }.map(ReportScrub::scrub)
     }
 
     /** logcat's name for an app uid, `u0_a127` for 10127. */

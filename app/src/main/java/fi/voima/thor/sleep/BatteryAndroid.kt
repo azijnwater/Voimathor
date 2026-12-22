@@ -71,7 +71,7 @@ class PrefsSessionStore(private val prefs: SharedPreferences) : SessionStore {
 
 /**
  * Sessions to and from JSON. The finished-session shape uses the old module's `history` field names, so
- * [history] reads both this store and the old file (section 12).
+ * [history] reads both this store and the old file.
  */
 object SessionJson {
     /** The objects of a JSON array that have every required field; invalid JSON is an empty list. */
@@ -131,5 +131,6 @@ object SessionJson {
         .put("falseWakes", s.falseWakes)
 
     private fun JSONObject.longOrNull(key: String): Long? = if (has(key) && !isNull(key)) getLong(key) else null
-    private fun JSONObject.doubleOrNull(key: String): Double? = if (has(key) && !isNull(key)) getDouble(key) else null
+    private fun JSONObject.doubleOrNull(key: String): Double? =
+        if (has(key) && !isNull(key)) getDouble(key).takeIf { it.isFinite() } else null
 }

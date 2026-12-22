@@ -32,7 +32,12 @@ import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class ThorSystemControlsTest {
 
     private class FakeSharedPrefs : SharedPreferences {
@@ -118,6 +123,8 @@ class ThorSystemControlsTest {
         override fun getSystemPropertyReflection(key: String): String? = props[key]
         override fun isInteractive(): Boolean = interactive
         override fun isKeyguardLocked(): Boolean = keyguardLocked
+        var deviceSecure = true
+        override fun isDeviceSecure(): Boolean = deviceSecure
         override fun getDisplayBrightnessInfoReflection(displayId: Int): DisplayBrightnessInfo? = brightnessInfo[displayId]
         var reflectionBrightnessSucceeds = true
         override fun setDisplayBrightnessReflection(displayId: Int, linear: Float, temporary: Boolean): Boolean {
@@ -161,6 +168,7 @@ class ThorSystemControlsTest {
         val forceStopped = mutableListOf<String>()
         var currentImePinMode = 0
         var swapCalled = false
+        var swapStay = emptySet<String>()
         var clearRecentCalled = false
         var wifiBackendValue: Boolean? = null
         var btBackendValue: Boolean? = null
@@ -191,8 +199,10 @@ class ThorSystemControlsTest {
             return brightnessWritesSucceed
         }
         override fun getImePinMode(): Int = currentImePinMode
+        var pinModeReady = true
+        override fun getImePinModeIfReady(): Int = if (pinModeReady) currentImePinMode else -1
         override fun setImePinMode(mode: Int): Boolean { currentImePinMode = mode; return true }
-        override fun swapDisplayTasks(): Int { swapCalled = true; return 1 }
+        override fun swapDisplayTasks(stay: Set<String>): Int { swapCalled = true; swapStay = stay; return 1 }
         override fun clearRecentTasks(): Int { clearRecentCalled = true; return 3 }
         override fun forceStopPackage(packageName: String): Boolean { forceStopped += packageName; return true }
         override fun lockScreen(): Boolean = true
@@ -302,6 +312,23 @@ class ThorSystemControlsTest {
         assertEquals(1, backend.currentImePinMode)
 
         // Simulate reboot where OS reset IME pin mode to 0 and BOOT_COUNT incremented to 6.
+        backend.currentImePinMode = 0
+        controls.restoreImePinOnUnlock(bootCount = 6)
+        assertEquals(1, backend.currentImePinMode)
+    }
+
+    @Test
+    fun `without a screen lock the pinned keyboard stays through sleep and comes back after a restart`() {
+        val platform = FakePlatform().apply { deviceSecure = false }
+        val backend = FakeBackend().apply { currentImePinMode = 1 }
+        val controls = ThorSystemControls(platform, backend, newPrefs(), clockMs = { 1000L })
+
+        controls.saveImePinForSleep(bootCount = 5)
+        assertEquals("still pinned", 1, backend.currentImePinMode)
+        // The next time no helper is up: what is known stays known.
+        backend.pinModeReady = false
+        controls.saveImePinForSleep(bootCount = 5)
+
         backend.currentImePinMode = 0
         controls.restoreImePinOnUnlock(bootCount = 6)
         assertEquals(1, backend.currentImePinMode)
@@ -656,7 +683,8 @@ class ThorSystemControlsTest {
         controls.setKeyMapperEnabled(false)
         controls.setKeepScreenOn(true)
         controls.setPreventAccidentalHome(false)
-        assertEquals(1, controls.swapScreens())
+        assertEquals(1, controls.swapScreens(setOf("com.example.frontend")))
+        assertEquals(setOf("com.example.frontend"), backend.swapStay)
         assertEquals(3, controls.clearAllTasks())
 
         assertFalse(controls.state.value.vibrationEnabled)
@@ -738,6 +766,10 @@ class ThorSystemControlsTest {
         assertTrue(controls.state.value.micMuted)
         assertEquals(listOf(true), backend.micBackendWrites)
         assertEquals(emptyList<Boolean>(), platform.micMutedDirectWrites)
+
+        // A refresh that skips the slow read keeps what is known.
+        controls.refreshAll(includePrivilegedCast = false, includePrivilegedMic = false)
+        assertTrue(controls.state.value.micMuted)
 
         // External unmute via Android Quick Settings (SensorPrivacy disabled) is reflected on refresh.
         backend.micBackendMuted = false
@@ -859,5 +891,37 @@ class ThorSystemControlsTest {
         assertEquals(40, controls.state.value.bottomBrightness)
         assertFalse(controls.state.value.isDualBrightnessActive)
         assertTrue(notices.contains("Couldn't set bottom brightness"))
+    }
+
+    @Test
+    fun `a change made while refreshAll reads the Thor keeps its value`() {
+        val (controls, platform, _) = newFixture()
+        controls.refreshAll()
+        // Every refresh asks for Wi-Fi after it has read brightness and volume.
+        platform.onWifiQuery = {
+            platform.onWifiQuery = {}
+            controls.setTopBrightness(80)
+            controls.setPrimaryVolume(100)
+            controls.setTouchLockOptimistic(true)
+        }
+
+        controls.refreshAll()
+
+        assertEquals(80, controls.state.value.topBrightness)
+        assertEquals(100, controls.state.value.primaryVolume)
+        assertTrue(controls.state.value.touchLock)
+    }
+
+    @Test
+    fun `refreshAll shows what changed outside the panel`() {
+        val (controls, platform, _) = newFixture()
+        controls.refreshAll()
+
+        platform.currentMusicVolume = 15
+        platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_KEEP_SCREEN_ON] = "1"
+        controls.refreshAll()
+
+        assertEquals(100, controls.state.value.primaryVolume)
+        assertTrue(controls.state.value.keepScreenOn)
     }
 }

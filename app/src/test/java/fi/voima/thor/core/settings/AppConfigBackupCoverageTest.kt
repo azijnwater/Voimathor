@@ -84,7 +84,8 @@ class AppConfigBackupCoverageTest {
     private val layout = PanelLayout(
         columns = 5, rows = 3, toggleNames = false, fpsCard = false, readouts = Readouts.LINE,
         displayModes = false, brightness = false, volume = false, startPage = StartPage.MODE,
-    )
+        hidden = setOf("cpu"),
+    ).let { it.copy(pages = it.parts) }
 
     private val power = PowerSettings(
         manage = false,
@@ -168,6 +169,7 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_QUICK_TILE_ORDER to "wifi,bluetooth,instant_replay",
         PanelPrefs.KEY_DISABLED_QUICK_TILES to "mute",
         PanelPrefs.KEY_KNOWN_QUICK_TILES to "wifi,bluetooth,instant_replay,mute",
+        PanelPrefs.KEY_QUICK_TILE_PAGE_STARTS to "bluetooth",
         PanelPrefs.KEY_HW_SHORT_PRESS_ENABLED to false,
         PanelPrefs.KEY_HW_LONG_PRESS_ENABLED to false,
         PanelPrefs.KEY_REMEMBER_LAST_TAB to false,
@@ -175,6 +177,8 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_NO_MORE_CLOSE_TIP to true,
         PanelPrefs.KEY_SHOW_LED_BRIGHTNESS_SLIDER to false,
         PanelPrefs.KEY_SHOW_SWAP_SCREENS_BUTTON to false,
+        PanelPrefs.KEY_SWAP_STAY_APPS to "com.example.frontend,com.example.other",
+        PanelPrefs.KEY_KEYBOARD_FOR_TEXT_FIELDS to true,
         PanelPrefs.KEY_SHOW_EDIT_BUTTON to false,
         PanelPrefs.KEY_SHOW_TASKS_BUTTON to false,
         PanelPrefs.KEY_SHOW_NETWORK_SPEED to false,
@@ -190,9 +194,9 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_PANEL_STYLE to PanelStyle.VOIMA.id,
         PanelPrefs.KEY_CUSTOM_ACCENT_ARGB to 0xFF123456.toInt(),
         PanelPrefs.KEY_PANEL_FONT to fi.voima.thor.panel.theme.PanelFont.ATKINSON.id,
-        PanelPrefs.KEY_CUSTOM_BACKGROUND_ARGB to fi.voima.thor.panel.theme.PanelThemes.CUSTOM_BACKGROUNDS[5].argb,
-        PanelPrefs.KEY_CUSTOM_CARD_ARGB to fi.voima.thor.panel.theme.PanelThemes.CUSTOM_CARDS[7].argb,
-        PanelPrefs.KEY_CUSTOM_TEXT_ARGB to fi.voima.thor.panel.theme.PanelThemes.CUSTOM_TEXTS[4].argb,
+        PanelPrefs.KEY_CUSTOM_BACKGROUND_ARGB to fi.voima.thor.panel.theme.CustomSwatches.BACKGROUNDS[5].argb,
+        PanelPrefs.KEY_CUSTOM_CARD_ARGB to fi.voima.thor.panel.theme.CustomSwatches.CARDS[7].argb,
+        PanelPrefs.KEY_CUSTOM_TEXT_ARGB to fi.voima.thor.panel.theme.CustomSwatches.TEXTS[4].argb,
         PanelPrefs.KEY_OVERLAY_TRANSPARENCY_PERCENT to 45,
         PanelPrefs.KEY_OVERLAY_CARD_TRANSPARENCY_PERCENT to 25,
         PanelPrefs.KEY_OVERLAY_BLUR_PERCENT to 65,
@@ -266,6 +270,19 @@ class AppConfigBackupCoverageTest {
         assertEquals(lights, VoimaLights.of(ctx).store.value)
         // Save folders stay out: their grant belongs to the install that picked them.
         assertEquals(replay.copy(clipTree = null, shotTree = null), ReplaySettings.get(ctx).value)
+    }
+
+    /** Access to a picked folder belongs to this install, so a restore on it leaves the folders alone. */
+    @Test fun aRestoreKeepsTheSaveFoldersOfThisInstall() {
+        val json = AppConfigBackup.exportJson(ctx)
+        ReplaySettings.get(ctx).update { replay }
+
+        assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, json))
+
+        assertEquals(
+            ReplayPrefs(clipTree = replay.clipTree, shotTree = replay.shotTree),
+            ReplaySettings.get(ctx).value,
+        )
     }
 
     @Test fun anOlderBackupKeepsWhatItDoesNotMention() {

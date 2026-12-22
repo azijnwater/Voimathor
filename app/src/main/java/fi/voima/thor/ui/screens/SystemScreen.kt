@@ -1,5 +1,14 @@
 package fi.voima.thor.ui.screens
 
+import android.content.Intent
+import fi.voima.thor.core.Words
+import fi.voima.thor.core.AppLanguage
+import androidx.annotation.StringRes
+import fi.voima.thor.R
+import fi.voima.thor.core.str
+import fi.voima.thor.core.Thor
+import fi.voima.thor.core.readPickedText
+import fi.voima.thor.core.replaceText
 import fi.voima.thor.panel.overlay.Toasts
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -14,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +47,7 @@ import fi.voima.thor.core.settings.AppConfigResetter
 import fi.voima.thor.core.settings.AppTheme
 import fi.voima.thor.core.settings.ConfigImportResult
 import fi.voima.thor.core.settings.VoimaSettings
+import fi.voima.thor.ui.NO_FILE_PICKER
 import fi.voima.thor.ui.assistant.PanelConnection
 import fi.voima.thor.ui.assistant.PanelSettings
 import fi.voima.thor.ui.components.ToggleRow
@@ -59,6 +70,7 @@ import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.focusOnReturn
 import fi.voima.thor.ui.getValue
 import fi.voima.thor.ui.lights.LightsDiagnosticsRow
+import fi.voima.thor.ui.openOther
 import fi.voima.thor.ui.power.DevicePage
 import fi.voima.thor.ui.power.PowerDiagnosticsRow
 import fi.voima.thor.ui.rememberChild
@@ -72,12 +84,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** System's pages, each one step from its first screen. */
-enum class SystemPage(val label: String) {
-    ACCESS("Permissions and setup"),
-    HEALTH("Device health"),
-    CHANGELOG("Changelog"),
-    CREDITS("Credits"),
-    DIAGNOSTICS("Diagnostics"),
+enum class SystemPage(@StringRes private val labelRes: Int) {
+    ACCESS(R.string.permissions_and_setup),
+    HEALTH(R.string.device_health),
+    CHANGELOG(R.string.changelog),
+    CREDITS(R.string.credits),
+    DIAGNOSTICS(R.string.diagnostics);
+
+    val label: String get() = str(labelRes)
 }
 
 /**
@@ -93,7 +107,7 @@ fun SystemScreen(
     var child by rememberChild()
     val page = SystemPage.entries.find { it.name == child }
     if (page != null) {
-        SubPageHeader("System", page.label) { child = null }
+        SubPageHeader(str(R.string.system), page.label) { child = null }
         when (page) {
             SystemPage.ACCESS -> AccessPage(rerunSetup)
             SystemPage.HEALTH -> DevicePage(remember { VoimaPower.of(ctx) })
@@ -105,44 +119,73 @@ fun SystemScreen(
     }
     val settings = remember { VoimaSettings.get(ctx) }
     val advanced = advanced()
-    val status = rememberAccess()
+    val status by rememberAccess()
     @Composable
     fun Open(p: SystemPage, detail: String? = null, value: String? = null) =
         NavRow(p.label, detail, value = value, modifier = Modifier.focusOnReturn(p.name)) { child = p.name }
 
     val app by settings.state.collectAsState()
-    Section("Appearance", Modifier.changeTarget("app-theme")) {
-        ChoiceRow("App theme", options = AppTheme.entries, selected = app.appTheme, optionLabel = { it.label }) { theme ->
+    Section(str(R.string.appearance), Modifier.changeTarget("app-theme")) {
+        ChoiceRow(str(R.string.app_theme), options = AppTheme.entries, selected = app.appTheme, optionLabel = { it.label }) { theme ->
             settings.update { it.copy(appTheme = theme) }
         }
+        LanguageRows()
     }
     Section("") {
-        ToggleRow("Advanced settings", advanced, "Show tuning and diagnostic options") { on ->
+        ToggleRow(str(R.string.advanced_settings), advanced, str(R.string.show_tuning_and_diagnostic_options)) { on ->
             settings.update { it.copy(advancedSettings = on) }
         }
     }
     UpdatesSection()
-    Section("This Thor") {
-        Open(SystemPage.ACCESS, value = accessSummary(status))
-        Open(SystemPage.HEALTH, "Battery, storage, charging, displays and cooling")
-        if (advanced) Open(SystemPage.DIAGNOSTICS, "Reports and the bottom screen panel's connection")
+    Section(str(R.string.this_thor)) {
+        Open(SystemPage.ACCESS, value = status.takeIf { it.isNotEmpty() }?.let(::accessSummary))
+        Open(SystemPage.HEALTH, str(R.string.battery_storage_charging_displays_and))
+        if (advanced) Open(SystemPage.DIAGNOSTICS, str(R.string.reports_and_the_bottom_screen_panels))
     }
     BackupAndResetSection(
         onResetAll = onResetAll ?: { AppConfigResetter.resetAll(ctx) },
     )
-    Section("About") {
+    Section(str(R.string.about)) {
+        if (Thor.isLite()) SettingRow(str(R.string.thor_lite_support_is_experimental), LITE_ABOUT) { StatusDot(Status.WARN) }
         // The version sits at the top of Updates.
         Open(SystemPage.CHANGELOG)
         BugReportRow()
         Open(SystemPage.CREDITS)
         if (advanced) {
             SettingRow(
-                "Debug tools",
-                if (BuildConfig.DEBUG) "This is a debug build: the debug receiver answers adb broadcasts" else "Off in release builds",
+                str(R.string.debug_tools),
+                if (BuildConfig.DEBUG) str(R.string.this_is_a_debug_build_the_debug_receiver) else str(R.string.off_in_release_builds),
             ) { StatusDot(if (BuildConfig.DEBUG) Status.WARN else Status.OK) }
         }
     }
 }
+
+@Composable
+private fun LanguageRows() {
+    val ctx = LocalContext.current
+    var picked by remember { mutableStateOf(AppLanguage.picked(ctx)) }
+    LifecycleResumeEffect(Unit) {
+        picked = AppLanguage.picked(ctx)
+        onPauseOrDispose {}
+    }
+    ChoiceRow(
+        str(R.string.language), options = AppLanguage.entries, selected = picked,
+        optionLabel = { it.label },
+    ) { language ->
+        picked = language
+        AppLanguage.pick(ctx, language)
+    }
+    val inUse by Words.language.collectAsState()
+    if (AppLanguage.of(inUse) == AppLanguage.CHINESE) {
+        SettingRow(str(R.string.translation_is_experimental), str(R.string.tell_us_what_reads_wrong), onClick = {
+            ctx.openOther(str(R.string.no_browser)) { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TRANSLATION_FEEDBACK))) }
+        }) { ActionPill(str(R.string.report)) }
+    }
+}
+
+private const val TRANSLATION_FEEDBACK = "https://github.com/${BuildConfig.UPDATE_REPO}/issues"
+
+internal val LITE_ABOUT: String get() = str(R.string.it_has_never_been_tested_on_a_lite_a_bug)
 
 /** Backup & reset card on the System hub: Save config, Load config, and Reset & start fresh. */
 @Composable
@@ -169,16 +212,12 @@ internal fun BackupAndResetSection(
         uri ?: return@rememberLauncherForActivityResult
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val json = AppConfigBackup.exportJson(ctx)
-                    val out = ctx.contentResolver.openOutputStream(uri) ?: error("Could not open file for writing.")
-                    out.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-                }
+                runCatching { ctx.contentResolver.replaceText(uri, AppConfigBackup.exportJson(ctx)) }
             }
             if (result.isSuccess) {
-                notify("Config backup saved.")
+                notify(str(R.string.config_backup_saved))
             } else {
-                notify("Could not save config backup.", isError = true)
+                notify(str(R.string.could_not_save_config_backup), isError = true)
             }
         }
     }
@@ -188,28 +227,14 @@ internal fun BackupAndResetSection(
         scope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 runCatching {
-                    val stream = ctx.contentResolver.openInputStream(uri) ?: return@runCatching null
-                    stream.use { input ->
-                        val maxBytes = 1_048_576
-                        val buf = java.io.ByteArrayOutputStream()
-                        val chunk = ByteArray(8192)
-                        var total = 0
-                        while (true) {
-                            val n = input.read(chunk)
-                            if (n <= 0) break
-                            total += n
-                            if (total > maxBytes) {
-                                return@runCatching ConfigImportResult.Error("This file is too large to be a Voimathor backup.") to null
-                            }
-                            buf.write(chunk, 0, n)
-                        }
-                        val text = buf.toString(Charsets.UTF_8.name())
-                        AppConfigBackup.validate(text) to text
+                    when (val text = ctx.contentResolver.readPickedText(uri)) {
+                        null -> ConfigImportResult.Error(str(R.string.this_file_is_too_large_to_be_a_voimathor)) to null
+                        else -> AppConfigBackup.validate(text) to text
                     }
                 }.getOrNull()
             }
             if (loaded == null) {
-                notify("Could not read that file.", isError = true)
+                notify(str(R.string.could_not_read_that_file), isError = true)
                 return@launch
             }
             val (check, json) = loaded
@@ -220,33 +245,33 @@ internal fun BackupAndResetSection(
         }
     }
 
-    Section("Backup & reset") {
+    Section(str(R.string.backup_reset)) {
         SettingRow(
-            "Save config",
-            "Export your Voimathor settings to a JSON file",
+            str(R.string.save_config),
+            str(R.string.export_your_voimathor_settings_to_a_json),
             onClick = {
                 if (onSaveRequest != null) onSaveRequest()
-                else saveLauncher.launch(AppConfigBackup.suggestedFileName())
+                else ctx.openOther(NO_FILE_PICKER) { saveLauncher.launch(AppConfigBackup.suggestedFileName()) }
             },
         ) {
-            ActionPill("Save")
+            ActionPill(str(R.string.save))
         }
         SettingRow(
-            "Load config",
-            "Restore settings from a saved JSON backup",
+            str(R.string.load_config),
+            str(R.string.restore_settings_from_a_saved_json_backup),
             onClick = {
                 if (onLoadRequest != null) onLoadRequest()
-                else loadLauncher.launch(arrayOf("application/json", "*/*"))
+                else ctx.openOther(NO_FILE_PICKER) { loadLauncher.launch(arrayOf("application/json", "*/*")) }
             },
         ) {
-            ActionPill("Load")
+            ActionPill(str(R.string.load_2))
         }
         SettingRow(
-            "Reset & start fresh",
-            "Wipe all Voimathor settings and return to first-run setup",
+            str(R.string.reset_start_fresh),
+            str(R.string.wipe_all_voimathor_settings_and_return_to),
             onClick = { confirmReset = true },
         ) {
-            ActionPill("Reset")
+            ActionPill(str(R.string.reset))
         }
         feedback?.let { msg ->
             Txt(
@@ -271,16 +296,16 @@ internal fun BackupAndResetSection(
                     .widthIn(max = 460.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Txt("Replace your current settings with this backup?", style = VoimaType.Heading)
+                Txt(str(R.string.replace_your_current_settings_with_this), style = VoimaType.Heading)
                 Txt(
-                    "Your panel layout and look, power and fan profiles, sleep, lights, and capture settings will be replaced. Android permissions, saved screenshots and clips stay untouched.",
+                    str(R.string.your_panel_layout_and_look_power_and_fan),
                     style = VoimaType.Muted,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton("Cancel", Modifier.focusRequester(cancelFocus)) {
+                    SecondaryButton(str(R.string.cancel), Modifier.focusRequester(cancelFocus)) {
                         pendingImportJson = null
                     }
-                    PrimaryButton("Load config") {
+                    PrimaryButton(str(R.string.load_config)) {
                         pendingImportJson = null
                         when (val r = AppConfigBackup.importJson(ctx, json)) {
                             is ConfigImportResult.Success -> notify(AppConfigBackup.RESTORED)
@@ -307,20 +332,20 @@ internal fun BackupAndResetSection(
                     .widthIn(max = 480.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Txt("Reset all settings?", style = VoimaType.Heading)
+                Txt(str(R.string.reset_all_settings), style = VoimaType.Heading)
                 Txt(
-                    "This resets your panel layout & look, power, fan and per-game profiles, sleep, lights, and replay settings, then takes you back to the fresh setup guide.",
+                    str(R.string.this_resets_your_panel_layout_look_power),
                     style = VoimaType.Body,
                 )
                 Txt(
-                    "Your Android permissions and saved screenshots or replays are kept.",
+                    str(R.string.your_android_permissions_and_saved),
                     style = VoimaType.Muted,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton("Cancel", Modifier.focusRequester(cancelFocus)) {
+                    SecondaryButton(str(R.string.cancel), Modifier.focusRequester(cancelFocus)) {
                         confirmReset = false
                     }
-                    DangerButton("Reset & start fresh") {
+                    DangerButton(str(R.string.reset_start_fresh)) {
                         confirmReset = false
                         onResetAll()
                     }
@@ -331,14 +356,15 @@ internal fun BackupAndResetSection(
     }
 }
 
-/** The access status, read again whenever Voimathor comes back from a system page. */
+/** The access status, read again whenever Voimathor comes back from a system page. Empty until root first answers. */
 @Composable
-private fun rememberAccess(): Map<Grant, Boolean> {
+private fun rememberAccess(): MutableState<Map<Grant, Boolean>> {
     val ctx = LocalContext.current
-    var status by remember { mutableStateOf(Privileges.status(ctx)) }
+    val scope = rememberCoroutineScope()
+    val status = remember { mutableStateOf(Privileges.last) }
     LifecycleResumeEffect(Unit) {
-        status = Privileges.status(ctx)
-        onPauseOrDispose {}
+        val reading = scope.launch { status.value = withContext(Dispatchers.IO) { Privileges.status(ctx) } }
+        onPauseOrDispose { reading.cancel() }
     }
     return status
 }
@@ -348,9 +374,9 @@ internal fun accessSummary(status: Map<Grant, Boolean>): String {
     val missing = Grant.entries.filter { status[it] != true }
     val required = missing.count { it in REQUIRED }
     return when {
-        required > 0 -> "$required required to allow"
-        missing.isNotEmpty() -> "${missing.size} optional to allow"
-        else -> "Everything allowed"
+        required > 0 -> str(R.string.x_required_to_allow, required)
+        missing.isNotEmpty() -> str(R.string.x_optional_to_allow, missing.size)
+        else -> str(R.string.everything_allowed)
     }
 }
 
@@ -366,13 +392,9 @@ internal fun accessOrder(status: Map<Grant, Boolean>): Pair<List<Grant>, List<Gr
  */
 @Composable
 private fun AccessPage(rerunSetup: () -> Unit) {
-    val ctx = LocalContext.current
-    var status by remember { mutableStateOf(Privileges.status(ctx)) }
-    LifecycleResumeEffect(Unit) {
-        status = Privileges.status(ctx)
-        onPauseOrDispose {}
-    }
-    AccessContent(status, { status = it }, rerunSetup)
+    var status by rememberAccess()
+    if (status.isEmpty()) Section(str(R.string.access)) { Txt(str(R.string.checking), Modifier.padding(vertical = 8.dp), style = VoimaType.Muted) }
+    else AccessContent(status, { status = it }, rerunSetup)
 }
 
 /** The Permissions and setup page for a given [status]; the order is fixed when it opens. */
@@ -381,34 +403,31 @@ internal fun AccessContent(status: Map<Grant, Boolean>, onStatus: (Map<Grant, Bo
     val (missing, allowed) = remember { accessOrder(status) }
     var showAllowed by rememberSaveable { mutableStateOf(false) }
     if (missing.isEmpty()) {
-        Section("Access") { SettingRow("Everything is allowed") { StatusDot(Status.OK) } }
+        Section(str(R.string.access)) { SettingRow(str(R.string.everything_is_allowed)) { StatusDot(Status.OK) } }
     } else {
-        Section("Still to allow") { AccessRows(status, missing, onStatus = onStatus) }
+        Section(str(R.string.still_to_allow)) { AccessRows(status, missing, onStatus = onStatus) }
     }
     if (allowed.isNotEmpty()) {
-        Section("Allowed") {
-            SettingRow("${allowed.size} allowed", onClick = { showAllowed = !showAllowed }) {
-                ActionPill(if (showAllowed) "Hide" else "Show")
+        Section(str(R.string.allowed)) {
+            SettingRow(str(R.string.x_allowed, allowed.size), onClick = { showAllowed = !showAllowed }) {
+                ActionPill(if (showAllowed) str(R.string.hide) else str(R.string.show))
             }
             if (showAllowed) AccessRows(status, allowed, summary = false, onStatus = onStatus)
         }
     }
-    Section("Setup") {
+    Section(str(R.string.setup)) {
         Txt(SETUP_AGAIN, Modifier.padding(vertical = 8.dp), style = VoimaType.Muted)
-        Row(Modifier.padding(bottom = 8.dp)) { SecondaryButton("Run setup again") { rerunSetup() } }
+        Row(Modifier.padding(bottom = 8.dp)) { SecondaryButton(str(R.string.run_setup_again)) { rerunSetup() } }
     }
 }
 
-internal const val SETUP_AGAIN =
-    "Setup walks through access, power, fan, lights, the bottom screen and its tiles, instant replay, sleep and " +
-        "updates; steps that do not apply here are left out. Each change applies as you make it, Skip puts back what " +
-        "a step changed, and Exit setup returns here."
+internal val SETUP_AGAIN: String get() = str(R.string.go_through_the_setup_steps_again)
 
 /** System > Diagnostics (Advanced settings): the reports to copy, then the bottom screen panel's connection. */
 @Composable
 private fun DiagnosticsPage() {
     val ctx = LocalContext.current
-    Section("Reports") {
+    Section(str(R.string.reports)) {
         BugReportRow()
         PowerDiagnosticsRow()
         if (remember { VoimaLights.of(ctx).state.value.supported }) LightsDiagnosticsRow()
@@ -422,32 +441,31 @@ private fun BugReportRow() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var copying by remember { mutableStateOf(false) }
-    SettingRow("Copy report for a bug", BUG_REPORT_NOTE, onClick = {
+    SettingRow(str(R.string.copy_report_for_a_bug), BUG_REPORT_NOTE, onClick = {
         if (!copying) {
             copying = true
             scope.launch {
-                val text = withContext(Dispatchers.IO) { BugReport.read(ctx) }
+                val text = withContext(Dispatchers.IO) { Words.inEnglish { BugReport.read(ctx) } }
                 ctx.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Voimathor bug report", text))
-                Toasts.show(ctx, "Report copied")
+                Toasts.show(ctx, str(R.string.report_copied))
                 copying = false
             }
         }
-    }) { ActionPill(if (copying) "Copying…" else "Copy") }
+    }) { ActionPill(if (copying) str(R.string.copying) else str(R.string.copy)) }
 }
 
-internal const val BUG_REPORT_NOTE = "Settings, this Thor's state and recent events. No personal data"
+internal val BUG_REPORT_NOTE: String get() = str(R.string.settings_this_thors_state_and_recent_events)
 
 @Composable
 private fun CreditsPage() {
     Section("") {
         listOf(
-            "Voimathor" to "Free software under the GNU GPL, version 3",
+            "Voimathor" to str(R.string.free_software_under_the_gnu_gpl_version_3),
             "Nunito, Fredoka and JetBrains Mono" to "via Nori-Oppi/brand · SIL OFL 1.1",
             "Atkinson Hyperlegible Next" to "Braille Institute and Applied Design Works · SIL OFL 1.1",
         ).forEach { (n, d) -> SettingRow(n, d) }
         Txt(
-            "Inspired by earlier apps for the bottom screen, power and sleep; it contains none of their code. " +
-                "See NOTICE.md for the full notices.",
+            str(R.string.inspired_by_earlier_apps_for_the_bottom),
             style = VoimaType.Muted,
         )
     }

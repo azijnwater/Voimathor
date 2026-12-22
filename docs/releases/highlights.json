@@ -1,4 +1,15 @@
 {
+  "1.3.5": {
+    "summary": "Turn the bottom screen into a keyboard and touchpad, and arrange your panel by dragging.",
+    "New": [
+      "Use the bottom screen as a keyboard and touchpad, for typing, strategy games or just getting around.",
+      "Drag, resize and swap everything on the bottom panel, or start from a ready-made layout.",
+      "Make your own pages of tiles.",
+      "Swap Screens can leave your launcher, or any app you pick, where it is.",
+      "See your game’s real frame rate when it uses frame generation. The bottom panel shows FG 2x or 3x.",
+      "Use Voimathor in Simplified Chinese. It’s an experiment, so tell us if something reads wrong."
+    ]
+  },
   "1.3.4": {
     "summary": "Give your panel its own colors and font. You can also have replay stop recording when you leave a game.",
     "New": [

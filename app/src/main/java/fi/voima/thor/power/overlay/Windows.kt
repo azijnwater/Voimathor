@@ -1,5 +1,6 @@
 package fi.voima.thor.power.overlay
 
+import fi.voima.thor.core.InLanguage
 import android.content.Context
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -162,7 +163,7 @@ class ComposeWindowHost(
         val o = WindowOwner().also { it.start() }
         val compose = ComposeView(ctx).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-            setContent { VoimaTheme(content = content) }
+            setContent { InLanguage { VoimaTheme(content = content) } }
         }
         val v = (if (askForWidth) AskForWidthFrame(ctx) else FrameLayout(ctx)).apply {
             setViewTreeLifecycleOwner(o)

@@ -17,6 +17,9 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** The replay buffer as a save sees it: what a clip contains, where it starts, and how much disk it keeps. */
 class ReplayRingTest {
@@ -66,6 +69,22 @@ class ReplayRingTest {
         assertEquals(0L, plan.startUs)
         assertTrue(plan.durationUs in 11 * sec..12 * sec)
         r.release(plan)
+    }
+
+    @Test fun soundThatArrivesAfterThePictureIsKeptWhereASegmentEnds() {
+        val r = ring(60 * sec)
+        val lateUs = 100_000L
+        val video = (0 until 25 * 30).map { Record.Sample(Track.VIDEO, it * sec / 30, it % 30 == 0, ByteArray(100)) }
+        val audio = (0 until 25 * 50).map { Record.Sample(Track.AUDIO, it * 20_000L, false, ByteArray(10)) }
+        (video + audio).sortedBy { if (it.track == Track.AUDIO) it.ptsUs + lateUs else it.ptsUs }.forEach(r::append)
+
+        val whole = r.plan(60 * sec)!!
+        assertEquals(audio.map { it.ptsUs }, whole.samples().filter { it.track == Track.AUDIO }.map { it.ptsUs }.takeLast(audio.size))
+        r.release(whole)
+        // A clip that starts at a segment's first keyframe still has no sound from before it.
+        val short = r.plan(4 * sec)!!
+        assertTrue(short.samples().none { it.ptsUs < short.startUs })
+        r.release(short)
     }
 
     @Test fun nothingBeforeTheFirstKeyframe() {
@@ -150,9 +169,38 @@ class ReplayRingTest {
         assertNull(RecordCodec.read(input))
         assertNotNull(f)
     }
+
+    @Test fun recordCodecRejectsInvalidEnumOrdinalsAsEof() {
+        val scratch = RecordCodec.SampleScratch()
+        val badSample = ByteArray(RecordCodec.HEADER_SIZE).apply {
+            this[0] = RecordCodec.SAMPLE.toByte()
+            this[1] = 99
+        }
+        val badFailure = byteArrayOf(RecordCodec.FAILED.toByte(), 99)
+
+        assertThrowsEof { RecordCodec.read(DataInputStream(ByteArrayInputStream(badSample))) }
+        assertThrowsEof {
+            RecordCodec.readInto(DataInputStream(ByteArrayInputStream(badSample)), scratch, onSample = { _, _, _, _, _ -> }, onFormat = { _, _ -> }, onFailed = {})
+        }
+        assertThrowsEof { RecordCodec.read(DataInputStream(ByteArrayInputStream(badFailure))) }
+        assertThrowsEof {
+            RecordCodec.readInto(DataInputStream(ByteArrayInputStream(badFailure)), scratch, onSample = { _, _, _, _, _ -> }, onFormat = { _, _ -> }, onFailed = {})
+        }
+    }
+
+    private fun assertThrowsEof(block: () -> Unit) {
+        try {
+            block()
+            throw AssertionError("expected EOFException")
+        } catch (_: java.io.EOFException) {
+            // expected
+        }
+    }
 }
 
 /** What the panel tile says and what a save confirms, from the replay's state alone. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class ReplayTileTextTest {
     private val prefs = fi.voima.thor.replay.ReplayPrefs(enabled = true, length = fi.voima.thor.replay.ClipLength.M1)
 

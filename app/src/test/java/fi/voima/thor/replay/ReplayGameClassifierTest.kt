@@ -4,8 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** Unit tests for [ReplayGameClassifier] and [ReplayTileLook] in [ReplayMode.GAMES_ONLY]. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class ReplayGameClassifierTest {
     private val self = "fi.voima.thor"
     private val homes = setOf("com.cocoon.launcher", "com.android.launcher3")

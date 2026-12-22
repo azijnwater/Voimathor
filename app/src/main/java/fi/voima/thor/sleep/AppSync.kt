@@ -37,7 +37,7 @@ class BasicSyncLink(
 enum class SyncEnd { SYNCED, NO_NETWORK, NOT_STARTED, TIMED_OUT, CANCELLED }
 
 /**
- * One BasicSync sync (section 9): wait for a validated network, START, wait until finished, STOP. STOP is sent
+ * One BasicSync sync: wait for a validated network, START, wait until finished, STOP. STOP is sent
  * however it ends, so BasicSync is always left manually stopped. [cancelled] is checked at least once a second.
  */
 class BasicSyncRun(

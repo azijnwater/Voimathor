@@ -104,7 +104,19 @@ class TimeStatsTest {
         val w = TimeStats.window(mapOf(16 to 10L, 20 to 1L, 24 to 1L, 25 to 2L, 40 to 3L), TimeStats.lateLimitMs(60, 120))
         assertEquals(6L, w.late)
         assertEquals(1000.0 / 30 + 500.0 / 120, TimeStats.lateLimitMs(30, 120), 1e-9)
+        assertTrue(TimeStats.lateLimitMs(0, 0).isFinite())
         assertEquals(FrameWindow(0, 0.0, 0), TimeStats.window(emptyMap(), 25.0))
+        val nonFinite = TimeStats.parse(
+            """
+            displayRefreshRate = NaN fps
+            layerName = SurfaceView[com.example.game]#0
+            packageName = com.example.game
+            totalFrames = 10
+            averageFPS = Infinity
+            """.trimIndent(),
+        )
+        assertNull(nonFinite.refreshHz)
+        assertNull(nonFinite.layers.single().averageFps)
     }
 
     @Test fun oddSpacingReadsTheSameAsTheCleanDump() {
@@ -197,6 +209,10 @@ class ProcFilesTest {
         assertEquals(5242880L, m.availableKb)
         assertEquals(10485760L, m.usedKb)
         assertNull(ProcMeminfo.parse("MemTotal: 1 kB\n"))
+        assertNull(ProcMeminfo.parse("MemTotal: 1000 kB\nMemAvailable: 18446744073709551617 kB\n"))
+        assertNull("zero total must be rejected", ProcMeminfo.parse("MemTotal: 0 kB\nMemAvailable: 0 kB\n"))
+        assertNull("available > total must be rejected", ProcMeminfo.parse("MemTotal: 1000 kB\nMemAvailable: 2000 kB\n"))
+        assertNull("garbage must be rejected", ProcMeminfo.parse("MemTotal: abc kB\nMemAvailable: 100 kB\n"))
     }
 }
 
@@ -260,6 +276,11 @@ class GamepadTest {
         assertEquals(listOf(true, true, false, false), out.map { it.held })
         assertEquals(InputRecord(1, 304, 1), InputRecord.parse(record(0, 0, 0) + record(1, 304, 1), InputRecord.SIZE))
         assertEquals(InputRecord(0xffff, 0x8000, -1), InputRecord.parse(record(0xffff, 0x8000, -1)))
+
+        val mixed = record(3, 0, 128) + record(0, 0, 0) + record(1, 304, 1) + record(3, 1, -128) + record(1, 304, 0)
+        val keys = mutableListOf<InputRecord>()
+        InputRecord.readAll(ByteArrayInputStream(mixed), keysOnly = true) { keys += it }
+        assertEquals(listOf(InputRecord(1, 304, 1), InputRecord(1, 304, 0)), keys)
     }
 }
 
@@ -272,7 +293,7 @@ class GameIdentityTest {
             /data/data/com.example.deck/files/wine/bin/wine64 C:\Games\Hades\Hades.exe
             steam.exe -silent SteamLaunch AppId=1145360 -- C:\Games\Hades\Hades.exe
         """.trimIndent()
-        assertEquals("steam:1145360", GameIdentity.parse(ps))
+        assertEquals("steam:1145360", GameIdentity.parse(ps.lines()))
     }
 
     @Test fun firstExeThatIsNotPlumbing() {
@@ -285,18 +306,18 @@ class GameIdentityTest {
             /usr/bin/wine64 C:\Program Files\My Game\My Game.exe -windowed
             C:\Other\Second.exe
         """.trimIndent()
-        assertEquals("My Game.exe", GameIdentity.parse(ps))
+        assertEquals("My Game.exe", GameIdentity.parse(ps.lines()))
     }
 
     @Test fun exeWithoutAWindowsPath() {
-        assertEquals("Celeste.exe", GameIdentity.parse("/usr/bin/wine64 Celeste.exe\n"))
-        assertEquals("Game.EXE", GameIdentity.parse("box64 /mnt/games/Game.EXE --fullscreen\n"))
-        assertEquals("game.exe", GameIdentity.parse("wine \"Z:/games/game.exe\"\n"))
+        assertEquals("Celeste.exe", GameIdentity.parse("/usr/bin/wine64 Celeste.exe\n".lines()))
+        assertEquals("Game.EXE", GameIdentity.parse("box64 /mnt/games/Game.EXE --fullscreen\n".lines()))
+        assertEquals("game.exe", GameIdentity.parse("wine \"Z:/games/game.exe\"\n".lines()))
     }
 
     @Test fun nothingWhenOnlyPlumbingRuns() {
-        assertNull(GameIdentity.parse("C:\\windows\\explorer.exe\nsvchost.exe -k\nsteam.exe\n/system/bin/surfaceflinger\n"))
-        assertNull(GameIdentity.parse(""))
-        assertNull(GameIdentity.parse("cat notes.exes\n"))
+        assertNull(GameIdentity.parse("C:\\windows\\explorer.exe\nsvchost.exe -k\nsteam.exe\n/system/bin/surfaceflinger\n".lines()))
+        assertNull(GameIdentity.parse("".lines()))
+        assertNull(GameIdentity.parse("cat notes.exes\n".lines()))
     }
 }

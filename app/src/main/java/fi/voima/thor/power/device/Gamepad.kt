@@ -3,8 +3,6 @@ package fi.voima.thor.power.device
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.InputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /** Finds gamepads in `/proc/bus/input/devices`: devices whose `B: KEY=` bitmap has BTN_SOUTH. */
 object InputDeviceList {
@@ -43,12 +41,21 @@ data class InputRecord(val type: Int, val code: Int, val value: Int) {
 
         /** 16 bytes of time, then little-endian u16 type, u16 code, s32 value. */
         fun parse(bytes: ByteArray, offset: Int = 0): InputRecord {
-            val b = ByteBuffer.wrap(bytes, offset + 16, 8).order(ByteOrder.LITTLE_ENDIAN)
-            return InputRecord(b.short.toInt() and 0xffff, b.short.toInt() and 0xffff, b.int)
+            val base = offset + 16
+            val type = (bytes[base].toInt() and 0xff) or ((bytes[base + 1].toInt() and 0xff) shl 8)
+            val code = (bytes[base + 2].toInt() and 0xff) or ((bytes[base + 3].toInt() and 0xff) shl 8)
+            val value = (bytes[base + 4].toInt() and 0xff) or
+                ((bytes[base + 5].toInt() and 0xff) shl 8) or
+                ((bytes[base + 6].toInt() and 0xff) shl 16) or
+                ((bytes[base + 7].toInt() and 0xff) shl 24)
+            return InputRecord(type, code, value)
         }
 
-        /** Reads whole records until the stream ends; a trailing partial record is dropped. */
-        fun readAll(stream: InputStream, onRecord: (InputRecord) -> Unit) {
+        /**
+         * Reads whole records until the stream ends; a trailing partial record is dropped. With [keysOnly],
+         * non-[EV_KEY] records (analog stick axes, EV_SYN) are skipped before allocating [InputRecord].
+         */
+        fun readAll(stream: InputStream, keysOnly: Boolean = false, onRecord: (InputRecord) -> Unit) {
             val data = DataInputStream(stream)
             val frame = ByteArray(SIZE)
             while (true) {
@@ -56,6 +63,10 @@ data class InputRecord(val type: Int, val code: Int, val value: Int) {
                     data.readFully(frame)
                 } catch (_: EOFException) {
                     return
+                }
+                if (keysOnly) {
+                    val type = (frame[16].toInt() and 0xff) or ((frame[17].toInt() and 0xff) shl 8)
+                    if (type != EV_KEY) continue
                 }
                 onRecord(parse(frame))
             }

@@ -1,7 +1,8 @@
 package fi.voima.thor.power.overlay
 
 import android.content.Context
-import android.view.WindowManager
+import android.graphics.Point
+import android.hardware.display.DisplayManager
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.geometry.Offset
@@ -27,8 +28,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Drives section 10's in-game overlay and quick menu from the facade's state, sample and the helper's shortcut pushes,
- * and hands section 9's banner texts to [notice] (the shared [Notices] banner). Each window is added once and then shown
+ * Drives the in-game overlay and quick menu from the facade's state, sample and the helper's shortcut pushes,
+ * and hands the game banner's texts to [notice] (the shared [Notices] banner). Each window is added once and then shown
  * and hidden. Run it on the main thread: [start] with a main-thread scope, [stop] to remove the windows.
  */
 class PowerOverlays(
@@ -63,19 +64,26 @@ class PowerOverlays(
     private var overlayShown = false
     private var jobs: List<Job> = emptyList()
     private var lastSample = PowerSample()
+    /** Sample already shown before the overlay last hid; skipped if replayed unchanged on next open. */
+    private var staleSample: PowerSample? = null
+    private var shownGame: String? = null
     private var viewSize = IntSize.Zero
     private var dragged: Offset? = null
     /** Where the last drag ended, until the store's position catches up. */
     private var placed: OverlayPosition? = null
+    private var lastSavedPos: OverlayPosition? = null
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun start(scope: CoroutineScope) {
         if (jobs.isNotEmpty()) return
+        lastSavedPos = state.value.settings.overlayPosition
         val visible = combine(state, preview) { s, p -> OverlayRules.overlayVisible(s, p) }.distinctUntilChanged()
         jobs = listOf(
             scope.launch { visible.collect(::setOverlayVisible) },
             scope.launch {
                 visible.flatMapLatest { if (it) sample else emptyFlow() }.collect { s ->
+                    if (s === staleSample) return@collect
+                    staleSample = null
                     lastSample = s
                     tracker.onSample(s, clock())
                     render()
@@ -83,10 +91,20 @@ class PowerOverlays(
             },
             scope.launch {
                 state.collect { s ->
-                    if (s.settings.overlayPosition == placed) placed = null
+                    val savedPos = s.settings.overlayPosition
+                    val posChanged = savedPos != lastSavedPos
+                    lastSavedPos = savedPos
+                    if (savedPos == placed) placed = null
+                    if (s.game != shownGame) {
+                        shownGame = s.game
+                        lastSample = lastSample.copy(fps = null)
+                    }
                     tracker.onGame(s.game, clock())
                     if (_menuOpen.value && !OverlayRules.quickMenuAllowed(s)) closeMenu()
-                    if (overlayShown) render()
+                    if (overlayShown) {
+                        render()
+                        if (posChanged && dragged == null) overlay?.update(overlaySpec())
+                    }
                 }
             },
             scope.launch {
@@ -107,6 +125,10 @@ class PowerOverlays(
         listOfNotNull(overlay, menu).forEach { it.remove() }
         overlay = null; menu = null
         overlayShown = false
+        lastSample = PowerSample()
+        staleSample = null
+        dragged = null
+        placed = null
         _menuOpen.value = false
     }
 
@@ -115,19 +137,36 @@ class PowerOverlays(
     val previewing: kotlinx.coroutines.flow.StateFlow<Boolean> get() = preview
 
     fun setPreview(on: Boolean) {
+        // Closing takes the gesture away without an end, and a drag left open would keep the overlay from moving again.
+        if (!on) dragEnd()
         preview.value = on
         if (overlayShown) overlay?.update(overlaySpec())
+    }
+
+    /** Re-clamps the overlay position when the top screen rotates or changes size. */
+    fun onDisplayChanged() {
+        if (overlayShown && dragged == null) overlay?.update(overlaySpec())
     }
 
     // ---- Overlay --------------------------------------------------------------------------------------------------
 
     private fun setOverlayVisible(on: Boolean) {
         if (on == overlayShown) return
+        if (!on) {
+            dragEnd()
+            staleSample = lastSample.takeIf { it != PowerSample() }
+            lastSample = PowerSample()
+        }
         overlayShown = on
         if (on) {
             render()
-            val w = overlay ?: windows.create { OverlayContentView() }.also { it.add(overlaySpec()); overlay = it }
-            w.update(overlaySpec())
+            val existing = overlay
+            val w = if (existing == null) {
+                windows.create { OverlayContentView() }.also { it.add(overlaySpec()); overlay = it }
+            } else {
+                existing.update(overlaySpec())
+                existing
+            }
             w.show()
         } else {
             overlay?.hide()
@@ -148,7 +187,9 @@ class PowerOverlays(
     }
 
     internal fun measured(size: IntSize) {
+        if (size == viewSize) return
         viewSize = size
+        if (overlayShown && dragged == null) overlay?.update(overlaySpec())
     }
 
     private fun position(): OverlayPosition {
@@ -188,7 +229,6 @@ class PowerOverlays(
         val s = state.value
         _style.value = OverlayStyle(s.settings.overlayLayout, s.settings.overlaySize, s.settings.overlayOpacity)
         _cells.value = OverlayContent.cells(s.settings.overlayElements, tracker.input(lastSample, s.auto, s.tables, clock()))
-        if (overlayShown && dragged == null) overlay?.update(overlaySpec())
     }
 
     // ---- Banner ---------------------------------------------------------------------------------------------------
@@ -248,11 +288,16 @@ class PowerOverlays(
             }
         }
 
-        /** Display 0's size in px, or null when it isn't there. */
+        /**
+         * Display 0's size in px as it is turned now, or null when it isn't there. Read with every sample, so from the
+         * display: a window context would register with the system each time and stay until it is garbage collected.
+         */
         fun topScreen(context: Context): IntSize? {
-            val ctx = ComposeWindowHost.windowContext(context) ?: return null
-            val b = ctx.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
-            return IntSize(b.width(), b.height())
+            val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(WindowSpec.DISPLAY) ?: return null
+            val size = Point()
+            @Suppress("DEPRECATION")
+            display.getRealSize(size)
+            return IntSize(size.x, size.y).takeIf { it.width > 0 && it.height > 0 }
         }
 
         fun create(

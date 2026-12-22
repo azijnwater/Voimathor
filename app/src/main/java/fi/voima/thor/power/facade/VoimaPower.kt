@@ -7,12 +7,13 @@ import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.provider.Settings
+import fi.voima.thor.core.Thor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Section 17: what the app calls. The Power pages, Home, the wizard, the Sleep row, the panel, the tile,
+ * What the app calls. The Power pages, Home, the wizard, the Sleep row, the panel, the tile,
  * `VoimaService`, `VoimaApp`, the sleep hooks and the debug receiver use this object; setters are on [of].
  */
 object VoimaPower {
@@ -47,6 +48,9 @@ object VoimaPower {
 
     fun standaloneInstalled(context: Context): Boolean = PowerHost.standaloneInstalled(context)
 
+    /** Whether power can ever run here: setup and the Sleep page offer its choices only then. */
+    fun offered(context: Context): Boolean = !Thor.isLite() && !standaloneInstalled(context)
+
     /** MainActivity's onResume: finishes a switch that waited for a grant; returns the next system page to open, if any. */
     fun onResume(context: Context): Intent? = of(context).onResume()?.let { grantIntent(context, it) }
 
@@ -70,6 +74,11 @@ object VoimaPower {
 
     /** Asks the helper for the next button chord, saved as the quick-menu shortcut. False while the helper is down. */
     fun captureShortcut(context: Context): Boolean = host(context).captureShortcut()
+
+    /** Cancels an active quick-menu shortcut capture and notifies the helper to stop capturing. */
+    fun cancelShortcutCapture(context: Context) {
+        instance?.takeIf { instanceApp === context.applicationContext }?.cancelCapture(notifyHelper = true)
+    }
 
     fun capturing(context: Context): StateFlow<Boolean> = host(context).capturing
 
@@ -109,7 +118,7 @@ object VoimaPower {
         else -> null
     }
 
-    /** Section 18's text. Reads the device; call it off the main thread. */
+    /** The power diagnostics text. Reads the device; call it off the main thread. */
     fun diagnosticsText(context: Context, nameOnlySavedGames: Boolean = false): String = of(context).diagnosticsText(nameOnlySavedGames)
 
     /** The Device page's readings: read once per collection, live rows every 2 s. Collect it while the page shows. */

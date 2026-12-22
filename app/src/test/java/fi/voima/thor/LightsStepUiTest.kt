@@ -34,7 +34,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** The wizard's Lights step (lights.md section 8) on the lights fakes, before setup is finished. */
+/** The wizard's Lights step on the lights fakes, before setup is finished. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")

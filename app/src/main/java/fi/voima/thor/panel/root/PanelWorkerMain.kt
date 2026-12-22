@@ -99,9 +99,7 @@ object PanelWorkerMain {
 
     // FPS tracking state.
     private val fpsTrackingActive = AtomicBoolean(false)
-    @Volatile private var currentFpsTaskId: Int = -1
-    @Volatile private var latestFps: Float = -1f
-    @Volatile private var latestFpsElapsedMs: Long = 0L
+    private val taskFps = TaskFps()
     private var activeFpsListener: IBinder? = null
     private var activeWmFpsCallback: Any? = null
 
@@ -228,6 +226,10 @@ object PanelWorkerMain {
     private val lpPrivateFlagsField = CachedField("privateFlags")
 
     private val atmGetAllRootTaskInfosOnDisplay = CachedMethod("getAllRootTaskInfosOnDisplay", Int::class.javaPrimitiveType!!)
+    private val atmGetFocusedRootTaskInfo = CachedMethod("getFocusedRootTaskInfo")
+    private val atmStartActivityFromRecents =
+        CachedMethod("startActivityFromRecents", Int::class.javaPrimitiveType!!, android.os.Bundle::class.java)
+    private val taskDisplayIdField = CachedField("displayId")
     private val atmMoveRootTaskToDisplay = CachedMethod("moveRootTaskToDisplay", Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!)
     private val atmGetRecentTasks = CachedMethod(
         "getRecentTasks",
@@ -642,7 +644,13 @@ object PanelWorkerMain {
                     return true
                 }
                 WorkerProtocol.TX_SWAP_DISPLAY_TASKS -> {
-                    val result = swapDisplayTasks()
+                    val result = swapDisplayTasks(data.createStringArray().orEmpty().toSet())
+                    reply?.writeNoException()
+                    reply?.writeInt(result)
+                    return true
+                }
+                WorkerProtocol.TX_FOCUS_TOP_SCREEN -> {
+                    val result = focusTopScreen()
                     reply?.writeNoException()
                     reply?.writeInt(result)
                     return true
@@ -1115,10 +1123,10 @@ object PanelWorkerMain {
     // ---- Display task swap & recent task clear ----
 
     /** Returns `1` on full swap, `0` if nothing to swap, `2` on partial move (top moved, bottom failed), `-1` on failure. */
-    private fun swapDisplayTasks(): Int = runCatching {
+    private fun swapDisplayTasks(stay: Set<String>): Int = runCatching {
         val atm = getServiceInterface("activity_task", "android.app.IActivityTaskManager") ?: return -1
-        val topTaskId = findTopVisibleStandardTaskId(atm, Thor.TOP_DISPLAY)
-        val botTaskId = findTopVisibleStandardTaskId(atm, Thor.BOTTOM_DISPLAY)
+        val topTaskId = findTopVisibleStandardTaskId(atm, Thor.TOP_DISPLAY, stay)
+        val botTaskId = findTopVisibleStandardTaskId(atm, Thor.BOTTOM_DISPLAY, stay)
         if (topTaskId < 0 && botTaskId < 0) return 0
 
         val moveMethod = atmMoveRootTaskToDisplay.require(atm.javaClass)
@@ -1143,7 +1151,8 @@ object PanelWorkerMain {
         }
     }.onFailure { Log.w(TAG, "swapDisplayTasks failed", it) }.getOrDefault(-1)
 
-    private fun findTopVisibleStandardTaskId(atm: Any, displayId: Int): Int {
+    /** The app in front on [displayId], leaving out the packages in [skip]. */
+    private fun findTopVisibleStandardTaskId(atm: Any, displayId: Int, skip: Set<String> = emptySet()): Int {
         val infos = atmGetAllRootTaskInfosOnDisplay.require(atm.javaClass)
             .invoke(atm, displayId) as? List<*> ?: return -1
         for (info in infos) {
@@ -1165,12 +1174,32 @@ object PanelWorkerMain {
                     componentGetPackageName.resolve(topActivity.javaClass)?.invoke(topActivity) as? String
                 }.getOrNull()
             }
-            if (pkg in EXCLUDED_TASK_PACKAGES) continue
+            if (pkg in EXCLUDED_TASK_PACKAGES || pkg in skip) continue
             val taskId = runCatching { taskIdField.require(c).getInt(info) }.getOrDefault(-1)
             if (taskId >= 0) return taskId
         }
         return -1
     }
+
+    /**
+     * Keys go to the screen that was used last. Of Android's ways to change that, only starting the top screen's task
+     * again from Recents works on the Thor; the task itself isn't restarted.
+     */
+    private fun focusTopScreen(): Int = runCatching {
+        val atm = getServiceInterface("activity_task", "android.app.IActivityTaskManager") ?: return -1
+        val focused = atmGetFocusedRootTaskInfo.require(atm.javaClass).invoke(atm)
+        if (focused != null && taskDisplayIdField.require(focused.javaClass).getInt(focused) != Thor.BOTTOM_DISPLAY) return 0
+        val taskId = findTopVisibleStandardTaskId(atm, Thor.TOP_DISPLAY)
+        if (taskId >= 0) {
+            atmStartActivityFromRecents.require(atm.javaClass).invoke(atm, taskId, null)
+            return 1
+        }
+        // The home screen is no task Recents can start.
+        val ctx = getOrCreateSystemContext() ?: return -1
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(home, android.app.ActivityOptions.makeBasic().setLaunchDisplayId(Thor.TOP_DISPLAY).toBundle())
+        1
+    }.onFailure { Log.w(TAG, "focusTopScreen failed", it) }.getOrDefault(-1)
 
     private fun findVisibleTaskIdsOnDisplay(atm: Any, displayId: Int): Set<Int>? {
         val infos = runCatching {
@@ -1249,9 +1278,7 @@ object PanelWorkerMain {
 
     private fun clearFpsListenerOnMain() {
         unregisterActiveFpsListener()
-        currentFpsTaskId = -1
-        latestFps = -1f
-        latestFpsElapsedMs = 0L
+        taskFps.follow(-1)
     }
 
     private fun refreshFpsTargetTask() {
@@ -1266,11 +1293,9 @@ object PanelWorkerMain {
         }
         // Guard against a stop or screen-off arriving while the binder task lookup was in flight.
         if (!fpsTrackingActive.get() || !interactive) return
-        if (targetTaskId == currentFpsTaskId) return
+        if (targetTaskId == taskFps.task) return
         unregisterActiveFpsListener()
-        currentFpsTaskId = targetTaskId
-        latestFps = -1f
-        latestFpsElapsedMs = 0L
+        taskFps.follow(targetTaskId)
         if (targetTaskId >= 0) {
             registerFpsListenerForTask(targetTaskId)
         }
@@ -1284,9 +1309,7 @@ object PanelWorkerMain {
                     if (code == IBinder.FIRST_CALL_TRANSACTION) {
                         runCatching {
                             data.enforceInterface("android.gui.IFpsListener")
-                            val fps = data.readFloat()
-                            latestFps = fps
-                            latestFpsElapsedMs = SystemClock.elapsedRealtime()
+                            taskFps.report(taskId, data.readFloat())
                         }
                         return true
                     }
@@ -1321,8 +1344,7 @@ object PanelWorkerMain {
                     if (code == IBinder.FIRST_CALL_TRANSACTION) {
                         runCatching {
                             data.enforceInterface("android.window.ITaskFpsCallback")
-                            latestFps = data.readFloat()
-                            latestFpsElapsedMs = SystemClock.elapsedRealtime()
+                            taskFps.report(taskId, data.readFloat())
                         }
                         return true
                     }
@@ -1364,12 +1386,7 @@ object PanelWorkerMain {
         }
     }
 
-    private fun getGameFps(): Float {
-        if (currentFpsTaskId < 0) return -1f
-        val ts = latestFpsElapsedMs
-        if (ts == 0L || SystemClock.elapsedRealtime() - ts > 1_600L) return 0f
-        return latestFps
-    }
+    private fun getGameFps(): Float = taskFps.read()
 
     // ---- Screenshot capture ----
 
@@ -1414,11 +1431,8 @@ object PanelWorkerMain {
     private fun screencapPng(displayId: Int): ByteArray? {
         val physId = resolvePhysicalDisplayId(displayId) ?: return null
         return runCatching {
-            val proc = ProcessBuilder("/system/bin/screencap", "-p", "-d", physId.toString()).start()
-            val bytes = proc.inputStream.use { it.readBytes() }
-            val exited = proc.waitFor(5, TimeUnit.SECONDS)
-            if (!exited) proc.destroyForcibly()
-            bytes.takeIf { exited && proc.exitValue() == 0 && it.isNotEmpty() }
+            ProcessBuilder("/system/bin/screencap", "-p", "-d", physId.toString()).start()
+                .outputWithin(5_000L)?.takeIf { it.isNotEmpty() }
         }.getOrNull()
     }
 
@@ -1433,9 +1447,8 @@ object PanelWorkerMain {
         }
         val port = if (displayId == Thor.BOTTOM_DISPLAY) PORT_BOTTOM_DISPLAY else PORT_TOP_DISPLAY
         return runCatching {
-            val proc = ProcessBuilder("/system/bin/dumpsys", "SurfaceFlinger", "--display-id").start()
-            val text = proc.inputStream.bufferedReader().readText()
-            proc.waitFor(3, TimeUnit.SECONDS)
+            val text = ProcessBuilder("/system/bin/dumpsys", "SurfaceFlinger", "--display-id").start()
+                .outputWithin(3_000L)?.decodeToString() ?: return null
             Regex("""Display\s+(\d+)\s+\(HWC display \d+\):\s+port=$port\b""").find(text)
                 ?.groupValues?.get(1)?.toLongOrNull()
         }.getOrNull()
@@ -1764,6 +1777,51 @@ object PanelWorkerMain {
         Thor.STOCK_ASSISTANT,
         "com.android.systemui",
     )
+}
+
+/**
+ * All a command wrote, or null when it failed or is still running after [timeoutMs]; then it is killed. The read itself has
+ * no time limit, and a stuck one would hold the app's queue behind every panel button.
+ */
+internal fun java.lang.Process.outputWithin(timeoutMs: Long): ByteArray? {
+    val watch = Thread({ if (!waitFor(timeoutMs, TimeUnit.MILLISECONDS)) destroyForcibly() }, "voima-command-watch")
+        .apply { isDaemon = true; start() }
+    val output = runCatching { inputStream.use { it.readBytes() } }.getOrNull()
+    watch.join()
+    return output?.takeIf { waitFor(1, TimeUnit.SECONDS) && exitValue() == 0 }
+}
+
+/** The followed task's own fps. SurfaceFlinger can still report for the task before it, after that listener is removed. */
+internal class TaskFps(private val nowMs: () -> Long = SystemClock::elapsedRealtime) {
+    var task: Int = -1
+        @Synchronized get
+        private set
+    private var fps = -1f
+    private var atMs: Long? = null
+
+    /** Starts over for [taskId]; -1 follows none. */
+    @Synchronized fun follow(taskId: Int) {
+        task = taskId
+        fps = -1f
+        atMs = null
+    }
+
+    @Synchronized fun report(taskId: Int, value: Float) {
+        if (taskId != task) return
+        fps = value
+        atMs = nowMs()
+    }
+
+    /** -1 without a task, and 0 while the task draws nothing: reports then stop coming. */
+    @Synchronized fun read(): Float {
+        if (task < 0) return -1f
+        val at = atMs ?: return 0f
+        return if (nowMs() - at > STALE_MS) 0f else fps
+    }
+
+    private companion object {
+        const val STALE_MS = 1_600L
+    }
 }
 
 /**

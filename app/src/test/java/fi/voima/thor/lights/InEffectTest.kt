@@ -3,7 +3,12 @@ package fi.voima.thor.lights
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class InEffectTest {
     private val beatLook = Look(whileCharging = ChargingRule.BEAT)
 

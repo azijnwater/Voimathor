@@ -1,8 +1,8 @@
 package fi.voima.thor.lights
 
 /**
- * Section 7: what hand-back puts back. Record before making the change; the first record wins, so a later write never
- * overwrites the original "before".
+ * What lights changed and what hand-back puts back. Record before making the change; the first record wins, so a later
+ * write never overwrites the original "before".
  */
 data class LightsLedger(
     /** True once lights wrote a colour this managed period; [colourBefore] is the colour key read then (null: absent). */

@@ -1,9 +1,21 @@
 package fi.voima.thor.update
 
+import androidx.annotation.StringRes
+import fi.voima.thor.R
+import fi.voima.thor.core.str
+
 /** Where the updater is. One value at a time; the Updates row shows it. */
 sealed interface UpdateState {
-    /** A debug build: it never checks, downloads or installs, so a build installed over ADB stays. */
-    data object Off : UpdateState
+    /** A build that never checks, downloads or installs, and what its Updates row says. */
+    enum class Off(@StringRes private val titleRes: Int, @StringRes private val detailRes: Int) : UpdateState {
+        /** A build installed over ADB stays. */
+        DEBUG(R.string.off_in_debug_builds, R.string.install_a_release_build_to_get_updates),
+        /** Regular releases don't run on a Thor Lite. */
+        LITE(R.string.this_test_version_doesnt_update_itself, R.string.look_for_a_newer_thor_lite_test_on);
+
+        val title: String get() = str(titleRes)
+        val detail: String get() = str(detailRes)
+    }
     /** Not checked since Voimathor started. */
     data object Idle : UpdateState
     data object Checking : UpdateState
@@ -18,6 +30,13 @@ sealed interface UpdateState {
     data class Ready(val release: Release) : UpdateState
     data class Installing(val release: Release) : UpdateState
     data class Failed(val problem: UpdateProblem, val detail: String? = null) : UpdateState
+}
+
+/** The release an Update, Install or Switch acts on. */
+internal fun UpdateState.offered(): Release? = when (this) {
+    is UpdateState.Available -> release
+    is UpdateState.Ready -> release
+    else -> null
 }
 
 /** What is on the top screen when the updater wants to install. */
@@ -64,38 +83,42 @@ fun takesVersion(code: Long, name: String, installedCode: Long, installedName: S
 fun checkDue(nowMs: Long, lastCheckMs: Long, intervalMs: Long = Updater.CHECK_INTERVAL_MS): Boolean =
     nowMs - lastCheckMs >= intervalMs || nowMs < lastCheckMs
 
-enum class UpdateAction(val label: String) { CHECK("Check now"), UPDATE("Update"), INSTALL("Install"), SWITCH("Switch") }
+enum class UpdateAction(@StringRes private val labelRes: Int) {
+    CHECK(R.string.check_now), UPDATE(R.string.update), INSTALL(R.string.install), SWITCH(R.string.t_switch);
+
+    val label: String get() = str(labelRes)
+}
 
 /** The Updates row: its title, the fix line shown only for a problem, and the action its button runs. */
 data class UpdateRow(val title: String, val detail: String?, val action: UpdateAction?, val progress: String? = null)
 
 fun UpdateState.row(): UpdateRow = when (this) {
-    UpdateState.Off -> UpdateRow("Off in debug builds", "Install a release build to get updates.", null)
-    UpdateState.Idle -> UpdateRow("Not checked yet", null, UpdateAction.CHECK)
-    UpdateState.Checking -> UpdateRow("Checking", null, null)
-    UpdateState.UpToDate -> UpdateRow("Up to date", null, UpdateAction.CHECK)
+    is UpdateState.Off -> UpdateRow(title, detail, null)
+    UpdateState.Idle -> UpdateRow(str(R.string.not_checked_yet), null, UpdateAction.CHECK)
+    UpdateState.Checking -> UpdateRow(str(R.string.checking_2), null, null)
+    UpdateState.UpToDate -> UpdateRow(str(R.string.up_to_date), null, UpdateAction.CHECK)
     is UpdateState.AheadOfStable -> UpdateRow(
-        "On nightly $installed", "Stable updates resume with the next stable release above it.", UpdateAction.CHECK,
+        str(R.string.on_nightly_x, installed), str(R.string.stable_updates_resume_with_the_next_stable), UpdateAction.CHECK,
     )
     is UpdateState.SwitchLater -> UpdateRow(
-        "On nightly $installed", "Stable $stable can't read this nightly's settings. Switch when the next stable is out.", UpdateAction.CHECK,
+        str(R.string.on_nightly_x, installed), str(R.string.stable_x_cant_read_this_nightlys_settings, stable), UpdateAction.CHECK,
     )
     is UpdateState.Available ->
-        if (release.toStable) UpdateRow("Back to Stable ${release.version}", null, UpdateAction.SWITCH)
-        else UpdateRow("Version ${release.version} available", null, UpdateAction.UPDATE)
+        if (release.toStable) UpdateRow(str(R.string.back_to_stable_x, release.version), null, UpdateAction.SWITCH)
+        else UpdateRow(str(R.string.version_x_available, release.version), null, UpdateAction.UPDATE)
     is UpdateState.Downloading -> UpdateRow(
-        "Downloading ${release.label}", null, null,
+        str(R.string.downloading_x, release.label), null, null,
         progress = "${(bytes * 100 / release.apk.size.coerceAtLeast(1)).coerceIn(0, 100)}%",
     )
     is UpdateState.Ready ->
-        if (release.toStable) UpdateRow("Stable ${release.version} ready", null, UpdateAction.SWITCH)
-        else UpdateRow("Version ${release.version} ready", null, UpdateAction.INSTALL)
-    is UpdateState.Installing -> UpdateRow(if (release.toStable) "Switching to Stable ${release.version}" else "Installing ${release.version}", null, null)
+        if (release.toStable) UpdateRow(str(R.string.stable_x_ready, release.version), null, UpdateAction.SWITCH)
+        else UpdateRow(str(R.string.version_x_ready, release.version), null, UpdateAction.INSTALL)
+    is UpdateState.Installing -> UpdateRow(if (release.toStable) str(R.string.switching_to_stable_x, release.version) else str(R.string.installing_x, release.version), null, null)
     is UpdateState.Failed -> UpdateRow(problem.title, listOfNotNull(detail?.takeIf { it.isNotBlank() }?.sentence(), problem.fix).joinToString(" "), UpdateAction.CHECK)
 }
 
 /** How the row names [this]: its version, or "Stable X.Y.Z" for a way back to Stable. */
-private val Release.label: String get() = if (toStable) "Stable $version" else "$version"
+private val Release.label: String get() = if (toStable) str(R.string.stable_x, version) else "$version"
 
 /** [this] trimmed and ending in a full stop (or another sentence end), so the fix after it reads as its own sentence. */
 private fun String.sentence(): String = trim().let { if (it.endsWith('.') || it.endsWith('!') || it.endsWith('?')) it else "$it." }

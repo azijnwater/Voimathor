@@ -34,7 +34,7 @@ enum class FanMode(val value: Int) {
     }
 }
 
-/** Section 8's fan writes. */
+/** The settings and node writes that put the fan in each mode. */
 object FanPlans {
     const val KEY_MODE = "fan_mode"
     const val KEY_QUICK_SET = "is_quick_set_performance_and_fan_enable"
@@ -42,6 +42,7 @@ object FanPlans {
     const val CUSTOM_ENTRY_PERCENT = 20
 
     /** Raw vendor `Settings.System fan_mode` values on the AYN Thor. */
+    const val VENDOR_OFF = 0
     const val VENDOR_SILENT = 1
     const val VENDOR_SMART = 4
     const val VENDOR_SPORT = 5
@@ -62,6 +63,9 @@ object FanPlans {
             Step.ExpectOutput("settings get system $KEY_MODE", vendorValue.toString()),
         )
     }
+
+    /** Back to AYN's own mode from before: Smart when that is unknown or was passthrough, which needs someone to drive it. */
+    fun handBack(before: Int?): List<Step> = vendorRaw(before?.takeIf { it != VENDOR_CUSTOM } ?: VENDOR_SMART)
 
     /**
      * Manual passthrough at [entryDuty] in one command, so the fan doesn't jump before the keeper ramps it. The vendor

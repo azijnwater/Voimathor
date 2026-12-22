@@ -1,5 +1,7 @@
 package fi.voima.thor.replay
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +17,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -32,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.dual.ControllerShortcuts
 import fi.voima.thor.dual.ShortcutsStatus
@@ -42,8 +44,8 @@ import fi.voima.thor.ui.components.ChipShape
 import fi.voima.thor.ui.components.ChoiceChips
 import fi.voima.thor.ui.components.DangerButton
 import fi.voima.thor.ui.components.PrimaryButton
-import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SecondaryButton
+import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.Status
 import fi.voima.thor.ui.components.Stepper
@@ -67,25 +69,25 @@ internal fun ShortcutsSection(prefs: ReplayPrefs, update: ((ReplayPrefs) -> Repl
     var editing by remember { mutableStateOf<ControllerShortcut?>(null) }
     val list = prefs.shortcuts
 
-    Section("Controller shortcuts") {
+    Section(str(R.string.controller_shortcuts)) {
         // Problems matter only once there is a shortcut to run.
         if (list.isNotEmpty()) when (val s = status) {
             is ShortcutsStatus.Unavailable -> Notice(s.message, Status.ERROR) { host.retry() }
-            ShortcutsStatus.Starting -> Notice("Starting the button reader…", Status.WARN)
+            ShortcutsStatus.Starting -> Notice(str(R.string.starting_the_button_reader), Status.WARN)
             else -> Unit
         }
         list.forEach { s ->
-            SettingRow(s.action.label, "${CaptureShortcuts.label(s.buttons)} · hold ${CaptureShortcuts.holdLabel(s.holdMs)}", onClick = { editing = s }) {
-                ActionPill("Edit")
+            SettingRow(s.action.label, str(R.string.x_hold_x, CaptureShortcuts.label(s.buttons), CaptureShortcuts.holdLabel(s.holdMs)), onClick = { editing = s }) {
+                ActionPill(str(R.string.edit))
             }
         }
         SettingRow(
-            "Add a shortcut",
-            if (list.isEmpty()) "Hold buttons together in a game to save a clip or take a screenshot." else null,
+            str(R.string.add_a_shortcut),
+            if (list.isEmpty()) str(R.string.hold_buttons_together_in_a_game_to_save_a) else null,
             onClick = { editing = newShortcut(list) },
-        ) { ActionPill("Add", accent = true) }
+        ) { ActionPill(str(R.string.add), accent = true) }
         if (list.isNotEmpty()) {
-            ToggleRow("Vibrate", prefs.shortcutVibration, detail = "A short, soft buzz as soon as a shortcut works.") { on ->
+            ToggleRow(str(R.string.vibrate), prefs.shortcutVibration, detail = str(R.string.a_short_soft_buzz_as_soon_as_a_shortcut)) { on ->
                 update { it.copy(shortcutVibration = on) }
             }
         }
@@ -190,15 +192,16 @@ private fun RecordingEffect(
     pressed: StateFlow<List<Int>>,
     record: (Boolean) -> Unit,
 ) {
-    DisposableEffect(Unit) {
+    // With the window: Home leaves the dialog in place, and recording holds every shortcut back.
+    LifecycleStartEffect(Unit) {
         record(true)
-        onDispose { record(false) }
+        onStopOrDispose { record(false) }
     }
     LaunchedEffect(status) {
         if (status != ShortcutsStatus.Ready) return@LaunchedEffect
         var most = emptyList<Int>()
         val started = withTimeoutOrNull(RECORD_WAIT_MS) { pressed.first { it.isNotEmpty() } }
-        if (started == null) return@LaunchedEffect draft.stopRecording(null, "Nothing was pressed. Try again when you're ready.")
+        if (started == null) return@LaunchedEffect draft.stopRecording(null, str(R.string.nothing_was_pressed_try_again_when_youre))
         val released = withTimeoutOrNull(RECORD_WAIT_MS) {
             pressed.first { codes ->
                 if (codes.size > most.size) most = codes
@@ -207,11 +210,11 @@ private fun RecordingEffect(
             }
         }
         if (released == null) {
-            draft.stopRecording(null, "Button release was missed. Try again.")
+            draft.stopRecording(null, str(R.string.button_release_was_missed_try_again))
             return@LaunchedEffect
         }
         if (most.size > CaptureShortcuts.MAX_BUTTONS) {
-            draft.stopRecording(null, "Use up to ${CaptureShortcuts.MAX_BUTTONS} buttons.")
+            draft.stopRecording(null, str(R.string.use_up_to_x_buttons, CaptureShortcuts.MAX_BUTTONS))
         } else {
             draft.stopRecording(most.toSet())
         }
@@ -249,7 +252,7 @@ internal fun ShortcutEditorCard(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Txt(if (isNew) "New shortcut" else "Edit shortcut", style = VoimaType.Heading)
+        Txt(if (isNew) str(R.string.new_shortcut) else str(R.string.edit_shortcut), style = VoimaType.Heading)
         if (draft.recording) {
             val held by pressed.collectAsStateWithLifecycle()
             Column(
@@ -259,25 +262,25 @@ internal fun ShortcutEditorCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (status is ShortcutsStatus.Unavailable) {
-                    Txt("Button reader unavailable", style = VoimaType.RowTitle)
+                    Txt(str(R.string.button_reader_unavailable), style = VoimaType.RowTitle)
                     Txt(status.message, style = VoimaType.Body.copy(color = Voima.Error))
                 } else {
-                    Txt("Hold the buttons you want", style = VoimaType.RowTitle)
+                    Txt(str(R.string.hold_the_buttons_you_want), style = VoimaType.RowTitle)
                     val shown = draft.buttons.ifEmpty { held.toSet() }
                     if (shown.isEmpty()) {
-                        Txt(if (status == ShortcutsStatus.Ready) "Waiting for buttons…" else "Starting the button reader…", style = VoimaType.Muted)
+                        Txt(if (status == ShortcutsStatus.Ready) str(R.string.waiting_for_buttons) else str(R.string.starting_the_button_reader), style = VoimaType.Muted)
                     } else {
                         ButtonChips(shown)
                     }
-                    Txt("Let go of all of them to finish. The Home button can't be used.", style = VoimaType.Muted)
+                    Txt(str(R.string.let_go_of_all_of_them_to_finish_the_home), style = VoimaType.Muted)
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                 if (status is ShortcutsStatus.Unavailable) {
-                    SecondaryButton("Retry", Modifier.focusRequester(retryButton)) { onRetry() }
+                    SecondaryButton(str(R.string.retry), Modifier.focusRequester(retryButton)) { onRetry() }
                 }
                 // Touch only while capturing; controller-reachable when reader is unavailable.
-                SecondaryButton("Cancel") {
+                SecondaryButton(str(R.string.cancel)) {
                     draft.stopRecording(null)
                     if (draft.buttons.isEmpty()) onDismiss()
                 }
@@ -289,19 +292,19 @@ internal fun ShortcutEditorCard(
             }
             return@Column
         }
-        SettingRow("Buttons", if (draft.buttons.isEmpty()) "None yet" else null) {
+        SettingRow(str(R.string.buttons), if (draft.buttons.isEmpty()) str(R.string.none_yet) else null) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (draft.buttons.isNotEmpty()) ButtonChips(draft.buttons)
-                SecondaryButton(if (draft.buttons.isEmpty()) "Record" else "Record again", Modifier.focusRequester(recordAgain)) { draft.startRecording() }
+                SecondaryButton(if (draft.buttons.isEmpty()) str(R.string.record_2) else str(R.string.record_again), Modifier.focusRequester(recordAgain)) { draft.startRecording() }
             }
         }
-        SettingRow("Action") {
+        SettingRow(str(R.string.action)) {
             ChoiceChips(ShortcutAction.entries, draft.action, { it.label }) { draft.action = it }
         }
         Stepper(
-            "Hold for",
+            str(R.string.hold_for),
             CaptureShortcuts.holdLabel(draft.holdMs),
-            detail = "It fires after this long, while you still hold the buttons.",
+            detail = str(R.string.it_fires_after_this_long_while_you_still),
             onDec = { draft.holdMs = CaptureShortcuts.clampHold(draft.holdMs - ControllerShortcut.HOLD_STEP_MS) },
             onInc = { draft.holdMs = CaptureShortcuts.clampHold(draft.holdMs + ControllerShortcut.HOLD_STEP_MS) },
         )
@@ -310,9 +313,9 @@ internal fun ShortcutEditorCard(
         (draft.note ?: problem)?.let { Txt(it, style = VoimaType.Muted.copy(color = Voima.Error)) }
         clash?.let { Txt(it, style = VoimaType.Muted.copy(color = Voima.Warn)) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-            if (!isNew) DangerButton("Delete") { onDelete(draft.id) }
-            SecondaryButton("Cancel", onClick = onDismiss)
-            PrimaryButton("Save", Modifier.focusRequester(first), enabled = draft.buttons.isNotEmpty() && problem == null) { onSave(draft.value()) }
+            if (!isNew) DangerButton(str(R.string.delete)) { onDelete(draft.id) }
+            SecondaryButton(str(R.string.cancel), onClick = onDismiss)
+            PrimaryButton(str(R.string.save), Modifier.focusRequester(first), enabled = draft.buttons.isNotEmpty() && problem == null) { onSave(draft.value()) }
         }
         // Save once there is something to save; Record when there isn't.
         LaunchedEffect(Unit) { runCatching { (if (draft.buttons.isEmpty() || CaptureShortcuts.problem(list, draft.value()) != null) recordAgain else first).requestFocus() } }

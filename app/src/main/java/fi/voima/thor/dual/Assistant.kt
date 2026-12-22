@@ -18,11 +18,11 @@ object Assistant {
         val app = context.applicationContext
         val runtime = PanelRuntime.get(app)
         runtime.prefs.writeAsync {
-            runtime.bridge.initialize(runtime.replaceStockPreferred)
+            runtime.bridge.initialize(runtime.takesOverStock)
         }
         // The panel's Mute, Night light, Performance overlay, Close game, FPS target, Wireless debugging, and Sleep tiles need their host before it draws.
         HostPanelTiles.install(app)
-        // The Lights tile and dialog, and the Mode page's stick-light slider, go through lights (lights.md section 10).
+        // The Lights tile and dialog, and the Mode page's stick-light slider, go through lights.
         fi.voima.thor.lights.LightsPanel.install(app)
         startPanelService(app, ThorPanelService.ACTION_START)
         fi.voima.thor.replay.Replay.get(app).start()
@@ -42,6 +42,10 @@ object Assistant {
      * Migrates existing saved orders once so Instant Replay sits next to Screenshot instead of at the end.
      * After that, wherever the user puts it stays.
      */
+    /** For an order that already has Instant Replay where it belongs. */
+    internal fun keepReplayTile(context: Context) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(REPLAY_PLACED, true).apply()
+
     internal fun placeReplayTile(context: Context) {
         val prefs = context.getSharedPreferences("voima_assistant", Context.MODE_PRIVATE)
         if (prefs.getBoolean(REPLAY_PLACED, false)) return

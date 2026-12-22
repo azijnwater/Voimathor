@@ -9,7 +9,12 @@ import fi.voima.thor.power.store.OverlayElement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class OverlayContentTest {
     @Test fun trendAveragesTheLast30Seconds() {
         val fps = List(70) { 10.0 } + List(30) { 60.0 }
@@ -147,5 +152,30 @@ class OverlayContentTest {
         assertEquals(4000L, input.sinceMs)
         t.onGame(null, 10_000)
         assertNull(t.input(PowerSample(), null, null, 11_000).sinceMs)
+    }
+
+    @Test fun nonFiniteFpsAndWattsDoNotThrowOrPoisonTracker() {
+        assertNull(OverlayMath.minutesLeft(4_000_000, 4_000, Double.NaN, charging = false))
+        assertNull(OverlayMath.minutesLeft(4_000_000, 4_000, Double.POSITIVE_INFINITY, charging = false))
+        assertEquals("--", OverlayMath.watts(Double.NaN, charging = false))
+
+        val t = OverlayTracker()
+        t.onGame(GAME, 0)
+        t.onSample(PowerSample(fps = 60.0, watts = 8.0), 1_000)
+        t.onSample(PowerSample(fps = Double.NaN, watts = Double.NaN), 2_000)
+        t.onSample(PowerSample(fps = Double.POSITIVE_INFINITY, watts = Double.NEGATIVE_INFINITY), 3_000)
+
+        val input = t.input(
+            PowerSample(fps = Double.NaN, watts = Double.NaN, chargeUah = 4_000_000, voltageMv = 4_000),
+            null, null, 4_000,
+        )
+        assertEquals(listOf(60.0), input.fps)
+        assertEquals(8.0, input.averageDrawW!!, 1e-9)
+
+        val cells = OverlayContent.cells(setOf(OverlayElement.FPS, OverlayElement.POWER, OverlayElement.TIME_LEFT), input)
+            .associateBy { it.element }
+        assertEquals("--", cells.getValue(OverlayElement.FPS).value)
+        assertEquals("--", cells.getValue(OverlayElement.POWER).value)
+        assertEquals("2:00", cells.getValue(OverlayElement.TIME_LEFT).value)
     }
 }

@@ -1,5 +1,7 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.core.Words
+import fi.voima.thor.core.str
 import fi.voima.thor.R
 import fi.voima.thor.panel.host.PerformanceOption
 import fi.voima.thor.panel.host.PowerPanelContract
@@ -12,6 +14,9 @@ import fi.voima.thor.power.overlay.QuickMenu
 import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.PowerSettings
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,7 +24,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
-/** Section 12's ids for the bottom-screen panel. */
+/** The mode ids the bottom-screen panel shows and sends back. */
 object PanelIds {
     const val BALANCED = 0
     const val AUTO = 1
@@ -61,13 +66,15 @@ object PanelIds {
 
 /**
  * The bottom-screen panel's Performance and Fan controls, over the facade. With a game in front, Performance shows and
- * changes what the quick menu does under its scope (section 10); fan is always global.
+ * changes what the quick menu does under its scope; fan is always global.
  */
 class PanelDelegate(
     private val core: PowerCore,
     vendorFan: Flow<Int?>,
-    scope: CoroutineScope,
+    parentScope: CoroutineScope,
 ) : PowerPanelDelegate {
+    private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
+
     override val performanceMode: StateFlow<Int> = core.state.map(::modeId)
         .stateIn(scope, SharingStarted.Eagerly, modeId(core.state.value))
 
@@ -77,11 +84,11 @@ class PanelDelegate(
     override val fanSpeed: StateFlow<Int> = core.state.map { it.settings.fanSlider }
         .stateIn(scope, SharingStarted.Eagerly, core.state.value.settings.fanSlider)
 
-    override val performanceScopeNote: StateFlow<String?> = core.state.map { st ->
+    override val performanceScopeNote: StateFlow<String?> = combine(core.state, Words.language) { st, _ ->
         when {
             st.game == null -> null
-            st.settings.perGame && st.settings.quickMenuScope == fi.voima.thor.power.store.QuickMenuScope.THIS_GAME -> "This game"
-            else -> "All games"
+            st.settings.perGame && st.settings.quickMenuScope == fi.voima.thor.power.store.QuickMenuScope.THIS_GAME -> str(R.string.this_game)
+            else -> str(R.string.all_games)
         }
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
@@ -89,9 +96,9 @@ class PanelDelegate(
         st.settings.fanMode == FanMode.CUSTOM && !st.settings.fanSliderOn
     }.stateIn(scope, SharingStarted.Eagerly, false)
 
-    override val performanceOptions: List<PerformanceOption> = OPTIONS
+    override val performanceOptions: List<PerformanceOption> get() = OPTIONS
 
-    override val fanOptions: List<PerformanceOption> = FAN_OPTIONS
+    override val fanOptions: List<PerformanceOption> get() = FAN_OPTIONS
 
     override fun setPerformanceMode(mode: Int) {
         val m = PanelIds.mode(mode) ?: return
@@ -118,23 +125,24 @@ class PanelDelegate(
         PowerPanelContract.install(this)
     }
 
-    /** Puts the panel back on its own controls, if this delegate is the one installed. */
+    /** Puts the panel back on its own controls, if this delegate is the one installed, and stops its collectors. */
     fun uninstall() {
         PowerPanelContract.uninstall(this)
+        scope.cancel()
     }
 
     companion object {
-        val OPTIONS = listOf(
-            PerformanceOption(PanelIds.AUTO, "Auto", R.drawable.panel_ic_qs_performance),
-            PerformanceOption(PanelIds.MAX, "Max", R.drawable.panel_ic_height_performance_mode),
-            PerformanceOption(PanelIds.BALANCED, "Balanced", R.drawable.panel_ic_performance_mode),
-            PerformanceOption(PanelIds.SAVER, "Battery saver", R.drawable.panel_ic_normal_mode),
-            PerformanceOption(PanelIds.CUSTOM, "Custom", 0),
+        val OPTIONS get() = listOf(
+            PerformanceOption(PanelIds.AUTO, str(R.string.auto), R.drawable.panel_ic_qs_performance),
+            PerformanceOption(PanelIds.MAX, str(R.string.max), R.drawable.panel_ic_height_performance_mode),
+            PerformanceOption(PanelIds.BALANCED, str(R.string.balanced), R.drawable.panel_ic_performance_mode),
+            PerformanceOption(PanelIds.SAVER, str(R.string.battery_saver), R.drawable.panel_ic_normal_mode),
+            PerformanceOption(PanelIds.CUSTOM, str(R.string.custom), 0),
         )
 
         /** The five profiles in the owner's order, then the Thor's own fan and Off. */
-        val FAN_OPTIONS = FanMode.PROFILES.map {
-            val label = if (it == FanMode.CUSTOM) "Fixed speed" else Banner.fanName(it)
+        val FAN_OPTIONS get() = FanMode.PROFILES.map {
+            val label = if (it == FanMode.CUSTOM) str(R.string.fixed_speed) else Banner.fanName(it)
             PerformanceOption(it.value, label, fanIcon(it))
         } + listOf(
             PerformanceOption(FanMode.STOCK.value, Banner.fanName(FanMode.STOCK), fanIcon(FanMode.STOCK)),

@@ -71,5 +71,6 @@ class FrameTargetTest {
         assertEquals(60, FrameTarget.screenHz(RefreshRates("90.0", "90.0"), thorModes, 60.000004f))
         assertEquals(120, FrameTarget.screenHz(null, thorModes, 119.99f))
         assertNull(FrameTarget.screenHz(RefreshRates("x", null), emptyList(), null))
+        assertNull(FrameTarget.screenHz(RefreshRates("NaN", "Infinity"), listOf(Float.NaN), Float.POSITIVE_INFINITY))
     }
 }

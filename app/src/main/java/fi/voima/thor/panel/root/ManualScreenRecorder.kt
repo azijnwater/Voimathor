@@ -1,18 +1,13 @@
 package fi.voima.thor.panel.root
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioManager
-import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import android.media.MediaRecorder
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -31,6 +26,15 @@ import android.util.Log
 import android.view.Surface
 import android.view.SurfaceControl
 import fi.voima.thor.core.Thor
+import fi.voima.thor.replay.capture.AndroidAudioPlatform
+import fi.voima.thor.replay.capture.AudioFeed
+import fi.voima.thor.replay.capture.CHANNELS
+import fi.voima.thor.replay.capture.CodecEncoder
+import fi.voima.thor.replay.capture.PcmSource
+import fi.voima.thor.replay.capture.SAMPLE_RATE
+import fi.voima.thor.replay.capture.TICK_SAMPLES
+import fi.voima.thor.replay.capture.TickPacer
+import fi.voima.thor.replay.capture.sleepNanos
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -52,7 +56,7 @@ internal class ManualScreenRecorder(
     private val contextProvider: () -> Context?,
 ) {
     private val lock = Any()
-    private val running = AtomicBoolean(false)
+    private val phase = RecorderPhase()
 
     @Volatile private var targetMode: Int = ScreenRecordState.RECORD_TARGET_TOP
     @Volatile private var startedAtElapsedMs: Long = 0L
@@ -66,27 +70,23 @@ internal class ManualScreenRecorder(
     private val muxerLock = Any()
     private val muxerGate = MuxerStartGate()
     private val muxerStarted: Boolean get() = muxerGate.started
-    private val videoTrackIndex: Int get() = muxerGate.videoTrackIndex
-    private val audioTrackIndex: Int get() = muxerGate.audioTrackIndex
-    private var lastVideoPtsUs = -1L
-    private var lastAudioPtsUs = -1L
 
     private val displayTokens = mutableListOf<IBinder>()
     private var videoThread: Thread? = null
     private var dualGlThread: Thread? = null
     private var audioFeedThread: Thread? = null
     private var audioOutThread: Thread? = null
-    private var loopbackRecord: AudioRecord? = null
-    private var micRecord: AudioRecord? = null
+    private var loopback: PcmSource? = null
+    private var mic: PcmSource? = null
+    private var audioFeed: AudioFeed? = null
     @Volatile private var activeInternalAudio: Boolean = false
     @Volatile private var activeMicAudio: Boolean = false
-    private var micChannels: Int = 2
-    private var unregisterPolicy: (() -> Unit)? = null
 
-    val isRecording: Boolean get() = running.get()
+    /** True until the file is finished, so nothing opens it, starts over or ends this process too early. */
+    val isRecording: Boolean get() = phase.busy
 
     fun getState(): ScreenRecordState {
-        val active = running.get()
+        val active = phase.busy
         val elapsed = if (active && startedAtElapsedMs > 0L) {
             (SystemClock.elapsedRealtime() - startedAtElapsedMs).coerceAtLeast(0L)
         } else {
@@ -111,7 +111,7 @@ internal class ManualScreenRecorder(
         outputPath: String,
     ): Boolean {
         synchronized(lock) {
-            if (running.get()) return false
+            if (phase.busy) return false
             val normFps = if (fps >= 45) 60 else 30
             val outFile = File(outputPath)
             outFile.parentFile?.mkdirs()
@@ -131,8 +131,6 @@ internal class ManualScreenRecorder(
             this.outputPath = outputPath
             this.lastStopReason = null
             synchronized(muxerLock) { muxerGate.reset(expectAudio = false) }
-            this.lastVideoPtsUs = -1L
-            this.lastAudioPtsUs = -1L
 
             try {
                 muxer = MediaMuxer(outputPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -160,7 +158,7 @@ internal class ManualScreenRecorder(
                 val expectAudio = if (internalAudio || micAudio) setupAudio(internalAudio, micAudio) else false
                 synchronized(muxerLock) { muxerGate.reset(expectAudio = expectAudio) }
 
-                running.set(true)
+                val session = checkNotNull(phase.begin()) { "already recording" }
                 startedAtElapsedMs = SystemClock.elapsedRealtime()
 
                 // Attach virtual display(s).
@@ -169,7 +167,7 @@ internal class ManualScreenRecorder(
                     val startupError = AtomicReference<Throwable?>(null)
                     val startupOk = AtomicBoolean(false)
                     dualGlThread = Thread(
-                        { runDualDisplayCompositor(inputSurface, width, height, normFps, startupLatch, startupOk, startupError) },
+                        { runDualDisplayCompositor(session, inputSurface, width, height, normFps, startupLatch, startupOk, startupError) },
                         "voima-rec-gl",
                     ).apply { start() }
                     val finished = startupLatch.await(DUAL_START_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -191,21 +189,22 @@ internal class ManualScreenRecorder(
                 }
 
                 // Start video drain thread.
-                videoThread = Thread({ drainVideoLoop(vCodec, outFile.parentFile ?: File("/sdcard")) }, "voima-rec-vid")
+                videoThread = Thread({ drainVideoLoop(session, vCodec, outFile.parentFile ?: File("/sdcard")) }, "voima-rec-vid")
                     .apply { start() }
 
                 // Start audio threads if active.
                 if (expectAudio) {
                     val aCodec = audioCodec!!
-                    audioFeedThread = Thread({ feedAudioLoop(aCodec) }, "voima-rec-aud-in").apply { start() }
-                    audioOutThread = Thread({ drainAudioLoop(aCodec) }, "voima-rec-aud-out").apply { start() }
+                    val feed = AudioFeed(loopback, mic, CodecEncoder(aCodec), System::nanoTime, ::sleepNanos).also { audioFeed = it }
+                    audioFeedThread = Thread({ feedAudio(session, feed) }, "voima-rec-aud-in").apply { start() }
+                    audioOutThread = Thread({ drainAudioLoop(session, aCodec) }, "voima-rec-aud-out").apply { start() }
                 }
 
                 Log.i(TAG, "Manual recording started: target=$targetMode ${width}x${height}@${normFps}fps audio=$expectAudio")
                 return true
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to start manual screen recording", t)
-                stopLocked("start_error")
+                stopLocked(REASON_START_ERROR)
                 return false
             }
         }
@@ -219,7 +218,8 @@ internal class ManualScreenRecorder(
     }
 
     private fun stopLocked(reason: String) {
-        val wasRunning = running.getAndSet(false)
+        val wasRunning = phase.end()
+        audioFeed?.stop()
         if (wasRunning && lastStopReason == null) {
             lastStopReason = reason
         }
@@ -237,20 +237,14 @@ internal class ManualScreenRecorder(
         dualGlThread = null
         joinQuietly(videoThread, 800)
         videoThread = null
+        audioFeed = null
         joinQuietly(audioFeedThread, 500)
         audioFeedThread = null
         joinQuietly(audioOutThread, 500)
         audioOutThread = null
 
         // Release audio resources.
-        runCatching { loopbackRecord?.stop() }
-        runCatching { loopbackRecord?.release() }
-        loopbackRecord = null
-        runCatching { unregisterPolicy?.invoke() }
-        unregisterPolicy = null
-        runCatching { micRecord?.stop() }
-        runCatching { micRecord?.release() }
-        micRecord = null
+        closeAudioSources()
         runCatching { audioCodec?.stop() }
         runCatching { audioCodec?.release() }
         audioCodec = null
@@ -262,41 +256,48 @@ internal class ManualScreenRecorder(
         runCatching { videoInputSurface?.release() }
         videoInputSurface = null
 
-        // Finalize muxer.
-        val hadMuxerStarted = synchronized(muxerLock) {
-            val started = muxerStarted
-            if (started) {
-                runCatching { muxer?.stop() }
+        // Finalize muxer. A second stop finds none and leaves the finished file alone.
+        var stopFailed = false
+        val withoutPicture = synchronized(muxerLock) {
+            val m = muxer
+            val empty = !muxerGate.hasPicture && (m != null || reason == REASON_START_ERROR)
+            if (muxerStarted) runCatching { m?.stop() }.onFailure {
+                stopFailed = true
+                Log.w(TAG, "The recording's file was not finished cleanly", it)
             }
-            runCatching { muxer?.release() }
+            runCatching { m?.release() }
             muxer = null
             muxerGate.reset(expectAudio = false)
-            started
+            empty
         }
-        if (!hadMuxerStarted && reason == "start_error") {
+        if (withoutPicture) {
             outputPath?.let { runCatching { File(it).delete() } }
             outputPath = null
+        } else {
+            lastStopReason = reasonAfterFinish(lastStopReason, stopFailed) { hasVideo(outputPath) }
         }
+        phase.finished()
     }
 
-    /** Terminates an active recording once on a fatal runtime failure so state stops advancing. */
-    private fun failActive(reason: String) {
-        if (running.compareAndSet(true, false)) {
+    /** Terminates recording [session] once on a fatal runtime failure so state stops advancing. */
+    private fun failActive(session: Int, reason: String) {
+        if (phase.end(session)) {
             if (lastStopReason == null) lastStopReason = reason
-            Thread({ stop(reason) }, "voima-rec-fail").apply {
+            // The player's stop can get the lock first, and a new recording can start before this thread has it.
+            Thread({ synchronized(lock) { if (phase.finishing(session)) stopLocked(reason) } }, "voima-rec-fail").apply {
                 isDaemon = true
                 start()
             }
         }
     }
 
-    private fun drainVideoLoop(codec: MediaCodec, storageDir: File) {
+    private fun drainVideoLoop(session: Int, codec: MediaCodec, storageDir: File) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
         val info = MediaCodec.BufferInfo()
         val statFs = runCatching { StatFs(storageDir.absolutePath) }.getOrNull()
         var lastStorageCheckMs = SystemClock.elapsedRealtime()
 
-        while (running.get()) {
+        while (phase.recording(session)) {
             try {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastStorageCheckMs >= STORAGE_CHECK_INTERVAL_MS) {
@@ -311,20 +312,20 @@ internal class ManualScreenRecorder(
                     }
                     if (!ok) {
                         Log.w(TAG, "Stopping recording due to low storage")
-                        failActive(REASON_LOW_STORAGE)
+                        failActive(session, REASON_LOW_STORAGE)
                         break
                     }
                 }
                 val idx = codec.dequeueOutputBuffer(info, OUTPUT_WAIT_US)
                 if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    onTrackFormat(isVideo = true, codec.outputFormat)
+                    onTrackFormat(session, isVideo = true, codec.outputFormat)
                 } else if (idx >= 0) {
                     try {
                         val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                         if (!isConfig && info.size > 0) {
                             val buf = codec.getOutputBuffer(idx)
                             if (buf != null) {
-                                writeMuxerSample(isVideo = true, buf, info)
+                                writeMuxerSample(session, isVideo = true, buf, info)
                             }
                         }
                     } finally {
@@ -332,9 +333,9 @@ internal class ManualScreenRecorder(
                     }
                 }
             } catch (t: Throwable) {
-                if (running.get()) {
+                if (phase.recording(session)) {
                     Log.e(TAG, "Video encoder loop error", t)
-                    failActive(REASON_ERROR)
+                    failActive(session, REASON_ERROR)
                 }
                 break
             }
@@ -342,239 +343,63 @@ internal class ManualScreenRecorder(
     }
 
     private fun setupAudio(internalAudio: Boolean, micAudio: Boolean): Boolean {
-        if (internalAudio) {
-            val ctx = contextProvider()
-            if (ctx != null) {
-                runCatching { openLoopback(ctx) }.onFailure { Log.w(TAG, "Loopback audio unavailable", it) }
-            }
-        }
-        if (micAudio) {
-            openMic()
-        }
-        if (loopbackRecord == null && micRecord == null) {
-            return false
-        }
+        val platform = AndroidAudioPlatform(contextProvider())
+        if (internalAudio) loopback = platform.openLoopback()
+        if (micAudio) mic = platform.openMic()
+        if (loopback == null && mic == null) return false
         return try {
             val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, CHANNELS).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                 setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BIT_RATE)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, AUDIO_TICK_BYTES * 2)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, TickPacer.MAX_TAKE * TICK_SAMPLES * 2)
                 setInteger(MediaFormat.KEY_PRIORITY, 1)
             }
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
             audioCodec = codec
-            activeInternalAudio = loopbackRecord != null
-            activeMicAudio = micRecord != null
+            activeInternalAudio = loopback != null
+            activeMicAudio = mic != null
             true
         } catch (t: Throwable) {
             Log.w(TAG, "AAC encoder setup failed; continuing video-only", t)
             activeInternalAudio = false
             activeMicAudio = false
-            runCatching { loopbackRecord?.stop(); loopbackRecord?.release() }
-            loopbackRecord = null
-            runCatching { unregisterPolicy?.invoke() }
-            unregisterPolicy = null
-            runCatching { micRecord?.stop(); micRecord?.release() }
-            micRecord = null
+            closeAudioSources()
             false
         }
     }
 
-    private fun openLoopback(context: Context) {
-        val ruleClass = Class.forName("android.media.audiopolicy.AudioMixingRule")
-        val usageRule = ruleClass.getField("RULE_MATCH_ATTRIBUTE_USAGE").getInt(null)
-        val ruleBuilder = Class.forName("android.media.audiopolicy.AudioMixingRule\$Builder").getConstructor().newInstance()
-        val addRule = ruleBuilder.javaClass.getMethod("addMixRule", Int::class.javaPrimitiveType, Any::class.java)
-        for (usage in intArrayOf(AudioAttributes.USAGE_MEDIA, AudioAttributes.USAGE_GAME, AudioAttributes.USAGE_UNKNOWN)) {
-            addRule.invoke(ruleBuilder, usageRule, AudioAttributes.Builder().setUsage(usage).build())
-        }
-        val rule = ruleBuilder.javaClass.getMethod("build").invoke(ruleBuilder)
-
-        val mixClass = Class.forName("android.media.audiopolicy.AudioMix")
-        val loopBackRender = runCatching { mixClass.getField("ROUTE_FLAG_LOOP_BACK_RENDER").getInt(null) }.getOrDefault(3)
-        val mixBuilder = Class.forName("android.media.audiopolicy.AudioMix\$Builder").getConstructor(ruleClass).newInstance(rule)
-        val outFormat = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(SAMPLE_RATE)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-            .build()
-        mixBuilder.javaClass.getMethod("setFormat", AudioFormat::class.java).invoke(mixBuilder, outFormat)
-        mixBuilder.javaClass.getMethod("setRouteFlags", Int::class.javaPrimitiveType).invoke(mixBuilder, loopBackRender)
-        val mix = mixBuilder.javaClass.getMethod("build").invoke(mixBuilder)
-
-        val policyClass = Class.forName("android.media.audiopolicy.AudioPolicy")
-        val policyBuilder = Class.forName("android.media.audiopolicy.AudioPolicy\$Builder")
-            .getConstructor(Context::class.java).newInstance(context)
-        policyBuilder.javaClass.getMethod("setLooper", android.os.Looper::class.java).invoke(policyBuilder, context.mainLooper)
-        policyBuilder.javaClass.getMethod("addMix", mixClass).invoke(policyBuilder, mix)
-        val policy = policyBuilder.javaClass.getMethod("build").invoke(policyBuilder)
-
-        val audio = context.getSystemService(AudioManager::class.java)
-        val result = AudioManager::class.java.getMethod("registerAudioPolicy", policyClass).invoke(audio, policy) as Int
-        check(result == 0) { "registerAudioPolicy returned $result" }
-
-        val unreg = {
-            for (name in listOf("unregisterAudioPolicyAsync", "unregisterAudioPolicy")) {
-                val m = runCatching { AudioManager::class.java.getMethod(name, policyClass) }.getOrNull() ?: continue
-                runCatching { m.invoke(audio, policy) }
-                break
-            }
-        }
-        try {
-            val reg = mixClass.getMethod("getRegistration").invoke(mix) as String
-            val attrBuilder = AudioAttributes.Builder()
-            val bClass = attrBuilder.javaClass
-            bClass.getMethod("setInternalCapturePreset", Int::class.javaPrimitiveType)
-                .invoke(attrBuilder, MediaRecorder.AudioSource.REMOTE_SUBMIX)
-            val addTag = bClass.getMethod("addTag", String::class.java)
-            addTag.invoke(attrBuilder, "addr=$reg")
-            addTag.invoke(attrBuilder, "fixedVolume")
-            val inFormat = AudioFormat.Builder()
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(SAMPLE_RATE)
-                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
-                .build()
-            val record = AudioRecord::class.java.getConstructor(
-                AudioAttributes::class.java,
-                AudioFormat::class.java,
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-            ).newInstance(attrBuilder.build(), inFormat, LOOPBACK_BUFFER_BYTES, AudioManager.AUDIO_SESSION_ID_GENERATE)
-            if (startOrReleaseRecord(record)) {
-                loopbackRecord = record
-                unregisterPolicy = unreg
-            } else {
-                unreg()
-            }
-        } catch (t: Throwable) {
-            unreg()
-            throw t
-        }
+    /** Loopback first, which unregisters its audio policy, then the microphone. */
+    private fun closeAudioSources() {
+        loopback?.close()
+        loopback = null
+        mic?.close()
+        mic = null
     }
 
-    @SuppressLint("MissingPermission")
-    private fun openMic() {
-        for ((mask, ch) in listOf(AudioFormat.CHANNEL_IN_STEREO to 2, AudioFormat.CHANNEL_IN_MONO to 1)) {
-            val min = AudioRecord.getMinBufferSize(SAMPLE_RATE, mask, AudioFormat.ENCODING_PCM_16BIT)
-            val bytes = maxOf(4 * min, SAMPLE_RATE * ch * 2 * 400 / 1000)
-            val rec = runCatching {
-                AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, mask, AudioFormat.ENCODING_PCM_16BIT, bytes)
-            }.getOrNull() ?: continue
-            if (startOrReleaseRecord(rec)) {
-                micRecord = rec
-                micChannels = ch
-                return
-            }
-        }
-    }
-
-    private fun startOrReleaseRecord(record: AudioRecord): Boolean {
-        val ok = record.state == AudioRecord.STATE_INITIALIZED &&
-            runCatching { record.startRecording() }.isSuccess &&
-            record.recordingState == AudioRecord.RECORDSTATE_RECORDING
-        if (!ok) runCatching { record.release() }
-        return ok
-    }
-
-    private fun feedAudioLoop(codec: MediaCodec) {
+    /** Replay's feed: it wakes on a fixed schedule and catches up, so the sound stays with the picture. */
+    private fun feedAudio(session: Int, feed: AudioFeed) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-        val loopBuf = ShortArray(AUDIO_TICK_SAMPLES)
-        val micBuf = ShortArray(AUDIO_TICK_SAMPLES)
-        val mixBuf = ShortArray(AUDIO_TICK_SAMPLES)
-        var framesSent = 0L
-        val anchorUs = System.nanoTime() / 1_000L
-
-        while (running.get()) {
-            try {
-                val mic = micRecord
-                val loop = loopbackRecord
-                var sampleCount: Int
-
-                if (mic != null) {
-                    val req = if (micChannels == 1) AUDIO_TICK_FRAMES else AUDIO_TICK_SAMPLES
-                    val got = mic.read(micBuf, 0, req, AudioRecord.READ_BLOCKING)
-                    if (got <= 0) {
-                        mixBuf.fill(0)
-                        sampleCount = AUDIO_TICK_SAMPLES
-                    } else if (micChannels == 1) {
-                        for (i in 0 until got) {
-                            val s = micBuf[i]
-                            mixBuf[i * 2] = s
-                            mixBuf[i * 2 + 1] = s
-                        }
-                        sampleCount = got * 2
-                    } else {
-                        val even = got and -2
-                        micBuf.copyInto(mixBuf, 0, 0, even)
-                        sampleCount = even
-                    }
-
-                    if (loop != null) {
-                        val lGot = loop.read(loopBuf, 0, AUDIO_TICK_SAMPLES, AudioRecord.READ_NON_BLOCKING)
-                        if (lGot > 0) {
-                            val lEven = lGot and -2
-                            val maxLen = maxOf(sampleCount, lEven)
-                            for (i in 0 until maxLen) {
-                                val a = if (i < sampleCount) mixBuf[i].toInt() else 0
-                                val b = if (i < lEven) loopBuf[i].toInt() else 0
-                                mixBuf[i] = (a + b).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                            }
-                            sampleCount = maxLen
-                        }
-                    }
-                } else if (loop != null) {
-                    SystemClock.sleep(AUDIO_TICK_MS)
-                    val lGot = loop.read(loopBuf, 0, AUDIO_TICK_SAMPLES, AudioRecord.READ_NON_BLOCKING)
-                    if (lGot > 0) {
-                        val even = lGot and -2
-                        loopBuf.copyInto(mixBuf, 0, 0, even)
-                        sampleCount = even
-                    } else {
-                        mixBuf.fill(0)
-                        sampleCount = AUDIO_TICK_SAMPLES
-                    }
-                } else {
-                    break
-                }
-
-                if (sampleCount <= 0) continue
-                val inIdx = codec.dequeueInputBuffer(50_000L)
-                if (inIdx >= 0) {
-                    val buf = codec.getInputBuffer(inIdx) ?: continue
-                    buf.clear()
-                    buf.order(ByteOrder.nativeOrder()).asShortBuffer().put(mixBuf, 0, sampleCount)
-                    val ptsUs = anchorUs + (framesSent * 1_000_000L) / SAMPLE_RATE
-                    codec.queueInputBuffer(inIdx, 0, sampleCount * 2, ptsUs, 0)
-                    framesSent += sampleCount / CHANNELS
-                }
-            } catch (t: Throwable) {
-                if (running.get()) {
-                    Log.w(TAG, "Audio feed loop error", t)
-                    onAudioUnavailable()
-                }
-                break
-            }
-        }
-        if (running.get()) onAudioUnavailable()
+        feed.run()?.let { Log.w(TAG, "Audio feed loop error", it) }
+        if (phase.recording(session)) onAudioUnavailable(session)
     }
 
-    private fun drainAudioLoop(codec: MediaCodec) {
+    private fun drainAudioLoop(session: Int, codec: MediaCodec) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
         val info = MediaCodec.BufferInfo()
-        while (running.get()) {
+        while (phase.recording(session)) {
             try {
                 val idx = codec.dequeueOutputBuffer(info, OUTPUT_WAIT_US)
                 if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    onTrackFormat(isVideo = false, codec.outputFormat)
+                    onTrackFormat(session, isVideo = false, codec.outputFormat)
                 } else if (idx >= 0) {
                     try {
                         val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                         if (!isConfig && info.size > 0) {
                             val buf = codec.getOutputBuffer(idx)
                             if (buf != null) {
-                                writeMuxerSample(isVideo = false, buf, info)
+                                writeMuxerSample(session, isVideo = false, buf, info)
                             }
                         }
                     } finally {
@@ -582,18 +407,19 @@ internal class ManualScreenRecorder(
                     }
                 }
             } catch (t: Throwable) {
-                if (running.get()) {
+                if (phase.recording(session)) {
                     Log.w(TAG, "Audio drain loop error", t)
-                    onAudioUnavailable()
+                    onAudioUnavailable(session)
                 }
                 break
             }
         }
-        if (running.get()) onAudioUnavailable()
+        if (phase.recording(session)) onAudioUnavailable(session)
     }
 
-    private fun onAudioUnavailable() {
+    private fun onAudioUnavailable(session: Int) {
         synchronized(muxerLock) {
+            if (!phase.current(session)) return
             val m = muxer ?: return
             if (muxerGate.onAudioUnavailable()) {
                 m.start()
@@ -601,8 +427,9 @@ internal class ManualScreenRecorder(
         }
     }
 
-    private fun onTrackFormat(isVideo: Boolean, format: MediaFormat) {
+    private fun onTrackFormat(session: Int, isVideo: Boolean, format: MediaFormat) {
         synchronized(muxerLock) {
+            if (!phase.current(session)) return
             val m = muxer ?: return
             if (muxerGate.started) return
             val shouldStart = if (isVideo) {
@@ -616,20 +443,15 @@ internal class ManualScreenRecorder(
         }
     }
 
-    private fun writeMuxerSample(isVideo: Boolean, buffer: ByteBuffer, info: MediaCodec.BufferInfo) {
+    private fun writeMuxerSample(session: Int, isVideo: Boolean, buffer: ByteBuffer, info: MediaCodec.BufferInfo) {
         synchronized(muxerLock) {
+            if (!phase.current(session)) return
             val m = muxer ?: return
-            if (!muxerStarted) return
-            val trackIdx = if (isVideo) videoTrackIndex else audioTrackIndex
-            if (trackIdx < 0) return
-
-            val lastPts = if (isVideo) lastVideoPtsUs else lastAudioPtsUs
-            if (info.presentationTimeUs <= lastPts) return
-            if (isVideo) lastVideoPtsUs = info.presentationTimeUs else lastAudioPtsUs = info.presentationTimeUs
-
-            buffer.position(info.offset)
-            buffer.limit(info.offset + info.size)
-            m.writeSampleData(trackIdx, buffer, info)
+            muxerGate.write(isVideo, info.presentationTimeUs) { track ->
+                buffer.position(info.offset)
+                buffer.limit(info.offset + info.size)
+                m.writeSampleData(track, buffer, info)
+            }
         }
     }
 
@@ -695,6 +517,7 @@ internal class ManualScreenRecorder(
      * into the encoder's input [Surface] using EGL14 + GLES20 external OES textures.
      */
     private fun runDualDisplayCompositor(
+        session: Int,
         targetSurface: Surface,
         outW: Int,
         outH: Int,
@@ -734,7 +557,9 @@ internal class ManualScreenRecorder(
             val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
             eglContext = EGL14.eglCreateContext(eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
             eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], targetSurface, intArrayOf(EGL14.EGL_NONE), 0)
-            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+            check(EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                "eglMakeCurrent failed: 0x${Integer.toHexString(EGL14.eglGetError())}"
+            }
 
             val textures = IntArray(2)
             GLES20.glGenTextures(2, textures, 0)
@@ -792,9 +617,9 @@ internal class ManualScreenRecorder(
             val texMatBot = FloatArray(16)
             val frameIntervalMs = (1000L / fps).coerceAtLeast(16L)
 
-            while (running.get()) {
+            while (phase.recording(session)) {
                 val dirty = frameGate.awaitDirty(DUAL_IDLE_WAIT_MS)
-                if (!running.get()) break
+                if (!phase.recording(session)) break
                 if (dirty == 0) continue
 
                 val frameStart = SystemClock.elapsedRealtime()
@@ -839,9 +664,9 @@ internal class ManualScreenRecorder(
                 startupError.set(t)
                 startupLatch.countDown()
             }
-            if (running.get()) {
+            if (phase.recording(session)) {
                 Log.e(TAG, "Dual-display GL compositor error", t)
-                failActive(REASON_ERROR)
+                failActive(session, REASON_ERROR)
             }
         } finally {
             startupLatch.countDown()
@@ -878,6 +703,20 @@ internal class ManualScreenRecorder(
         return s
     }
 
+    /** Whether Android can open the finished file and finds a video in it. */
+    private fun hasVideo(path: String?): Boolean {
+        if (path == null) return false
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(path)
+            (0 until extractor.trackCount).any {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            }
+        } finally {
+            extractor.release()
+        }
+    }
+
     private fun hasSufficientStorage(dir: File): Boolean = runCatching {
         val stats = StatFs(dir.absolutePath)
         stats.availableBytes >= MIN_FREE_STORAGE_BYTES
@@ -892,20 +731,23 @@ internal class ManualScreenRecorder(
         private const val TAG = "ManualScreenRecorder"
         const val REASON_LOW_STORAGE: String = "low_storage"
         const val REASON_ERROR: String = "error"
+        const val REASON_UNFINISHED: String = "unfinished"
+
+        /** The muxer also reports an error for a file that plays, such as one with a silent track, so the file decides. */
+        internal fun reasonAfterFinish(reason: String?, stopFailed: Boolean, plays: () -> Boolean): String? {
+            if (!stopFailed) return reason
+            // Opening or releasing the extractor can also fail. The next recording must still be able to start.
+            val playable = try { plays() } catch (_: Exception) { false }
+            return if (playable) reason else REASON_UNFINISHED
+        }
+        private const val REASON_START_ERROR: String = "start_error"
         private const val DUAL_START_TIMEOUT_MS: Long = 3_000L
         private const val DUAL_IDLE_WAIT_MS: Long = 200L
         private const val OUTPUT_WAIT_US: Long = 200_000L
         private const val MIN_FREE_STORAGE_BYTES: Long = 100L * 1024L * 1024L
         private const val STORAGE_CHECK_INTERVAL_MS: Long = 5_000L
 
-        private const val SAMPLE_RATE = 48_000
-        private const val CHANNELS = 2
         private const val AUDIO_BIT_RATE = 128_000
-        private const val AUDIO_TICK_MS = 100L
-        private const val AUDIO_TICK_FRAMES = SAMPLE_RATE / 10 // 4800
-        private const val AUDIO_TICK_SAMPLES = AUDIO_TICK_FRAMES * CHANNELS // 9600
-        private const val AUDIO_TICK_BYTES = AUDIO_TICK_SAMPLES * 2 // 19200
-        private const val LOOPBACK_BUFFER_BYTES = 96_000
         private const val EGL_RECORDABLE_ANDROID = 0x3142
 
         private const val VERTEX_SHADER = """
@@ -932,6 +774,49 @@ internal class ManualScreenRecorder(
 }
 
 /**
+ * Where a recording is. Between [end] and [finished] the threads and the encoder stop and the file gets its index: it
+ * no longer records, but it is still [busy]. An automatic stop (low storage, an encoder error) does that on a thread
+ * of its own.
+ *
+ * Every recording has a number. A thread that outlives its recording asks with its own number, so it can't take the
+ * next recording for the one it belongs to.
+ */
+internal class RecorderPhase {
+    private enum class Phase { IDLE, RECORDING, FINISHING }
+
+    private class State(val phase: Phase, val session: Int)
+
+    private val state = AtomicReference(State(Phase.IDLE, 0))
+
+    val busy: Boolean get() = state.get().phase != Phase.IDLE
+
+    fun recording(session: Int): Boolean = isIn(Phase.RECORDING, session)
+
+    fun finishing(session: Int): Boolean = isIn(Phase.FINISHING, session)
+
+    /** True until a newer recording begins. */
+    fun current(session: Int): Boolean = state.get().session == session
+
+    /** The new recording's number, or null while another one is busy. */
+    fun begin(): Int? {
+        val now = state.get()
+        val next = State(Phase.RECORDING, now.session + 1)
+        return next.session.takeIf { now.phase == Phase.IDLE && state.compareAndSet(now, next) }
+    }
+
+    /** Ends recording [session], by default the running one; true for the one caller that ended it. */
+    fun end(session: Int = state.get().session): Boolean {
+        val now = state.get()
+        return now.phase == Phase.RECORDING && now.session == session &&
+            state.compareAndSet(now, State(Phase.FINISHING, session))
+    }
+
+    fun finished() = state.set(State(Phase.IDLE, state.get().session))
+
+    private fun isIn(phase: Phase, session: Int) = state.get().let { it.phase == phase && it.session == session }
+}
+
+/**
  * Coordinates track registration before calling `MediaMuxer.start()`.
  *
  * When audio fails before delivering its output format, [onAudioUnavailable] drops the audio
@@ -946,8 +831,15 @@ internal class MuxerStartGate {
     var audioTrackIndex: Int = -1
         private set
     private var expectAudio: Boolean = false
+    private var lastVideoPtsUs = -1L
+    private var lastAudioPtsUs = -1L
+
+    /** True once a frame is in the file. */
+    val hasPicture: Boolean get() = lastVideoPtsUs >= 0L
 
     fun reset(expectAudio: Boolean) {
+        lastVideoPtsUs = -1L
+        lastAudioPtsUs = -1L
         started = false
         videoTrackIndex = -1
         audioTrackIndex = -1
@@ -970,6 +862,14 @@ internal class MuxerStartGate {
         if (started || audioTrackIndex >= 0 || !expectAudio) return false
         expectAudio = false
         return checkReady()
+    }
+
+    /** Hands [sink] the track for a sample that is newer than the last one written; a failed write doesn't count. */
+    fun write(isVideo: Boolean, ptsUs: Long, sink: (track: Int) -> Unit) {
+        val track = if (isVideo) videoTrackIndex else audioTrackIndex
+        if (!started || track < 0 || ptsUs <= (if (isVideo) lastVideoPtsUs else lastAudioPtsUs)) return
+        sink(track)
+        if (isVideo) lastVideoPtsUs = ptsUs else lastAudioPtsUs = ptsUs
     }
 
     private fun checkReady(): Boolean {

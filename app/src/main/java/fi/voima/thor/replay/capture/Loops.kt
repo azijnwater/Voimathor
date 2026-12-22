@@ -47,11 +47,21 @@ class DrainLoop(
         when (out) {
             EncoderOutput.None -> Unit
             is EncoderOutput.Format -> sink.format(track, out.format)
-            is EncoderOutput.Buffer -> try {
-                sent = filter.admit(out)
-                if (sent) sink.sample(track, out.key, out.ptsUs, out.bytes, out.size)
-            } finally {
-                encoder.release(out.index)
+            is EncoderOutput.Buffer -> {
+                var primary: Throwable? = null
+                try {
+                    sent = filter.admit(out)
+                    if (sent) sink.sample(track, out.key, out.ptsUs, out.bytes, out.size)
+                } catch (t: Throwable) {
+                    primary = t
+                    throw t
+                } finally {
+                    if (primary != null) {
+                        runCatching { encoder.release(out.index) }.onFailure { primary.addSuppressed(it) }
+                    } else {
+                        encoder.release(out.index)
+                    }
+                }
             }
         }
         if (keyframes == null && stall == null) return
@@ -98,7 +108,10 @@ private class PcmChunkReader(
 
     fun readNext(emitSilence: Boolean = true): Int {
         val readSamples = if (mic != null) readWithMic(mic) else readGame()
-        if (readSamples <= 0 && !emitSilence) return 0
+        if (readSamples <= 0 && !emitSilence) {
+            clock.noteIdle()
+            return 0
+        }
         val samples = if (readSamples > 0) readSamples else TICK_SAMPLES.also { chunk.fill(0, 0, it) }
         // Stamped before any encoder/sink handoff, so a dropped chunk still moves the count on.
         lastPtsUs = clock.stamp(samples / CHANNELS, nowNs() / 1_000, readDrained)

@@ -20,11 +20,12 @@ import fi.voima.thor.panel.service.DirectBootOnboarding
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.sleep.VoimaSleep
 import fi.voima.thor.update.Updater
+import java.util.concurrent.atomic.AtomicBoolean
 
 object VoimaService {
     private const val OLD_CHANNEL = "voima"
     private var watching: BroadcastReceiver? = null
-    @Volatile private var wifiLogApplied = false
+    private val wifiLogStopper = OneShotRetry()
 
     /**
      * Starts Voimathor's own background work: sleep, lights, power and the updater, once setup is finished (lights run
@@ -47,9 +48,11 @@ object VoimaService {
         if (onboardingDone) {
             VoimaPower.start(context)
             Updater.get(context).start()
-            if (settings.stopWifiDebugLog && !wifiLogApplied) {
-                wifiLogApplied = true
-                Thread({ WifiDebugLog.apply(stop = true) }, "voima-cnss-stop").apply { isDaemon = true }.start()
+            if (settings.stopWifiDebugLog) {
+                wifiLogStopper.run(
+                    launch = { body -> Thread(body, "voima-cnss-stop").apply { isDaemon = true }.start() },
+                    action = { WifiDebugLog.applyWithRetries({ VoimaCore.get(context).settings.value.stopWifiDebugLog }) },
+                )
             }
         }
     }
@@ -118,21 +121,40 @@ class BootReceiver : BroadcastReceiver() {
     }
 
     private fun startAtUnlock(app: Context) {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) {
-                runCatching { app.unregisterReceiver(this) }
-                startUnlocked(app)
-            }
-        }
-        app.registerReceiver(receiver, IntentFilter(Intent.ACTION_USER_UNLOCKED), Context.RECEIVER_NOT_EXPORTED)
-        // Unlocked between the check and the registration: the broadcast is already gone.
-        if (isUnlocked(app)) {
+        val ran = AtomicBoolean(false)
+        lateinit var receiver: BroadcastReceiver
+        fun runOnce() {
+            if (!ran.compareAndSet(false, true)) return
             runCatching { app.unregisterReceiver(receiver) }
             startUnlocked(app)
         }
+        receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) = runOnce()
+        }
+        app.registerReceiver(receiver, IntentFilter(Intent.ACTION_USER_UNLOCKED), Context.RECEIVER_NOT_EXPORTED)
+        // Unlocked between the check and the registration: the broadcast is already gone.
+        if (isUnlocked(app)) runOnce()
     }
 
     private fun isUnlocked(context: Context): Boolean = runCatching {
         context.getSystemService(UserManager::class.java)?.isUserUnlocked != false
     }.getOrDefault(false)
+}
+
+/** Runs an action until it succeeds once, dropping overlapping calls while an attempt is already in flight. */
+internal class OneShotRetry {
+    private val running = AtomicBoolean(false)
+    @Volatile var done = false
+        private set
+
+    fun run(launch: (() -> Unit) -> Unit, action: () -> Boolean) {
+        if (done || !running.compareAndSet(false, true)) return
+        launch {
+            try {
+                if (action()) done = true
+            } finally {
+                running.set(false)
+            }
+        }
+    }
 }

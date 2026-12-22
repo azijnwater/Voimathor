@@ -1,6 +1,8 @@
 package fi.voima.thor
 
-import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
@@ -8,6 +10,7 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
@@ -88,9 +91,8 @@ class UiPolishTest {
         rule.onNodeWithText("Appearance").performKeyInput { pressKey(Key.DirectionUp) }
         rule.waitForIdle()
         rule.onNodeWithText("Appearance").assertIsNotFocused()
-        rule.onNodeWithText("Grid & labels").assertDoesNotExist()
         rule.onNodeWithText("Show panel").assertDoesNotExist()
-        val card = listOf("Edit tiles", "Reconnect")
+        val card = listOf("Edit panel", "Reconnect")
         assertTrue(card.any { rule.onAllNodes(androidx.compose.ui.test.hasText(it) and androidx.compose.ui.test.isFocused()).fetchSemanticsNodes().isNotEmpty() })
     }
 
@@ -144,7 +146,8 @@ class UiPolishTest {
             }
         }
         for (choice in listOf(AppTheme.DARK, AppTheme.LIGHT, AppTheme.SYSTEM)) {
-            rule.onNodeWithText(choice.label).performClick()
+            // The Language row below has a "Follow system" too.
+            rule.onAllNodesWithText(choice.label).onFirst().performClick()
             rule.runOnIdle {
                 assertEquals(choice == AppTheme.DARK, dark)
                 assertEquals(choice, VoimaSettings.get(ctx).value.appTheme)
@@ -153,20 +156,47 @@ class UiPolishTest {
         }
     }
 
-    /** Blur needs a see-through background: until there is one, the stepper is dimmed and says why. */
-    @Test fun blurSaysWhatItNeeds() {
+    /** At the Thor's own density a card width rarely falls on a whole pixel: the last card must still fit in its row. */
+    @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-369dpi")
+    @Test fun fontCardsFillTheirRow() {
+        var width by androidx.compose.runtime.mutableStateOf(570)
+        rule.setContent {
+            VoimaTheme {
+                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(width.dp)) {
+                    fi.voima.thor.ui.assistant.PanelFontPicker(fi.voima.thor.panel.theme.PanelFont.ROBOTO, fi.voima.thor.panel.theme.PanelStyle.AYN) {}
+                }
+            }
+        }
+        for (w in 570..580) {
+            width = w
+            rule.waitForIdle()
+            fun left(name: String) = rule.onNodeWithText(name).getUnclippedBoundsInRoot().left
+            assertTrue("$w dp: Nunito at ${left("Nunito")} is not beside Roboto at ${left("Roboto")}", left("Nunito") > left("Roboto"))
+        }
+    }
+
+    /** Blur needs a see-through background: until there is one, its stepper does nothing. */
+    @Test fun blurWaitsForASeeThroughBackground() {
         val panel = PanelSettings(androidx.test.core.app.ApplicationProvider.getApplicationContext())
         panel.write { overlayTransparencyPercent = 0 }
         rule.setContent {
             VoimaTheme {
-                val snap = panel.snapshot.collectAsState().value
+                val snap = panel.snapshot()
                 androidx.compose.foundation.layout.Column { fi.voima.thor.ui.assistant.AppearancePage(panel, snap) }
             }
         }
-        rule.onNodeWithText("App theme").assertDoesNotExist()
-        rule.onNodeWithText("Raise background transparency to see blur.").assertExists()
+        val before = panel.runtime.overlayBlurPercent
+        fun right() {
+            rule.onNodeWithText("Background blur").requestFocus().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionRight) }
+            rule.waitForIdle()
+        }
+        right()
+        assertEquals(before, panel.runtime.overlayBlurPercent)
         panel.write { overlayTransparencyPercent = 20 }
-        rule.waitUntil(3000) { rule.onAllNodesWithText("Raise background transparency to see blur.").fetchSemanticsNodes().isEmpty() }
+        rule.waitForIdle()
+        right()
+        assertEquals(before + 5, panel.runtime.overlayBlurPercent)
+        panel.write { overlayBlurPercent = before }
         panel.write { overlayTransparencyPercent = 0 }
     }
 }

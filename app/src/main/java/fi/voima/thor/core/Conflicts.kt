@@ -1,19 +1,24 @@
 package fi.voima.thor.core
 
+import androidx.annotation.StringRes
+import fi.voima.thor.R
 import android.content.Context
 
 /**
  * Other apps that drive the same hardware as a part of Voimathor. While one is installed and enabled, that part stays
  * off and the app says why with [label].
  */
-enum class Conflict(val pkgs: Set<String>, val label: String) {
-    POWER(setOf("com.kei.pulse", "com.aure.clustertune"), "another power app"),
-    SLEEP(setOf("com.med.sleepmanager"), "another sleep app"),
+enum class Conflict(val pkgs: Set<String>, @StringRes private val labelRes: Int) {
+    POWER(setOf("com.kei.pulse", "com.aure.clustertune"), R.string.another_power_app),
+    SLEEP(setOf("com.med.sleepmanager"), R.string.another_sleep_app),
     PANEL(
         setOf("com.stormpanda.betterdualscreenassistant", "app.wayfinder", "com.thorwayfinder.app"),
-        "another bottom-screen app",
+        R.string.another_bottom_screen_app,
     ),
     ;
+
+    val label: String get() = str(labelRes)
+
 
     val pkg: String get() = pkgs.first()
 

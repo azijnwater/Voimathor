@@ -13,7 +13,7 @@ fun interface TopScreenReader {
     fun top(): Result<String?>
 }
 
-/** What section 9's rules need to know about installed apps. */
+/** What game detection needs to know about installed apps. */
 interface AppFacts {
     val self: String
     fun homes(): Set<String>
@@ -25,7 +25,7 @@ interface AppFacts {
     fun secondaryHomeClasses(): Set<String>
 }
 
-/** Section 9's neutral surfaces: never a game. */
+/** Launchers and system screens that never count as a game. */
 object Neutral {
     val SYSTEM = setOf(
         "android",
@@ -50,7 +50,7 @@ object Neutral {
 }
 
 /**
- * Section 9: which game is in front on the top screen. [tick] once a second while the screen is on; [screenOff] when
+ * Which game is in front on the top screen. [tick] once a second while the screen is on; [screenOff] when
  * it goes off. Not thread-safe: use it from the power loop.
  */
 class ForegroundDetector(

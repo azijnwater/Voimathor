@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,12 +28,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,7 +53,9 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -221,7 +226,7 @@ fun PanelTileButton(
  * - DPAD_LEFT/L1 `-10%`, DPAD_RIGHT/R1 `+10%` on `ACTION_UP`
  */
 @Composable
-fun PanelHorizontalSlider(
+fun PanelSlider(
     value: Int,
     onValueChange: (percent: Int, temporary: Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -232,13 +237,22 @@ fun PanelHorizontalSlider(
     minValue: Int = 0,
     maxValue: Int = 100,
     canFocus: Boolean = true,
+    /** Fills from the bottom up, without a label. */
+    upright: Boolean = false,
     leading: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalPanelPalette.current
     var focused by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
     var dragPercent by remember { mutableIntStateOf(value) }
-    var trackWidthPx by remember { mutableFloatStateOf(1f) }
+    var trackLengthPx by remember { mutableFloatStateOf(1f) }
+
+    // The panel can close under the finger, and a gesture taken away reports no end. What was only set temporarily would
+    // then never be saved.
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    DisposableEffect(Unit) {
+        onDispose { if (isDragging) latestOnValueChange(dragPercent, false) }
+    }
 
     val displayedValue = if (isDragging) dragPercent else value.coerceIn(minValue, maxValue)
     val fraction = (displayedValue.toFloat() / maxValue.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -251,8 +265,9 @@ fun PanelHorizontalSlider(
         palette.primary
     }
 
-    fun xToPercent(x: Float): Int {
-        val rawFraction = (x / trackWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    fun percentAt(at: Offset): Int {
+        val along = if (upright) trackLengthPx - at.y else at.x
+        val rawFraction = (along / trackLengthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
         return (rawFraction * maxValue).roundToInt().coerceIn(minValue, maxValue)
     }
 
@@ -284,7 +299,7 @@ fun PanelHorizontalSlider(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading?.invoke()
-        if (label != null && labelWidth > 0.dp) {
+        if (label != null && labelWidth > 0.dp && !upright) {
             Box(
                 modifier = Modifier
                     .padding(start = 5.tdp)
@@ -307,12 +322,12 @@ fun PanelHorizontalSlider(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .padding(horizontal = 8.tdp),
+                .padding(horizontal = if (upright) 0.dp else 8.tdp),
             contentAlignment = Alignment.Center,
         ) {
-            val verticalInset = maxHeight * 0.19f
+            val verticalInset = if (upright) 0.dp else maxHeight * 0.19f
             val trackHeight = (maxHeight - verticalInset * 2).coerceAtLeast(12.dp)
-            val iconSize = trackHeight * 0.55f
+            val iconSize = if (upright) min(maxWidth * 0.36f, 26.tdp) else trackHeight * 0.55f
 
             Box(
                 modifier = Modifier
@@ -321,66 +336,50 @@ fun PanelHorizontalSlider(
                     .semantics {
                         progressBarRangeInfo = ProgressBarRangeInfo(displayedValue.toFloat(), 0f..maxValue.toFloat())
                     }
-                    .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                    .onSizeChanged { trackLengthPx = (if (upright) it.height else it.width).toFloat().coerceAtLeast(1f) }
                     .clip(RoundedCornerShape(15.tdp))
                     .background(palette.fifth)
-                    .pointerInput(minValue, maxValue) {
-                        detectTapGestures { offset ->
-                            val pct = xToPercent(offset.x)
-                            onValueChange(pct, false)
-                        }
+                    .pointerInput(minValue, maxValue, upright) {
+                        detectTapGestures { latestOnValueChange(percentAt(it), false) }
                     }
-                    .pointerInput(minValue, maxValue) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { offset ->
-                                isDragging = true
-                                val pct = xToPercent(offset.x)
+                    .pointerInput(minValue, maxValue, upright) {
+                        val start = { at: Offset ->
+                            isDragging = true
+                            dragPercent = percentAt(at)
+                            latestOnValueChange(dragPercent, true)
+                        }
+                        val drag = { change: PointerInputChange, _: Float ->
+                            change.consume()
+                            val pct = percentAt(change.position)
+                            if (pct != dragPercent) {
                                 dragPercent = pct
-                                onValueChange(pct, true)
-                            },
-                            onHorizontalDrag = { change, _ ->
-                                change.consume()
-                                val pct = xToPercent(change.position.x)
-                                if (pct != dragPercent) {
-                                    dragPercent = pct
-                                    onValueChange(pct, true)
-                                }
-                            },
-                            onDragEnd = {
-                                val finalPct = dragPercent
-                                isDragging = false
-                                onValueChange(finalPct, false)
-                            },
-                            onDragCancel = {
-                                val finalPct = dragPercent
-                                isDragging = false
-                                onValueChange(finalPct, false)
-                            },
-                        )
+                                latestOnValueChange(pct, true)
+                            }
+                        }
+                        val end = {
+                            isDragging = false
+                            latestOnValueChange(dragPercent, false)
+                        }
+                        if (upright) detectVerticalDragGestures(start, end, end, drag) else detectHorizontalDragGestures(start, end, end, drag)
                     },
+                contentAlignment = Alignment.BottomStart,
             ) {
                 if (fraction > 0f) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(fraction)
+                        modifier = (if (upright) Modifier.fillMaxWidth().fillMaxHeight(fraction) else Modifier.fillMaxHeight().fillMaxWidth(fraction))
                             .background(fillColor),
                     )
                 }
                 if (minValue > 1 && minFraction > 0f && minFraction < 1f) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(minFraction)
+                        modifier = (if (upright) Modifier.fillMaxWidth().fillMaxHeight(minFraction) else Modifier.fillMaxHeight().fillMaxWidth(minFraction))
                             .background(palette.primary.copy(alpha = 0.08f)),
                     )
                 }
                 if (icon != null) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .padding(start = 7.5f.tdp),
-                        contentAlignment = Alignment.CenterStart,
+                        modifier = if (upright) Modifier.fillMaxWidth().padding(bottom = 10.tdp) else Modifier.fillMaxHeight().padding(start = 7.5f.tdp),
+                        contentAlignment = if (upright) Alignment.Center else Alignment.CenterStart,
                     ) {
                         PanelIconImage(
                             icon = icon,
@@ -462,6 +461,8 @@ fun PanelRingGauge(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    // The ring's own layer: without it every animation frame redraws the whole card.
+                    .graphicsLayer()
                     .drawWithCache {
                         val strokeWidth = size.minDimension * 0.055f
                         val inset = strokeWidth / 2f

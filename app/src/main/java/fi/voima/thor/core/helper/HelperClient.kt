@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Process
+import fi.voima.thor.core.hangUp
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.lights.LightsLedger
 import fi.voima.thor.lights.Look
@@ -49,7 +50,7 @@ sealed interface HelperStatus {
     data class NotRunning(val message: String) : HelperStatus
 }
 
-/** Section 4's rule: try again 2 s after a failure, but give up after 3 failures within a minute. */
+/** Restart rule for the helper: try again 2 s after a failure, but give up after 3 failures within a minute. */
 class ReconnectRule(private val now: () -> Long) {
     private val failures = ArrayDeque<Long>()
 
@@ -139,6 +140,9 @@ class HelperClient(
     fun apply(steps: List<Step>): Result<List<StepOutcome>> = call(Request.Apply(steps)).mapCatching { f -> f.map(StepOutcome::parse) }
     fun shell(command: String): Result<String?> = call(Request.Shell(command)).map { it.firstOrNull() }
 
+    /** Which Windows game an app such as DroidDeck runs; null when none is seen. */
+    fun gameIdentity(): Result<String?> = call(Request.GameIdentity).map { it.firstOrNull() }
+
     /** A duty to hold, or null to hand the fan back to the vendor. */
     fun fan(duty: Int?): Result<Unit> = call(Request.Fan(duty)).map { }
     fun ledger(state: HandBackState): Result<Unit> = call(Request.Ledger(state)).map { }
@@ -146,8 +150,8 @@ class HelperClient(
     fun holds(combos: List<HoldCombo>): Result<Unit> = call(Request.Holds(combos)).map { }
     fun live(on: Boolean): Result<Unit> = call(Request.Live(on)).map { }
     fun capture(on: Boolean): Result<Unit> = call(Request.Capture(on)).map { }
-    fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean = false, overlay: String? = null): Result<FrameRead?> =
-        call(Request.Frames(pkg, targetFps, refreshHz, probe, overlay)).mapCatching(FrameCodec::parse)
+    fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean = false, overlay: String? = null, gpuSweep: Boolean = false): Result<FrameRead?> =
+        call(Request.Frames(pkg, targetFps, refreshHz, probe, overlay, gpuSweep)).mapCatching(FrameCodec::parse)
     fun framesStop(): Result<Unit> = call(Request.FramesStop).map { }
 
     fun lightsLook(look: Look, startMs: Long, beat: Boolean): Result<Unit> = call(Request.LightsLook(look, startMs, beat)).map { }
@@ -199,8 +203,11 @@ class HelperClient(
         }
         val link = runCatching { connector.connect() }.getOrNull()
         synchronized(lock) {
-            if (link == null) return failed()
-            if (owners.isEmpty()) {
+            if (link == null) {
+                if (current == null) failed()
+                return
+            }
+            if (owners.isEmpty() || current != null) {
                 runCatching { link.close() }
                 return
             }
@@ -256,7 +263,12 @@ class HelperClient(
                 writer.write(line)
                 writer.write("\n")
                 writer.flush()
-            }.onFailure { return null }
+            }.onFailure {
+                open = false
+                close()
+                closed(this)
+                return null
+            }
             // A reply too slow to wait for still comes later: count it so the reader drops it and order holds.
             val r = replies.poll(timeoutMs, TimeUnit.MILLISECONDS)
                 ?: synchronized(this) { replies.poll().also { if (it == null) abandoned++ } }
@@ -315,7 +327,7 @@ class RootHelperConnector(
                 return object : HelperLink {
                     override val input: InputStream = s.inputStream
                     override val output: OutputStream = s.outputStream
-                    override fun close() = s.close()
+                    override fun close() = s.hangUp()
                 }
             } catch (_: IOException) {
                 runCatching { s.close() }

@@ -1,5 +1,8 @@
 package fi.voima.thor.sleep
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
+
 /** What the Apps and sync page shows for one app. */
 data class AppStatus(val installed: Boolean, val version: String?, val state: String?, val usable: Boolean)
 
@@ -18,7 +21,7 @@ data class AppsStatus(
 )
 
 /**
- * Sections 8 and 9: Syncthing-Fork and BasicSync in the cycle's seams, and the sync around sleep. Every entry point
+ * Syncthing-Fork and BasicSync in the cycle's seams, and the sync around sleep. Every entry point
  * except [status], the blockers and [pageShown] runs on the sleep thread.
  */
 class SleepApps(
@@ -208,7 +211,7 @@ class SleepApps(
 
     /**
      * Called on the sleep thread after any setting changed. An app switched off while it has a record is given back
-     * now (section 6). The sync option taking effect captures BasicSync's mode; ending gives it back (section 9).
+     * now. The sync option taking effect captures BasicSync's mode; ending gives it back.
      */
     fun settingsChanged(before: SleepSettings, after: SleepSettings, record: CycleRecord) {
         val lines = mutableListOf<String>()
@@ -267,7 +270,7 @@ class SleepApps(
         val syncthing = AppStatus(
             installed = picked != null,
             version = picked?.versionName,
-            state = picked?.let { if (probe.answers()) "Running" else "Stopped" },
+            state = picked?.let { if (probe.answers()) str(R.string.running) else str(R.string.stopped) },
             usable = picked != null,
         )
         val choices = installed.map { (pkg, f) -> SyncthingChoice(pkg, listOfNotNull(f.label, f.versionName).joinToString(" ")) }
@@ -291,11 +294,11 @@ class SleepApps(
 
     /** Why the Syncthing-Fork switch can't be turned on, or null. */
     fun syncthingBlocker(): String? =
-        if (SyncthingFork.PACKAGES.none { packages.find(it) != null }) "Syncthing-Fork is not installed." else null
+        if (SyncthingFork.PACKAGES.none { packages.find(it) != null }) str(R.string.syncthing_fork_is_not_installed) else null
 
     /** Why the BasicSync switch can't be turned on, or null. Blocks for up to [PAGE_WAIT_MS]. */
     fun basicSyncBlocker(): String? {
-        val facts = basicSyncFacts() ?: return "BasicSync is not installed."
+        val facts = basicSyncFacts() ?: return str(R.string.basicsync_is_not_installed)
         if (facts.versionCode < BasicSync.REPORTS_STATE) return null
         return if ((link.states.latest ?: link.await(PAGE_WAIT_MS)) == null) REMOTE_CONTROL else null
     }
@@ -315,9 +318,9 @@ class SleepApps(
         const val SYNCTHING_UNANSWERED_MS = 2_000L
         const val STOP_WAIT_TICK_MS = 250L
 
-        const val OLDER_BASICSYNC = "Older BasicSync: stops it, then switches to Auto"
-        const val REMOTE_CONTROL = "Turn on Allow remote control in BasicSync first."
-        const val SYNC_NEEDS = "Needs BasicSync 3.19 or newer, switched on above."
-        const val SYNCTHING_TOAST = "In Syncthing-Fork, turn on Settings > Behaviour > Service control by broadcast."
+        val OLDER_BASICSYNC: String get() = str(R.string.older_basicsync_stops_it_then_switches_to)
+        val REMOTE_CONTROL: String get() = str(R.string.turn_on_allow_remote_control_in_basicsync)
+        val SYNC_NEEDS: String get() = str(R.string.needs_basicsync_3_19_or_newer_switched_on)
+        val SYNCTHING_TOAST: String get() = str(R.string.in_syncthing_fork_turn_on_settings)
     }
 }

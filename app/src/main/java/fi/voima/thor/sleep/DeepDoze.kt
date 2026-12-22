@@ -6,7 +6,7 @@ import fi.voima.thor.core.root.RootExec
 data class DozeState(val deepEnabled: Boolean, val forced: Boolean)
 
 /**
- * Android's Doze on the Thor (section 18). Reads return null when they can't be read; commands return whether the
+ * Android's Doze on the Thor. Reads return null when they can't be read; commands return whether the
  * call went through, so callers confirm by reading back. A Doze constant reads [DeepDoze.UNSET] when it has no value.
  */
 interface Doze {
@@ -21,7 +21,7 @@ interface Doze {
 }
 
 /**
- * Forces deep Doze while asleep and holds the maintenance windows off, recording each change first (section 6 rules).
+ * Forces deep Doze while asleep and holds the maintenance windows off, recording each change first.
  * Two entries: [Item.DOZE_WINDOWS] (`<idle_to>/<max_idle_to>` before, [HOLD] set) and [Item.DEEP_DOZE] (`on`/`off`
  * for deep Doze before, [FORCED] set). Give back runs in the other order.
  */
@@ -126,11 +126,14 @@ class RootDoze(private val shell: RootExec) : Doze {
 
     override fun enableDeep() = ok("dumpsys deviceidle enable deep")
     override fun disableDeep() = ok("dumpsys deviceidle disable deep")
-    override fun force() = ok("dumpsys deviceidle force-idle deep")
+    override fun force() = ok(FORCE)
     override fun unforce() = ok("dumpsys deviceidle unforce")
 
+    /** The value comes back as `=<value>`: the root client reads a bare "null", which an unset key prints, as no output. */
     override fun constant(key: String): String? {
-        val v = shell.exec("device_config get device_idle $key").getOrNull()?.trim() ?: return null
+        val out = shell.exec("echo =\$(device_config get device_idle $key)").getOrNull()?.trim() ?: return null
+        if (!out.startsWith('=')) return null
+        val v = out.substring(1)
         return when {
             v == "null" -> DeepDoze.UNSET
             v.isEmpty() || v.any(Char::isWhitespace) || '/' in v -> null
@@ -143,7 +146,16 @@ class RootDoze(private val shell: RootExec) : Doze {
 
     private fun ok(command: String) = shell.exec(command).isSuccess
 
-    private companion object {
-        val FLAG = Regex("^(true|false)")
+    internal companion object {
+        private val FLAG = Regex("^(true|false)")
+
+        /**
+         * Entering deep Doze with the screen off starts Qualcomm's `UxPerformance`, which recompiles the most used apps
+         * on every core for about a minute, every time (AYN ships Doze off, so the stock Thor never does this). It
+         * skips that until the next screen-on when it finds `pm.dexopt.bg-dexopt` at `speed`, so the property reads
+         * that for the second in which Doze starts. One command, so the value is back even when Voimathor dies.
+         */
+        const val FORCE = "p=\$(getprop pm.dexopt.bg-dexopt); setprop pm.dexopt.bg-dexopt speed; " +
+            "dumpsys deviceidle force-idle deep; sleep 1; setprop pm.dexopt.bg-dexopt \"\$p\""
     }
 }

@@ -47,6 +47,7 @@ class VideoCapture<S>(
     /** Null once frames can flow, or why not. */
     @Synchronized
     fun start(): CaptureFailure? {
+        if (stopped) return CaptureFailure.ENCODER
         val enc = platform.openEncoder(args.width, args.height, args.fps, args.bitRate) ?: return CaptureFailure.ENCODER
         val m = platform.mirror(enc.surface, args.width, args.height) ?: run {
             enc.close()
@@ -114,6 +115,7 @@ class AudioCapture(
     /** False means no audio this session. */
     @Synchronized
     fun start(): Boolean {
+        if (stopped) return false
         val game = platform.openLoopback().also { loopback = it }
         if (game == null) captureLog("game audio loopback did not open")
         val voice = if (withMic) platform.openMic().also { mic = it } else null

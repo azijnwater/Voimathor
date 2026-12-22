@@ -51,7 +51,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * The Lights page with the D-pad and A/B (lights.md section 9): the colour picker, the brightness slider and the
+ * The Lights page with the D-pad and A/B: the colour picker, the brightness slider and the
  * preset chips. No native
  * graphics here, so focus holds.
  */

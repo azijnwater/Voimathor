@@ -1,5 +1,8 @@
 package fi.voima.thor.sleep
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
+
 /** What the setters check before storing a value. Blockers may block for up to about 2 s. */
 interface SleepChecks {
     fun onboardingDone(): Boolean
@@ -17,16 +20,16 @@ interface SleepChecks {
 
 /** The running side (the host). Called only while sleep may run. */
 interface SleepRuntime {
-    /** A setting changed: start, stop or give back now as section 6 says. */
+    /** A setting changed: start, stop or give back now, whichever the change needs. */
     fun settingsChanged(before: SleepSettings, after: SleepSettings)
-    /** Entries left after a wake (section 6), in restore order. */
+    /** Entries left after a wake, in restore order. */
     fun pendingRestore(): List<Item>
 }
 
 enum class LidChange { DONE, NO_SENSOR }
 
 /**
- * Section 3's rules between settings, and what a setter does: store the value, then, while sleep may run, hand the
+ * How sleep settings depend on each other, and what a setter does: store the value, then, while sleep may run, hand the
  * change to the runtime. Before setup is finished, or while another sleep app is installed, it only stores.
  */
 class SleepControl(
@@ -36,7 +39,7 @@ class SleepControl(
 ) {
     val settings: SleepSettings get() = store.value
 
-    /** Section 3's run conditions, apart from Manage sleep itself. */
+    /** Whether sleep may run, apart from Manage sleep itself. */
     fun mayRun(): Boolean = checks.onboardingDone() && !checks.standaloneInstalled()
 
     fun setEnabled(on: Boolean): String? {
@@ -122,10 +125,10 @@ class SleepControl(
 
     /** Home's one word. */
     fun summary(): String = when {
-        checks.standaloneInstalled() -> "Off: another sleep app is installed"
-        !settings.enabled -> "Off"
-        runtime.pendingRestore().isNotEmpty() -> "On, restore pending"
-        else -> "On"
+        checks.standaloneInstalled() -> str(R.string.off_another_sleep_app_is_installed)
+        !settings.enabled -> str(R.string.off)
+        runtime.pendingRestore().isNotEmpty() -> str(R.string.on_restore_pending)
+        else -> str(R.string.on)
     }
 
     @Synchronized private fun change(transform: (SleepSettings) -> SleepSettings) {
@@ -136,6 +139,6 @@ class SleepControl(
     }
 
     companion object {
-        const val LID_SENSOR_MISSING = "Lid sensor not found. Turn off the lid option or Force SELinux."
+        val LID_SENSOR_MISSING: String get() = str(R.string.lid_sensor_not_found_turn_off_the_lid)
     }
 }

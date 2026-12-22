@@ -4,7 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Section 14: what the app calls. The Lights page, the wizard's step, the panel, `VoimaService`, `VoimaApp`,
+ * What the app calls. The Lights page, the wizard's step, the panel, `VoimaService`, `VoimaApp`,
  * `MainActivity` and the debug receiver use this object; the state, setters and presets are on [of].
  */
 object VoimaLights {
@@ -34,7 +34,7 @@ object VoimaLights {
         testCore?.start() ?: host(context).start()
     }
 
-    /** Runs lights before setup is finished, for the wizard's Lights step (section 8). */
+    /** Runs lights before setup is finished, for the wizard's Lights step. */
     fun startForSetup(context: Context) {
         testCore?.startForSetup() ?: host(context).startForSetup()
     }
@@ -47,11 +47,11 @@ object VoimaLights {
     /** Triggers a brief green confirmation flash when Instant Replay saves a clip. */
     fun onReplaySaved(context: Context) = of(context).onReplaySaved()
 
-    /** Section 15's text. Reads the device and asks the helper; call it off the main thread. */
+    /** The lights diagnostics text. Reads the device and asks the helper; call it off the main thread. */
     fun diagnosticsText(context: Context): String = host(context).diagnosticsText()
 
     /**
-     * Section 9's debug receiver ops: `lights` prints the state line; `preset <name>` picks a preset by name (any
+     * The debug receiver ops: `lights` prints the state line; `preset <name>` picks a preset by name (any
      * case); `effect <STATIC|BREATHE|CYCLE|BATTERY|TEMPERATURE>` sets the effect. Off the main thread.
      */
     fun debug(context: Context, op: String?, arg: String?): String {

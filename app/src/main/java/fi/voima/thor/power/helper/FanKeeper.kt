@@ -19,7 +19,7 @@ class SysDutyNode(private val io: DeviceIo) : DutyNode {
 }
 
 /**
- * Keeps the fan at a duty while Voima drives it (section 8). It ramps from where the duty is toward the target with
+ * Keeps the fan at a duty while Voima drives it. It ramps from where the duty is toward the target with
  * asymmetric rates — faster ramp-up ([RAMP_UP_PERCENT_PER_S] %/s) to catch heat surges, gentler ramp-down
  * ([RAMP_DOWN_PERCENT_PER_S] %/s) so spin-down never sounds nervous — stepping at most every 300 ms, and on every
  * [tick] (every 40 ms in the helper) restores `state = 1` and its last duty when the vendor has overwritten either node.

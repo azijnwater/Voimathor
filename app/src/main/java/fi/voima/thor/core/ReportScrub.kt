@@ -1,11 +1,22 @@
 package fi.voima.thor.core
 
+import java.util.concurrent.CancellationException
+
 /**
  * Masks what could identify a person in text the bug report copies from logs and crashes: email addresses, MAC, IPv4
  * and IPv6 addresses, runs of 9 or more digits (phone and serial numbers), and shared-storage paths other than
  * Voimathor's own clip and screenshot folders.
  */
 object ReportScrub {
+    /** Keep diagnostic counters intact. Only failure messages may name a file or account. */
+    fun diagnostics(read: () -> String): String = try {
+        Words.inEnglish(read)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        "Diagnostics failed: ${e.javaClass.simpleName}"
+    }
+
     // Colons inside [...] are escaped: Android's regex engine reads "[:" and ":]" as a POSIX class and fails to compile.
     private val email = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
     private val mac = Regex("""(?<![0-9A-Fa-f\:])(?:[0-9A-Fa-f]{2}[\:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f\:])""")
@@ -25,6 +36,16 @@ object ReportScrub {
     // A picked folder's tree URI spells out its name; keep only the provider.
     private val contentUri = Regex("""(content://[A-Za-z0-9._-]+)/[^\s'",;)\]}]+""")
     private val keptFolders = listOf("Movies/Voimathor", "Pictures/Screenshots")
+
+    private const val MAX_LINE = 300
+
+    /** Leave out a word split by the limit. Half an email or address can evade the masks. */
+    fun clipLine(text: String): String {
+        if (text.length <= MAX_LINE) return text
+        var end = MAX_LINE
+        while (end > 0 && !text[end].isWhitespace() && !text[end - 1].isWhitespace()) end--
+        return text.substring(0, end).trimEnd()
+    }
 
     fun scrub(text: String): String {
         var t = contentUri.replace(text, "$1/<path>")

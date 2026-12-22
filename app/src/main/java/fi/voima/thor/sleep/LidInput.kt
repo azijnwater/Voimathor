@@ -59,7 +59,12 @@ enum class FoundBy { NAME, SW_LID_BIT }
 data class InputNode(val path: String, val foundBy: FoundBy)
 
 /** Finds the lid sensor and the power button under `/sys/class/input`. */
-class InputDevices(private val sysClassInput: File = File("/sys/class/input"), private val devInput: String = "/dev/input") {
+class InputDevices(
+    private val sysClassInput: File = File("/sys/class/input"),
+    private val devInput: String = "/dev/input",
+    /** Opens a node for its reader thread. Tests pass a pipe. */
+    val open: (String) -> InputStream = ::FileInputStream,
+) {
     private val events: List<File>
         get() = sysClassInput.listFiles { f -> EVENT.matches(f.name) }.orEmpty()
             .sortedBy { it.name.removePrefix("event").toInt() }
@@ -68,7 +73,7 @@ class InputDevices(private val sysClassInput: File = File("/sys/class/input"), p
     fun lid(): InputNode? = named(LID_NAME)
         ?: events.firstOrNull { hasLidBit(read(it, "device/capabilities/sw")) }?.let { node(it, FoundBy.SW_LID_BIT) }
 
-    fun powerButton(): InputNode? = named(POWER_NAME)
+    fun powerButton(): InputNode? = named(POWER_NAME) ?: named(POWER_NAME_LITE)
 
     private fun named(name: String) = events.firstOrNull { read(it, "device/name") == name }?.let { node(it, FoundBy.NAME) }
     private fun node(dir: File, by: FoundBy) = InputNode("$devInput/${dir.name}", by)
@@ -77,6 +82,8 @@ class InputDevices(private val sysClassInput: File = File("/sys/class/input"), p
     companion object {
         const val LID_NAME = "hall_switch"
         const val POWER_NAME = "pmic_pwrkey"
+        /** The name the Lite's 4.19 kernel gives it. */
+        const val POWER_NAME_LITE = "qpnp_pon"
         private val EVENT = Regex("event\\d+")
 
         internal fun hasLidBit(capabilities: String?): Boolean {
@@ -86,7 +93,7 @@ class InputDevices(private val sysClassInput: File = File("/sys/class/input"), p
     }
 }
 
-/** Section 11, "State at start": what the lid is now, before any event has arrived. */
+/** What the lid is now, before any event has arrived. */
 object LidStart {
     private val HEX_WORD = Regex("\\b[0-9a-fA-F]{4,}\\b")
 
@@ -138,6 +145,7 @@ class LidMemory(private val prefs: SharedPreferences) {
  */
 class InputEventThread(
     private val path: String,
+    private val open: (String) -> InputStream,
     private val onEvent: (InputEvent) -> Unit,
     private val onFailure: (String) -> Unit,
 ) {
@@ -149,7 +157,7 @@ class InputEventThread(
         if (thread != null) return
         thread = Thread({
             val reason = runCatching {
-                FileInputStream(path).use { s ->
+                open(path).use { s ->
                     stream = s
                     if (!stopped) InputEvent.readAll(s, onEvent)
                 }

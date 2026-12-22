@@ -1,5 +1,8 @@
 package fi.voima.thor.lights
 
+import fi.voima.thor.core.str
+import androidx.annotation.StringRes
+import fi.voima.thor.R
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -21,6 +24,10 @@ data class Rgb(val r: Int, val g: Int, val b: Int) {
         fun parse(text: String?): Rgb? {
             val digits = text?.trim()?.removePrefix("#") ?: return null
             if (digits.length != 6 && digits.length != 8) return null
+            for (i in 0 until digits.length) {
+                val c = digits[i]
+                if (c !in '0'..'9' && c !in 'a'..'f' && c !in 'A'..'F') return null
+            }
             return digits.takeLast(6).toIntOrNull(16)?.let(::of)
         }
 
@@ -33,18 +40,22 @@ data class Rgb(val r: Int, val g: Int, val b: Int) {
 
         /** Hue in degrees, saturation and value 0 to 1. */
         fun hsv(hue: Double, saturation: Double, value: Double): Rgb {
+            if (!hue.isFinite() || !saturation.isFinite() || !value.isFinite()) return OFF
             val h = ((hue % 360) + 360) % 360 / 60
             val s = saturation.coerceIn(0.0, 1.0)
             val v = value.coerceIn(0.0, 1.0)
             val c = v * s
             val x = c * (1 - abs(h % 2 - 1))
-            val (r, g, b) = when (h.toInt()) {
-                0 -> Triple(c, x, 0.0)
-                1 -> Triple(x, c, 0.0)
-                2 -> Triple(0.0, c, x)
-                3 -> Triple(0.0, x, c)
-                4 -> Triple(x, 0.0, c)
-                else -> Triple(c, 0.0, x)
+            val r: Double
+            val g: Double
+            val b: Double
+            when (h.toInt()) {
+                0 -> { r = c; g = x; b = 0.0 }
+                1 -> { r = x; g = c; b = 0.0 }
+                2 -> { r = 0.0; g = c; b = x }
+                3 -> { r = 0.0; g = x; b = c }
+                4 -> { r = x; g = 0.0; b = c }
+                else -> { r = c; g = 0.0; b = x }
             }
             val m = v - c
             fun byte(f: Double) = ((f + m) * 255).roundToInt()
@@ -72,26 +83,39 @@ data class StickPair(val left: Rgb, val right: Rgb) {
     }
 }
 
-enum class Effect(val label: String) {
-    STATIC("Static"), BREATHE("Breathe"), CYCLE("Cycle"), BATTERY("Battery"), TEMPERATURE("Temperature");
+enum class Effect(@StringRes private val labelRes: Int) {
+    STATIC(R.string.t_static), BREATHE(R.string.breathe), CYCLE(R.string.cycle), BATTERY(R.string.battery), TEMPERATURE(R.string.temperature);
 
-    /** Section 3: the Colour rows show, and the colours count, only for these. */
+    val label: String get() = str(labelRes)
+
+
+    /** Effects whose colours the player picks; the Colour rows show only for these. */
     val usesColours: Boolean get() = this == STATIC || this == BREATHE
     val usesSpeed: Boolean get() = this == BREATHE || this == CYCLE
 }
 
-enum class Speed(val label: String) { SLOW("Slow"), MEDIUM("Medium"), FAST("Fast") }
+enum class Speed(@StringRes private val labelRes: Int) {
+    SLOW(R.string.slow), MEDIUM(R.string.medium), FAST(R.string.fast);
 
-enum class ChargingRule(val label: String) { KEEP("Keep the look"), BEAT("Show the battery colour") }
-
-enum class InGameLights(val label: String) {
-    KEEP("Keep as is"),
-    PAUSE("Pause animation"),
-    DIM("Dim"),
-    OFF("Turn off"),
+    val label: String get() = str(labelRes)
 }
 
-/** Section 4: what the sticks show. With [same], the left colour goes on both sticks and [right] is only kept. */
+enum class ChargingRule(@StringRes private val labelRes: Int) {
+    KEEP(R.string.keep_the_look), BEAT(R.string.show_the_battery_colour);
+
+    val label: String get() = str(labelRes)
+}
+
+enum class InGameLights(@StringRes private val labelRes: Int) {
+    KEEP(R.string.keep_as_is),
+    PAUSE(R.string.pause_animation),
+    DIM(R.string.dim),
+    OFF(R.string.turn_off);
+
+    val label: String get() = str(labelRes)
+}
+
+/** What the sticks show. With [same], the left colour goes on both sticks and [right] is only kept. */
 data class Look(
     val effect: Effect = Effect.STATIC,
     val same: Boolean = true,
@@ -134,24 +158,31 @@ data class Look(
     }
 }
 
-data class Preset(val id: String, val name: String, val look: Look, val builtIn: Boolean = false)
+data class Preset(val id: String, private val ownName: String, val look: Look, @StringRes private val builtInName: Int = 0) {
+    val builtIn: Boolean get() = builtInName != 0
+
+    /** The app names the built-ins, in its language now; the player named the rest. */
+    val name: String get() = if (builtIn) str(builtInName) else ownName
+
+    fun renamed(name: String) = copy(ownName = name)
+}
 
 object Presets {
     const val MAX_OWN = 12
     const val MY_COLOURS = "My colours"
 
-    private fun builtIn(id: String, name: String, look: Look) = Preset("builtin:$id", name, look, builtIn = true)
+    private fun builtIn(id: String, @StringRes name: Int, look: Look) = Preset("builtin:$id", "", look, name)
     private fun static(hex: String) = Rgb.parse(hex)!!.let { Look(left = it, right = it) }
 
     val BUILT_INS: List<Preset> = listOf(
-        builtIn("thor_blue", "Thor blue", static("#3F6BFF")),
-        builtIn("ice", "Ice", static("#00E6FF")),
-        builtIn("ember", "Ember", Look(same = false, left = Rgb.parse("#FF5A00")!!, right = Rgb.parse("#FF1E00")!!)),
-        builtIn("white", "White", static("#FFFFFF")),
-        builtIn("breathe", "Breathe", static("#3F6BFF").copy(effect = Effect.BREATHE)),
-        builtIn("rainbow", "Rainbow", Look(effect = Effect.CYCLE)),
-        builtIn("battery", "Battery", Look(effect = Effect.BATTERY)),
-        builtIn("temperature", "Temperature", Look(effect = Effect.TEMPERATURE)),
+        builtIn("thor_blue", R.string.thor_blue, static("#3F6BFF")),
+        builtIn("ice", R.string.ice, static("#00E6FF")),
+        builtIn("ember", R.string.ember, Look(same = false, left = Rgb.parse("#FF5A00")!!, right = Rgb.parse("#FF1E00")!!)),
+        builtIn("white", R.string.white, static("#FFFFFF")),
+        builtIn("breathe", R.string.breathe, static("#3F6BFF").copy(effect = Effect.BREATHE)),
+        builtIn("rainbow", R.string.rainbow, Look(effect = Effect.CYCLE)),
+        builtIn("battery", R.string.battery, Look(effect = Effect.BATTERY)),
+        builtIn("temperature", R.string.temperature, Look(effect = Effect.TEMPERATURE)),
     )
 
     /** The owner's presets first, in the order saved, then the built-ins. */

@@ -1,5 +1,7 @@
 package fi.voima.thor.dual
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.content.Context
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
@@ -63,10 +65,10 @@ class ControllerShortcuts private constructor(private val app: Context, private 
 
     val status: StateFlow<ShortcutsStatus> = combine(wanted, client.status(HelperOwner.INPUT)) { want, s ->
         when {
-            !supported -> ShortcutsStatus.Unavailable("Controller shortcuts work on the AYN Thor only.")
+            !supported -> ShortcutsStatus.Unavailable(str(R.string.controller_shortcuts_work_on_the_ayn_thor))
             !want -> ShortcutsStatus.Idle
             s is HelperStatus.Up -> ShortcutsStatus.Ready
-            s is HelperStatus.NotRunning -> ShortcutsStatus.Unavailable("Shortcuts need root access, and the root helper isn't answering.")
+            s is HelperStatus.NotRunning -> ShortcutsStatus.Unavailable(str(R.string.shortcuts_need_root_access_and_the_root))
             else -> ShortcutsStatus.Starting
         }
     }.stateIn(scope, SharingStarted.Eagerly, if (supported) ShortcutsStatus.Idle else ShortcutsStatus.Unavailable(""))
@@ -91,28 +93,18 @@ class ControllerShortcuts private constructor(private val app: Context, private 
         }
         scope.launch {
             // What each new helper is told: the combos (none while recording, so recording fires nothing) and the live report.
-            var sentTo: Int? = null
-            var sent: Pair<List<HoldCombo>, Boolean> = emptyList<HoldCombo>() to false
+            val sync = ShortcutSync()
             combine(combos, recording, client.status(HelperOwner.INPUT)) { c, r, s ->
                 Triple(if (r) emptyList() else c, r, (s as? HelperStatus.Up)?.connection)
             }.distinctUntilChanged().collect { (c, r, conn) ->
-                if (conn == null) return@collect
                 loop.execute {
-                    val known = if (conn == sentTo) sent else emptyList<HoldCombo>() to false
-                    var nextCombos = known.first
-                    var nextLive = known.second
-                    if (c != known.first) {
-                        client.holds(c)
-                            .onSuccess { nextCombos = c }
-                            .onFailure { Log.w(TAG, "holds", it) }
-                    }
-                    if (r != known.second) {
-                        client.live(r)
-                            .onSuccess { nextLive = r }
-                            .onFailure { Log.w(TAG, "live", it) }
-                    }
-                    sentTo = conn
-                    sent = nextCombos to nextLive
+                    sync.sync(
+                        conn = conn,
+                        combos = c,
+                        live = r,
+                        sendHolds = { client.holds(it).onFailure { e -> Log.w(TAG, "holds", e) }.isSuccess },
+                        sendLive = { client.live(it).onFailure { e -> Log.w(TAG, "live", e) }.isSuccess },
+                    )
                 }
             }
         }
@@ -190,5 +182,36 @@ class ControllerShortcuts private constructor(private val app: Context, private 
         fun installForTest(context: Context, supported: Boolean = true) {
             instance = ControllerShortcuts(context.applicationContext, supported)
         }
+    }
+}
+
+/**
+ * Tracks what combos and live flag were last sent to the helper for [HelperOwner.INPUT].
+ * Resets whenever [HelperOwner.INPUT] drops out (`conn == null`) so re-acquiring the same live helper
+ * connection (kept alive by Power or Lights) re-sends holds and live state after `inputHandBack()`.
+ */
+internal class ShortcutSync {
+    private var sentTo: Int? = null
+    private var sent: Pair<List<HoldCombo>, Boolean> = emptyList<HoldCombo>() to false
+
+    fun sync(
+        conn: Int?,
+        combos: List<HoldCombo>,
+        live: Boolean,
+        sendHolds: (List<HoldCombo>) -> Boolean,
+        sendLive: (Boolean) -> Boolean,
+    ) {
+        if (conn == null) {
+            sentTo = null
+            sent = emptyList<HoldCombo>() to false
+            return
+        }
+        val known = if (conn == sentTo) sent else emptyList<HoldCombo>() to false
+        var nextCombos = known.first
+        var nextLive = known.second
+        if (combos != known.first && sendHolds(combos)) nextCombos = combos
+        if (live != known.second && sendLive(live)) nextLive = live
+        sentTo = conn
+        sent = nextCombos to nextLive
     }
 }

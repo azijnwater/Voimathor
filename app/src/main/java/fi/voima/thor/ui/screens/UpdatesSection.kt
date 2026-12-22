@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.screens
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import fi.voima.thor.update.UpdateChannel
 import fi.voima.thor.update.UpdateState
 import fi.voima.thor.update.Updater
 import fi.voima.thor.update.Version
+import fi.voima.thor.update.offered
 import fi.voima.thor.update.row
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.ChoiceRow
@@ -49,7 +52,7 @@ fun UpdatesSection() {
     val state by updater.state.collectAsState()
     val auto by updater.autoUpdate.collectAsState()
     val channel by updater.channel.collectAsState()
-    UpdatesSection(updater.installed, state, auto, channel, updater::checkNow, { updater.install() }, updater::setAutoUpdate, updater::setChannel)
+    UpdatesSection(updater.installed, state, auto, channel, updater::checkNow, { updater.install(it.key) }, updater::setAutoUpdate, updater::setChannel)
 }
 
 @Composable
@@ -65,10 +68,10 @@ fun UpdatesSection(
 ) {
     // Update, Install and Switch ask first; the release is the one the row showed.
     var confirm by remember { mutableStateOf<Release?>(null) }
-    Section("Updates", Modifier.changeTarget("updates")) {
-        SettingRow("Version") { Txt(installed.toString(), style = VoimaType.BodyStrong) }
-        if (state != UpdateState.Off) {
-            ChoiceRow("Channel", channel.detail, UpdateChannel.entries, channel, { it.label }) { onChannel(it) }
+    Section(str(R.string.updates), Modifier.changeTarget("updates")) {
+        SettingRow(str(R.string.version)) { Txt(installed.toString(), style = VoimaType.BodyStrong) }
+        if (state !is UpdateState.Off) {
+            ChoiceRow(str(R.string.channel), channel.detail, UpdateChannel.entries, channel, { it.label }) { onChannel(it) }
         }
         val row = state.row()
         // Always focusable, so focus stays here while a check or download runs.
@@ -84,18 +87,11 @@ fun UpdatesSection(
                 row.action != null -> ActionPill(row.action.label, accent = row.action != UpdateAction.CHECK)
             }
         }
-        if (state != UpdateState.Off) ToggleRow("Download updates automatically", autoUpdate, detail = "Asks before installing.") { onAutoUpdate(it) }
+        if (state !is UpdateState.Off) ToggleRow(str(R.string.download_updates_automatically), autoUpdate, detail = str(R.string.asks_before_installing)) { onAutoUpdate(it) }
     }
     confirm?.let { release ->
-        UpdateDialog(release, dismissLabel = "Cancel", focusInstall = true, onInstall = { confirm = null; onInstall(release) }, onDismiss = { confirm = null })
+        UpdateDialog(release, dismissLabel = str(R.string.cancel), focusInstall = true, onInstall = { confirm = null; onInstall(release) }, onDismiss = { confirm = null })
     }
-}
-
-/** The release an Update, Install or Switch acts on. */
-private fun UpdateState.offered(): Release? = when (this) {
-    is UpdateState.Available -> release
-    is UpdateState.Ready -> release
-    else -> null
 }
 
 /**
@@ -106,17 +102,17 @@ private fun UpdateState.offered(): Release? = when (this) {
 fun UpdatePrompt(open: Int) {
     val updater = Updater.get(LocalContext.current)
     val waiting by updater.waiting.collectAsState()
-    UpdatePrompt(open, waiting, onInstall = { updater.install() }, onLater = updater::later)
+    UpdatePrompt(open, waiting, onInstall = { updater.install(it.key) }, onLater = { updater.later(it.key) })
 }
 
 @Composable
-fun UpdatePrompt(open: Int, waiting: Release?, onInstall: () -> Unit, onLater: () -> Unit) {
+fun UpdatePrompt(open: Int, waiting: Release?, onInstall: (Release) -> Unit, onLater: (Release) -> Unit) {
     var askedIn by remember { mutableStateOf(-1) }
     val release = waiting?.takeIf { askedIn != open } ?: return
     UpdateDialog(
-        release, dismissLabel = "Later", focusInstall = false,
-        onInstall = { askedIn = open; onInstall() },
-        onDismiss = { askedIn = open; onLater() },
+        release, dismissLabel = str(R.string.later), focusInstall = false,
+        onInstall = { askedIn = open; onInstall(release) },
+        onDismiss = { askedIn = open; onLater(release) },
     )
 }
 
@@ -145,12 +141,12 @@ internal fun UpdateCard(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Txt(
-            if (release.toStable) "Switch to Stable ${release.version}?" else "Install Voimathor ${release.version}?",
+            if (release.toStable) str(R.string.switch_to_stable_x, release.version) else str(R.string.install_voimathor_x, release.version),
             style = VoimaType.Heading,
         )
         Txt(
-            "Voimathor closes and opens again in a few seconds. Your settings stay." +
-                if (release.toStable) " A copy of them is saved first." else "",
+            str(R.string.voimathor_closes_and_opens_again_in_a_few) +
+                if (release.toStable) str(R.string.a_copy_of_them_is_saved_first) else "",
             style = VoimaType.Body,
         )
         if (release.notes.isNotBlank()) {
@@ -159,7 +155,7 @@ internal fun UpdateCard(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val install = if (release.toStable) "Switch" else "Install"
+            val install = if (release.toStable) str(R.string.t_switch) else str(R.string.install)
             PrimaryButton(install, if (focusInstall) Modifier.focusRequester(first) else Modifier, onClick = onInstall)
             SecondaryButton(dismissLabel, if (focusInstall) Modifier else Modifier.focusRequester(first), onClick = onDismiss)
         }

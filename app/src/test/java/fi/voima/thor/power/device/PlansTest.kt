@@ -128,6 +128,16 @@ class PowerPlansTest {
         )
     }
 
+    /** The Pro's table: 124.8 MHz is there, but the GPU may only go there when the cap itself says so. */
+    @Test fun theGpuStaysOffItsSlowestClockUnlessTheCapIsThatSlow() {
+        val pro = GpuTable(kgsl, listOf(680, 615, 550, 475, 401, 348, 295, 220).map { it * 1_000_000L } + 124_800_000L)
+        assertEquals(7, pro.floor)
+        fun writes(level: Int) = PowerPlans.gpuCap(pro, level).filterIsInstance<Step.Write>()
+            .map { it.path.substringAfterLast('/') to it.value }
+        assertEquals(listOf("min_pwrlevel" to "8", "max_pwrlevel" to "0", "min_pwrlevel" to "7"), writes(0))
+        assertEquals(listOf("min_pwrlevel" to "8", "max_pwrlevel" to "8"), writes(8))
+    }
+
     @Test fun applyRunsGovernorThenCpuCapsThenGpuThenParkedCores() {
         val caps = ModeCaps.of(PowerMode.BATTERY_SAVER, policies, gpu)
         val governors = PowerPlans.governors(PowerMode.BATTERY_SAVER, policies)

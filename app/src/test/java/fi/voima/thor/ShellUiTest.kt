@@ -106,17 +106,17 @@ class ShellUiTest {
         assertEquals(before, rule.onNodeWithText("Activity").getBoundsInRoot())
     }
 
-    /** Edit tiles lives on Bottom screen only (Home has no tiles card); closing the editor returns to the panel card. */
-    @Test fun bottomScreenEditTilesReturnsToTheCard() {
+    /** Edit panel lives on Bottom screen only (Home has no tiles card); closing the editor returns to the panel card. */
+    @Test fun bottomScreenEditPanelReturnsToTheCard() {
         fi.voima.thor.ui.assistant.PanelSettings(rule.activity).runtime.resetTileOrder()
         shell(Dest.BOTTOM_SCREEN)
-        rule.onNodeWithText("Edit tiles").performClick()
+        rule.onNodeWithText("Edit panel").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Undo").assertExists()
         rule.onNodeWithText("Done").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Undo").assertDoesNotExist()
-        rule.onNodeWithText("Edit tiles").assertExists()
+        rule.onNodeWithText("Edit panel").assertExists()
     }
 
     /** B closes an open choice list before it leaves the page, and a null choice shows its own label. */
@@ -141,21 +141,18 @@ class ShellUiTest {
         assertEquals(1, left)
     }
 
-    /** Capture's tile locator: Add to panel opens the editor holding the tile ready to place, and Back returns to Capture. */
+    /** Capture's tile locator: Add to panel puts it on the panel and opens the editor there, and Done returns to Capture. */
     @Test fun captureAddsItsTileThroughTheEditor() {
         fi.voima.thor.ui.assistant.PanelSettings(rule.activity).runtime.resetTileOrder()
         shell(Dest.CAPTURE)
         rule.onNodeWithText("Not on the panel").assertExists()
         rule.onAllNodesWithText("Add to panel").onLast().performScrollTo().performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("Place Screenshot", substring = true).assertExists()
-        rule.onNodeWithText("Add at end").performClick()
-        rule.waitForIdle()
         rule.onNodeWithText("Done").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Screenshot tile").assertExists()
         rule.onAllNodesWithText("Not on the panel").assertCountEquals(0)
-        val order = fi.voima.thor.ui.assistant.PanelSettings(rule.activity).snapshot.value.let { fi.voima.thor.ui.assistant.QuickToggleModel(it).activeKeys }
+        val order = fi.voima.thor.ui.assistant.PanelSettings(rule.activity).readSnapshot().let { fi.voima.thor.ui.assistant.QuickToggleModel(it).activeKeys }
         assertEquals("screenshot", order.last())
         fi.voima.thor.ui.assistant.PanelSettings(rule.activity).runtime.resetTileOrder()
     }

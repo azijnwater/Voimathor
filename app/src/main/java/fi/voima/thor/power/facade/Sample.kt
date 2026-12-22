@@ -14,10 +14,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.abs
 
 /**
- * Section 17's live telemetry. [watts] is the draw while [charging] is false and the power going in while it is
+ * One reading of the live telemetry. [watts] is the draw while [charging] is false and the power going in while it is
  * true; on direct (bypass) power the draw is the USB input. [fps] is the game's present rate while an Auto session
  * runs, else null.
  */
@@ -101,7 +102,7 @@ object UsbInput {
     }
 }
 
-/** The files one sample reads, in one request. Resolved once per start. */
+/** The files one sample reads in one request. Only incomplete discovery needs another scan. */
 data class SamplePaths(
     val policies: List<Int>,
     val gpuDir: String?,
@@ -111,6 +112,9 @@ data class SamplePaths(
     val skinZones: List<String> = emptyList(),
     val fanPeriod: Int = FanNodes.PERIOD_DEFAULT,
 ) {
+    /** True when CPU policies, CPU thermal zones, and GPU sysfs were all found. */
+    internal val isComplete: Boolean get() = policies.isNotEmpty() && cpuZones.isNotEmpty() && gpuDir != null
+
     val paths: List<String> = buildList {
         policies.forEach {
             add("${ThorLayout.CPUFREQ}/policy$it/scaling_cur_freq")
@@ -245,26 +249,17 @@ data class SamplePaths(
             val len = s.length
             while (i < len && s[i] !in '0'..'9') i++
             if (i == len) return null
+            if (i > 0 && s[i - 1] == '-') return null
             var v = 0
             while (i < len && s[i] in '0'..'9') {
-                v = v * 10 + (s[i++] - '0')
+                val d = s[i++] - '0'
+                if (v > (Int.MAX_VALUE - d) / 10) return Int.MAX_VALUE
+                v = v * 10 + d
             }
             return v
         }
 
-        private inline fun hottest(count: Int, next: () -> String): Int? {
-            var max = Int.MIN_VALUE
-            var found = false
-            repeat(count) {
-                val raw = next().toIntOrNull() ?: return@repeat
-                if (!found || raw > max) {
-                    max = raw
-                    found = true
-                }
-            }
-            if (!found) return null
-            return if (abs(max) >= 1000) max / 1000 else max
-        }
+        private inline fun hottest(count: Int, next: () -> String): Int? = hottestDouble(count, next)?.toInt()
 
         private inline fun hottestDouble(count: Int, next: () -> String): Double? {
             var max = Double.NEGATIVE_INFINITY
@@ -323,21 +318,48 @@ class Sampler(
     val hasRpmCollectors: Boolean
         get() = _sampleWithRpm.subscriptionCount.value > 0
 
-    val collectors: Flow<Int>
-        get() = combine(_sample.subscriptionCount, _sampleWithRpm.subscriptionCount) { ui, rpm -> ui + rpm }
+    /** A page can stay subscribed while the display sleeps. */
+    internal fun needsTimer(screenOn: StateFlow<Boolean>): Flow<Boolean> =
+        combine(_sample.subscriptionCount, _sampleWithRpm.subscriptionCount, screenOn) { ui, rpm, on ->
+            on && (ui > 0 || rpm > 0)
+        }.distinctUntilChanged()
 
     private var resolved: SamplePaths? = null
+    private var resolveAttempts = 0
+    private var lastResolveAt = Long.MIN_VALUE
     private var at: Long? = null
+    private var lastWasUi = false
     private var lastStat: Map<Int, CoreTimes>? = null
     private var lastRpm: Int? = null
     private var lastRpmAt: Long = Long.MIN_VALUE
 
+    private fun resolvePaths(t: Long): SamplePaths {
+        val current = resolved
+        if (current != null && (current.isComplete || resolveAttempts >= MAX_RESOLVE_ATTEMPTS || t - lastResolveAt < RESOLVE_RETRY_MS)) {
+            return current
+        }
+        val next = paths()
+        resolveAttempts++
+        lastResolveAt = t
+        // A retry can find the GPU while missing a previously readable thermal directory. Keep paths, never readings.
+        val found = if (current == null) next else next.copy(
+            policies = next.policies.ifEmpty { current.policies },
+            gpuDir = next.gpuDir ?: current.gpuDir,
+            cpuZones = next.cpuZones.ifEmpty { current.cpuZones },
+            gpuZones = next.gpuZones.ifEmpty { current.gpuZones },
+            batteryZones = next.batteryZones.ifEmpty { current.batteryZones },
+            skinZones = next.skinZones.ifEmpty { current.skinZones },
+        )
+        resolved = found
+        return found
+    }
+
     fun take(): PowerSample {
         val t = now()
-        at?.let { if (t - it < freshMs) return _sample.value }
-        val p = resolved ?: paths().also { resolved = it }
         val needUi = hasCollectors
         val needRpm = hasRpmCollectors
+        at?.let { if (t - it < freshMs && (!needUi || lastWasUi)) return _sample.value }
+        val p = resolvePaths(t)
         // Reading /sys/class/gpio5_pwm2/speed busy-waits ~115 ms in kernel space on the Thor; never read it in the
         // background or for non-RPM UI (Home, Performance, Device, in-game overlay), and while FanPage is visible
         // sample it at most every RPM_POLL_MS when the fan is spinning.
@@ -384,6 +406,7 @@ class Sampler(
             docked = docked(),
         )
         at = t
+        lastWasUi = needUi
         _sample.value = s
         _sampleWithRpm.value = s
         _live.value = s
@@ -395,5 +418,7 @@ class Sampler(
     companion object {
         const val FRESH_MS = 900L
         const val RPM_POLL_MS = 5_000L
+        const val RESOLVE_RETRY_MS = 10_000L
+        const val MAX_RESOLVE_ATTEMPTS = 3
     }
 }

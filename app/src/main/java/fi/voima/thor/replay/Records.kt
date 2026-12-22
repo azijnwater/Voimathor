@@ -3,6 +3,7 @@ package fi.voima.thor.replay
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
+import java.io.RandomAccessFile
 
 enum class Track { VIDEO, AUDIO }
 
@@ -79,6 +80,12 @@ object RecordCodec {
     @PublishedApi internal const val FAILED = 3
     @PublishedApi internal const val MAX_SAMPLE = 16 shl 20
 
+    @PublishedApi internal fun decodeTrack(ordinal: Int): Track =
+        Track.entries.getOrNull(ordinal) ?: throw EOFException("unknown track $ordinal")
+
+    @PublishedApi internal fun decodeFailure(ordinal: Int): CaptureFailure =
+        CaptureFailure.entries.getOrNull(ordinal) ?: throw EOFException("unknown failure $ordinal")
+
     /** Bytes [write] uses for a sample, so callers can track file offsets without asking the stream. */
     fun sampleSize(s: Record.Sample): Long = sampleSize(s.data.size)
 
@@ -128,6 +135,18 @@ object RecordCodec {
 
     const val HEADER_SIZE = 15
 
+    /** After a short disk write, walk only the length fields after the last complete keyframe. */
+    internal fun completeSampleEnd(input: RandomAccessFile, from: Long, limit: Long): Long {
+        var end = from
+        while (limit - end >= HEADER_SIZE) {
+            input.seek(end + HEADER_SIZE - Int.SIZE_BYTES)
+            val size = input.readInt()
+            if (size !in 0..MAX_SAMPLE || sampleSize(size) > limit - end) break
+            end += sampleSize(size)
+        }
+        return end
+    }
+
     fun write(out: DataOutputStream, r: Record) {
         when (r) {
             is Record.Sample -> writeSample(out, r.track, r.key, r.ptsUs, r.data, r.data.size)
@@ -152,6 +171,7 @@ object RecordCodec {
 
     /** Reusable scratch buffer for zero-allocation sample reads in [readInto]. */
     class SampleScratch(initialSize: Int = 64 * 1024) {
+        @PublishedApi internal val header = ByteArray(HEADER_SIZE - 1)
         var data = ByteArray(initialSize)
             private set
 
@@ -195,10 +215,22 @@ object RecordCodec {
         if (tag < 0) return false
         when (tag) {
             SAMPLE -> {
-                val track = Track.entries[input.readUnsignedByte()]
-                val key = input.readBoolean()
-                val pts = input.readLong()
-                val size = input.readInt()
+                val h = scratch.header
+                input.readFully(h, 0, HEADER_SIZE - 1)
+                val track = decodeTrack(h[0].toInt() and 0xFF)
+                val key = h[1].toInt() != 0
+                val pts = ((h[2].toLong() and 0xFF) shl 56) or
+                    ((h[3].toLong() and 0xFF) shl 48) or
+                    ((h[4].toLong() and 0xFF) shl 40) or
+                    ((h[5].toLong() and 0xFF) shl 32) or
+                    ((h[6].toLong() and 0xFF) shl 24) or
+                    ((h[7].toLong() and 0xFF) shl 16) or
+                    ((h[8].toLong() and 0xFF) shl 8) or
+                    (h[9].toLong() and 0xFF)
+                val size = ((h[10].toInt() and 0xFF) shl 24) or
+                    ((h[11].toInt() and 0xFF) shl 16) or
+                    ((h[12].toInt() and 0xFF) shl 8) or
+                    (h[13].toInt() and 0xFF)
                 require(size in 0..MAX_SAMPLE) { "sample size $size" }
                 if (trackFilter != null && track != trackFilter) {
                     skipExact(input, size)
@@ -210,7 +242,7 @@ object RecordCodec {
                 }
             }
             FORMAT -> {
-                val track = Track.entries[input.readUnsignedByte()]
+                val track = decodeTrack(input.readUnsignedByte())
                 val mime = input.readUTF()
                 val w = input.readInt()
                 val h = input.readInt()
@@ -223,7 +255,7 @@ object RecordCodec {
                 }
                 onFormat(track, TrackFormat(mime, w, h, rate, ch, csd))
             }
-            FAILED -> onFailed(CaptureFailure.entries[input.readUnsignedByte()])
+            FAILED -> onFailed(decodeFailure(input.readUnsignedByte()))
             else -> throw EOFException("unknown record tag $tag")
         }
         return true
@@ -235,7 +267,7 @@ object RecordCodec {
         if (tag < 0) return null
         return when (tag) {
             SAMPLE -> {
-                val track = Track.entries[input.readUnsignedByte()]
+                val track = decodeTrack(input.readUnsignedByte())
                 val key = input.readBoolean()
                 val pts = input.readLong()
                 val size = input.readInt()
@@ -243,7 +275,7 @@ object RecordCodec {
                 Record.Sample(track, pts, key, ByteArray(size).also { input.readFully(it) })
             }
             FORMAT -> {
-                val track = Track.entries[input.readUnsignedByte()]
+                val track = decodeTrack(input.readUnsignedByte())
                 val mime = input.readUTF()
                 val w = input.readInt()
                 val h = input.readInt()
@@ -256,7 +288,7 @@ object RecordCodec {
                 }
                 Record.Format(track, TrackFormat(mime, w, h, rate, ch, csd))
             }
-            FAILED -> Record.Failed(CaptureFailure.entries[input.readUnsignedByte()])
+            FAILED -> Record.Failed(decodeFailure(input.readUnsignedByte()))
             else -> throw EOFException("unknown record tag $tag")
         }
     }

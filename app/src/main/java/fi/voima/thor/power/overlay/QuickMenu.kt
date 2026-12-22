@@ -1,5 +1,7 @@
 package fi.voima.thor.power.overlay
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import fi.voima.thor.power.auto.FrameTarget
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.PowerMode
@@ -37,7 +39,7 @@ data class QuickChoice(val label: String, val writes: List<PowerWrite>)
 
 /** A quick-menu row: its choices and the selected one (null when none applies, as an unmanaged fan). */
 data class QuickRow(val id: QuickRowId, val label: String, val choices: List<QuickChoice>, val selected: Int?) {
-    val value: String get() = selected?.let { choices[it].label } ?: "Thor's own"
+    val value: String get() = selected?.let { choices[it].label } ?: str(R.string.thors_own)
 
     /** Left/Right: one step, stopping at the ends. From no selection, Right picks the first and Left the last. */
     fun step(delta: Int): Int? {
@@ -51,7 +53,7 @@ data class QuickRow(val id: QuickRowId, val label: String, val choices: List<Qui
 }
 
 /**
- * Section 10's quick menu as plain data. In This game scope the power rows (mode, target, priority, park) and the
+ * The quick menu as plain data. In This game scope the power rows (mode, target, priority, park) and the
  * overlay row write the game's own entry, turning per-game settings on when needed; in All games they write the
  * global settings. The fan row always writes the global fan. The bottom-screen panel's mode and frame-target tiles
  * follow the same rule through [scopedMode], [scopedShare], [modeWrites] and [shareWrites].
@@ -91,10 +93,10 @@ object QuickMenu {
         fun forGame(e: GameSettings) = gameWrites(s, e)
 
         val scope = QuickRow(
-            QuickRowId.SCOPE, "Changes apply to",
+            QuickRowId.SCOPE, str(R.string.changes_apply_to),
             listOf(
-                QuickChoice("This game", listOf(PowerWrite.Scope(QuickMenuScope.THIS_GAME))),
-                QuickChoice("All games", listOf(PowerWrite.Scope(QuickMenuScope.ALL_GAMES))),
+                QuickChoice(str(R.string.this_game), listOf(PowerWrite.Scope(QuickMenuScope.THIS_GAME))),
+                QuickChoice(str(R.string.all_games), listOf(PowerWrite.Scope(QuickMenuScope.ALL_GAMES))),
             ),
             if (thisGame) 0 else 1,
         )
@@ -104,29 +106,29 @@ object QuickMenu {
         if (thisGame) {
             val options = MODES.map { GameMode.Of(it) } + listOfNotNull(mode.takeIf { it is GameMode.Setup }) + GameMode.Stock
             modeRow = QuickRow(
-                QuickRowId.MODE, "Mode",
+                QuickRowId.MODE, str(R.string.mode),
                 options.map { QuickChoice(modeLabel(it, s), forGame(entry.copy(mode = it))) },
                 options.indexOf(mode),
             )
         } else {
             modeRow = QuickRow(
-                QuickRowId.MODE, "Mode",
+                QuickRowId.MODE, str(R.string.mode),
                 MODES.map { QuickChoice(Banner.modeName(it), modeWrites(s, game, it)) },
                 MODES.indexOf(s.mode),
             )
         }
 
         val fan = QuickRow(
-            QuickRowId.FAN, "Fan",
+            QuickRowId.FAN, str(R.string.fan),
             FANS.map { QuickChoice(Banner.fanName(it), listOf(PowerWrite.Fan(it))) },
             FANS.indexOf(s.fanMode).takeIf { it >= 0 },
         )
 
         val overlayOn = if (thisGame) entry.overlay ?: s.overlay else s.overlay
         val overlay = QuickRow(
-            QuickRowId.OVERLAY, "Overlay",
+            QuickRowId.OVERLAY, str(R.string.overlay),
             listOf(true, false).map { on ->
-                QuickChoice(if (on) "Show" else "Hide", if (thisGame) forGame(entry.copy(overlay = on)) else listOf(PowerWrite.Overlay(on)))
+                QuickChoice(if (on) str(R.string.show) else str(R.string.hide), if (thisGame) forGame(entry.copy(overlay = on)) else listOf(PowerWrite.Overlay(on)))
             },
             if (overlayOn) 0 else 1,
         )
@@ -137,7 +139,7 @@ object QuickMenu {
         val offers = FrameTarget.offered(screenHz ?: FrameTarget.FALLBACK_FPS)
         val running = FrameTarget.resolve(share, screenHz).running
         val target = QuickRow(
-            QuickRowId.TARGET, "Target fps",
+            QuickRowId.TARGET, str(R.string.target_fps),
             offers.map { o ->
                 QuickChoice(o.label, shareWrites(s, game, o.share))
             },
@@ -147,7 +149,7 @@ object QuickMenu {
         val priorities = Priority.entries
         val priority = if (thisGame) entry.priority ?: s.priority else s.priority
         val priorityRow = QuickRow(
-            QuickRowId.PRIORITY, "Priority",
+            QuickRowId.PRIORITY, str(R.string.priority),
             priorities.map { p ->
                 QuickChoice(priorityName(p), if (thisGame) forGame(entry.copy(priority = p)) else listOf(PowerWrite.SetPriority(p)))
             },
@@ -156,9 +158,9 @@ object QuickMenu {
 
         val park = if (thisGame) entry.park ?: s.park else s.park
         val parkRow = QuickRow(
-            QuickRowId.PARK, "Park big cores",
+            QuickRowId.PARK, str(R.string.park_big_cores),
             listOf(true, false).map { on ->
-                QuickChoice(if (on) "On" else "Off", if (thisGame) forGame(entry.copy(park = on)) else listOf(PowerWrite.Park(on)))
+                QuickChoice(if (on) str(R.string.on) else str(R.string.off), if (thisGame) forGame(entry.copy(park = on)) else listOf(PowerWrite.Park(on)))
             },
             if (park) 0 else 1,
         )
@@ -167,14 +169,14 @@ object QuickMenu {
     }
 
     private fun modeLabel(m: GameMode, s: PowerSettings): String = when (m) {
-        GameMode.Stock -> "Stock"
+        GameMode.Stock -> str(R.string.stock)
         is GameMode.Setup -> s.setups.firstOrNull { it.id == m.id }?.name ?: Banner.modeName(PowerMode.CUSTOM)
         is GameMode.Of -> Banner.modeName(m.mode)
     }
 
     fun priorityName(p: Priority): String = when (p) {
-        Priority.EFFICIENT -> "Efficient"
-        Priority.BALANCED -> "Balanced"
-        Priority.SMOOTH -> "Smooth"
+        Priority.EFFICIENT -> str(R.string.efficient)
+        Priority.BALANCED -> str(R.string.balanced)
+        Priority.SMOOTH -> str(R.string.smooth)
     }
 }

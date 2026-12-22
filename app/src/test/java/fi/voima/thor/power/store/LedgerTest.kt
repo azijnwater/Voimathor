@@ -1,5 +1,6 @@
 package fi.voima.thor.power.store
 
+import fi.voima.thor.power.device.FanPlans
 import fi.voima.thor.power.device.HandBackState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,10 +42,19 @@ class LedgerTest {
                 governors = mapOf(0 to "walt", 7 to "walt"),
                 framePackages = setOf("com.game.one"),
                 fanDriven = true,
+                fanBefore = 4,
             ),
             full.handBackState(),
         )
         assertEquals(HandBackState(), Ledger().handBackState())
+    }
+
+    @Test fun aFanThatWasOffIsHandedBackAsUnknownSoItGoesToSmart() {
+        val state = Ledger().fan(0).handBackState()
+        assertTrue(state.fanDriven)
+        assertEquals(null, state.fanBefore)
+        assertEquals(FanPlans.vendorRaw(FanPlans.VENDOR_SMART), FanPlans.handBack(state.fanBefore))
+        assertEquals(5, Ledger().fan(5).handBackState().fanBefore)
     }
 
     @Test fun handBackClearsWhatItRestored() {

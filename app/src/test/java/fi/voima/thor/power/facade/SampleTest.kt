@@ -5,8 +5,10 @@ import fi.voima.thor.power.device.FakeFs
 import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.device.FanNodes
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -177,6 +179,36 @@ class SampleTest {
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun timerSleepsWithTheScreenEvenWhenFanAndOverlayStaySubscribed() = runTest {
+        val sampler = Sampler(
+            paths = { paths }, helper = { null }, direct = { emptyList() },
+            battery = { null }, thermal = { 0 }, fps = { null }, now = { 0L },
+        )
+        val screen = MutableStateFlow(false)
+        val changes = mutableListOf<Boolean>()
+        backgroundScope.launch { sampler.needsTimer(screen).collect { changes.add(it) } }
+        val overlay = backgroundScope.launch { sampler.sample.collect {} }
+        runCurrent()
+        assertEquals(listOf(false), changes)
+        screen.value = true
+        runCurrent()
+        val fan = backgroundScope.launch { sampler.sampleWithRpm.collect {} }
+        runCurrent()
+        assertEquals(listOf(false, true), changes)
+        screen.value = false
+        runCurrent()
+        assertEquals(false, changes.last())
+        overlay.cancel()
+        runCurrent()
+        screen.value = true
+        runCurrent()
+        assertEquals(true, changes.last())
+        fan.cancel()
+        runCurrent()
+        assertEquals(listOf(false, true, false, true, false), changes)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun samplerSkipsNativeCoreWhenUiIsCollecting() = runTest {
         var now = 0L
         var nativeCalls = 0
@@ -262,5 +294,127 @@ class SampleTest {
         } finally {
             uiJob.cancel()
         }
+    }
+
+    @Test fun parseRejectsCorruptThermalSentinelsAndMalformedGpuBusy() {
+        fs.files["/sys/class/thermal/thermal_zone0/temp"] = "9999999"
+        fs.files["/sys/class/thermal/thermal_zone1/temp"] = "72"
+        fs.files["/sys/class/thermal/thermal_zone2/temp"] = "-273000"
+        fs.files["/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"] = "-15 %"
+        val s = paths.parse(paths.paths.map { fs.read(it).orEmpty() })
+        assertEquals(72, s.cpuC)
+        assertNull(s.gpuC)
+        assertNull(s.gpuBusy)
+        assertEquals(Int.MAX_VALUE, SamplePaths.parseLeadingInt("999999999999999"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun uiCollectorUpgradesFreshBackgroundSampleImmediately() = runTest {
+        var now = 0L
+        var calls = 0
+        val sampler = Sampler(
+            paths = { paths },
+            helper = { p -> calls++; p.map { fs.read(it).orEmpty() } },
+            direct = { p -> p.map { "" } },
+            battery = { BatteryNow(80, -1_000_000, 4_000, false) },
+            thermal = { 0 },
+            fps = { null },
+            now = { now },
+        )
+        // Background tick reads corePaths only (no CPU/GPU clocks).
+        val bg = sampler.take()
+        assertTrue(bg.cpuMhz.isEmpty())
+        assertNull(bg.gpuMhz)
+        assertEquals(1, calls)
+
+        // 100 ms later (< freshMs), UI opens: must not reuse the incomplete background sample.
+        now += 100
+        val uiJob = launch(UnconfinedTestDispatcher(testScheduler)) { sampler.sample.collect {} }
+        try {
+            val ui = sampler.take()
+            assertEquals(2, calls)
+            assertEquals(mapOf(0 to 1804, 3 to 2016), ui.cpuMhz)
+            assertEquals(492, ui.gpuMhz)
+        } finally {
+            uiJob.cancel()
+        }
+    }
+
+    @Test fun incompleteEarlyBootSamplePathsBacksOffThenRecoversWhenSysfsPopulates() {
+        var now = 0L
+        var resolves = 0
+        // Policies present, but thermal zones and GPU dir not yet populated on early boot.
+        val partialPaths = SamplePaths(listOf(0, 3), gpuDir = null, cpuZones = emptyList(), gpuZones = emptyList())
+        val sampler = Sampler(
+            paths = { if (++resolves == 1) partialPaths else paths },
+            helper = { p -> p.map { fs.read(it).orEmpty() } },
+            direct = { p -> p.map { "" } },
+            battery = { BatteryNow(80, -1_000_000, 4_000, false) },
+            thermal = { 0 },
+            fps = { null },
+            now = { now },
+        )
+        // First tick gets partial paths (no cpuC yet).
+        val first = sampler.take()
+        assertNull(first.cpuC)
+        assertEquals(1, resolves)
+
+        // Within RESOLVE_RETRY_MS, steady 1 s ticks must not re-scan sysfs.
+        for (i in 1..5) {
+            now += 1_000L
+            sampler.take()
+        }
+        assertEquals("must not re-resolve inside retry interval", 1, resolves)
+
+        // Once RESOLVE_RETRY_MS elapses, retries, gets complete paths, and stops retrying.
+        now = Sampler.RESOLVE_RETRY_MS
+        val recovered = sampler.take()
+        assertEquals(55, recovered.cpuC)
+        assertEquals(43, recovered.gpuBusy)
+        assertEquals(2, resolves)
+
+        now += Sampler.RESOLVE_RETRY_MS * 2
+        assertEquals(55, sampler.take().cpuC)
+        assertEquals("complete SamplePaths must not re-resolve again", 2, resolves)
+    }
+
+    @Test fun aPartialRescanKeepsWorkingSensorsAndReadsFreshTemperatures() {
+        var now = 0L
+        val sampler = Sampler(
+            paths = { if (now == 0L) paths.copy(gpuDir = null) else paths.copy(cpuZones = emptyList()) },
+            helper = { files -> files.map { fs.read(it).orEmpty() } },
+            direct = { files -> files.map { "" } },
+            battery = { null },
+            thermal = { 0 },
+            fps = { null },
+            now = { now },
+        )
+        assertEquals(55, sampler.take().cpuC)
+        fs.files["/sys/class/thermal/thermal_zone1/temp"] = "62000"
+        now = Sampler.RESOLVE_RETRY_MS
+        val after = sampler.take()
+        assertEquals(43, after.gpuBusy)
+        assertEquals(62, after.cpuC)
+    }
+
+    @Test fun permanentlyEmptySamplePathsStopsRetryingAfterBoundedAttempts() {
+        var now = 0L
+        var resolves = 0
+        val emptyPaths = SamplePaths(emptyList(), null, emptyList(), emptyList())
+        val sampler = Sampler(
+            paths = { resolves++; emptyPaths },
+            helper = { p -> p.map { "" } },
+            direct = { p -> p.map { "" } },
+            battery = { BatteryNow(80, -1_000_000, 4_000, false) },
+            thermal = { 0 },
+            fps = { null },
+            now = { now },
+        )
+        // Simulate 2 minutes of 1 s ticks on a device with no readable sysfs paths.
+        for (sec in 0..120) {
+            now = sec * 1_000L
+            sampler.take()
+        }
+        assertEquals("must cap retries when no paths can ever be found", Sampler.MAX_RESOLVE_ATTEMPTS, resolves)
     }
 }

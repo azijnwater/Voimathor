@@ -34,12 +34,20 @@ class FakeLightsSystem {
 
 class FakeLightsDevice(private val sys: FakeLightsSystem) : LightsDevice {
     var watching = false
+    var reads = 0
 
-    override fun read() = Hardware(sys.keys[LightSettings.KEY_ENABLED], sys.keys[LightSettings.KEY_COLOR], sys.keys[LightSettings.KEY_BRIGHTNESS])
+    override fun read(): Hardware {
+        reads++
+        return Hardware(sys.keys[LightSettings.KEY_ENABLED], sys.keys[LightSettings.KEY_COLOR], sys.keys[LightSettings.KEY_BRIGHTNESS])
+    }
 
-    override fun watchColour(on: Boolean) {
+    /** Android registers the observer later, on the main thread; a test calls this for that moment. */
+    var begun: () -> Unit = {}
+
+    override fun watchColour(on: Boolean, begun: () -> Unit) {
         sys.log += "watch colour $on"
         watching = on
+        this.begun = begun
     }
 }
 
@@ -367,6 +375,15 @@ class LightsCoreTest {
         assertEquals(ember, helper.looks.last().first)
     }
 
+    @Test fun aColourPutBackBeforeWatchingBeginsIsWrittenOver() {
+        managed()
+        sys.keys[LightSettings.KEY_COLOR] = FakeLightsSystem.OWNER
+        device.begun()
+        run(LightsCore.REWRITE_MS)
+        assertEquals(2, helper.looks.size)
+        assertEquals(ember, helper.looks.last().first)
+    }
+
     @Test fun theLooksOwnColourIsNotWrittenAgain() {
         managed()
         sys.keys[LightSettings.KEY_COLOR] = "#ffff5a00,#ffff1e00"
@@ -416,6 +433,21 @@ class LightsCoreTest {
         core.setBattery(80, plugged = false)
         run()
         assertEquals(listOf("inputs 80 false"), sys.log.filter { it.startsWith("inputs") })
+    }
+
+    @Test fun batteryUpdatesWhileUnmanagedDoNotReadHardware() {
+        core.start()
+        run()
+        val beforeReads = device.reads
+        for (pct in 99 downTo 90) core.setBattery(pct, plugged = false)
+        run()
+        assertEquals(beforeReads, device.reads)
+
+        // Turning manage on later still sends the latest battery level (90%).
+        core.setManage(true)
+        run()
+        up()
+        assertTrue(sys.log.contains("inputs 90 false"))
     }
 
     @Test fun chargingWithBeatStartsTheBatteryBeatAndUnpluggingStopsIt() {
@@ -642,5 +674,12 @@ class LightsCoreTest {
         core.setEffect(Effect.CYCLE)
         run()
         assertEquals(startsBefore + 1, sys.log.count { it == "helper start" })
+    }
+
+    @Test fun hardwareBrightnessPercentIgnoresNonFiniteValues() {
+        assertEquals(100, Hardware(brightness = "NaN").brightnessPercent)
+        assertEquals(100, Hardware(brightness = "Infinity").brightnessPercent)
+        assertEquals(100, Hardware(brightness = "-Infinity").brightnessPercent)
+        assertEquals(50, Hardware(brightness = "0.5").brightnessPercent)
     }
 }

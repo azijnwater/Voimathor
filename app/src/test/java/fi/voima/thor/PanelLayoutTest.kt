@@ -7,11 +7,8 @@ import fi.voima.thor.panel.model.PanelLayoutStore
 import fi.voima.thor.panel.model.Readouts
 import fi.voima.thor.panel.model.StartPage
 import fi.voima.thor.dual.HostPanelTiles
-import fi.voima.thor.ui.assistant.EditorGrid
 import fi.voima.thor.ui.assistant.OpensOn
 import fi.voima.thor.ui.assistant.opensOn
-import fi.voima.thor.ui.assistant.stepColumns
-import fi.voima.thor.ui.assistant.stepRows
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,19 +49,6 @@ class PanelLayoutTest {
         assertEquals(7 to 4, big.copy(fpsCard = false, readouts = Readouts.OFF, toggleNames = false).let { it.shownColumns to it.shownRows })
         // Never below the minimum, whatever was saved.
         assertEquals(3 to 1, PanelLayout(columns = 0, rows = 0).let { it.shownColumns to it.shownRows })
-    }
-
-    @Test fun steppersMoveFromWhatIsShownAndStopAtTheLimits() {
-        // Saved 6 columns but the FPS card caps it at 4: one step down gives 3, not 5.
-        val capped = PanelLayout(columns = 6)
-        assertEquals(3, capped.stepColumns(-1).shownColumns)
-        assertEquals(4, capped.stepColumns(1).shownColumns)
-        assertEquals(6, capped.stepColumns(1).copy(fpsCard = false).shownColumns)
-        assertEquals(4, PanelLayout(rows = 4).stepRows(1).rows)
-        assertEquals(3, PanelLayout(columns = 3).stepColumns(-1).columns)
-        assertEquals(1, PanelLayout(rows = 1).stepRows(-1).rows)
-        assertEquals(3, PanelLayout(rows = 2, readouts = Readouts.LINE).stepRows(1).rows)
-        assertEquals(3, PanelLayout(rows = 3, readouts = Readouts.LINE).stepRows(1).rows)
     }
 
     @Test fun modePageHidesWhenEmpty() {
@@ -123,14 +107,6 @@ class PanelLayoutTest {
         assertEquals(0.92f * 120f / 140f, PanelLayout.tileScale(300f, 120f, 78f, 140f), 0.001f)
         assertEquals(0.8f * 70f / 78f, PanelLayout.tileScale(70f, 300f, 78f, 140f), 0.001f)
         assertEquals(0.6f, PanelLayout.tileScale(10f, 10f, 78f, 140f), 0.001f)
-    }
-
-    @Test fun editorGridShrinksTilesForMoreRows() {
-        assertEquals(8, EditorGrid(4, 2).perPage)
-        assertEquals(0, EditorGrid(5, 3, showNames = false).nameLines)
-        assertEquals(2, EditorGrid(4, 3).nameLines)
-        assertEquals(1, EditorGrid(7, 4).nameLines)
-        assertTrue(EditorGrid(4, 4).tileHeight < EditorGrid(4, 2).tileHeight)
     }
 
     @Test fun fpsTargetMenuOffersWhatTheScreenHolds() {

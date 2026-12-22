@@ -1,5 +1,7 @@
 package fi.voima.thor.power.store
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import fi.voima.thor.power.device.CpuPolicy
 import fi.voima.thor.power.device.CustomGovernor
 import fi.voima.thor.power.device.FanMode
@@ -8,7 +10,7 @@ import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerMode
 import kotlin.math.roundToInt
 
-/** The frame target: a fixed rate, 120 / [divisor] fps, whatever the screen runs at (FrameTarget, power-target-fps.md). */
+/** The frame target: a fixed rate, 120 / [divisor] fps, whatever the screen runs at (FrameTarget). */
 enum class FrameShare(val divisor: Int) { MATCH(1), HALF(2), THIRD(3), QUARTER(4) }
 
 enum class Priority { EFFICIENT, BALANCED, SMOOTH }
@@ -32,13 +34,13 @@ data class SavedSetup(val id: String, val name: String, val cpuKhz: Map<Int, Int
 }
 
 /** A game's mode: one of the five, a saved setup, or Stock (don't tune). Null in [GameSettings] means Default. */
-sealed interface GameMode {
+sealed interface GameMode : java.io.Serializable {
     data class Of(val mode: PowerMode) : GameMode
     data class Setup(val id: String) : GameMode
     data object Stock : GameMode
 }
 
-/** A game's own settings (section 9). Every null field is Default. */
+/** A game's own settings. Every null field is Default. */
 data class GameSettings(
     val pkg: String,
     val mode: GameMode? = null,
@@ -47,7 +49,7 @@ data class GameSettings(
     val park: Boolean? = null,
     val priority: Priority? = null,
     val overlay: Boolean? = null,
-) {
+) : java.io.Serializable {
     val isDefault: Boolean get() = this == GameSettings(pkg)
 
     fun normalized(setupIds: Set<String>): GameSettings = copy(
@@ -56,7 +58,7 @@ data class GameSettings(
     )
 }
 
-/** Every power setting (section 3), as stored in `voima_power`. Build through [normalized] to stay inside the rules. */
+/** Every power setting, as stored in `voima_power`. Build through [normalized] to stay inside the rules. */
 data class PowerSettings(
     val manage: Boolean = true,
     val mode: PowerMode = PowerMode.AUTO,
@@ -169,11 +171,14 @@ data class PowerSettings(
             return if (clean.size in 1..SHORTCUT_MAX && clean.all { it in ShortcutButtons.CODES }) clean else emptyList()
         }
 
-        internal fun stepped(value: Double, step: Int): Int = (value / step).roundToInt() * step
+        internal fun stepped(value: Double, step: Int): Int {
+            if (!value.isFinite() || step <= 0) return 0
+            return (value / step).roundToInt() * step
+        }
     }
 }
 
-/** Section 10's button names and key codes. */
+/** Gamepad button names and key codes for shortcuts. */
 object ShortcutButtons {
     val BY_NAME: Map<String, Int> = linkedMapOf(
         "BTN_SOUTH" to 304, "BTN_EAST" to 305, "BTN_NORTH" to 307, "BTN_WEST" to 308,
@@ -184,13 +189,13 @@ object ShortcutButtons {
     val CODES: Set<Int> = BY_NAME.values.toSet()
 
     /** What the row shows for each code. */
-    val LABELS: Map<Int, String> = mapOf(
+    val LABELS: Map<Int, String> get() = mapOf(
         304 to "A", 305 to "B", 307 to "X", 308 to "Y", 310 to "L1", 311 to "R1", 312 to "L2", 313 to "R2",
-        314 to "Select", 315 to "Start", 316 to "Home", 317 to "L3", 318 to "R3", 158 to "Back",
+        314 to "Select", 315 to "Start", 316 to str(R.string.home), 317 to "L3", 318 to "R3", 158 to str(R.string.back),
     )
 
     /** "Select + Start", or "None". */
-    fun label(codes: List<Int>): String = codes.joinToString(" + ") { LABELS[it] ?: "$it" }.ifEmpty { "None" }
+    fun label(codes: List<Int>): String = codes.joinToString(" + ") { LABELS[it] ?: "$it" }.ifEmpty { str(R.string.none) }
 }
 
 /**

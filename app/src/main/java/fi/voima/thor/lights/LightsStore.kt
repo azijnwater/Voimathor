@@ -1,5 +1,6 @@
 package fi.voima.thor.lights
 
+import fi.voima.thor.core.str
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,7 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-/** Lights' own settings (section 3). [presets] are the owner's only; [Presets.BUILT_INS] follow them. */
+/** Lights' own settings. [presets] are the owner's only; [Presets.BUILT_INS] follow them. */
 data class LightsSettings(
     val manage: Boolean = false,
     val look: Look = Look(),
@@ -21,7 +22,7 @@ data class LightsSettings(
     val selected: Preset? get() = Presets.selected(presets, look)
 }
 
-/** Section 11: write [value] to the brightness key while it still reads [over], the value power left (null: absent). */
+/** A brightness to put back: write [value] while the key still reads [over], the value power left (null: absent). */
 data class BrightnessBack(val value: String, val over: String?)
 
 /**
@@ -40,7 +41,7 @@ class LightsStore(private val prefs: SharedPreferences) {
     @Volatile var ledger: LightsLedger = readLedger()
         private set
 
-    /** Section 11's brightness to put back over power's; null once it landed or something else changed it. */
+    /** The brightness to put back over power's; null once it landed or something else changed it. */
     @Volatile var brightnessBack: BrightnessBack? = readBrightnessBack()
         private set
 
@@ -110,7 +111,7 @@ class LightsStore(private val prefs: SharedPreferences) {
     /** Built-ins and blank names are left alone. */
     fun rename(id: String, name: String) {
         val clean = name.trim().ifEmpty { return }
-        update { s -> s.copy(presets = s.presets.map { if (it.id == id) it.copy(name = clean) else it }) }
+        update { s -> s.copy(presets = s.presets.map { if (it.id == id) it.renamed(clean) else it }) }
     }
 
     /** Built-ins can't be deleted: they aren't in the owner's list. */
@@ -132,7 +133,7 @@ class LightsStore(private val prefs: SharedPreferences) {
     }
 
     /**
-     * First start only (section 11): when `voima_lights` holds nothing yet, moves power's light settings from
+     * First start only: when `voima_lights` holds nothing yet, moves power's light settings from
      * [power] (`voima_power`, read only) with the device's values now. Returns null when the store already existed.
      */
     @Synchronized fun migrateOnce(power: SharedPreferences, device: DeviceLights): Moved? {

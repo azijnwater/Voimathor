@@ -1,6 +1,8 @@
 package fi.voima.thor.core.settings
 
+import fi.voima.thor.core.AppLanguage
 import android.content.Context
+import fi.voima.thor.core.WifiDebugLog
 import fi.voima.thor.dual.Assistant
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.service.DirectBootOnboarding
@@ -56,6 +58,9 @@ object AppConfigResetter {
 
         // 8. Clear core settings (voima) last so onboardingDone=false triggers SetupWizard only after
         // every other store is already clean (allowing fresh starter tile seeding).
+        val stoppedWifiLog = VoimaSettings.get(app).value.stopWifiDebugLog
         VoimaSettings.get(app).reset()
+        AppLanguage.pick(app, AppLanguage.SYSTEM)
+        if (stoppedWifiLog) WifiDebugLog.applySetting(app)
     }
 }

@@ -1,5 +1,7 @@
 package fi.voima.thor.power.overlay
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -64,7 +66,7 @@ import fi.voima.thor.ui.theme.Nunito
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 
-/** How the overlay looks: section 3's layout, size and background opacity. */
+/** How the overlay looks: the layout, size and background opacity. */
 data class OverlayStyle(val layout: OverlayLayout = OverlayLayout.ONE_LINE, val sizePercent: Int = 100, val opacityPercent: Int = 85)
 
 /**
@@ -147,7 +149,7 @@ private fun Value(c: OverlayCell, label: TextStyle, value: TextStyle, k: Float) 
         Txt(c.value, style = value.copy(color = c.tone.color()), maxLines = 1)
         c.trend?.let { t ->
             Spacer(Modifier.width((8 * k).dp))
-            Txt("1% low", style = label, maxLines = 1)
+            Txt(str(R.string.t_1_low), style = label, maxLines = 1)
             Spacer(Modifier.width((5 * k).dp))
             Txt(t.low, style = value, maxLines = 1)
             Spacer(Modifier.width((8 * k).dp))

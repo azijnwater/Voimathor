@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.media
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
@@ -20,7 +22,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 internal const val SPOTIFY = "com.spotify.music"
 
@@ -32,7 +42,21 @@ internal fun Notification.spotifyDevice(token: MediaSession.Token): String? {
 }
 
 class MediaAccess : NotificationListenerService() {
+    /** Android calls this right after the player allows access, and when it starts the listener again. */
+    override fun onListenerConnected() = connected()
+
+    /** Access was taken away, or Android is starting the listener again. */
+    override fun onListenerDisconnected() = _losses.update { it + 1 }
+
     companion object {
+        private val _losses = MutableStateFlow(0)
+        internal val losses: StateFlow<Int> = _losses.asStateFlow()
+
+        private val _connections = MutableStateFlow(0)
+        internal val connections: StateFlow<Int> = _connections.asStateFlow()
+
+        internal fun connected() = _connections.update { it + 1 }
+
         const val ENABLED = "media_island"
         // Legacy "media_island_dpad" pref key is intentionally left unread; the panel is touch-only.
 
@@ -67,7 +91,7 @@ data class MediaTrack(
 }
 
 data class RemotePlayback(val name: String?, val volumePercent: Int?) {
-    val label get() = name ?: "Other device"
+    val label get() = name ?: str(R.string.other_device)
 }
 
 enum class MediaCommand { PREVIOUS, PLAY_PAUSE, NEXT, VOLUME_DOWN, VOLUME_UP }
@@ -87,7 +111,12 @@ private fun MediaController.remotePlayback(metadata: MediaMetadata?): RemotePlay
 }
 
 /** Owned by one attached panel. Paused sessions can resume without changing the active-session list. */
-internal class PanelMedia(context: Context) : MediaSessionManager.OnActiveSessionsChangedListener {
+internal class PanelMedia(
+    context: Context,
+    /** Throws without notification access. */
+    private val listen: MediaSessionManager.(MediaSessionManager.OnActiveSessionsChangedListener, ComponentName) -> Unit =
+        { listener, access -> addOnActiveSessionsChangedListener(listener, access) },
+) : MediaSessionManager.OnActiveSessionsChangedListener {
     private val manager = context.getSystemService(MediaSessionManager::class.java)
     private val component = ComponentName(context, MediaAccess::class.java)
     private var controllers = emptyList<MediaController>()
@@ -95,6 +124,8 @@ internal class PanelMedia(context: Context) : MediaSessionManager.OnActiveSessio
     var track by mutableStateOf<MediaTrack?>(null)
         private set
     private val main = Handler(Looper.getMainLooper())
+    private val scope = MainScope()
+    private var following: Job? = null
     private val artwork = IslandArt<TrackKey>(
         context.contentResolver, (72 * context.resources.displayMetrics.density).toInt(), MainScope(),
     ) {
@@ -118,19 +149,38 @@ internal class PanelMedia(context: Context) : MediaSessionManager.OnActiveSessio
     }
 
     fun start() {
-        try {
-            manager.addOnActiveSessionsChangedListener(this, component)
-            reload()
-        } catch (_: SecurityException) {
-            stop()
+        following?.cancel()
+        // At once, so an open panel has its island from the first frame.
+        following = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            while (true) {
+                val connection = MediaAccess.connections.value
+                val loss = MediaAccess.losses.value
+                if (listenNow()) {
+                    // Android drops the registration with the access, and doesn't say so to the listener.
+                    MediaAccess.losses.first { it != loss }
+                } else {
+                    // The switch is on before access is allowed, and the panel can be open meanwhile.
+                    MediaAccess.connections.first { it != connection }
+                }
+            }
         }
+    }
+
+    private fun listenNow(): Boolean = try {
+        manager.removeOnActiveSessionsChangedListener(this)
+        manager.listen(this, component)
+        onActiveSessionsChanged(manager.getActiveSessions(component))
+        true
+    } catch (_: SecurityException) {
+        release()
+        false
     }
 
     private fun reload() {
         try {
             onActiveSessionsChanged(manager.getActiveSessions(component))
         } catch (_: SecurityException) {
-            stop()
+            release()
         }
     }
 
@@ -169,7 +219,7 @@ internal class PanelMedia(context: Context) : MediaSessionManager.OnActiveSessio
             if (playing) PlaybackState.ACTION_PAUSE else PlaybackState.ACTION_PLAY)) != 0L
         val canNxt = (actions and PlaybackState.ACTION_SKIP_TO_NEXT) != 0L
         track = MediaTrack(
-            title = title.ifBlank { previous?.title ?: "Media" },
+            title = title.ifBlank { previous?.title ?: str(R.string.media) },
             artist = if (title.isBlank()) previous?.artist.orEmpty() else artist,
             playerPackage = playerPackage,
             remote = controller.remotePlayback(metadata),
@@ -251,6 +301,12 @@ internal class PanelMedia(context: Context) : MediaSessionManager.OnActiveSessio
     }
 
     fun stop() {
+        following?.cancel()
+        following = null
+        release()
+    }
+
+    private fun release() {
         manager.removeOnActiveSessionsChangedListener(this)
         onActiveSessionsChanged(null)
         main.removeCallbacks(hide)

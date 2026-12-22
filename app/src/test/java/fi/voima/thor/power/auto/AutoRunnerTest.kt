@@ -1,5 +1,6 @@
 package fi.voima.thor.power.auto
 
+import fi.voima.thor.power.facade.RecordingAutoIo
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.power.device.BufferFates
@@ -61,19 +62,21 @@ class FakeIo : AutoIo {
     /** The window for a target fps; on target with no late frames by default. */
     var window: (Int) -> FrameWindow? = { FrameWindow(it.toLong(), it.toDouble(), 0) }
     var gpuBusy = "50 %"
-    var ps: String? = null
+    var identity: String? = null
     val frameCalls = mutableListOf<Triple<String, Int, Int>>()
     /** A whole read, probe included, for a target fps and whether a probe was asked; [window] when null. */
     var read: ((Int, Boolean) -> FrameRead?)? = null
     val probes = mutableListOf<Boolean>()
+    val gpuSweeps = mutableListOf<Boolean>()
     val overlays = mutableListOf<String?>()
-    val shells = mutableListOf<String>()
+    var identityReads = 0
     var stops = 0
     private var reads = 0L
 
-    override fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean, overlay: String?): FrameRead? {
+    override fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean, overlay: String?, gpuSweep: Boolean): FrameRead? {
         frameCalls += Triple(pkg, targetFps, refreshHz)
         probes += probe
+        gpuSweeps += gpuSweep
         overlays += overlay
         return read?.let { it(targetFps, probe) } ?: window(targetFps)?.let { FrameRead(it) }
     }
@@ -84,9 +87,9 @@ class FakeIo : AutoIo {
         reads++
         return paths.map { if (it == "/proc/stat") "cpu  1 1 1 1\ncpu0 ${reads * 20} 0 0 ${reads * 80}\ncpu7 ${reads * 30} 0 0 ${reads * 70}" else gpuBusy }
     }
-    override fun shell(command: String): String? {
-        shells += command
-        return ps
+    override fun gameIdentity(): String? {
+        identityReads++
+        return identity
     }
 }
 
@@ -210,26 +213,26 @@ class AutoRunnerTest {
     }
 
     @Test fun theGameIdentityKeysTheSessionAndAChangeStartsANewOne() {
-        io.ps = "/opt/wine/bin/wine steam.exe -silent\tSteamLaunch AppId=111 -- C:\\Game\\game.exe"
+        io.identity = "steam:111"
         host.game = pkg
         tick()
         assertEquals("$pkg#steam:111", runner.status.value!!.key)
-        assertEquals(listOf(AutoRunner.IDENTITY_COMMAND), io.shells)
+        assertEquals(1, io.identityReads)
 
-        io.ps = "Z:\\games\\Hades.exe"
+        io.identity = "Hades.exe"
         tick(29)
         assertEquals("$pkg#steam:111", runner.status.value!!.key)
         assertEquals(0, io.stops)
         tick()
         assertEquals("$pkg#exe:Hades.exe", runner.status.value!!.key)
-        assertEquals(2, io.shells.size)
+        assertEquals(2, io.identityReads)
         assertEquals(1, io.stops)
         assertTrue("the old session's output was cleared", host.outputs.contains(null))
         assertEquals(pkg, host.last!!.pkg)
     }
 
     @Test fun theSameIdentityKeepsTheSession() {
-        io.ps = "SteamLaunch AppId=111"
+        io.identity = "steam:111"
         host.game = pkg
         tick(31)
         assertEquals(0, io.stops)
@@ -355,7 +358,7 @@ class AutoRunnerTest {
         assertEquals(2, status.frameGen!!.multiplier)
         assertEquals(30.0, status.frameGen!!.realFps, 0.01)
         assertTrue(status.frameGenPaces)
-        assertEquals(listOf(true, false, false, false, true), io.probes.take(5))
+        assertEquals(listOf(true, false, true, false, false), io.probes.take(5))
 
         reads(30.0) { plain }
         tick(20)
@@ -410,5 +413,21 @@ class AutoRunnerTest {
         assertTrue(host.outputs.all { it?.frameFps == 120 })
         assertNull(runner.status.value!!.frameGen)
         assertTrue(io.overlays.all { it == null })
+    }
+}
+
+class RecordingAutoIoTest {
+    @Test fun aRateShowsOnlyForTheGameItWasMeasuredFor() {
+        val io = object : AutoIo by FakeIo() {
+            override fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean, overlay: String?, gpuSweep: Boolean) =
+                FrameRead(FrameWindow(frames = 126, fps = 63.0, late = 0))
+        }
+        val recording = RecordingAutoIo(io)
+        recording.frames("first", 60, 60, false, null, false)
+        assertEquals(63.0, recording.fps("first")!!, 0.0)
+        assertNull(recording.fps("second"))
+        assertNull(recording.fps(null))
+        recording.framesStop()
+        assertNull(recording.fps("first"))
     }
 }

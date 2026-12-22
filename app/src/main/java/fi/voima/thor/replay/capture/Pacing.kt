@@ -1,22 +1,27 @@
 package fi.voima.thor.replay.capture
 
 /**
- * Timestamps for audio chunks, counted in frames from the first chunk so the track is evenly spaced and holds no
- * guesses. "Now minus the chunk's length" is the latest a chunk can have started: sound still buffered behind it
- * means it started earlier. Only a read that [drained] its source pins the chunk's start to that time. So the count
- * re-anchors only when a drained read shows it more than [maxDriftUs] behind (sound was lost, as when a stall
- * overran the buffer), and only forward, so stamps always increase. A count ahead of the clock is kept: pulling it
- * back would reuse times already sent.
+ * Count frames to space audio chunks evenly. A full buffer can have older sound waiting behind it, so a late
+ * read alone doesn't move the count forward. A drained source or a gap with no samples lets the next timestamp
+ * catch up if the count falls more than [maxDriftUs] behind. Moving it back would reuse times already sent.
  */
 class AudioClock(private val sampleRate: Int, private val maxDriftUs: Long = 80_000) {
     private var anchorUs = 0L
     private var frames = 0L
     private var anchored = false
+    private var idle = false
+
+    /** Notes that the source returned no samples (an idle/silence gap), so the next non-empty burst re-anchors forward. */
+    fun noteIdle() {
+        if (anchored) idle = true
+    }
 
     /** The time of the first sample of a [chunkFrames]-frame chunk read at [nowUs]. */
     fun stamp(chunkFrames: Int, nowUs: Long, drained: Boolean): Long {
         val clockUs = nowUs - durationUs(chunkFrames.toLong())
-        if (!anchored || drained && clockUs - (anchorUs + durationUs(frames)) > maxDriftUs) {
+        val afterIdle = idle
+        idle = false
+        if (!anchored || (drained || afterIdle) && clockUs - (anchorUs + durationUs(frames)) > maxDriftUs) {
             anchorUs = clockUs
             frames = 0
             anchored = true

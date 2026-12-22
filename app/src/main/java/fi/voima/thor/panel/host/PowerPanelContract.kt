@@ -1,5 +1,6 @@
 package fi.voima.thor.panel.host
 
+import fi.voima.thor.core.str
 import fi.voima.thor.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,7 +18,7 @@ data class PerformanceOption(
 )
 
 /** The panel's mark for the vendor's own modes, shown while Voimathor does not run power or fan. */
-const val THORS_OWN = "Thor's own"
+val THORS_OWN: String get() = str(R.string.thors_own)
 
 /**
  * In-process host delegate contract for Performance Mode and Fan Control on the bottom-screen panel.
@@ -50,19 +51,19 @@ interface PowerPanelDelegate {
  */
 object PowerPanelContract {
     /** The vendor's own `fan_mode` values, written straight to `Settings.System` while no host owns the fan. */
-    val STOCK_FAN_OPTIONS: List<PerformanceOption> = listOf(
-        PerformanceOption(id = 1, label = "Quiet Mode", iconRes = R.drawable.panel_ic_fan_quiet_mode, thorsOwn = true),
-        PerformanceOption(id = 4, label = "Smart Mode", iconRes = R.drawable.panel_ic_fan_smart_mode, thorsOwn = true),
-        PerformanceOption(id = 5, label = "Sports Mode", iconRes = R.drawable.panel_ic_fan_sport_mode, thorsOwn = true),
-        PerformanceOption(id = 6, label = "Custom", iconRes = R.drawable.panel_ic_fan_custom_mode, thorsOwn = true),
-        PerformanceOption(id = 0, label = "Off", iconRes = R.drawable.panel_ic_ban_on_use, thorsOwn = true),
+    val STOCK_FAN_OPTIONS: List<PerformanceOption> get() = listOf(
+        PerformanceOption(id = 1, label = str(R.string.quiet_mode), iconRes = R.drawable.panel_ic_fan_quiet_mode, thorsOwn = true),
+        PerformanceOption(id = 4, label = str(R.string.smart_mode), iconRes = R.drawable.panel_ic_fan_smart_mode, thorsOwn = true),
+        PerformanceOption(id = 5, label = str(R.string.sports_mode), iconRes = R.drawable.panel_ic_fan_sport_mode, thorsOwn = true),
+        PerformanceOption(id = 6, label = str(R.string.custom), iconRes = R.drawable.panel_ic_fan_custom_mode, thorsOwn = true),
+        PerformanceOption(id = 0, label = str(R.string.off), iconRes = R.drawable.panel_ic_ban_on_use, thorsOwn = true),
     )
 
     /** The vendor's own `performance_mode` values, used while no host owns power. */
-    val STOCK_PERFORMANCE_OPTIONS: List<PerformanceOption> = listOf(
-        PerformanceOption(id = 0, label = "Standard", thorsOwn = true),
-        PerformanceOption(id = 1, label = "Performance", thorsOwn = true),
-        PerformanceOption(id = 2, label = "High Performance", thorsOwn = true),
+    val STOCK_PERFORMANCE_OPTIONS: List<PerformanceOption> get() = listOf(
+        PerformanceOption(id = 0, label = str(R.string.standard), thorsOwn = true),
+        PerformanceOption(id = 1, label = str(R.string.performance), thorsOwn = true),
+        PerformanceOption(id = 2, label = str(R.string.high_performance), thorsOwn = true),
     )
 
     private val _delegate = MutableStateFlow<PowerPanelDelegate?>(null)

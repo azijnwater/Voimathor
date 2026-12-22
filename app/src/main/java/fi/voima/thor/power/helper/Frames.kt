@@ -69,7 +69,11 @@ class BoundedDump(private val source: SurfaceDump, private val timeoutMs: Long) 
  * A read with `probe` also looks for frame generation (see [FrameProbe]); one with `overlay` also returns that layer's
  * window from the same TimeStats dump.
  */
-class FrameReader(private val surface: SurfaceDump) {
+class FrameReader(
+    private val surface: SurfaceDump,
+    private val gpuProbe: GpuPeriodicityProbe,
+) {
+    constructor(surface: SurfaceDump) : this(surface, NoopGpuProbe)
     private var enabled = false
     private var pkg: String? = null
     private var layer: String? = null
@@ -77,9 +81,16 @@ class FrameReader(private val surface: SurfaceDump) {
     private var listAfter = 0
     private var staleLatency = 0
 
-    @Synchronized fun read(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean = false, overlay: String? = null): FrameRead? {
+    @Synchronized fun read(
+        pkg: String,
+        targetFps: Int,
+        refreshHz: Int,
+        probe: Boolean = false,
+        overlay: String? = null,
+        gpuSweep: Boolean = false,
+    ): FrameRead? {
         if (!enabled) {
-            surface.dump(ENABLE)
+            if (surface.dump(ENABLE) == null) return null
             enabled = true
         }
         if (pkg != this.pkg) {
@@ -122,7 +133,7 @@ class FrameReader(private val surface: SurfaceDump) {
         }
         return FrameRead(
             window = window,
-            probe = if (probe) probe(pkg, targetFps, refreshHz, window, dump, latency) else null,
+            probe = if (probe) probe(pkg, targetFps, refreshHz, window, dump, latency, gpuSweep) else null,
             overlay = overlay?.let { name -> dump?.let { TimeStats.layer(it, name) } }?.let { TimeStats.window(it.presents, Double.MAX_VALUE) },
         )
     }
@@ -144,10 +155,20 @@ class FrameReader(private val surface: SurfaceDump) {
         return best.first to best.second
     }
 
-    private fun probe(pkg: String, targetFps: Int, refreshHz: Int, window: FrameWindow, dump: TimeStatsDump?, latency: String?): FrameProbe {
+    private fun probe(
+        pkg: String,
+        targetFps: Int,
+        refreshHz: Int,
+        window: FrameWindow,
+        dump: TimeStatsDump?,
+        latency: String?,
+        gpuSweep: Boolean,
+    ): FrameProbe {
         val name = layer
         val lat = latency ?: name?.let { surface.dump(Latency.args(it)) }
-        val bursts = lat?.let(Latency::bursts)
+        val readyNs = lat?.let(Latency::readyTimesNs)
+        val bursts = readyNs?.let(Latency::bursts)
+        val periodicity = readyNs?.let(Latency::periodicity)
         // At full refresh with no sub-refresh cap and no bursts, FrameGenMath ignores drops; skip the 110 KB timeline dump.
         val skipTimeline = refreshHz > 0 && targetFps >= refreshHz &&
             window.fps >= refreshHz * FrameGenMath.UNDER_LIMIT &&
@@ -155,7 +176,9 @@ class FrameReader(private val surface: SurfaceDump) {
         val fates = if (skipTimeline) null else name?.let { n -> surface.dump(Timeline.ARGS)?.let { Timeline.fates(it, n) } }
         val candidates = dump?.let { Overlays.candidates(it, pkg, window) }.orEmpty()
         val overlay = if (candidates.isEmpty()) null else surface.dump(HwcLayers.ARGS)?.let { Overlays.pick(candidates, it, pkg, name) }
-        return FrameProbe(fates, bursts, overlay)
+        val needsGpu = name != null && overlay == null && (bursts?.average ?: 1.0) < FrameGenMath.BURSTY && (periodicity != null || gpuSweep)
+        val gpuPeriodicity = if (needsGpu) gpuProbe.probe(pkg, refreshHz) { surface.dump(Latency.args(name!!)) } else null
+        return FrameProbe(fates, bursts, overlay, periodicity, gpuPeriodicity)
     }
 
     @Synchronized fun stop() {
@@ -163,6 +186,7 @@ class FrameReader(private val surface: SurfaceDump) {
         layer = null
         sinceNs = 0
         staleLatency = 0
+        gpuProbe.close()
         if (!enabled) return
         surface.dump(DISABLE)
         enabled = false

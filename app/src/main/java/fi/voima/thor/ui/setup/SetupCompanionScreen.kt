@@ -1,5 +1,9 @@
 package fi.voima.thor.ui.setup
 
+import fi.voima.thor.R
+import fi.voima.thor.core.AppLanguage
+import fi.voima.thor.core.Words
+import fi.voima.thor.core.str
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -15,6 +19,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +31,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +97,7 @@ fun SetupCompanionScreen(
             label = "companion_step",
         ) { target ->
             when (target.kind) {
+                SetupCompanionKind.LANGUAGE -> LanguageCompanion()
                 SetupCompanionKind.WELCOME -> WelcomeCompanion()
                 SetupCompanionKind.LIGHTS -> LightsCompanion(target)
                 SetupCompanionKind.REPLAY -> ReplayCompanion(target)
@@ -130,6 +139,41 @@ private fun CompanionBubble(title: String, line: String, night: Boolean = false)
     }
 }
 
+/** Hello in the language the app speaks now, and in the others below it, so nobody has to read a sentence. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LanguageCompanion() {
+    val language by Words.language.collectAsState()
+    val shown = AppLanguage.shown(language)
+    Column(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        key(shown) { SealCompanion(mood = SealMood.WORLDLY, size = 300.dp) }
+        Spacer(Modifier.height(18.dp))
+        Txt(
+            shown.hello,
+            Modifier.speechBubble(if (Voima.Dark) Voima.Sunken else Voima.Raised, belowSeal = true)
+                .padding(horizontal = 44.dp, vertical = 18.dp),
+            style = VoimaType.Title.copy(fontSize = 46.sp, lineHeight = 56.sp),
+        )
+        Spacer(Modifier.height(26.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            AppLanguage.entries.filter { it != AppLanguage.SYSTEM && it != shown }.forEach {
+                Txt(
+                    it.hello,
+                    Modifier.background(Voima.Raised.copy(alpha = 0.6f), RoundedCornerShape(50)).padding(horizontal = 24.dp, vertical = 10.dp),
+                    style = VoimaType.BodyStrong.copy(fontSize = 26.sp, lineHeight = 34.sp, color = Voima.Muted),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun WelcomeCompanion() {
     Column(
@@ -139,9 +183,9 @@ private fun WelcomeCompanion() {
     ) {
         SealCompanion(mood = SealMood.WAVING, size = 280.dp)
         Spacer(Modifier.height(18.dp))
-        CompanionBubble("Hi, I'm Voima!", "I'll take the bottom bunk. You take the top!")
+        CompanionBubble(str(R.string.hi_im_voima), str(R.string.ill_take_the_bottom_bunk_you_take_the_top))
         Spacer(Modifier.height(28.dp))
-        MiniClamshellBadge(label = "Choose above, preview below")
+        MiniClamshellBadge(label = str(R.string.choose_above_preview_below))
     }
 }
 
@@ -176,11 +220,11 @@ private fun LightsCompanion(state: SetupCompanionState) {
         CompanionBubble(
             state.stickLabel,
             when (state.stickLabel) {
-                "Thor's own" -> "Pick a colour for my flippers!"
-                "Ember" -> "Toasty flippers! Just how I like them."
-                "Ice" -> "Brrr! Feels like home."
-                "Rainbow" -> "Why pick just one colour?"
-                else -> "Look! My flippers match your sticks."
+                THORS_OWN -> str(R.string.pick_a_colour_for_my_flippers)
+                str(R.string.ember) -> str(R.string.toasty_flippers_just_how_i_like_them)
+                str(R.string.ice) -> str(R.string.brrr_feels_like_home)
+                str(R.string.rainbow) -> str(R.string.why_pick_just_one_colour)
+                else -> str(R.string.look_my_flippers_match_your_sticks)
             },
             night = true,
         )
@@ -234,13 +278,13 @@ private fun ReplayCompanion(state: SetupCompanionState) {
         Spacer(Modifier.height(18.dp))
         if (state.replayEnabled) {
             CompanionBubble(
-                "Replay on",
-                "While recording, tap Instant replay to save the last ${state.replayLengthLabel}. A notice confirms the save. With Manage lights on, the sticks flash green.",
+                str(R.string.replay_on),
+                str(R.string.while_recording_tap_instant_replay_to_save, state.replayLengthLabel),
             )
         } else {
             CompanionBubble(
-                "Replay off",
-                "Tap Instant replay to turn it on. Tap again while recording to save a clip. You can also turn it on in Capture.",
+                str(R.string.replay_off),
+                str(R.string.tap_instant_replay_to_turn_it_on_tap_again),
             )
         }
     }
@@ -267,9 +311,9 @@ private fun SleepCompanion(state: SetupCompanionState) {
         SealCompanion(if (state.sleepEnabled) SealMood.SLEEPY else SealMood.PATIENT, size = 250.dp)
         Spacer(Modifier.height(18.dp))
         CompanionBubble(
-            if (state.sleepEnabled) "Sleep mode on" else "Sleep mode off",
-            if (state.sleepEnabled) "One little nap... I'll put things back when you wake up."
-            else "Still awake! Your Thor will sleep as usual.",
+            if (state.sleepEnabled) str(R.string.sleep_mode_on) else str(R.string.sleep_mode_off),
+            if (state.sleepEnabled) str(R.string.one_little_nap_ill_put_things_back_when_you)
+            else str(R.string.still_awake_your_thor_will_sleep_as_usual),
             night = true,
         )
     }
@@ -284,7 +328,7 @@ private fun FinishCompanion() {
     ) {
         SealCompanion(mood = SealMood.CHEERING, size = 280.dp)
         Spacer(Modifier.height(18.dp))
-        CompanionBubble("High flipper!", "We did it. What are we playing first?")
+        CompanionBubble(str(R.string.high_flipper), str(R.string.we_did_it_what_are_we_playing_first))
     }
 }
 

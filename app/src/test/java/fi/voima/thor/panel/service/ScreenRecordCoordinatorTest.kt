@@ -332,4 +332,29 @@ class ScreenRecordCoordinatorTest {
         assertEquals(0, starts)
         assertEquals(listOf(true, false), startingEvents)
     }
+
+    /** The player taps Stop between the recording's own end and the poll that would have said so. */
+    @Test
+    fun stoppingARecordingThatAlreadyEndedPassesOnWhy() {
+        val reasons = mutableListOf<String?>()
+        val coordinator = ScreenRecordCoordinator(
+            enqueueWorker = { it() },
+            postMain = { it() },
+            startOnWorker = { true to ScreenRecordState(recording = true, outputPath = "/movies/a.mp4") },
+            stopOnWorker = {
+                ScreenRecordQueryResult.Ok(
+                    ScreenRecordState(recording = false, outputPath = "/movies/a.mp4", lastStopReason = "low_storage"),
+                )
+            },
+            currentOutputPath = { null },
+            scanOutputFile = {},
+            onCancelPoll = {},
+            onStarted = {},
+            onStartFailed = {},
+            onStopped = { reasons += it },
+        )
+        coordinator.start(ScreenRecordState.RECORD_TARGET_TOP)
+        coordinator.stop("user")
+        assertEquals(listOf<String?>("low_storage"), reasons)
+    }
 }

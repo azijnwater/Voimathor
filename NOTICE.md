@@ -20,6 +20,19 @@ Thor's system.
 
 Setup preview cover: "Do It" by underscores, used with permission. It is not covered by the GPL.
 
+## Website
+
+The interactive Thor, its still image and the site’s sharing artwork use NZVengeance’s
+[open AYN Thor](https://www.printables.com/model/1964696-ayn-thor-open-cad-model-and-stl-at-120deg-150deg-a).
+We combined the Fusion model’s base and controls with the lid from the 120° print file, packed the mesh for
+the browser and added materials and screen artwork. The
+[closed Thor](https://www.printables.com/model/1964693-ayn-thor-closed-cad-model-stl-and-3d-scan) provided
+a reference. Both models are available under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+The gameplay clips are captures of Hollow Knight: Silksong, Skate 3, The Legend of Zelda: Breath of the Wild
+and The Witcher 3: Wild Hunt.
+The games and their artwork belong to their respective owners and are outside the app’s license.
+
 ## Inspiration
 
 Better Dual Screen Assistant, PULSE and SleepManager inspired Voimathor. It contains none of their code.

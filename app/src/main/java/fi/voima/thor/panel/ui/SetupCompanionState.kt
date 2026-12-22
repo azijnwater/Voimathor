@@ -2,9 +2,11 @@ package fi.voima.thor.panel.ui
 
 /** Which visual companion Display 4 shows during Setup Wizard. */
 enum class SetupCompanionKind {
+    /** Language: hello in the language in effect, with the other languages' hellos below. */
+    LANGUAGE,
     /** Welcome: warm greeting with waving little seal & minimal clamshell silhouette. */
     WELCOME,
-    /** The panel steps and Fan & cooling: the real bottom panel on Display 4. */
+    /** The panel steps and Power and fan: the real bottom panel on Display 4. */
     LIVE_PANEL,
     /** Stick Lights: glowing dual-stick preview + seal bathed in live stick colors. */
     LIGHTS,
@@ -30,7 +32,7 @@ data class SetupCompanionState(
     val stickLeftArgb: Int = 0xFF00E6FF.toInt(),
     val stickRightArgb: Int = 0xFF4A8FF0.toInt(),
     val stickBrightness: Float = 1f,
-    val stickLabel: String = "Thor's own",
+    val stickLabel: String = "",
     val replayEnabled: Boolean = false,
     val replayLengthLabel: String = "30 s",
     val sleepEnabled: Boolean = false,

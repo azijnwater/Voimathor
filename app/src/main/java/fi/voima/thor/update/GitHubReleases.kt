@@ -4,6 +4,8 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 /** Where the updater finds and downloads releases. */
@@ -56,37 +58,52 @@ class GitHubReleases(private val api: String, private val repo: String, private 
         val part = File(to.path + ".part")
         var conn = open(apk.apiUrl, "application/octet-stream")
         // GitHub redirects to a signed storage URL.
-        var hops = 0
-        while (conn.code() in 300..399) {
-            if (++hops > MAX_REDIRECTS) throw UpdateFailure(UpdateProblem.OFFLINE, "Too many redirects.")
-            val next = conn.getHeaderField("Location") ?: throw UpdateFailure(UpdateProblem.OFFLINE, "Redirect without a location.")
+        try {
+            var hops = 0
+            while (conn.code() in 300..399) {
+                if (++hops > MAX_REDIRECTS) throw UpdateFailure(UpdateProblem.OFFLINE, "Too many redirects.")
+                val next = conn.getHeaderField("Location") ?: throw UpdateFailure(UpdateProblem.OFFLINE, "Redirect without a location.")
+                conn.disconnect()
+                conn = open(next, "application/octet-stream")
+            }
+        } catch (t: Throwable) {
             conn.disconnect()
-            conn = open(next, "application/octet-stream")
+            throw t
         }
         conn.use {
             if (it.code() != 200) throw UpdateFailure(UpdateProblem.OFFLINE, "Download answered ${it.code()}.")
             val digest = MessageDigest.getInstance("SHA-256")
             var done = 0L
-            it.inputStream.use { input ->
-                part.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        digest.update(buf, 0, n)
-                        done += n
-                        if (done > apk.size) break
-                        onProgress(done)
+            try {
+                it.inputStream.use { input ->
+                    part.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            done += n
+                            if (done > apk.size) break
+                            onProgress(done)
+                        }
                     }
                 }
+            } catch (t: Throwable) {
+                part.delete()
+                throw t
             }
             if (done != apk.size || (apk.sha256 != null && digest.digest().hex() != apk.sha256)) {
                 part.delete()
                 throw UpdateFailure(UpdateProblem.BAD_DOWNLOAD)
             }
         }
-        if (!part.renameTo(to)) throw UpdateFailure(UpdateProblem.BAD_DOWNLOAD, "Could not store the download.")
+        try {
+            Files.move(part.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: IOException) {
+            part.delete()
+            throw UpdateFailure(UpdateProblem.BAD_DOWNLOAD, "Could not store the download.")
+        }
     }
 
     private fun open(url: String, accept: String): HttpURLConnection =

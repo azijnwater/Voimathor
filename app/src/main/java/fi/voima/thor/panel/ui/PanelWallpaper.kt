@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
@@ -27,6 +28,7 @@ import fi.voima.thor.panel.controls.PanelPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.lang.ref.WeakReference
 import kotlin.math.ceil
 
 internal object PanelWallpaper {
@@ -37,7 +39,21 @@ internal object PanelWallpaper {
 
     private fun file(context: Context) = File(context.noBackupFilesDir, "panel-wallpaper.jpg")
 
+    /**
+     * The last photo shown, for a panel that is opened again soon. Weak: a closed panel must not hold on to 5 MB, and until
+     * the next garbage collection the bitmap is there anyway.
+     */
+    @Volatile private var recent: Pair<Long, WeakReference<Bitmap>>? = null
+
+    private fun recent(version: Long): Bitmap? = recent?.takeIf { it.first == version }?.second?.get()
+
+    internal fun load(context: Context, version: Long): Bitmap? = recent(version)
+        ?: runCatching { BitmapFactory.decodeFile(file(context).path) }.getOrNull()
+            ?.also { recent = version to WeakReference(it) }
+
     suspend fun replace(context: Context, prefs: PanelPrefs, uri: Uri?) = withContext(prefs.writeDispatcher) {
+        // A removed photo gives its version to the next one.
+        recent = null
         val target = AtomicFile(file(context))
         if (uri == null) {
             target.delete()
@@ -73,10 +89,8 @@ internal object PanelWallpaper {
     @Composable
     fun Background(version: Long, soften: Boolean, surface: Color, opacity: Float, blurPercent: Int) {
         val context = LocalContext.current
-        val image by produceState<Bitmap?>(null, version) {
-            value = withContext(Dispatchers.IO) {
-                runCatching { BitmapFactory.decodeFile(file(context).path) }.getOrNull()
-            }
+        val image by produceState(remember { recent(version) }, version) {
+            value = recent(version) ?: withContext(Dispatchers.IO) { load(context, version) }
         }
         val bitmap = image ?: return
         val full = Modifier.fillMaxSize()

@@ -32,8 +32,21 @@ class PanelWorkerClientTest {
         @Volatile var alive = true
         var brightnessCallback: IBinder? = null
         var brightnessCallbackSets = 0
+        var tracksFps = false
+        var displayWakeCallback: IBinder? = null
+        val covered = java.util.concurrent.ConcurrentHashMap<Int, Boolean>()
+        private var deathLink: IBinder.DeathRecipient? = null
 
         override fun isBinderAlive(): Boolean = alive
+
+        override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) {
+            deathLink = recipient
+        }
+
+        fun die() {
+            alive = false
+            deathLink?.binderDied()
+        }
 
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             data.enforceInterface(WorkerProtocol.DESCRIPTOR)
@@ -46,6 +59,19 @@ class PanelWorkerClientTest {
                     brightnessCallbackSets++
                     reply?.writeInt(1)
                 }
+                WorkerProtocol.TX_SET_FPS_TRACKING_ACTIVE -> {
+                    tracksFps = data.readInt() != 0
+                    reply?.writeInt(1)
+                }
+                WorkerProtocol.TX_SET_DISPLAY_WAKE_ON_KEY -> {
+                    displayWakeCallback = data.readStrongBinder()
+                    reply?.writeInt(1)
+                }
+                WorkerProtocol.TX_SET_TOP_SCREEN_BLANKED, WorkerProtocol.TX_SET_BOTTOM_SCREEN_BLANKED -> {
+                    covered[code] = data.readInt() != 0
+                    reply?.writeInt(1)
+                }
+                WorkerProtocol.TX_GET_GAME_FPS -> reply?.writeFloat(if (tracksFps) 58f else -1f)
                 WorkerProtocol.TX_SET_INTERACTIVE, WorkerProtocol.TX_SHUTDOWN -> Unit
                 else -> return super.onTransact(code, data, reply, flags)
             }
@@ -64,7 +90,7 @@ class PanelWorkerClientTest {
         }
     }
 
-    private val spawned = mutableListOf<FakeWorker>()
+    private val spawned = java.util.concurrent.CopyOnWriteArrayList<FakeWorker>()
     private var client: PanelWorkerClient? = null
 
     private fun newSpawningClient(): PanelWorkerClient {
@@ -82,6 +108,87 @@ class PanelWorkerClientTest {
     @After
     fun dropWorker() {
         client?.shutdown()
+    }
+
+    /** With the displays off nothing else starts a worker, and without one no button turns them on. */
+    @Test
+    fun theWakeCallbackReachesAWorkerThatOnlyStartsLater() {
+        val rootDown = java.util.concurrent.atomic.AtomicBoolean(true)
+        val c = PanelWorkerClient(ApplicationProvider.getApplicationContext(), RootClient(transport = {
+            if (rootDown.getAndSet(false)) throw IllegalStateException("root is not answering")
+            FakeWorker().also { spawned += it; PanelWorkerClient.onBinderReceived(it) }
+            null
+        })).also { client = it }
+        passSpawnCooldown()
+        assertFalse(c.setDisplayWakeOnKey(true) {})
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+        while (spawned.none { it.displayWakeCallback != null } && System.nanoTime() < end) {
+            Thread.sleep(50)
+            passSpawnCooldown()
+        }
+        assertEquals(1, spawned.count { it.displayWakeCallback != null })
+        c.setDisplayWakeOnKey(false)
+        assertNull(spawned.single().displayWakeCallback)
+    }
+
+    /** The worker's cover and its lock on the status bar end with it, and with one screen off nothing asks for a new one. */
+    @Test
+    fun aCoveredScreenIsCoveredByTheNextWorkerToo() {
+        val c = newSpawningClient()
+        passSpawnCooldown()
+        assertTrue(c.setBottomScreenBlanked(blank = true, showCoverWindow = true))
+        passSpawnCooldown()
+        spawned.single().die()
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+        while (spawned.size < 2 || spawned[1].covered.isEmpty()) {
+            assertTrue("no second worker took over the cover", System.nanoTime() < end)
+            Thread.sleep(20)
+        }
+        assertEquals(mapOf(WorkerProtocol.TX_SET_BOTTOM_SCREEN_BLANKED to true), spawned[1].covered.toMap())
+
+        assertTrue(c.setBottomScreenBlanked(blank = false, showCoverWindow = false))
+        assertEquals(false, spawned[1].covered[WorkerProtocol.TX_SET_BOTTOM_SCREEN_BLANKED])
+        passSpawnCooldown()
+        spawned[1].die()
+        Thread.sleep(300)
+        assertEquals("nothing left to cover", 2, spawned.size)
+        assertTrue("and nothing to uncover", c.setBottomScreenBlanked(blank = false, showCoverWindow = false))
+        assertEquals(2, spawned.size)
+    }
+
+    @Test
+    fun aWorkerThatWasShutDownIsNotReplaced() {
+        val c = newSpawningClient()
+        passSpawnCooldown()
+        assertTrue(c.setTopScreenBlanked(blank = true, showCoverWindow = true))
+        assertTrue(c.setDisplayWakeOnKey(true) {})
+        c.shutdown()
+        passSpawnCooldown()
+        spawned.single().die()
+        Thread.sleep(300)
+        assertEquals(1, spawned.size)
+    }
+
+    /** Root is slow here: the caller goes on, and the window that needs the worker finds the one already started. */
+    @Test
+    fun startAheadDoesNotWaitAndStartsOnlyOne() {
+        val rootMayAnswer = java.util.concurrent.CountDownLatch(1)
+        val asked = java.util.concurrent.CountDownLatch(1)
+        val c = PanelWorkerClient(ApplicationProvider.getApplicationContext(), RootClient(transport = {
+            asked.countDown()
+            rootMayAnswer.await(5, TimeUnit.SECONDS)
+            FakeWorker().also { spawned += it; PanelWorkerClient.onBinderReceived(it) }
+            null
+        })).also { client = it }
+
+        passSpawnCooldown()
+        c.startAhead()
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
+        assertFalse(c.isConnected)
+        rootMayAnswer.countDown()
+        assertNotNull(c.ensureConnected())
+        c.startAhead()
+        assertEquals(1, spawned.size)
     }
 
     @Test
@@ -272,5 +379,71 @@ class PanelWorkerClientTest {
 
         shadowLooper.idleFor(5_000, TimeUnit.MILLISECONDS)
         assertEquals(1, ticks)
+    }
+
+    @Test
+    fun aWorkerThatEndsWhileThePanelShowsFpsIsReplacedAndMeasuresAgain() {
+        val c = newSpawningClient()
+        passSpawnCooldown()
+        assertTrue(c.setFpsTrackingActive(true))
+        assertEquals(58f, c.getGameFps())
+
+        spawned[0].alive = false
+        passSpawnCooldown()
+        assertEquals(58f, c.getGameFps())
+        assertEquals(2, spawned.size)
+
+        // The panel closed: nothing starts a worker for a reading nobody shows.
+        c.setFpsTrackingActive(false)
+        spawned[1].alive = false
+        passSpawnCooldown()
+        assertNull(c.getGameFps())
+        assertEquals(2, spawned.size)
+    }
+
+    @Test
+    fun fpsGivesUpOnAWorkerThatNeverStarts() {
+        var launches = 0
+        val c = PanelWorkerClient(
+            ApplicationProvider.getApplicationContext(),
+            RootClient(transport = { launches++; throw IllegalStateException("no root") }),
+        ).also { client = it }
+        passSpawnCooldown()
+        c.setFpsTrackingActive(true)
+        repeat(40) {
+            assertNull(c.getGameFps())
+            ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+        }
+        assertTrue("$launches launches in 20 s", launches in 2..4)
+    }
+
+    /** With the displays off no panel is open, so nothing else would ask for a worker. */
+    @Test
+    fun aWorkerThatEndsWhileTheDisplaysAreOffIsReplacedAndWatchesTheButtonsAgain() {
+        val c = newSpawningClient()
+        passSpawnCooldown()
+        var wakes = 0
+        assertTrue(c.setDisplayWakeOnKey(true) { wakes++ })
+
+        passSpawnCooldown()
+        spawned[0].die()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (spawned.getOrNull(1)?.displayWakeCallback == null && System.nanoTime() < deadline) Thread.sleep(10)
+        val callback = spawned[1].displayWakeCallback!!
+        val data = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(WorkerProtocol.DISPLAY_WAKE_CALLBACK_DESCRIPTOR)
+            assertTrue(callback.transact(WorkerProtocol.TX_ON_DISPLAY_WAKE_KEY, data, null, IBinder.FLAG_ONEWAY))
+        } finally {
+            data.recycle()
+        }
+        assertEquals(1, wakes)
+
+        // Displays on: a worker that ends now is not missed.
+        assertTrue(c.setDisplayWakeOnKey(false))
+        passSpawnCooldown()
+        spawned[1].die()
+        Thread.sleep(100)
+        assertEquals(2, spawned.size)
     }
 }

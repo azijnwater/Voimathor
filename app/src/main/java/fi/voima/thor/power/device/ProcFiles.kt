@@ -91,17 +91,21 @@ object ProcMeminfo {
                     var v = 0L
                     var digits = 0
                     while (vPos < end && text[vPos] in '0'..'9') {
-                        v = v * 10 + (text[vPos++] - '0')
+                        val digit = text[vPos++] - '0'
+                        if (v > (Long.MAX_VALUE - digit) / 10) return null
+                        v = v * 10 + digit
                         digits++
                     }
                     if (digits > 0) {
                         if (isTotal) total = v else avail = v
-                        if (total != null && avail != null) return MemInfo(total, avail)
+                        if (total != null && avail != null) break
                     }
                 }
             }
             pos = end + 1
         }
-        return if (total != null && avail != null) MemInfo(total, avail) else null
+        val t = total ?: return null
+        val a = avail ?: return null
+        return if (t > 0L && a <= t) MemInfo(t, a) else null
     }
 }

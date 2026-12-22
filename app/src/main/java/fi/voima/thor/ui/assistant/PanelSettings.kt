@@ -1,9 +1,12 @@
 package fi.voima.thor.ui.assistant
 
 import android.content.Context
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.panel.model.TileOrderState
 import fi.voima.thor.panel.service.PanelRuntime
@@ -11,12 +14,9 @@ import fi.voima.thor.panel.theme.CustomThemeColors
 import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelStyle
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
 
 /** Reactive snapshot of all panel settings read by the Bottom screen UI pages. */
@@ -38,6 +38,8 @@ data class PanelSettingsSnapshot(
     val showCloseBottomScreenTip: Boolean,
     val showLedBrightnessSlider: Boolean,
     val showSwapScreensButton: Boolean,
+    val swapStayApps: Set<String> = emptySet(),
+    val keyboardForTextFields: Boolean,
     val showEditButton: Boolean,
     val showTasksButton: Boolean,
     val showNetworkSpeed: Boolean = true,
@@ -58,22 +60,27 @@ data class PanelSettingsSnapshot(
 class PanelSettings(context: Context) {
     val runtime: PanelRuntime = PanelRuntime.get(context.applicationContext)
 
-    val snapshot: StateFlow<PanelSettingsSnapshot> = combine(
+    private val snapshots = combine(
         runtime.prefs.revision,
         runtime.uiState.map { it.availableTileKeys }.distinctUntilChanged(),
     ) { _, _ -> readSnapshot() }
-        .stateIn(runtime.scope, SharingStarted.WhileSubscribed(), readSnapshot())
+
+    /** The screen owns the collection. A sharing job on the panel service would outlive every visit. */
+    @Composable
+    fun snapshot(): PanelSettingsSnapshot {
+        val initial = remember(this) { readSnapshot() }
+        return snapshots.collectAsStateWithLifecycle(initial).value
+    }
 
     /** Whether root (`RootClient.shared.available()`) is answering, refreshed on resume and by Diagnostics. */
     var rootAvailable by mutableStateOf(false)
         private set
 
     /** Whether the privileged helper daemon is connected. */
-    var helperConnected by mutableStateOf(runtime.bridge.isDaemonConnected)
-        private set
+    val connection = runtime.bridge.daemon.connection
 
     /** True when the stock DualScreenAssistant is suppressed ("Use this panel for the AYN button" on). */
-    var stockDisabled by mutableStateOf(runtime.replaceStockPreferred)
+    var stockDisabled by mutableStateOf(runtime.takesOverStock)
         private set
 
     fun readSnapshot(): PanelSettingsSnapshot = PanelSettingsSnapshot(
@@ -95,6 +102,8 @@ class PanelSettings(context: Context) {
         showCloseBottomScreenTip = !runtime.noMoreCloseTip,
         showLedBrightnessSlider = runtime.showLedBrightnessSlider,
         showSwapScreensButton = runtime.showSwapScreensButton,
+        swapStayApps = runtime.swapStayApps,
+        keyboardForTextFields = runtime.keyboardForTextFields,
         showEditButton = runtime.showEditButton,
         showTasksButton = runtime.showTasksButton,
         showNetworkSpeed = runtime.showNetworkSpeed,
@@ -115,19 +124,19 @@ class PanelSettings(context: Context) {
         runtime.block()
     }
 
-    /** Refreshes hardware controls, refresh rate, and root/helper status on resume. */
+    /** Refreshes hardware controls and refresh rate on resume. */
     suspend fun refreshOnResume() {
         withContext(Dispatchers.IO) {
-            runtime.controls.refreshAll(includePrivilegedCast = false)
+            runtime.controls.refreshAll(includePrivilegedCast = false, mayStartHelper = false)
             runtime.refreshRate.refresh()
         }
-        refreshStatus()
     }
 
     /** Restarts the panel helper and, when Voimathor owns the AYN button, takes it back from the stock panel. */
     suspend fun reconnect() {
         withContext(Dispatchers.IO) {
-            val replace = runtime.replaceStockPreferred
+            // Setup's tile editor gets here too, and until setup is finished the stock panel keeps the button.
+            val replace = runtime.takesOverStock
             runtime.bridge.initialize(replace)
             if (replace) {
                 runtime.bridge.setStockSuppressionActive(true)
@@ -142,8 +151,7 @@ class PanelSettings(context: Context) {
     suspend fun refreshStatus() {
         val s = withContext(Dispatchers.IO) { PanelStatus.read(runtime) }
         rootAvailable = s.rootAvailable
-        helperConnected = s.helperConnected
-        stockDisabled = s.stockDisabled
+        if (s.helperConnected == connection.value) stockDisabled = s.stockDisabled
     }
 }
 
@@ -156,7 +164,7 @@ data class PanelStatus(val helperConnected: Boolean, val rootAvailable: Boolean,
             return PanelStatus(
                 helperConnected = daemonUp,
                 rootAvailable = RootClient.shared.available(),
-                stockDisabled = if (daemonUp) !runtime.bridge.isStockAssistantActive() else runtime.replaceStockPreferred,
+                stockDisabled = if (daemonUp) !runtime.bridge.isStockAssistantActive() else runtime.takesOverStock,
             )
         }
     }

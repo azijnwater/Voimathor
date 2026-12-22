@@ -12,7 +12,12 @@ import fi.voima.thor.power.store.SavedSetup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class QuickMenuTest {
     private val thisGame = PowerSettings(quickMenuScope = QuickMenuScope.THIS_GAME)
     private val allGames = PowerSettings(quickMenuScope = QuickMenuScope.ALL_GAMES)

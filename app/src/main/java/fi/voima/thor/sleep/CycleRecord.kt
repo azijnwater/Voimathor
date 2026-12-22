@@ -1,5 +1,7 @@
 package fi.voima.thor.sleep
 
+import fi.voima.thor.core.str
+import fi.voima.thor.R
 import android.content.Context
 import android.content.SharedPreferences
 
@@ -23,6 +25,19 @@ enum class Item(val label: String) {
 
         /** "Wi-Fi, Deep Doze": each label once, for the pending-restore line. */
         fun labels(items: List<Item>) = items.map { it.label }.distinct().joinToString(", ")
+
+        /** [labels] in the player's language, for the Sleep page. */
+        fun shown(items: List<Item>) = items.map { item ->
+            when (item) {
+                GAME -> str(R.string.paused_game)
+                BATTERY_SAVER -> str(R.string.battery_saver)
+                BLUETOOTH -> str(R.string.bluetooth)
+                LOCATION -> str(R.string.location)
+                DEEP_DOZE, DOZE_WINDOWS -> str(R.string.deep_doze)
+                CHARGING_SEPARATION -> str(R.string.charging_separation)
+                else -> item.label
+            }
+        }.distinct().joinToString(str(R.string.list_separator))
     }
 }
 

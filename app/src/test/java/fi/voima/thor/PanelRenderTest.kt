@@ -29,6 +29,7 @@ import fi.voima.thor.panel.theme.CustomThemeColors
 import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
+import fi.voima.thor.panel.theme.CustomSwatches
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.ui.PanelDialog
 import fi.voima.thor.panel.ui.PanelWallpaper
@@ -37,6 +38,7 @@ import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import fi.voima.thor.panel.model.TileOrder
 import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -48,7 +50,8 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * Renders the bottom-screen panel ([ThorPanelScreen]) at the Thor's bottom-screen size, 1240 x 1080 px, in several
- * Layout page settings, for reviewing layouts without the device. Skipped unless VOIMA_SHOTS names an output directory.
+ * Grid and label settings, for reviewing layouts without the device. Skipped unless VOIMA_SHOTS names an
+ * output directory.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -60,9 +63,31 @@ class PanelRenderTest {
 
     @After fun reset() {
         HostTilesContract.delegate = null
+        fi.voima.thor.panel.host.ReplayPanelContract.delegate = null
+        fi.voima.thor.lights.LightsUiFakes.uninstall()
         runtime.setLayout(PanelLayout())
         runtime.resetTileOrder()
+        runtime.showNetworkSpeed = true
+        runtime.showFrameTimeGraph = true
     }
+
+    /** The panel a new player gets, both its pages of tiles and the Mode page. */
+    private fun fresh(name: String, tab: Int, tilePage: Int, theme: Int) {
+        fi.voima.thor.lights.LightsUiFakes.install(ctx)
+        fi.voima.thor.panel.host.ReplayPanelContract.delegate = FakeReplayPanel()
+        listOf(TileOrder.KEY_ORDER, TileOrder.KEY_DISABLED).forEach(runtime.prefs::remove)
+        fi.voima.thor.core.VoimaCore.get(ctx).settings.update { it.copy(onboardingDone = false) }
+        fi.voima.thor.power.facade.VoimaPower.setupPreview(ctx, true)
+        check(fi.voima.thor.ui.setup.seedStarterPanelIfFresh(ctx, fi.voima.thor.core.VoimaCore.get(ctx), runtime))
+        render("fresh_$name", tab, theme = theme, playing = true, tilePage = tilePage)
+        fi.voima.thor.power.facade.VoimaPower.setupPreview(ctx, false)
+    }
+
+    @Test fun freshTiles() = fresh("tiles_1", 1, 0, PanelThemeId.DEFAULT)
+    @Test fun freshMoreTiles() = fresh("tiles_2", 1, 1, PanelThemeId.DEFAULT)
+    @Test fun freshModePage() = fresh("mode", 0, 0, PanelThemeId.DEFAULT)
+    @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun freshTilesChinese() = fresh("tiles_1_zh", 1, 0, PanelThemeId.DEFAULT)
+    @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun freshMoreTilesChinese() = fresh("tiles_2_zh", 1, 1, PanelThemeId.DEFAULT)
 
     private fun out(): File {
         val dir = System.getenv("VOIMA_SHOTS")
@@ -85,6 +110,7 @@ class PanelRenderTest {
         media: MediaTrack? = null,
         expand: Boolean = false,
         outputs: Boolean = false,
+        tilePage: Int = 0,
     ) {
         val dir = out()
         runtime.setLayout(layout)
@@ -95,16 +121,17 @@ class PanelRenderTest {
                 media = media,
                 state = state.copy(
                     activeTab = tab,
+                    initialQuickTogglePage = tilePage,
                     telemetry = if (playing) state.telemetry.copy(
                         cpuTempC = 43f, fanPercent = 20,
                         cpuCurFreqMhz = 3187f, gpuCurFreqMhz = 615f, powerWatts = 2.55f,
                         ramUsedGb = 3.98f, ramTotalGb = 16f,
                         fps = if (steady) 20 else 60,
-                        frameTimesMs = if (steady) List(30) { 50f }
+                        frameTimesMs = if (!runtime.showFrameTimeGraph) emptyList() else if (steady) List(30) { 50f }
                             else listOf(17f, 16f, 16f, 25f, 18f, 16f, 17f, 33f, 16f, 16f, 17f),
                     ) else state.telemetry,
                     statusBar = if (playing) state.statusBar.copy(
-                        networkConnected = true, networkRxBytesPerSec = 1_234_567.0,
+                        networkConnected = runtime.showNetworkSpeed, networkRxBytesPerSec = 1_234_567.0,
                         bluetoothConnected = true, wifiConnected = true, batteryMinutes = 425,
                         batteryPercent = 75,
                     ) else state.statusBar,
@@ -343,11 +370,11 @@ class PanelRenderTest {
     @Test fun customDefault() = render("custom_default", 1, theme = PanelThemeId.CUSTOM, style = PanelStyle.VOIMA, playing = true)
     @Test fun customLightCards() = render(
         "custom_light_cards", 1, theme = PanelThemeId.CUSTOM, style = PanelStyle.VOIMA, playing = true,
-        customColors = CustomThemeColors(PanelThemes.CUSTOM_BACKGROUNDS[4].argb, PanelThemes.CUSTOM_CARDS[7].argb, PanelThemes.CUSTOM_TEXTS[5].argb),
+        customColors = CustomThemeColors(CustomSwatches.BACKGROUNDS[4].argb, CustomSwatches.CARDS[7].argb, CustomSwatches.TEXTS[5].argb),
     )
     @Test fun customBlackCards() = render(
         "custom_black_cards", 0, theme = PanelThemeId.CUSTOM, style = PanelStyle.AYN,
-        customColors = CustomThemeColors(PanelThemes.CUSTOM_BACKGROUNDS[0].argb, PanelThemes.CUSTOM_CARDS[0].argb, PanelThemes.CUSTOM_TEXTS[2].argb),
+        customColors = CustomThemeColors(CustomSwatches.BACKGROUNDS[0].argb, CustomSwatches.CARDS[0].argb, CustomSwatches.TEXTS[2].argb),
     )
     @Test fun customThemes() = render("custom_themes", 1, dialog = PanelDialog.ThemeMode, theme = PanelThemeId.CUSTOM, style = PanelStyle.VOIMA)
 

@@ -28,8 +28,32 @@ data class BufferFates(val presented: Int, val dropped: Int)
 /** A full-screen layer of another app that presented clearly faster than the game in the same read. */
 data class OverlayLayer(val name: String, val fps: Double)
 
+/**
+ * Periodic alternation in consecutive frameReady intervals (`ΔframeReady`), characteristic of paced frame generation.
+ * [lagCorr] is how strongly the intervals repeat; for pairs whose order drifts, how strongly each opposes the one before.
+ */
+data class Periodicity(val multiplier: Int, val lagCorr: Double, val splitMs: Double)
+
+/**
+ * Hardware GPU work periodicity from `adreno_cmdbatch_retired`, binned by frameReady.
+ * [multiplier] is 2..4 when periodic GPU work confirms frame generation, 0 when the trace ran cleanly and found none, or
+ * [UNSURE] when it found none in frames that didn't come in pairs either: frame generation can stop for half a second, and
+ * a trace of that moment says nothing about the seconds around it.
+ */
+data class GpuPeriodicity(val multiplier: Int, val lagCorr: Double, val ratio: Double) {
+    companion object {
+        const val UNSURE = -1
+    }
+}
+
 /** What a frame generation probe saw besides the frame window. Each part is null when it couldn't be read. */
-data class FrameProbe(val fates: BufferFates?, val bursts: Bursts?, val overlay: OverlayLayer?)
+data class FrameProbe(
+    val fates: BufferFates?,
+    val bursts: Bursts?,
+    val overlay: OverlayLayer?,
+    val periodicity: Periodicity? = null,
+    val gpuPeriodicity: GpuPeriodicity? = null,
+)
 
 /** SurfaceFlinger's `--latency <layer>`: a refresh period line, then `desiredPresent actualPresent frameReady` rows. */
 object Latency {
@@ -39,19 +63,174 @@ object Latency {
     /** Bursts need this many presented rows to say anything. */
     const val MIN_FRAMES = 20
 
+    /** Periodicity needs this many finished frameReady deltas to judge autocorrelation. */
+    const val MIN_PERIODICITY_DELTAS = 24
+
+    /** Maximum recent contiguous deltas evaluated for periodicity (limits phase-slip smearing). */
+    const val PERIODICITY_WINDOW = 48
+
+    /** Minimum lag-M autocorrelation for Tier 1 `ΔframeReady` periodicity. */
+    const val PERIODICITY_MIN_CORR = 0.45
+
+    /** Minimum phase-mean split (ms) for Tier 1 `ΔframeReady` periodicity (filters sub-ms native jitter). */
+    const val PERIODICITY_MIN_SPLIT_MS = 3.0
+
+    /** Smallest change between two intervals that counts as long against short. */
+    const val ALTERNATION_STEP_MS = 3.0
+
+    /**
+     * Pairs whose order drifts (long, short, long, long, short): the share of intervals that go long-short-long, how
+     * strongly each opposes the one before, and the split inside blocks of eight. Games without frame generation on the
+     * Thor stay under 0.31, 0.64 and 1.7 ms (single stutters up to 5 ms, never with the other two).
+     */
+    const val ALTERNATION_MIN_SHARE = 0.6
+    const val ALTERNATION_MAX_LAG1 = -0.65
+    const val ALTERNATION_MIN_SPLIT_MS = 5.0
+    private const val BLOCK = 8
+
+    private const val MIN_DELTA_MS = 0.1
+    private const val MAX_DELTA_MS = 120.0
     private const val PENDING = Long.MAX_VALUE
     private const val NS_PER_MS = 1_000_000.0
 
     fun args(layer: String): List<String> = listOf("--latency", layer)
 
+    /** Finished `frameReady` timestamps (ns, CLOCK_MONOTONIC) in row order. */
+    fun readyTimesNs(text: String): LongArray {
+        var buf = LongArray(128)
+        var count = 0
+        forEachRow(text) { _, ready ->
+            if (count == buf.size) buf = buf.copyOf(buf.size * 2)
+            buf[count++] = ready
+        }
+        return if (count == buf.size) buf else buf.copyOf(count)
+    }
+
     /** Bursts over the rows' frameReady times, in row order; null with fewer than [MIN_FRAMES] finished rows. */
-    fun bursts(text: String): Bursts? {
-        val ready = rows(text).map { it.second }
-        if (ready.size < MIN_FRAMES) return null
+    fun bursts(text: String): Bursts? = bursts(readyTimesNs(text))
+
+    /** Bursts over finished `frameReady` timestamps (ns); null with fewer than [MIN_FRAMES] rows. */
+    fun bursts(readyNs: LongArray): Bursts? {
+        if (readyNs.size < MIN_FRAMES) return null
         val gapNs = (BURST_GAP_MS * NS_PER_MS).toLong()
         var bursts = 1
-        for (i in 1 until ready.size) if (abs(ready[i] - ready[i - 1]) >= gapNs) bursts++
-        return Bursts(ready.size, bursts)
+        for (i in 1 until readyNs.size) if (abs(readyNs[i] - readyNs[i - 1]) >= gapNs) bursts++
+        return Bursts(readyNs.size, bursts)
+    }
+
+    /**
+     * Period-2, 3 or 4 alternation in consecutive `ΔframeReady` intervals (Tier 1, zero extra cost).
+     * Null when there are too few contiguous frames or no strong periodic split.
+     */
+    fun periodicity(text: String): Periodicity? = periodicity(readyTimesNs(text))
+
+    /** Periodicity over finished `frameReady` timestamps (ns). */
+    fun periodicity(readyNs: LongArray): Periodicity? {
+        if (readyNs.size <= MIN_PERIODICITY_DELTAS) return null
+        // Take the most recent contiguous run (no pauses > 120 ms or non-positive steps), capped at PERIODICITY_WINDOW.
+        val end = readyNs.size - 1
+        var start = end
+        while (start > 0 && end - start < PERIODICITY_WINDOW) {
+            val d = (readyNs[start] - readyNs[start - 1]) / NS_PER_MS
+            if (d < MIN_DELTA_MS || d > MAX_DELTA_MS) break
+            start--
+        }
+        val n = end - start
+        if (n < MIN_PERIODICITY_DELTAS) return null
+        val dr = DoubleArray(n) { i -> (readyNs[start + i + 1] - readyNs[start + i]) / NS_PER_MS }
+        detectPeriodicity(dr)?.let { return it }
+        // A single dropped vsync mid-window flips phase and cancels correlation over 48 deltas; retry on the trailing 28.
+        if (n >= PERIODICITY_SHORT_WINDOW + 8) {
+            detectPeriodicity(dr.copyOfRange(n - PERIODICITY_SHORT_WINDOW, n))?.let { return it }
+        }
+        return null
+    }
+
+    private const val PERIODICITY_SHORT_WINDOW = 28
+
+    private fun detectPeriodicity(dr: DoubleArray): Periodicity? {
+        val r1 = autocorr(dr, 1)
+        val r2 = autocorr(dr, 2)
+        val r3 = autocorr(dr, 3)
+        val r4 = autocorr(dr, 4)
+        // Check M = 2 first so a pure period-2 signal (which also has high r4) is never classified as 4x.
+        for (m in FrameGenMath.MIN_MULTIPLIER..FrameGenMath.MAX_MULTIPLIER) {
+            val rM = when (m) {
+                2 -> r2
+                3 -> r3
+                else -> r4
+            }
+            if (rM < PERIODICITY_MIN_CORR) continue
+            val shapeOk = when (m) {
+                2 -> r1 <= -0.45
+                3 -> r1 <= -0.20 && r2 <= -0.20
+                else -> r1 <= -0.10 && r2 < 0.15 && r3 <= -0.10
+            }
+            if (!shapeOk) continue
+            val split = phaseSplit(dr, m)
+            if (split >= PERIODICITY_MIN_SPLIT_MS) return Periodicity(m, rM, split)
+        }
+        if (r1 <= ALTERNATION_MAX_LAG1 && alternation(dr, ALTERNATION_STEP_MS) >= ALTERNATION_MIN_SHARE) {
+            val split = blockSplit(dr)
+            if (split >= ALTERNATION_MIN_SPLIT_MS) return Periodicity(2, -r1, split)
+        }
+        return null
+    }
+
+    /** Share of [xs] where a rise of at least [step] follows such a fall or the other way round. A slipped phase costs one or two. */
+    internal fun alternation(xs: DoubleArray, step: Double): Double {
+        if (xs.size < 3) return 0.0
+        var turns = 0
+        for (i in 2 until xs.size) {
+            val a = xs[i - 1] - xs[i - 2]
+            val b = xs[i] - xs[i - 1]
+            if (a * b < 0 && abs(a) >= step && abs(b) >= step) turns++
+        }
+        return turns.toDouble() / (xs.size - 2)
+    }
+
+    /** Median even-odd split of [xs] in blocks of [BLOCK]: a phase that slips halfway doesn't average it away. */
+    private fun blockSplit(xs: DoubleArray): Double {
+        val splits = (0..xs.size - BLOCK step BLOCK).map { phaseSplit(xs.copyOfRange(it, it + BLOCK), 2) }.sorted()
+        return if (splits.isEmpty()) 0.0 else splits[splits.size / 2]
+    }
+
+    /** Standard normalized autocorrelation at [lag]; 0.0 when variance is negligible or too few samples. */
+    internal fun autocorr(xs: DoubleArray, lag: Int): Double {
+        val n = xs.size
+        if (lag <= 0 || n <= lag + 2) return 0.0
+        var sum = 0.0
+        for (x in xs) sum += x
+        val mean = sum / n
+        var variance = 0.0
+        for (x in xs) {
+            val d = x - mean
+            variance += d * d
+        }
+        if (variance < 1e-9) return 0.0
+        var cov = 0.0
+        for (i in lag until n) cov += (xs[i] - mean) * (xs[i - lag] - mean)
+        return cov / variance
+    }
+
+    /** Difference between highest and lowest phase mean (`i mod m`). */
+    private fun phaseSplit(xs: DoubleArray, m: Int): Double {
+        val sums = DoubleArray(m)
+        val counts = IntArray(m)
+        for (i in xs.indices) {
+            val p = i % m
+            sums[p] += xs[i]
+            counts[p]++
+        }
+        var lo = Double.MAX_VALUE
+        var hi = -Double.MAX_VALUE
+        for (p in 0 until m) {
+            if (counts[p] == 0) return 0.0
+            val mean = sums[p] / counts[p]
+            if (mean < lo) lo = mean
+            if (mean > hi) hi = mean
+        }
+        return hi - lo
     }
 
     /**
@@ -60,29 +239,52 @@ object Latency {
      * first new one. Null when the dump has no finished rows.
      */
     fun window(text: String, sinceNs: Long, lateLimitMs: Double, refreshHz: Int?): Pair<FrameWindow, Long>? {
-        val presents = rows(text).map { it.first }.sorted()
-        val newest = presents.lastOrNull() ?: return null
+        var presents = LongArray(128)
+        var size = 0
+        forEachRow(text) { present, _ ->
+            if (size == presents.size) presents = presents.copyOf(presents.size * 2)
+            presents[size++] = present
+        }
+        if (size == 0) return null
+        presents.sort(0, size)
+        val newest = presents[size - 1]
         val from = if (sinceNs > 0) sinceNs else newest - 1_000_000_000L
-        val start = presents.indexOfFirst { it > from }
+        var start = -1
+        for (i in 0 until size) {
+            if (presents[i] > from) {
+                start = i
+                break
+            }
+        }
         if (start < 0) return FrameWindow(0, 0.0, 0) to newest
         val base = if (start > 0) start - 1 else 0
-        val gaps = (base + 1..presents.lastIndex).map { (presents[it] - presents[it - 1]) / NS_PER_MS }
-        val span = gaps.sum()
         val repeatUnder = TimeStats.repeatUnderMs(lateLimitMs, refreshHz)
+        var span = 0.0
+        var gapCount = 0
+        var late = 0L
+        var repeats = 0L
+        for (i in base + 1 until size) {
+            val gapMs = (presents[i] - presents[i - 1]) / NS_PER_MS
+            span += gapMs
+            gapCount++
+            if (gapMs >= lateLimitMs) {
+                late++
+                if (gapMs < repeatUnder) repeats++
+            }
+        }
         return FrameWindow(
-            frames = (presents.size - start).toLong(),
-            fps = if (span > 0) gaps.size * 1000.0 / span else 0.0,
-            late = gaps.count { it >= lateLimitMs }.toLong(),
-            repeats = gaps.count { it >= lateLimitMs && it < repeatUnder }.toLong(),
+            frames = (size - start).toLong(),
+            fps = if (span > 0) gapCount * 1000.0 / span else 0.0,
+            late = late,
+            repeats = repeats,
         ) to newest
     }
 
-    /** (actualPresent, frameReady) of every finished row, in row order; pending rows (0 or INT64_MAX) are left out. */
-    private fun rows(text: String): List<Pair<Long, Long>> {
-        val out = ArrayList<Pair<Long, Long>>(128)
+    /** Visits `(actualPresent, frameReady)` of every finished row without boxing; pending rows (0 or INT64_MAX) are left out. */
+    private inline fun forEachRow(text: String, onRow: (present: Long, ready: Long) -> Unit) {
         val len = text.length
         var pos = text.indexOf('\n')
-        if (pos < 0) return out
+        if (pos < 0) return
         pos++
         while (pos < len) {
             val nl = text.indexOf('\n', pos)
@@ -109,9 +311,8 @@ object Latency {
             i = skipDigits(text, i, end)
             while (i < end && text[i] <= ' ') i++
             if (i != end) continue
-            out += present to ready
+            onRow(present, ready)
         }
-        return out
     }
 
     private fun parseNonNegLong(s: String, start: Int, end: Int): Long {
@@ -384,9 +585,16 @@ object FrameGenMath {
     /** Frame timeline buffers needed for its drop share to say anything. */
     const val MIN_BUFFERS = 20
 
+    /** Stricter Tier 1 thresholds used only when Tier 2 GPU confirmation was unavailable (`gpuPeriodicity == null`). */
+    const val PERIODICITY_STANDALONE_CORR = 0.55
+    const val PERIODICITY_STANDALONE_SPLIT_MS = 4.0
+
+    /** How far refreshes per frame may be from a whole number, as a share, to count as evenly paced. */
+    private const val EVEN_PACE = 0.1
+
     /** [shownFps] is the game layer's present rate; [capFps] is Voimathor's cap on the game now, null when none. */
     fun judge(shownFps: Double, probe: FrameProbe, screenHz: Int, capFps: Int?): FrameGenEvidence {
-        if (shownFps <= 0) return FrameGenEvidence.None
+        if (!shownFps.isFinite() || shownFps <= 0) return FrameGenEvidence.None
         probe.overlay?.let { o ->
             whole(o.fps / shownFps)?.let { return FrameGenEvidence.Seen(it, shownFps, o.fps, FrameGenSource.OVERLAY, o.name) }
         }
@@ -400,19 +608,54 @@ object FrameGenMath {
         if (capped && perBurst < BURSTY && estimate >= UNCLEAR && shownFps >= capFps!! * UNDER_LIMIT) {
             return FrameGenEvidence.CapCouldExplain
         }
-        val m = whole(estimate) ?: return if (estimate >= UNCLEAR) FrameGenEvidence.Unclear else FrameGenEvidence.None
-        val seen = FrameGenEvidence.Seen(m, shownFps, shownFps * perShown, FrameGenSource.GAME_LAYER)
-        if (perBurst >= BURSTY) return seen
-        val limit = if (capped) capFps!! else screenHz
-        return when {
-            shownFps < limit * UNDER_LIMIT -> seen
-            capped -> FrameGenEvidence.CapCouldExplain
-            else -> FrameGenEvidence.None
+        val m = whole(estimate)
+        if (m != null) {
+            val seen = FrameGenEvidence.Seen(m, shownFps, shownFps * perShown, FrameGenSource.GAME_LAYER)
+            if (perBurst >= BURSTY) return seen
+            val limit = if (capped) capFps!! else screenHz
+            return when {
+                shownFps < limit * UNDER_LIMIT -> seen
+                capped -> FrameGenEvidence.CapCouldExplain
+                else -> periodicityEvidence(shownFps, perShown, probe, screenHz)
+            }
         }
+        // Paced FG that also drops a share of frames (e.g. 3x FG at 120 Hz showing 60 fps with 33% drops and period-2
+        // shown alternation) has perShown ~1.5 (Unclear alone), while perShown * periodicityMult lands cleanly on 3x.
+        val pEvidence = periodicityEvidence(shownFps, perShown, probe, screenHz)
+        if (pEvidence is FrameGenEvidence.Seen) return pEvidence
+        if (estimate >= UNCLEAR) return FrameGenEvidence.Unclear
+        return pEvidence
+    }
+
+    private fun periodicityEvidence(shownFps: Double, perShown: Double, probe: FrameProbe, screenHz: Int): FrameGenEvidence {
+        val gpu = probe.gpuPeriodicity
+        if (gpu?.multiplier == GpuPeriodicity.UNSURE) return if (probe.periodicity != null) FrameGenEvidence.Unclear else FrameGenEvidence.None
+        val shownMult = if (gpu != null) {
+            gpu.multiplier.takeIf { it in MIN_MULTIPLIER..MAX_MULTIPLIER } ?: return FrameGenEvidence.None
+        } else {
+            val p = probe.periodicity ?: return FrameGenEvidence.None
+            if (p.multiplier !in MIN_MULTIPLIER..MAX_MULTIPLIER ||
+                p.lagCorr < PERIODICITY_STANDALONE_CORR ||
+                p.splitMs < PERIODICITY_STANDALONE_SPLIT_MS ||
+                !evenlyPaced(shownFps, screenHz)
+            ) {
+                return FrameGenEvidence.None
+            }
+            p.multiplier
+        }
+        val total = whole(perShown * shownMult) ?: if (perShown < UNCLEAR) shownMult else return FrameGenEvidence.None
+        return FrameGenEvidence.Seen(total, shownFps, shownFps * perShown, FrameGenSource.GAME_LAYER)
+    }
+
+    /** Whether every frame can stay up equally long. 40 fps on a 60 Hz screen can't: its frames alternate by themselves. */
+    private fun evenlyPaced(shownFps: Double, screenHz: Int): Boolean {
+        val refreshes = screenHz / shownFps
+        return abs(refreshes - refreshes.roundToInt()) <= EVEN_PACE * refreshes
     }
 
     /** [estimate] as a whole multiplier from 2 to 4 when it's close to one, else null. */
     internal fun whole(estimate: Double): Int? {
+        if (!estimate.isFinite()) return null
         val m = estimate.roundToInt()
         if (m < MIN_MULTIPLIER || m > MAX_MULTIPLIER || abs(estimate - m) > WHOLE) return null
         return m

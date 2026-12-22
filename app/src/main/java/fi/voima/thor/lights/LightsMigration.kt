@@ -1,5 +1,6 @@
 package fi.voima.thor.lights
 
+import fi.voima.thor.core.str
 import android.content.SharedPreferences
 import org.json.JSONObject
 import java.util.UUID
@@ -23,7 +24,7 @@ data class PowerLightsEntry(val colour: String?, val brightness: String?)
 /** What the first start makes: the settings, the ledger, a brightness to write back once (or null), and a log line. */
 data class Moved(val settings: LightsSettings, val ledger: LightsLedger, val writeBrightness: String?, val log: String)
 
-/** Section 11: power's light settings become lights' own, once. */
+/** Moves the light settings power used to keep into lights' own store, once. */
 object LightsMigration {
     private val POWER_DEFAULT = Rgb.of(0x3F6BFF)
 

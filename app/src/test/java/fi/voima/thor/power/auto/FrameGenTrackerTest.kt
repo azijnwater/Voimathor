@@ -6,7 +6,9 @@ import fi.voima.thor.power.device.FrameGenSource
 import fi.voima.thor.power.device.FrameProbe
 import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.GpuPeriodicity
 import fi.voima.thor.power.device.OverlayLayer
+import fi.voima.thor.power.device.Periodicity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -73,12 +75,12 @@ class FrameGenTrackerTest {
         assertEquals(2, tracker.gen?.multiplier)
     }
 
-    @Test fun probesEveryTwelveSecondsUntilSomethingIsSeenThenEveryFour() {
-        val idle = (0 until 25).map { tracker.probeDue(clock).also { feed(1, 60.0, plain) } }
-        assertEquals(listOf(0, 12, 24), idle.withIndex().filter { it.value }.map { it.index })
+    @Test fun looksOftenAtFirstThenEveryTwelveSecondsAndSoonAgainOnceSomethingIsSeen() {
+        val idle = (0 until 37).map { tracker.probeDue(clock).also { feed(1, 60.0, plain) } }
+        assertEquals(listOf(0, 4, 8, 12, 24, 36), idle.withIndex().filter { it.value }.map { it.index })
         clock += 12_000
-        val seen = (0 until 9).map { tracker.probeDue(clock).also { feed(1, 60.0, pairsShown) } }
-        assertEquals(listOf(0, 4, 8), seen.withIndex().filter { it.value }.map { it.index })
+        val seen = (0 until 11).map { tracker.probeDue(clock).also { feed(1, 60.0, pairsShown) } }
+        assertEquals(listOf(0, 2, 6, 10), seen.withIndex().filter { it.value }.map { it.index })
     }
 
     @Test fun realRateFollowsEachRead() {
@@ -105,14 +107,14 @@ class FrameGenTrackerTest {
         feed(4, 60.0, plain, cap = null)
         assertFalse("a clear None ends testing at the first probe", tracker.testing)
         assertNull(tracker.gen)
-        // Same drops again under the cap: no new test for a minute (until t = 64 s).
-        feed(59, 30.0, collapsed, cap = 30)
+        // Same drops again under the cap: no new test for a minute, until the look at t = 72 s.
+        feed(67, 30.0, collapsed, cap = 30)
         assertFalse(tracker.testing)
         feed(1, 30.0, collapsed, cap = 30)
         assertTrue(tracker.testing)
         feed(4, 60.0, plain, cap = null)
         assertFalse(tracker.testing)
-        // Second wait is two minutes (until t = 188 s).
+        // Second wait is two minutes (until t = 196 s).
         feed(119, 30.0, collapsed, cap = 30)
         assertFalse("the second wait is two minutes", tracker.testing)
         feed(1, 30.0, collapsed, cap = 30)
@@ -135,6 +137,38 @@ class FrameGenTrackerTest {
         assertEquals(60.0, g.outputFps, 0.01)
     }
 
+    private val paced = FrameProbe(null, Bursts(128, 128), null, Periodicity(2, 0.8, 9.0), GpuPeriodicity(2, 0.8, 3.0))
+
+    @Test fun oneBadLookDoesNotStartTheCountAgainButTwoDo() {
+        feed(1, 60.0, paced)
+        feed(2, 60.0, plain)
+        assertNull(tracker.gen)
+        feed(2, 60.0, paced)
+        assertEquals(2, tracker.gen?.multiplier)
+
+        val other = FrameGenTracker()
+        listOf(paced, plain, plain, paced).forEachIndexed { i, p ->
+            other.onRead(FrameRead(FrameWindow(60, 60.0, 0), p), 60, 60, i * 2_000L)
+        }
+        assertNull(other.gen)
+    }
+
+    @Test fun steadyFrameGenerationShowsWithinFifteenSeconds() {
+        // It starts just after a look, one second later each time, and one look in ten misses it.
+        for (start in 13..24) for (missed in 0..2) {
+            val t = FrameGenTracker()
+            var looks = 0
+            val on = (0 until 60).first { s ->
+                val due = t.probeDue(s * 1_000L)
+                val probe = if (s < start || due && looks++ == missed) plain else paced
+                t.onRead(FrameRead(FrameWindow(60, 60.0, 0), probe.takeIf { due }), 60, 60, s * 1_000L)
+                t.gen != null
+            }
+            val limit = if (missed == 0) 26 else 16
+            assertTrue("started at $start, look $missed missed: ${on - start} s", on - start <= limit)
+        }
+    }
+
     @Test fun readsWithoutFramesLeaveItAlone() {
         feed(5, 60.0, pairsShown)
         tracker.onRead(null, 60, null, clock)
@@ -155,5 +189,85 @@ class FrameGenTrackerTest {
         val dropping = FrameGen(3, 40.0, 120.0, FrameGenSource.GAME_LAYER, shownFps = 80.0)
         assertEquals(33, dropping.droppedPercent)
         assertEquals("40 rendered · FG 3x · 33% dropped", FrameGenText.detail(dropping))
+    }
+
+    @Test fun cappedWellPacedFgKeepsCapOffAfterUncappedGpuConfirmation() {
+        // Under Voimathor's 30 cap, 2x FG drops half its buffers -> CapCouldExplain lifts cap and requests gpuSweep.
+        feed(1, 29.0, collapsed, cap = 30)
+        assertTrue(tracker.testing)
+        assertTrue(tracker.gpuSweepDue())
+        assertNull(tracker.gen)
+
+        // Uncapped: game runs cleanly at 60 fps (0 drops, 0 bursts), Tier 1 + Tier 2 confirm 2x FG.
+        val pacedConfirmed = FrameProbe(
+            BufferFates(64, 0),
+            Bursts(128, 128),
+            null,
+            periodicity = Periodicity(2, 0.78, 8.0),
+            gpuPeriodicity = GpuPeriodicity(2, 0.81, 2.0),
+        )
+        feed(4, 60.0, pacedConfirmed, cap = null)
+        assertFalse(tracker.testing)
+        assertEquals(2, tracker.gen?.multiplier)
+        assertEquals(30.0, tracker.gen!!.realFps, 0.01)
+        assertNull("cap stays off for 2x FG handing over 60 fps above a 30 target", AutoRunner.cap(30, tracker))
+    }
+
+    @Test fun cappedNativeGameRefutedByGpuPutsCapBack() {
+        feed(1, 30.0, collapsed, cap = 30)
+        assertTrue(tracker.testing)
+        assertTrue(tracker.gpuSweepDue())
+
+        val nativeRefuted = FrameProbe(
+            BufferFates(64, 0),
+            Bursts(128, 128),
+            null,
+            periodicity = Periodicity(2, 0.70, 4.5),
+            gpuPeriodicity = GpuPeriodicity(0, 0.02, 1.1),
+        )
+        feed(4, 60.0, nativeRefuted, cap = null)
+        assertFalse(tracker.testing)
+        assertNull(tracker.gen)
+        assertEquals(30, AutoRunner.cap(30, tracker))
+    }
+
+    @Test fun gpuOnlyDetectionKeepsGpuSweepActiveUntilTurnedOff() {
+        val gpuOnly = FrameProbe(
+            BufferFates(64, 0),
+            Bursts(128, 128),
+            null,
+            periodicity = null,
+            gpuPeriodicity = GpuPeriodicity(2, 0.79, 2.1),
+        )
+        feed(5, 60.0, gpuOnly)
+        assertEquals(2, tracker.gen?.multiplier)
+        assertTrue("re-checks GPU periodicity while active via GPU-only", tracker.gpuSweepDue())
+
+        val gpuOff = FrameProbe(BufferFates(64, 0), Bursts(128, 128), null, null, GpuPeriodicity(0, 0.0, 1.05))
+        feed(60, 60.0, gpuOff)
+        assertNull(tracker.gen)
+        assertFalse(tracker.gpuSweepDue())
+    }
+
+    @Test fun steadyPeriodicityProbesEveryTwelveSeconds() {
+        val paced = FrameProbe(
+            BufferFates(64, 0),
+            Bursts(128, 128),
+            null,
+            periodicity = Periodicity(2, 0.85, 10.0),
+            gpuPeriodicity = GpuPeriodicity(2, 0.88, 3.0),
+        )
+        // Turns on at the 2nd probe.
+        feed(5, 60.0, paced)
+        assertEquals(2, tracker.gen?.multiplier)
+        // Once active via periodicity, probes slow to IDLE_PROBE_MS (12 s) to keep Tier 2 CPU low.
+        val times = (0 until 25).map { tracker.probeDue(clock).also { feed(1, 60.0, paced) } }
+        assertEquals(listOf(9, 21), times.withIndex().filter { it.value }.map { it.index })
+    }
+
+    @Test fun nonFiniteFrameGenRatesDoNotThrowInDetailOrDroppedPercent() {
+        val g = FrameGen(2, Double.NaN, Double.NaN, FrameGenSource.GAME_LAYER, shownFps = Double.NaN)
+        assertEquals(0, g.droppedPercent)
+        assertEquals("FG 2x", FrameGenText.detail(g))
     }
 }

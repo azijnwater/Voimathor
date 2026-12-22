@@ -8,6 +8,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.util.EnumMap
 import java.util.IdentityHashMap
 
@@ -33,8 +34,9 @@ class SegmentRing(
     windowUs: Long,
     private val segmentUs: Long = DEFAULT_SEGMENT_US,
     private val deleteDirOnClose: Boolean = false,
+    private val openSegmentStream: (File) -> java.io.OutputStream = ::FileOutputStream,
 ) {
-    private class KeyPoint(val ptsUs: Long, val offset: Long)
+    private class KeyPoint(val ptsUs: Long, val offset: Long, val endOffset: Long)
 
     private class Segment(
         val file: File?,
@@ -53,12 +55,16 @@ class SegmentRing(
     /** True when buffered segments live in RAM slabs instead of segment files on disk. */
     val inMemory: Boolean get() = dir == null
 
+    /** Directory backing a disk ring, or null for an in-memory ring. */
+    internal val storageDir: File? get() = dir
+
     private var windowUs: Long = windowUs
     private val sessionFormats = EnumMap<Track, TrackFormat>(Track::class.java)
     private val segments = ArrayDeque<Segment>()
     private var out: DataOutputStream? = null
     private val headerBuf = ByteArray(RecordCodec.HEADER_SIZE)
     private var newestUs = Long.MIN_VALUE
+    private var lastVideoUs = Long.MIN_VALUE
     private var lastAudioUs = Long.MIN_VALUE
     private var nextIndex = 0
     private var activePlans = 0
@@ -69,6 +75,7 @@ class SegmentRing(
 
     private var awaitingSessionKeyframe = true
     private var sessionAnchorUs = Long.MIN_VALUE
+    private var sessionStartUs = Long.MIN_VALUE
     private var sessionPtsOffsetUs = 0L
 
     init {
@@ -89,9 +96,7 @@ class SegmentRing(
      */
     @Synchronized fun beginSession() {
         if (closed) return
-        runCatching { out?.flush() }
-        runCatching { out?.close() }
-        out = null
+        finishDiskSegment()
         sessionFormats.clear()
         awaitingSessionKeyframe = true
         sessionAnchorUs = newestUs
@@ -121,15 +126,20 @@ class SegmentRing(
         if (awaitingSessionKeyframe) {
             if (track != Track.VIDEO || !key) return
             val vFmt = sessionFormats[Track.VIDEO] ?: return
-            sessionPtsOffsetUs = computeSessionOffset(sessionAnchorUs, ptsUs)
-            awaitingSessionKeyframe = false
-            val adjPts = ptsUs + sessionPtsOffsetUs
+            val offset = computeSessionOffset(sessionAnchorUs, ptsUs)
+            val adjPts = ptsUs + offset
             rotate(adjPts, vFmt, sessionFormats[Track.AUDIO])
+            sessionPtsOffsetUs = offset
+            sessionStartUs = adjPts
+            awaitingSessionKeyframe = false
             writeSampleToCurrent(track, adjPts, key, data, size)
             return
         }
         val adjPts = ptsUs + sessionPtsOffsetUs
         val current = segments.lastOrNull()
+        if (track == Track.VIDEO && adjPts <= lastVideoUs) return
+        // Sound arrives a little after the picture, so a segment also takes sound from just before its first keyframe.
+        if (track == Track.AUDIO && (adjPts <= lastAudioUs || adjPts < sessionStartUs)) return
         if (track == Track.VIDEO && key && (current == null || adjPts - current.startUs >= segmentUs)) {
             val vFmt = sessionFormats[Track.VIDEO] ?: current?.videoFormat ?: return
             rotate(adjPts, vFmt, sessionFormats[Track.AUDIO])
@@ -137,21 +147,64 @@ class SegmentRing(
         writeSampleToCurrent(track, adjPts, key, data, size)
     }
 
+    private fun abandonDiskStream() {
+        finishDiskSegment(writeFailed = true)
+        awaitingSessionKeyframe = true
+        sessionAnchorUs = newestUs
+        sessionPtsOffsetUs = 0L
+    }
+
+    private fun finishDiskSegment(writeFailed: Boolean = false) {
+        val stream = out ?: return
+        out = null
+        val flushed = !writeFailed && runCatching { stream.flush() }.isSuccess
+        val closedCleanly = runCatching { stream.close() }.isSuccess
+        if (flushed && closedCleanly) return
+
+        val seg = segments.lastOrNull() ?: return
+        val file = seg.file ?: return
+        val actual = file.length()
+        if (seg.bytes > 0L && actual >= seg.bytes) return
+        seg.keyframes.removeAll { it.endOffset > actual }
+        // A full disk can leave half a sample. Reading it would also lose the next segment of the clip.
+        var end = seg.keyframes.lastOrNull()?.endOffset ?: 0L
+        if (end > 0L && end < actual) runCatching {
+            RandomAccessFile(file, "r").use { input ->
+                end = RecordCodec.completeSampleEnd(input, end, actual)
+            }
+        }
+        seg.bytes = end
+        if (end == 0L && seg.pins == 0) {
+            segments.removeLast()
+            runCatching { file.delete() }
+        }
+    }
+
     private fun writeSampleToCurrent(track: Track, ptsUs: Long, key: Boolean, data: ByteArray, size: Int) {
         val seg = segments.lastOrNull() ?: return
         val slabBuf = seg.slabs
         val stream = if (slabBuf == null) out ?: return else null
-        if (track == Track.VIDEO && key) seg.keyframes += KeyPoint(ptsUs, seg.bytes)
+        val offset = seg.bytes
         if (slabBuf != null) {
             RecordCodec.encodeSampleHeader(track, key, ptsUs, size, headerBuf)
             slabBuf.write(headerBuf, 0, RecordCodec.HEADER_SIZE, ::acquireSlab)
             slabBuf.write(data, 0, size, ::acquireSlab)
         } else {
-            RecordCodec.writeSample(stream!!, track, key, ptsUs, data, size, headerBuf)
+            try {
+                RecordCodec.writeSample(stream!!, track, key, ptsUs, data, size, headerBuf)
+            } catch (t: Throwable) {
+                // Close and abandon the failed stream so no later write can append after partial bytes.
+                abandonDiskStream()
+                throw t
+            }
         }
-        seg.bytes += RecordCodec.sampleSize(size)
+        val endOffset = offset + RecordCodec.sampleSize(size)
+        if (track == Track.VIDEO && key) seg.keyframes += KeyPoint(ptsUs, offset, endOffset)
+        seg.bytes = endOffset
         if (ptsUs > newestUs) newestUs = ptsUs
-        if (track == Track.AUDIO) {
+        if (track == Track.VIDEO) {
+            lastVideoUs = ptsUs
+        } else {
             seg.hasAudio = true
             lastAudioUs = ptsUs
         }
@@ -186,7 +239,14 @@ class SegmentRing(
     /** Flushes any buffered disk writes so pinned segments can be read off the caller thread. */
     @Synchronized fun flush() {
         onFlushForTest?.invoke()
-        if (!closed) out?.flush()
+        if (closed) return
+        val stream = out ?: return
+        try {
+            stream.flush()
+        } catch (t: Throwable) {
+            abandonDiskStream()
+            throw t
+        }
     }
 
     /**
@@ -268,9 +328,16 @@ class SegmentRing(
         if (baseDir == null) {
             segments.addLast(Segment(file = null, slabs = SlabBuffer(), startUs = startUs, videoFormat = videoFormat, audioFormat = audioFormat))
         } else {
-            runCatching { out?.close() }
+            finishDiskSegment()
             val file = File(baseDir, "seg-${nextIndex++}.bin")
-            out = DataOutputStream(BufferedOutputStream(FileOutputStream(file), 1 shl 18))
+            val raw = try {
+                openSegmentStream(file)
+            } catch (t: Throwable) {
+                runCatching { file.delete() }
+                abandonDiskStream()
+                throw t
+            }
+            out = DataOutputStream(BufferedOutputStream(raw, 1 shl 18))
             segments.addLast(Segment(file = file, slabs = null, startUs = startUs, videoFormat = videoFormat, audioFormat = audioFormat))
         }
     }

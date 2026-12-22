@@ -25,7 +25,8 @@ internal class ScreenRecordCoordinator(
     private val onResumePoll: () -> Unit = {},
     private val onStarted: (ScreenRecordState) -> Unit,
     private val onStartFailed: (ScreenRecordState?) -> Unit,
-    private val onStopped: () -> Unit,
+    /** With the worker's reason: a recording that ended by itself can be stopped before the poll notices. */
+    private val onStopped: (reason: String?) -> Unit,
     private val onStopFailed: () -> Unit = {},
     private val onWorkerLost: () -> Unit = {},
     private val onStartingChanged: (Boolean) -> Unit = {},
@@ -124,7 +125,7 @@ internal class ScreenRecordCoordinator(
                     if (!completedPath.isNullOrBlank()) {
                         scanOutputFile(completedPath)
                     }
-                    postMain { onStopped() }
+                    postMain { onStopped(result.state.lastStopReason) }
                 } else {
                     // Worker reports recording is still running; keep Stop action and polling active.
                     workerRecording = true
@@ -143,7 +144,7 @@ internal class ScreenRecordCoordinator(
                     scanOutputFile(completedPath)
                 }
                 postMain {
-                    onStopped()
+                    onStopped(null)
                     onWorkerLost()
                 }
             }

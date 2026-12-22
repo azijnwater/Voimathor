@@ -87,7 +87,7 @@ private class PanelWithLights(private val ctx: Context) {
     }
 }
 
-/** Section 10: the tile opens the Lights dialog; every row works from the D-pad. No native graphics, so focus holds. */
+/** The tile opens the Lights dialog; every row works from the D-pad. No native graphics, so focus holds. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w468dp-h538dp-xhdpi")

@@ -8,7 +8,7 @@ import android.os.IBinder
  */
 object WorkerProtocol {
     const val DESCRIPTOR: String = "fi.voima.thor.panel.root.IPanelWorker"
-    const val PROTOCOL_VERSION: Int = 4
+    const val PROTOCOL_VERSION: Int = 6
 
     const val TX_PING: Int = IBinder.FIRST_CALL_TRANSACTION + 0
     const val TX_REGISTER_CLIENT: Int = IBinder.FIRST_CALL_TRANSACTION + 1
@@ -53,6 +53,9 @@ object WorkerProtocol {
     const val TX_SKIP_SCREENSHOT: Int = IBinder.FIRST_CALL_TRANSACTION + 35
     /** Sets (a callback binder) or clears (null) the receiver of brightness changes on the Thor's two screens. */
     const val TX_SET_BRIGHTNESS_CALLBACK: Int = IBinder.FIRST_CALL_TRANSACTION + 36
+
+    /** Gives the keyboard focus to the app on the top screen when an app on the bottom one has it. */
+    const val TX_FOCUS_TOP_SCREEN: Int = IBinder.FIRST_CALL_TRANSACTION + 37
 
     const val DISPLAY_WAKE_CALLBACK_DESCRIPTOR: String = "fi.voima.thor.panel.root.IDisplayWakeCallback"
     const val TX_ON_DISPLAY_WAKE_KEY: Int = IBinder.FIRST_CALL_TRANSACTION + 1

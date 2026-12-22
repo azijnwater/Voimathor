@@ -94,16 +94,22 @@ class PowerEngine(
 
     /** Temporarily auditions [percent] % fan speed (null clears preview and resumes active profile). */
     fun previewFan(percent: Int?) = loop.post {
-        val clamped = percent?.coerceIn(FanSpeed.MIN, FanSpeed.MAX)
+        val clamped = if (percent != null && (!active || !screenOn)) null else percent?.coerceIn(FanSpeed.MIN, FanSpeed.MAX)
         if (previewFanPercent == clamped) return@post
         previewFanPercent = clamped
         if (connection != null) sync(fromTick = true)
     }
 
     /** The game in front on the top screen, or null. */
-    fun setGame(pkg: String?) = loop.post {
-        game = pkg
-        update()
+    fun setGame(pkg: String?) {
+        if (inTick) {
+            game = pkg
+            return
+        }
+        loop.post {
+            game = pkg
+            update()
+        }
     }
 
     /** Auto's outputs for the current session, or null when none runs. */
@@ -128,6 +134,7 @@ class PowerEngine(
         screenOn = on
         if (connection != null) ledger.push()
         if (!on) {
+            previewFanPercent = null
             stopTicks()
             if (connection != null) fan.screenOff()
         }
@@ -212,9 +219,15 @@ class PowerEngine(
         ledger.push()
         if (firstConnection) {
             firstConnection = false
+            val want = desire(inputs(), t)
+            reconciler.adoptPickedPerfMode()
+            fan.adoptPickedMode(want?.fan)
             // When power tunes right away it holds Standard anyway: putting AYN's old performance mode back first
-            // would only make the vendor daemon re-pin the mins while the caps are being written.
-            if (!ledger.value.isEmpty) handBack(t, keepPerfMode = desire(inputs(), t)?.tuning is Tuning.Tuned)
+            // would only make the vendor daemon re-pin the mins while the caps are being written. A fan that power
+            // takes again right away stays too: read back mid-change, the mode to restore would be the wrong one.
+            if (!ledger.value.isEmpty) {
+                handBack(t, keepPerfMode = want?.tuning is Tuning.Tuned, keepFan = want != null && want.fan != FanWant.Unmanaged)
+            }
         }
         forgetApplied()
         sync(fromTick = false)
@@ -226,7 +239,7 @@ class PowerEngine(
         return Tables.read(layout)
     }
 
-    private fun sync(fromTick: Boolean, readings: Readings = sensors.read()) {
+    private fun sync(fromTick: Boolean, readings: Readings = if (fromTick) sensors.read() else Readings()) {
         val t = tables ?: return
         val base = desire(inputs(), t)
         val preview = previewFanPercent
@@ -245,7 +258,10 @@ class PowerEngine(
             base
         }
         _desired.value = want
-        if (want == null) return
+        if (want == null) {
+            _autoFan.value = null
+            return
+        }
         reconciler.sync(want, t, fromTick)
         fan.sync(want.fan, readings, fromTick)
         _autoFan.value = fan.autoNow
@@ -278,12 +294,14 @@ class PowerEngine(
     }
 
     /**
-     * Section 5's hand-back of everything the ledger says power changed; what didn't go back stays in the ledger.
-     * [keepPerfMode] leaves AYN's performance mode as it is, and in the ledger.
+     * Hands back everything the ledger says power changed; what didn't go back stays in the ledger.
+     * [keepPerfMode] leaves AYN's performance mode as it is, and in the ledger; [keepFan] does the same for the fan.
      */
-    private fun handBack(t: Tables, keepPerfMode: Boolean) {
+    private fun handBack(t: Tables, keepPerfMode: Boolean, keepFan: Boolean) {
         port.fan(null)
-        val state = ledger.handBackState().let { if (keepPerfMode) it.copy(perfModeBefore = null) else it }
+        val state = ledger.handBackState()
+            .let { if (keepPerfMode) it.copy(perfModeBefore = null) else it }
+            .let { if (keepFan) it.withoutFan() else it }
         val plan = PowerPlans.handBack(t.policies, t.gpu, t.possible, state)
         val outcomes = port.apply(plan).getOrNull() ?: return
         ledger.edit { it.handedBack(PowerPlans.restored(state, t.policies, plan, outcomes.map { o -> o.ok })) }
@@ -291,12 +309,14 @@ class PowerEngine(
 
     /** The helper runs the one hand-back, with the ledger copy it holds, when power lets go. */
     private fun handBackAndStop() {
+        previewFanPercent = null
         stopTicks()
         port.stop()?.let { restored -> store.editLedger { it.handedBack(restored) } }
         active = false
         connection = null
         helperNotRunning = false
         forgetApplied()
+        _autoFan.value = null
         problems.set(HELPER, null)
     }
 

@@ -21,7 +21,19 @@ interface DeviceIo : SysFs {
 
     /** Runs [command] with `sh -c`. Null when it couldn't run or timed out. */
     fun shell(command: String): ShellResult?
+
+    /** The command line of every running process, in pid order. */
+    fun commandLines(): List<String> = emptyList()
 }
+
+/** [DeviceIo.commandLines] from [proc]. `ps` prints the same, but it and its shell are processes of their own. */
+internal fun readCommandLines(proc: File = File("/proc")): List<String> =
+    proc.list().orEmpty().mapNotNull { it.toIntOrNull() }.sorted().mapNotNull { pid ->
+        // A process can end between the listing and the read; kernel threads have an empty command line.
+        val bytes = runCatching { File(proc, "$pid/cmdline").readBytes() }.getOrNull() ?: return@mapNotNull null
+        for (i in bytes.indices) if (RealDeviceIo.blank(bytes[i])) bytes[i] = ' '.code.toByte()
+        String(bytes, Charsets.UTF_8).trim().ifEmpty { null }
+    }
 
 data class ShellResult(val exit: Int, val firstLine: String?)
 
@@ -70,7 +82,8 @@ class RealDeviceIo(
 
     @Synchronized override fun read(path: String): String? = runCatching {
         val stopAfterProcStatCpu = path == PROC_STAT_PATH
-        val n = if (isCacheable(path)) readCached(path, stopAfterProcStatCpu) else readUncached(path)
+        val singleReadHint = isSysfs(path)
+        val n = if (isCacheable(path)) readCached(path, stopAfterProcStatCpu, singleReadHint) else readUncached(path)
         if (n < 0) return null
         var s = 0
         var e = n
@@ -79,11 +92,11 @@ class RealDeviceIo(
         if (s == e) "" else String(buf, s, e - s, Charsets.UTF_8)
     }.getOrNull()
 
-    private fun readCached(path: String, stopAfterProcStatCpu: Boolean): Int {
+    private fun readCached(path: String, stopAfterProcStatCpu: Boolean, singleReadHint: Boolean): Int {
         var raf = fdCache[path]
         if (raf != null) {
             try {
-                return preadAll(raf, stopAfterProcStatCpu)
+                return preadAll(raf, stopAfterProcStatCpu, singleReadHint)
             } catch (_: IOException) {
                 fdCache.remove(path)
                 runCatching { raf.close() }
@@ -91,7 +104,7 @@ class RealDeviceIo(
         }
         val opened = RandomAccessFile(path, "r")
         return try {
-            val n = preadAll(opened, stopAfterProcStatCpu)
+            val n = preadAll(opened, stopAfterProcStatCpu, singleReadHint)
             fdCache[path] = opened
             n
         } catch (e: IOException) {
@@ -100,8 +113,16 @@ class RealDeviceIo(
         }
     }
 
-    private fun preadAll(raf: RandomAccessFile, stopAfterProcStatCpu: Boolean): Int {
+    private fun preadAll(raf: RandomAccessFile, stopAfterProcStatCpu: Boolean, singleReadHint: Boolean): Int {
         val ch = raf.channel
+        return preadAll(stopAfterProcStatCpu, singleReadHint) { dst, offset -> ch.read(dst, offset) }
+    }
+
+    internal fun preadAll(
+        stopAfterProcStatCpu: Boolean,
+        singleReadHint: Boolean,
+        readAt: (ByteBuffer, Long) -> Int,
+    ): Int {
         var n = 0
         var scanPos = 0
         var sawCpu = false
@@ -112,7 +133,7 @@ class RealDeviceIo(
             }
             bb.limit(buf.size)
             bb.position(n)
-            val got = ch.read(bb, n.toLong())
+            val got = readAt(bb, n.toLong())
             if (got <= 0) break
             n += got
             if (stopAfterProcStatCpu) {
@@ -121,12 +142,23 @@ class RealDeviceIo(
                 val decoded = -packed - 1L
                 sawCpu = (decoded and 1L) != 0L
                 scanPos = (decoded ushr 1).toInt()
-            } else if (n < buf.size) {
-                // sysfs/procfs attributes under one page return the entire snapshot in a single pread(0).
+            } else if (singleReadHint && n < SINGLE_READ_LIMIT) {
+                // Sysfs attributes fit in one page and return the full value in a single pread(0).
+                // Procfs seq_files (e.g. /proc/bus/input/devices) return short chunks at record boundaries
+                // and must be read until EOF.
                 break
             }
         }
         return n
+    }
+
+    @Synchronized internal fun readFromChunksForTest(
+        stopAfterProcStatCpu: Boolean,
+        singleReadHint: Boolean,
+        readAt: (ByteBuffer, Long) -> Int,
+    ): String {
+        val n = preadAll(stopAfterProcStatCpu, singleReadHint, readAt)
+        return String(buf, 0, n, Charsets.UTF_8)
     }
 
     private fun readUncached(path: String): Int {
@@ -156,6 +188,8 @@ class RealDeviceIo(
     override fun chmod(path: String, mode: String): Boolean =
         runCatching { setMode(path, mode.toInt(8)) }.isSuccess
 
+    override fun commandLines(): List<String> = readCommandLines()
+
     override fun shell(command: String): ShellResult? = exec(command)?.let { (exit, out) ->
         ShellResult(exit, out.lineSequence().firstOrNull()?.trim()?.takeIf { it.isNotEmpty() && it != "null" })
     }
@@ -181,10 +215,13 @@ class RealDeviceIo(
 
     internal companion object {
         private const val MAX_CACHED_FDS = 64
+        private const val SINGLE_READ_LIMIT = 4096
         private const val PROC_STAT_PATH = "/proc/stat"
 
         /** Cache open read fds only for sysfs/procfs virtual files; regular files stay uncached. */
-        fun isCacheable(path: String) = path.startsWith("/sys/") || path.startsWith("/proc/")
+        fun isCacheable(path: String) = isSysfs(path) || path.startsWith("/proc/")
+
+        fun isSysfs(path: String) = path.startsWith("/sys/")
 
         /** ASCII control and space bytes; UTF-8 never uses them inside a multi-byte character (those bytes are >= 0x80). */
         fun blank(b: Byte) = (b.toInt() and 0xFF) <= 0x20

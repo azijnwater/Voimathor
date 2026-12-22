@@ -6,6 +6,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 private const val H = SleepSession.HOUR_MS
 private const val DAY = 24 * H
@@ -95,6 +98,8 @@ class CapacityTest {
     }
 }
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class SessionMathTest {
     private val open = OpenSession(
         startedAt = 0, startPercent = 80, startChargeUah = 4_000_000, capacityUah = 5_000_000,
@@ -148,6 +153,8 @@ class SessionMathTest {
     }
 }
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class AveragesTest {
     private val now = BatteryNow(60, false, 3_000_000, 5_000_000)
 

@@ -10,7 +10,12 @@ import fi.voima.thor.power.store.SavedSetup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class BannerTest {
     private val hades = GameSettings("com.hades", mode = GameMode.Of(PowerMode.AUTO), share = FrameShare.HALF, fan = FanMode.PERFORMANCE)
     private val s = PowerSettings(perGame = true, games = mapOf(hades.pkg to hades))

@@ -1,5 +1,6 @@
 package fi.voima.thor.panel.service
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.Thor
@@ -100,5 +101,20 @@ class PanelOverlayHostHideTest {
 
         assertTrue(evaluatedAtDetach)
         assertFalse(host.isShowing)
+    }
+
+    /** The panel closes only for what needs the screen (UI_SPEC, "Readings and buttons"). */
+    @Test
+    fun lowMemoryLeavesTheOpenPanelOpen() {
+        for (level in listOf(
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+        )) {
+            host.onTrimMemory(level)
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+            assertTrue("closed at level $level", host.isShowing)
+        }
+        assertEquals(listOf(true), visibility)
     }
 }

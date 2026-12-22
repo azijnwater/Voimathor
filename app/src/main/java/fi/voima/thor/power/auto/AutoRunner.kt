@@ -3,7 +3,6 @@ package fi.voima.thor.power.auto
 import fi.voima.thor.power.device.CoreTimes
 import fi.voima.thor.power.device.FrameGenSource
 import fi.voima.thor.power.device.FrameRead
-import fi.voima.thor.power.device.GameIdentity
 import fi.voima.thor.power.device.GpuTable
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.device.ProcStat
@@ -45,20 +44,22 @@ class EngineHost(private val engine: PowerEngine) : AutoHost {
 
 /** The root helper as the runner uses it. Failures come back as null. */
 interface AutoIo {
-    fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean = false, overlay: String? = null): FrameRead?
+    fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean = false, overlay: String? = null, gpuSweep: Boolean = false): FrameRead?
     fun framesStop()
     fun read(paths: List<String>): List<String>?
-    fun shell(command: String): String?
+
+    /** Which Windows game runs, as [fi.voima.thor.power.device.GameIdentity] names it; null when none is seen. */
+    fun gameIdentity(): String?
 }
 
 class HelperAutoIo(private val client: HelperClient) : AutoIo {
-    override fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean, overlay: String?) =
-        client.frames(pkg, targetFps, refreshHz, probe, overlay).getOrNull()
+    override fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean, overlay: String?, gpuSweep: Boolean) =
+        client.frames(pkg, targetFps, refreshHz, probe, overlay, gpuSweep).getOrNull()
     override fun framesStop() {
         client.framesStop()
     }
     override fun read(paths: List<String>) = client.read(paths).getOrNull()
-    override fun shell(command: String) = client.shell(command).getOrNull()
+    override fun gameIdentity() = client.gameIdentity().getOrNull()
 }
 
 /** `Settings.System` `peak_refresh_rate` and `min_refresh_rate` as read now. */
@@ -182,7 +183,7 @@ class AutoRunner(
         val hz = screenHz()
         val target = FrameTarget.resolve(plan.share, hz)
         val remembered = memory.level(key, target.fps)
-        val slowest = host.gpu()?.slowest ?: 0
+        val slowest = host.gpu()?.floor ?: 0
         val controller = AutoController(
             slowest, target.fps, plan.priority, plan.park,
             startLevel = memory.startLevel(key, target.fps), fromMemory = remembered != null,
@@ -214,7 +215,8 @@ class AutoRunner(
         val overlay = g0?.overlay
         // Under an overlay the game layer presents only the real frames, so they're late against target / multiplier.
         val lateFps = if (g0?.source == FrameGenSource.OVERLAY) (s.target.fps / g0.multiplier).coerceAtLeast(1) else s.target.fps
-        val read = io.frames(s.pkg, lateFps, s.target.screenHz, s.frameGen.probeDue(t), overlay)
+        val probe = s.frameGen.probeDue(t)
+        val read = io.frames(s.pkg, lateFps, s.target.screenHz, probe, overlay, gpuSweep = probe && s.frameGen.gpuSweepDue())
         s.frameGen.onRead(read, s.target.screenHz, s.cap, t)
         val gen = s.frameGen.gen
         val window = read?.window
@@ -264,8 +266,7 @@ class AutoRunner(
     }
 
     private fun key(pkg: String): String {
-        val out = io.shell(IDENTITY_COMMAND) ?: return pkg
-        val id = GameIdentity.parse(out.replace('\t', '\n')) ?: return pkg
+        val id = io.gameIdentity() ?: return pkg
         return if (id.startsWith("steam:")) "$pkg#$id" else "$pkg#exe:$id"
     }
 
@@ -300,11 +301,5 @@ class AutoRunner(
         }
         const val IDENTITY_MS = 30_000L
         private const val UNKNOWN_BUSY = 100
-
-        /**
-         * `ps -A -o ARGS`, cut to the lines that can name a game and joined with tabs: the helper's shell replies
-         * with the first line only.
-         */
-        val IDENTITY_COMMAND = "${GameIdentity.COMMAND} | grep -iE 'SteamLaunch|[.]exe' | tr '\\n' '\\t'"
     }
 }

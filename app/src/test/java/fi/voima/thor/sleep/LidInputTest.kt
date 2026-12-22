@@ -101,6 +101,14 @@ class InputDevicesTest {
         assertEquals(InputNode("/dev/input/event1", FoundBy.NAME), devices().powerButton())
     }
 
+    /** As the public 4.19 kernel source for the Thor Lite names them; no Lite has confirmed it. */
+    @Test fun findsBothOnAThorLitesKernel() {
+        device("event0", "qpnp_pon")
+        device("event3", "gpio_keys", sw = "1")
+        assertEquals(InputNode("/dev/input/event3", FoundBy.SW_LID_BIT), devices().lid())
+        assertEquals(InputNode("/dev/input/event0", FoundBy.NAME), devices().powerButton())
+    }
+
     @Test fun fallsBackToTheSwLidBitInTheLastHexWord() {
         device("event10", "lid-b", sw = "1")
         device("event3", "not-a-lid", sw = "1 0")

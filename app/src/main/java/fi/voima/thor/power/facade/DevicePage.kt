@@ -1,5 +1,8 @@
 package fi.voima.thor.power.facade
 
+import androidx.annotation.StringRes
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import fi.voima.thor.ui.mhz
 import fi.voima.thor.ui.percent
 import fi.voima.thor.ui.celsius
@@ -13,7 +16,11 @@ import fi.voima.thor.power.store.PowerSettings
 import java.util.Locale
 import kotlin.math.roundToInt
 
-enum class BatteryHealth(val text: String) { HEALTHY("Healthy"), SOME_WEAR("Some wear"), WORN("Worn") }
+enum class BatteryHealth(@StringRes private val textRes: Int) {
+    HEALTHY(R.string.healthy), SOME_WEAR(R.string.some_wear), WORN(R.string.worn);
+
+    val text: String get() = str(textRes)
+}
 
 data class BatteryReport(
     /** `charge_full` over `charge_full_design`. */
@@ -29,7 +36,7 @@ data class BatteryReport(
             else -> BatteryHealth.WORN
         }
     }
-    val healthText: String get() = health?.text ?: "Health not reported"
+    val healthText: String get() = health?.text ?: str(R.string.health_not_reported)
     val designText: String get() = designMah?.let { "$it mAh" } ?: NOT_REPORTED
     val cyclesText: String get() = cycles?.toString() ?: NOT_REPORTED
     val tempText: String get() = tempC?.let { celsius(it, 1) } ?: NOT_REPORTED
@@ -45,9 +52,9 @@ data class StorageReport(
     /** The more worn of the two estimates. */
     val wear: Int? get() = listOfNotNull(wearA, wearB).maxOrNull()
     val wearText: String get() = when (val w = wear) {
-        null -> "Wear not reported"
-        11 -> "Past its rated life"
-        else -> "${(w - 1) * 10} to ${percent(w * 10)} used"
+        null -> str(R.string.wear_not_reported)
+        11 -> str(R.string.past_its_rated_life)
+        else -> str(R.string.x_to_x_used, (w - 1) * 10, percent(w * 10))
     }
     val writtenText: String get() = writtenKb?.let { bytes(it * 1024) } ?: NOT_REPORTED
 }
@@ -56,10 +63,10 @@ enum class ChargeState { UNPLUGGED, ON_CHARGER, CHARGING, FULL }
 
 data class ChargingReport(val state: ChargeState, val wattsIn: Double?, val usbSpeed: String?) {
     val text: String get() = when (state) {
-        ChargeState.UNPLUGGED -> "Not plugged in"
-        ChargeState.ON_CHARGER -> "On the charger"
-        ChargeState.FULL -> "Full"
-        ChargeState.CHARGING -> wattsIn?.let { "Charging ${watts(it)}" } ?: "Charging"
+        ChargeState.UNPLUGGED -> str(R.string.not_plugged_in)
+        ChargeState.ON_CHARGER -> str(R.string.on_the_charger)
+        ChargeState.FULL -> str(R.string.full)
+        ChargeState.CHARGING -> wattsIn?.let { str(R.string.charging_x, watts(it)) } ?: str(R.string.charging)
     }
     val portText: String get() = usbSpeed?.let { "USB-C, $it" } ?: NOT_REPORTED
 }
@@ -110,7 +117,7 @@ data class SpecSheet(
     ).joinToString(", ").ifEmpty { NOT_REPORTED }
 }
 
-/** Section 13's readings. The live rows (battery temperature, charging, cooling) refresh every 2 s. */
+/** The Device health readings. The live rows (battery temperature, charging, cooling) refresh every 2 s. */
 data class DeviceReport(
     val battery: BatteryReport,
     val storage: StorageReport,
@@ -123,7 +130,7 @@ data class DeviceReport(
         copy(cooling = cooling.copy(fanPercent = s.fanPercent, cpuC = s.cpuC, gpuC = s.gpuC, boardC = s.skinC))
 }
 
-const val NOT_REPORTED = "Not reported"
+val NOT_REPORTED: String get() = str(R.string.not_reported)
 private const val GIB = 1024.0 * 1024 * 1024
 
 /** Bytes as GB (decimal, as storage is sold), MB below 1 GB, TB from 1000 GB. */
@@ -183,30 +190,39 @@ class DeviceReader(
     private val tables: () -> Tables?,
     private val baselineKb: () -> Long?,
 ) {
-    fun full(): DeviceReport = DeviceReport(
-        battery = battery(),
-        storage = StorageReport(wear("a"), wear("b"), writtenKb()),
-        charging = charging(),
-        displays = android.displays(),
-        cooling = cooling(),
-        spec = spec(),
-    )
+    fun full(): DeviceReport {
+        val b = android.battery()
+        return DeviceReport(
+            battery = battery(b),
+            storage = StorageReport(wear("a"), wear("b"), writtenKb()),
+            charging = charging(b),
+            displays = android.displays(),
+            cooling = cooling(),
+            spec = spec(),
+        )
+    }
 
     /** [r] with its live rows read again. */
-    fun live(r: DeviceReport): DeviceReport =
-        r.copy(battery = r.battery.copy(tempC = android.battery()?.tempC), charging = charging(), cooling = cooling())
+    fun live(r: DeviceReport): DeviceReport {
+        val b = android.battery()
+        return r.copy(battery = r.battery.copy(tempC = b?.tempC), charging = charging(b), cooling = cooling())
+    }
 
     /** The f2fs write counter of /data now, in kB. */
     fun lifetimeWriteKb(): Long? = android.mounts()?.let { DataWrites.path(it) }?.let { fs.read(it)?.toLongOrNull() }
 
-    private fun battery(): BatteryReport {
-        val full = long("$BATTERY/charge_full")
+    private fun battery(b: BatteryFacts?): BatteryReport {
+        val full = long("$BATTERY/charge_full")?.takeIf { it > 0 }
         val design = designUah(long("$BATTERY/charge_full_design"), full)
         return BatteryReport(
-            healthPercent = if (full != null && design != null && design > 0) (full * 100.0 / design).roundToInt() else null,
+            healthPercent = if (full != null && design != null && design > 0) {
+                (full * 100.0 / design).takeIf { it <= 125.0 }?.roundToInt()?.takeIf { it > 0 }
+            } else {
+                null
+            },
             designMah = design?.let { (it / 1000).toInt() },
-            cycles = long("$BATTERY/cycle_count")?.toInt(),
-            tempC = android.battery()?.tempC,
+            cycles = long("$BATTERY/cycle_count")?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt(),
+            tempC = b?.tempC,
         )
     }
 
@@ -222,8 +238,7 @@ class DeviceReader(
         return (now - base).takeIf { it >= 0 }
     }
 
-    private fun charging(): ChargingReport {
-        val b = android.battery()
+    private fun charging(b: BatteryFacts?): ChargingReport {
         val speed = fs.list(UDC).sorted().firstNotNullOfOrNull { fs.read("$UDC/$it/maximum_speed")?.ifEmpty { null } }
         if (b == null || !b.plugged) return ChargingReport(ChargeState.UNPLUGGED, null, speed)
         val (watts, charging) = BatteryNow(null, b.currentUa, b.voltageMv, b.plugged).power()

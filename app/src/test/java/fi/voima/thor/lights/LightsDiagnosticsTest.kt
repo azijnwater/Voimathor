@@ -5,7 +5,12 @@ import fi.voima.thor.core.About
 import fi.voima.thor.core.Problem
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class LightsDiagnosticsTest {
     private val look = Look(effect = Effect.CYCLE, speed = Speed.FAST)
     private val state = LightsState(

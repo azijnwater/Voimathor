@@ -1,6 +1,9 @@
 package fi.voima.thor
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
@@ -12,6 +15,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import fi.voima.thor.power.device.FakeThor
+import fi.voima.thor.power.engine.Tables
+import fi.voima.thor.ui.power.SavedProfilesPage
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
@@ -29,11 +42,14 @@ import fi.voima.thor.ui.AppNav
 import fi.voima.thor.ui.AppRoute
 import fi.voima.thor.ui.AppShell
 import fi.voima.thor.ui.Dest
+import fi.voima.thor.ui.DraftGate
+import fi.voima.thor.ui.GuardDraft
 import fi.voima.thor.ui.LocalNav
 import fi.voima.thor.ui.power.GameEditor
 import fi.voima.thor.ui.power.InstalledApp
 import fi.voima.thor.ui.power.OverlayPage
 import fi.voima.thor.ui.theme.VoimaTheme
+import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,6 +62,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /** Power's ways in and out: profiles browsed without applying, inherited values, unsaved drafts and the overlay preview. */
+@OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w832dp-h1400dp-land-xxhdpi")
 class PowerNavigationUiTest {
@@ -101,6 +118,34 @@ class PowerNavigationUiTest {
         rule.onNodeWithText("Quiet in use").assertExists()
     }
 
+    @Test fun exportOnlyAsksForAFileWhenThereAreSavedProfiles() {
+        rule.setContent {
+            VoimaTheme {
+                val st by core.state.collectAsStateWithLifecycle()
+                Column(Modifier.verticalScroll(rememberScrollState())) { SavedProfilesPage(core, st, null) }
+            }
+        }
+        val activity = org.robolectric.Shadows.shadowOf(rule.activity)
+        click("Export")
+        assertNull(activity.nextStartedActivity)
+        core.createSetup("Quiet", Limits())
+        rule.waitUntil(3000) { settings.setups.isNotEmpty() }
+        click("Export")
+        val picker = activity.nextStartedActivity
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, picker.action)
+        assertEquals("application/json", picker.type)
+        val file = File.createTempFile("profiles", ".json", ctx.cacheDir)
+        try {
+            rule.runOnUiThread {
+                activity.receiveResult(picker, Activity.RESULT_OK, Intent().setData(Uri.fromFile(file)))
+            }
+            val expected = core.exportSetups()
+            rule.waitUntil(5_000) { file.readText() == expected }
+        } finally {
+            file.delete()
+        }
+    }
+
     /** Every inherited choice names the global value it follows now. */
     @Test fun inheritedChoicesNameTheGlobalValue() {
         rule.setContent {
@@ -112,6 +157,21 @@ class PowerNavigationUiTest {
         rule.onNodeWithText("Use global (Auto)").assertExists()
         rule.onNodeWithText("Use global (${if (settings.overlay) "Show" else "Hide"})").assertExists()
         assertTrue(rule.onAllNodesWithText("Use global (", substring = true).fetchSemanticsNodes().size >= 3)
+    }
+
+    /** With larger text the three answers no longer fit beside each other; the last one goes to a line of its own. */
+    @Test fun theDraftQuestionsButtonsStayOneLineHighWithLargerText() {
+        val gate = DraftGate()
+        rule.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 1.3f)) {
+                VoimaTheme { GuardDraft(gate, game.label, dirty = true) { true } }
+            }
+        }
+        rule.runOnUiThread { gate.leave {} }
+        rule.waitForIdle()
+        fun height(text: String) = rule.onNodeWithText(text).fetchSemanticsNode().size.height
+        assertEquals(height("Discard"), height("Keep editing"))
     }
 
     /** With unsaved changes, the rail and Back ask first: Keep editing stays, Save writes, Discard leaves. */
@@ -155,6 +215,48 @@ class PowerNavigationUiTest {
         rule.waitForIdle()
         assertEquals(Dest.HOME, nav.route.dest)
         rule.waitUntil(3000) { settings.games[game.packageName]?.overlay == true }
+    }
+
+    /** Android rebuilds the window for a new text size or language. */
+    @Test fun anUnsavedGameSurvivesARebuiltWindow() {
+        val window = StateRestorationTester(rule)
+        window.setContent {
+            VoimaTheme {
+                val st by core.state.collectAsStateWithLifecycle()
+                Column(Modifier.verticalScroll(rememberScrollState())) { GameEditor(core, st, game, null) {} }
+            }
+        }
+        click("Show")
+        window.emulateSavedInstanceStateRestore()
+        back()
+        rule.onNodeWithText("Save changes to Example Game?").assertExists()
+        rule.onAllNodesWithText("Save").onLast().performClick()
+        rule.waitUntil(3000) { settings.games[game.packageName]?.overlay == true }
+        core.removeGame(game.packageName)
+    }
+
+    @Test fun unsavedProfileLimitsSurviveARebuiltWindow() {
+        val quiet = core.createSetup("Quiet", Limits(gpuKhz = 348_000))
+        val tables = Tables.read(FakeThor.fs())
+        val window = StateRestorationTester(rule)
+        window.setContent {
+            VoimaTheme {
+                val st by core.state.collectAsStateWithLifecycle()
+                Column(Modifier.verticalScroll(rememberScrollState())) { SavedProfilesPage(core, st, tables) }
+            }
+        }
+        click("Quiet")
+        fun gpu() = rule.onNode(hasText("GPU") and hasClickAction())
+        gpu().performScrollTo().requestFocus()
+        gpu().performKeyInput { pressKey(Key.DirectionRight) }
+        rule.waitForIdle()
+        rule.onNodeWithText("348 MHz").assertDoesNotExist()
+        window.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+        rule.onNodeWithText("348 MHz").assertDoesNotExist()
+        rule.onAllNodesWithText("Save").onFirst().performClick()
+        rule.waitUntil(3000) { settings.setups.first { it.id == quiet.id }.gpuKhz != 348_000 }
+        core.deleteSetup(quiet.id)
     }
 
     /** The quick menu sits under its own heading, and its scope is a plain choice. */

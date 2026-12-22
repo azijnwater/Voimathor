@@ -1,5 +1,8 @@
 package fi.voima.thor.replay
 
+import androidx.annotation.StringRes
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import fi.voima.thor.power.helper.HoldCombo
 import org.json.JSONArray
 import org.json.JSONObject
@@ -7,9 +10,11 @@ import org.json.JSONObject
 /**
  * What a controller shortcut does. New actions go here.
  */
-enum class ShortcutAction(val label: String) {
-    SAVE_CLIP("Save a replay clip"),
-    SCREENSHOT("Take a screenshot"),
+enum class ShortcutAction(@StringRes private val labelRes: Int) {
+    SAVE_CLIP(R.string.save_a_replay_clip),
+    SCREENSHOT(R.string.take_a_screenshot);
+
+    val label: String get() = str(labelRes)
 }
 
 /** One controller shortcut: hold [buttons] together, and nothing else, for [holdMs] to run [action]. */
@@ -28,12 +33,12 @@ data class ControllerShortcut(val id: Int, val action: ShortcutAction, val butto
  */
 object CaptureShortcuts {
     /** Bindable buttons, in the order chips show them. Linux key codes, as the helper reads them. */
-    val LABELS: Map<Int, String> = linkedMapOf(
+    val LABELS: Map<Int, String> get() = linkedMapOf(
         304 to "A", 305 to "B", 307 to "X", 308 to "Y",
         310 to "L1", 311 to "R1", 312 to "L2", 313 to "R2",
         314 to "Select", 315 to "Start", 317 to "L3", 318 to "R3",
-        544 to "Up", 545 to "Down", 546 to "Left", 547 to "Right",
-        158 to "Back",
+        544 to str(R.string.up), 545 to str(R.string.down), 546 to str(R.string.left_2), 547 to str(R.string.right),
+        158 to str(R.string.back),
     )
     val BUTTONS: Set<Int> = LABELS.keys
 
@@ -41,14 +46,14 @@ object CaptureShortcuts {
     const val MAX_BUTTONS = 4
 
     /** "Select + Start", in chip order. */
-    fun label(buttons: Set<Int>): String = sorted(buttons).joinToString(" + ") { LABELS[it] ?: "$it" }.ifEmpty { "No buttons" }
+    fun label(buttons: Set<Int>): String = sorted(buttons).joinToString(" + ") { LABELS[it] ?: "$it" }.ifEmpty { str(R.string.no_buttons) }
 
     fun sorted(buttons: Set<Int>): List<Int> {
         val order = LABELS.keys.toList()
         return buttons.sortedBy { order.indexOf(it).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }
     }
 
-    fun holdLabel(ms: Int): String = "%.1f s".format(java.util.Locale.US, ms / 1000.0)
+    fun holdLabel(ms: Int): String = str(R.string.x_s, "%.1f".format(java.util.Locale.US, ms / 1000.0))
 
     /** What the helper times. */
     fun combos(list: List<ControllerShortcut>): List<HoldCombo> =
@@ -58,9 +63,9 @@ object CaptureShortcuts {
 
     /** Why [candidate] can't be saved into [list], or null when it can. */
     fun problem(list: List<ControllerShortcut>, candidate: ControllerShortcut): String? {
-        if (candidate.buttons.isEmpty()) return "Record a button combination first."
+        if (candidate.buttons.isEmpty()) return str(R.string.record_a_button_combination_first)
         val same = list.firstOrNull { it.id != candidate.id && it.buttons == candidate.buttons }
-        return same?.let { "${label(it.buttons)} is already set to ${it.action.label.replaceFirstChar(Char::lowercase)}." }
+        return same?.let { str(R.string.x_is_already_set_to_x, label(it.buttons), it.action.label.replaceFirstChar(Char::lowercase)) }
     }
 
     /**
@@ -72,8 +77,8 @@ object CaptureShortcuts {
         val menu = quickMenu.toSet()
         val name = fi.voima.thor.power.store.ShortcutButtons.label(quickMenu.toList())
         return when {
-            buttons.containsAll(menu) -> "The quick menu also opens with $name, so holding these opens it too."
-            menu.containsAll(buttons) -> "Part of the quick-menu shortcut ($name). Press those buttons together quickly, or this fires first."
+            buttons.containsAll(menu) -> str(R.string.the_quick_menu_also_opens_with_x_so_holding, name)
+            menu.containsAll(buttons) -> str(R.string.part_of_the_quick_menu_shortcut_x_press, name)
             else -> null
         }
     }
@@ -101,7 +106,8 @@ object CaptureShortcuts {
     }
 
     fun clampHold(ms: Int): Int {
-        val stepped = (ms + ControllerShortcut.HOLD_STEP_MS / 2) / ControllerShortcut.HOLD_STEP_MS * ControllerShortcut.HOLD_STEP_MS
+        val clamped = ms.coerceIn(ControllerShortcut.MIN_HOLD_MS, ControllerShortcut.MAX_HOLD_MS)
+        val stepped = (clamped + ControllerShortcut.HOLD_STEP_MS / 2) / ControllerShortcut.HOLD_STEP_MS * ControllerShortcut.HOLD_STEP_MS
         return stepped.coerceIn(ControllerShortcut.MIN_HOLD_MS, ControllerShortcut.MAX_HOLD_MS)
     }
 

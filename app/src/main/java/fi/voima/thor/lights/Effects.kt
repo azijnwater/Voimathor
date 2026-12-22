@@ -22,13 +22,13 @@ data class Heat(val fromC: Double, val toC: Double, val atMs: Long) {
 /** What Battery, Temperature and the charging beat follow. */
 data class Inputs(val batteryPercent: Int, val charging: Boolean, val heat: Heat)
 
-/** Section 4's effects: one pure function, shared by the page's preview and the helper's player. */
+/** The stick light effects: one pure function, shared by the page's preview and the helper's player. */
 object Effects {
     const val BEAT_MS = 4_000L
     const val LOW_BATTERY = 15
     const val HEAT_FADE_MS = 2_000L
 
-    /** Both sticks' colours for [look] at [elapsedMs] since it started; [beat] is section 5's charging beat. */
+    /** Both sticks' colours for [look] at [elapsedMs] since it started; [beat] is the charging beat. */
     fun frame(look: Look, inputs: Inputs, elapsedMs: Long, beat: Boolean = false): StickPair {
         if (beat) return StickPair.both(Scales.battery(inputs.batteryPercent).scaled(breathe(elapsedMs, BEAT_MS)))
         return when (look.effect) {

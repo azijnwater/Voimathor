@@ -1,0 +1,115 @@
+package fi.voima.thor.ui.power
+
+import android.content.Context
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.core.settings.VoimaSettings
+import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.engine.FanProfiles
+import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.power.store.FanStyle
+import fi.voima.thor.ui.theme.VoimaTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** A stepper waits for a rest before it saves, and L1, R1 and Back leave its page faster than that. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class PendingChangeTest {
+    @get:Rule val rule = createComposeRule()
+    private var stored by mutableStateOf(100)
+    private var shown by mutableStateOf(true)
+    private val saves = mutableListOf<Int>()
+    private lateinit var stepper: MutableState<Int>
+
+    private fun open() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent { if (shown) stepper = rememberDebounced(stored) { saves += it; stored = it } }
+        rule.mainClock.advanceTimeByFrame()
+    }
+
+    private fun change(block: () -> Unit) {
+        rule.runOnUiThread(block)
+        repeat(3) {
+            rule.waitForIdle()
+            rule.mainClock.advanceTimeByFrame()
+        }
+    }
+
+    private fun step(to: Int) = change { stepper.value = to }
+    private fun leave() = change { shown = false }
+
+    @Test fun leavingBeforeItRestsSavesTheLastStep() {
+        open()
+        step(110)
+        step(120)
+        assertEquals(emptyList<Int>(), saves)
+        leave()
+        assertEquals(listOf(120), saves)
+    }
+
+    @Test fun aRestedOrUntouchedValueIsNotSavedAgain() {
+        open()
+        step(110)
+        rule.mainClock.advanceTimeBy(1_000)
+        assertEquals(listOf(110), saves)
+        leave()
+        assertEquals(listOf(110), saves)
+
+        change { shown = true }
+        leave()
+        assertEquals(listOf(110), saves)
+    }
+
+    @Test fun leavingTheFanPageKeepsTheCurveJustPicked() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        VoimaSettings.get(ctx).update { it.copy(advancedSettings = true) }
+        val core = VoimaPower.of(ctx)
+        core.setFanMode(FanMode.CUSTOM)
+        core.setFanStyle(FanStyle.CURVE)
+        core.setFanCurve(FanProfiles.BALANCED_CURVE)
+        // The core publishes its state from a thread of its own, with the curve rounded to its steps, so the curves
+        // are told apart by where they start: Quiet at 0 %, Balanced at 20 %.
+        fun startsAt() = core.state.value.settings.fanCurve.first().percent
+        fun comesToStartAt(percent: Int): Boolean {
+            val end = System.nanoTime() + 1_000_000_000L
+            while (startsAt() != percent && System.nanoTime() < end) Thread.sleep(10)
+            return startsAt() == percent
+        }
+        assertTrue(comesToStartAt(20))
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val st by core.state.collectAsState()
+            VoimaTheme { if (shown) Column(Modifier.verticalScroll(rememberScrollState())) { FanPage(core, st) } }
+        }
+        change { }
+        // The profile chip comes first, the curve's starting point after it.
+        rule.onAllNodesWithText("Quiet").onLast().performSemanticsAction(SemanticsActions.OnClick)
+        change { }
+        Thread.sleep(100)
+        assertEquals("still resting", 20, startsAt())
+        leave()
+
+        assertTrue("the curve was dropped", comesToStartAt(0))
+        assertEquals(FanMode.CUSTOM, core.state.value.settings.fanMode)
+        core.setFanMode(null)
+    }
+}

@@ -41,6 +41,14 @@ class SessionJsonTest {
         assertNull(SessionJson.history("[" + entry(now - HOUR, ""","drainMah":null""") + "]").single().drainMah)
     }
 
+    @Test fun nonFiniteDrainReadingsLeaveTheRestOfTheSessionIntact() {
+        val json = entry(now - HOUR, ""","drainMah":"NaN","preciseDrainPercent":"Infinity"""")
+        val parsed = SessionJson.history("[$json]").single()
+        assertNull(parsed.drainMah)
+        assertNull(parsed.preciseDrainPercent)
+        assertEquals(80, parsed.endPercent)
+    }
+
     @Test fun invalidJsonReadsAsNothing() {
         for (bad in listOf(null, "", "not json", "{\"history\":[]}", "[{\"startedAt\":1}]", "[1, \"x\"]")) {
             assertTrue(bad, SessionJson.history(bad).isEmpty())

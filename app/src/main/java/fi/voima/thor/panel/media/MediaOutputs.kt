@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.media
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
@@ -9,6 +11,17 @@ import android.media.AudioManager
 
 data class MediaOutput(val id: Int, val name: String, val kind: Kind, val active: Boolean, val battery: Int? = null) {
     enum class Kind { SPEAKER, BLUETOOTH, WIRED, USB }
+
+    /** The name to show. The root worker lists the devices and has no app text, so a device without a name of its own gets one here. */
+    val label: String
+        get() = name.ifBlank {
+            when (kind) {
+                Kind.SPEAKER -> str(R.string.thor_speakers)
+                Kind.WIRED -> str(R.string.wired_headphones)
+                Kind.USB -> str(R.string.usb_audio)
+                Kind.BLUETOOTH -> str(R.string.bluetooth_audio)
+            }
+        }
 }
 
 data class RemoteRoutes(val name: String? = null, val targets: Map<String, String> = emptyMap())
@@ -70,10 +83,8 @@ internal fun Context.mediaOutputs(select: Int? = null, privileged: Boolean = fal
     val devices = ports.map { port ->
         val kind = requireNotNull(port.kind())
         val name = when (kind) {
-            MediaOutput.Kind.SPEAKER -> "Thor speakers"
-            MediaOutput.Kind.WIRED -> "Wired headphones"
-            MediaOutput.Kind.USB -> port.productName.toString().ifBlank { "USB audio" }
-            MediaOutput.Kind.BLUETOOTH -> port.productName.toString().ifBlank { "Bluetooth audio" }
+            MediaOutput.Kind.SPEAKER, MediaOutput.Kind.WIRED -> ""
+            MediaOutput.Kind.USB, MediaOutput.Kind.BLUETOOTH -> port.productName.toString()
         }
         val level = if (privileged && kind == MediaOutput.Kind.BLUETOOTH) battery(port.address) else null
         MediaOutput(port.id, name, kind, port.id in active, level)

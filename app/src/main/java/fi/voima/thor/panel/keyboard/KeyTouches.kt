@@ -1,0 +1,332 @@
+package fi.voima.thor.panel.keyboard
+
+import kotlin.math.abs
+
+/** Runs something later; the view's handler, or a test's clock. */
+interface KeyTimer {
+    fun after(ms: Long, block: () -> Unit): Cancel
+    fun interface Cancel { fun cancel() }
+}
+
+/** Everything a key does that isn't typing. */
+interface KeyActions {
+    fun mode(mode: KeyboardMode)
+    fun close()
+    fun key(scan: Int, down: Boolean)
+    fun button(button: Int, down: Boolean)
+
+    /** One step of the text cursor, left (-1) or right (1). */
+    fun cursor(step: Int)
+}
+
+/**
+ * Follows every finger on the keys. A letter is typed when its finger lifts or when the next one lands, whichever is
+ * first, so two thumbs can overlap and letters keep the order in which they were pressed. Keys that can be held go
+ * down with the finger and up with it; [cancel] lets go of all of them and types nothing.
+ */
+class KeyTouches(
+    private val typist: Typist,
+    private val actions: KeyActions,
+    private val timer: KeyTimer,
+    private val onChange: () -> Unit = {},
+) {
+    /** One finger on a key. */
+    class Press(var key: Key, val startX: Float) {
+        internal var done = false
+        internal var timer: KeyTimer.Cancel? = null
+        internal var release: (() -> Unit)? = null
+        internal var cursorX = 0f
+
+        /** Which alternate is picked while a hold shows them; -1 while it doesn't. */
+        var alternate = -1
+            internal set
+        var movesCursor = false
+            internal set
+    }
+
+    private val presses = LinkedHashMap<Int, Press>()
+    private val held = HashMap<KeyAct, Int>()
+
+    /** Where Shift, Ctrl, Alt or Fn stands. Each is really down in every state but none. */
+    private class Latch {
+        /** Down without a finger: for the next key or click, or [locked] until the next tap. */
+        var on = false
+        var locked = false
+        var finger = false
+
+        /** A key or click went with it since the finger landed. */
+        var used = false
+        var turnsOff = false
+        var downAt = NEVER
+        var tappedAt = NEVER
+        var ends: KeyTimer.Cancel? = null
+    }
+
+    private val latches = LinkedHashMap<KeyAct.Modifier, Latch>()
+
+    val pressed: Collection<Press> get() = presses.values
+    val active: Boolean get() = presses.isNotEmpty()
+    fun pressOf(id: Int): Press? = presses[id]
+    fun isLocked(act: KeyAct) = latches[act]?.locked == true
+    fun isHeld(act: KeyAct) = act in held
+
+    /** The digits are F keys now. */
+    val fn: Boolean get() = isHeld(KeyAct.Modifier(Scan.FN))
+
+    fun down(id: Int, key: Key, x: Float, now: Long) {
+        // The next finger is down before the last one lifted: that one's letter comes first.
+        presses.values.forEach(::finish)
+        val p = Press(key, x)
+        presses[id] = p
+        when (val act = key.act) {
+            is KeyAct.Text -> startText(p)
+            is KeyAct.Code, is KeyAct.Mouse -> {
+                withModifiers()
+                take(act)
+                p.release = { letGo(act); modifiersDone() }
+            }
+            is KeyAct.Modifier -> {
+                modifierDown(act, now)
+                p.release = { modifierUp(act, lastTime) }
+            }
+            KeyAct.Backspace -> {
+                typist.backspace()
+                repeat(p, REPEAT_AFTER_MS)
+            }
+            KeyAct.Shift -> {
+                typist.shiftDown(now)
+                p.release = typist::shiftUp
+            }
+            KeyAct.StickyCtrl -> typist.toggleCtrl()
+            is KeyAct.Page -> typist.show(act.page)
+            is KeyAct.Mode -> actions.mode(act.mode)
+            KeyAct.Space, KeyAct.Enter, KeyAct.Close, is KeyAct.Suggestion -> Unit
+        }
+        onChange()
+    }
+
+    private fun startText(p: Press) {
+        val text = (p.key.act as KeyAct.Text).text
+        if (!typist.field.takesText) {
+            p.release = typist.hold(text)
+            p.done = p.release != null
+            return
+        }
+        if (p.key.alternates.isNotEmpty()) p.timer = timer.after(HOLD_MS) {
+            p.alternate = 0
+            onChange()
+        }
+    }
+
+    private fun modifierDown(act: KeyAct.Modifier, now: Long) {
+        val l = latches.getOrPut(act, ::Latch)
+        // Its last chord is over and only lingers, so this is a new tap.
+        if (l.ends != null) l.on = false
+        l.ends?.cancel()
+        l.ends = null
+        val again = l.on && !l.locked && now - l.tappedAt <= DOUBLE_MS
+        l.turnsOff = l.on && !again
+        if (again) l.locked = true
+        l.finger = true
+        l.used = false
+        l.downAt = now
+        if (!isHeld(act)) take(act)
+    }
+
+    private fun modifierUp(act: KeyAct.Modifier, now: Long) {
+        val l = latches[act] ?: return
+        l.finger = false
+        // Held along with a key, or held for long, it was a plain key. Only a tap leaves it down.
+        if (l.turnsOff || l.used || now - l.downAt > TAP_MS) {
+            endModifier(act, l)
+        } else {
+            l.on = true
+            l.tappedAt = now
+        }
+    }
+
+    private fun endModifier(act: KeyAct.Modifier, l: Latch) {
+        l.ends?.cancel()
+        l.ends = null
+        l.on = false
+        l.locked = false
+        if (!l.finger) letGo(act)
+        onChange()
+    }
+
+    /** A key or click starts: it gets the modifiers that are down, and the ones the last key had are let go first. */
+    private fun withModifiers() {
+        for ((act, l) in latches) {
+            if (l.ends != null) endModifier(act, l) else if (isHeld(act)) l.used = true
+            l.tappedAt = NEVER
+        }
+    }
+
+    /** That key or click ended. Games that look once per frame must still see the modifier with it, so it goes a little later. */
+    private fun modifiersDone() {
+        for ((act, l) in latches) {
+            if (l.on && !l.locked && !l.finger && l.used && l.ends == null) l.ends = timer.after(MODIFIER_LINGER_MS) { endModifier(act, l) }
+        }
+    }
+
+    /** A mouse button from the touchpad. A click there ends a tapped modifier too, and never lets go of a button a finger holds. */
+    fun padButton(button: Int, down: Boolean) {
+        val act = KeyAct.Mouse(button)
+        if (down) {
+            withModifiers()
+            take(act)
+        } else {
+            letGo(act)
+            modifiersDone()
+        }
+        onChange()
+    }
+
+    /** Scrolling with a modifier that is held makes it a plain key; a tapped one stays for the next key. */
+    fun padWheel() = latches.values.forEach { if (it.finger) it.used = true }
+
+    fun move(id: Int, x: Float, y: Float, layout: KeyboardLayout) {
+        val p = presses[id] ?: return
+        if (p.alternate >= 0) {
+            val pick = alternateAt(p.key, x)
+            if (pick != p.alternate) { p.alternate = pick; onChange() }
+            return
+        }
+        when (val act = p.key.act) {
+            KeyAct.Space -> if (!p.done) slide(p, x)
+            is KeyAct.Text -> if (!p.done && p.key.distance2(x, y) > SLIP * SLIP) {
+                // A thumb rolls as it lands, so only a clear move to another key counts.
+                val next = layout.keyAt(x, y) ?: return
+                if (next.act !is KeyAct.Text || next == p.key) return
+                p.timer?.cancel()
+                p.key = next
+                startText(p)
+                onChange()
+            }
+            is KeyAct.Code -> if (p.key.isArrow && p.release != null && p.key.distance2(x, y) > SLIP * SLIP) {
+                // Sliding from one arrow to the next turns the map's movement without lifting the thumb.
+                val next = layout.keyAt(x, y) ?: return
+                if (!next.isArrow || next == p.key) return
+                take(next.act)
+                letGo(act)
+                p.key = next
+                p.release = { letGo(next.act); modifiersDone() }
+                onChange()
+            }
+            else -> Unit
+        }
+    }
+
+    fun up(id: Int, now: Long) {
+        val p = presses.remove(id) ?: return
+        finish(p, now)
+        p.release?.invoke()
+        p.release = null
+        onChange()
+    }
+
+    /** Types nothing more and lets go of every key, also the modifiers that stay down. */
+    fun cancel() {
+        presses.values.forEach {
+            it.timer?.cancel()
+            it.release?.invoke()
+        }
+        presses.clear()
+        latches.values.forEach { it.ends?.cancel() }
+        latches.clear()
+        held.keys.toList().forEach(::send)
+        held.clear()
+        onChange()
+    }
+
+    private fun finish(p: Press) = finish(p, null)
+
+    /** [now] is null when another finger landed: then only what is being typed ends. */
+    private fun finish(p: Press, now: Long?) {
+        if (p.key.act != KeyAct.Backspace || now != null) p.timer?.cancel()
+        if (p.done) return
+        when (val act = p.key.act) {
+            is KeyAct.Text -> typist.type(if (p.alternate >= 0) p.key.alternates[p.alternate] else act.text)
+            KeyAct.Space -> if (!p.movesCursor) typist.space(now ?: lastTime)
+            KeyAct.Enter -> if (now != null) typist.enter() else return
+            KeyAct.Close -> if (now != null) actions.close() else return
+            is KeyAct.Suggestion -> if (now != null) typist.pick(act.index) else return
+            else -> return
+        }
+        p.done = true
+        p.alternate = -1
+    }
+
+    /** The time of the newest touch, for a space that ends because another finger landed. */
+    var lastTime = 0L
+
+    private fun slide(p: Press, x: Float) {
+        if (!p.movesCursor) {
+            if (abs(x - p.startX) < CURSOR_START) return
+            p.movesCursor = true
+            p.cursorX = x
+            onChange()
+            return
+        }
+        while (abs(x - p.cursorX) >= CURSOR_STEP) {
+            val step = if (x > p.cursorX) 1 else -1
+            p.cursorX += step * CURSOR_STEP
+            actions.cursor(step)
+        }
+    }
+
+    private fun repeat(p: Press, delay: Long) {
+        p.timer = timer.after(delay) {
+            typist.backspace()
+            repeat(p, REPEAT_EVERY_MS)
+        }
+    }
+
+    private fun take(act: KeyAct) {
+        val n = held.merge(act, 1, Int::plus)
+        if (n == 1) send(act, true)
+    }
+
+    private fun letGo(act: KeyAct) {
+        val n = (held[act] ?: return) - 1
+        if (n > 0) held[act] = n else { held -= act; send(act, false) }
+    }
+
+    private fun send(act: KeyAct) = send(act, false)
+
+    private fun send(act: KeyAct, down: Boolean) {
+        when (act) {
+            is KeyAct.Code -> actions.key(act.scan, down)
+            is KeyAct.Mouse -> actions.button(act.button, down)
+            is KeyAct.Modifier -> if (act.scan != Scan.FN) actions.key(act.scan, down)
+            else -> Unit
+        }
+    }
+
+    companion object {
+        const val HOLD_MS = 320L
+        const val REPEAT_AFTER_MS = 400L
+        const val REPEAT_EVERY_MS = 45L
+
+        /** A modifier tapped for no longer than this stays down for the next key. */
+        const val TAP_MS = 300L
+        const val DOUBLE_MS = 350L
+        const val MODIFIER_LINGER_MS = 70L
+        private const val NEVER = Long.MIN_VALUE / 2
+        const val SLIP = 26f
+        const val CURSOR_START = 30f
+        const val CURSOR_STEP = 30f
+
+        /** Width of one alternate in the row a hold shows. */
+        const val ALTERNATE_WIDTH = 104f
+
+        /** Left edge of that row: it starts over the key and stays on the screen. */
+        fun alternatesLeft(key: Key): Float {
+            val width = key.alternates.size * ALTERNATE_WIDTH
+            return (key.centerX - ALTERNATE_WIDTH / 2).coerceIn(16f, KeyboardLayouts.WIDTH - 16f - width)
+        }
+
+        fun alternateAt(key: Key, x: Float): Int =
+            ((x - alternatesLeft(key)) / ALTERNATE_WIDTH).toInt().coerceIn(0, key.alternates.size - 1)
+    }
+}

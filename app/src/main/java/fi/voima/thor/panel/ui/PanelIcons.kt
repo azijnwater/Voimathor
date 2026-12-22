@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.DoNotDisturbOn
 import androidx.compose.material.icons.filled.Flight
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -179,16 +180,10 @@ object PanelIcons {
     fun forPerformanceOption(option: PerformanceOption): PanelIcon {
         if (option.iconRes != 0) return PanelIcon.Drawable(option.iconRes)
         return when {
-            option.label.equals("Auto", ignoreCase = true) -> perfAuto
-            option.label.equals("Max", ignoreCase = true) ||
-                option.label.contains("High", ignoreCase = true) -> perfMax
-            option.label.equals("Balanced", ignoreCase = true) ||
-                option.label.contains("Performance", ignoreCase = true) -> perfBalanced
-            option.label.contains("Battery", ignoreCase = true) ||
-                option.label.contains("Standard", ignoreCase = true) ||
-                option.label.contains("Normal", ignoreCase = true) -> perfBatterySaver
-            option.label.equals("Custom", ignoreCase = true) -> perfCustom
-            else -> perfAuto
+            !option.thorsOwn -> perfCustom
+            option.id == 0 -> perfBatterySaver
+            option.id == 1 -> perfBalanced
+            else -> perfMax
         }
     }
 
@@ -237,5 +232,6 @@ object PanelIcons {
         PanelTile.SLEEP -> PanelIcon.Drawable(R.drawable.panel_ic_close_screen)
         PanelTile.DISPLAYS_OFF -> PanelIcon.Vector(Icons.Filled.VisibilityOff)
         PanelTile.MIC_MUTE -> micOff
+        PanelTile.KEYBOARD -> PanelIcon.Vector(Icons.Filled.Keyboard)
     }
 }

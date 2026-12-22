@@ -2,9 +2,24 @@ package fi.voima.thor.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class ReportScrubTest {
     private fun scrub(s: String) = ReportScrub.scrub(s)
+
+    @Test fun diagnosticsKeepCountersAndOmitTheExceptionMessage() {
+        assertEquals("elapsed 123456789", ReportScrub.diagnostics { "elapsed 123456789" })
+        assertEquals("Diagnostics failed: IllegalStateException", ReportScrub.diagnostics { error("account me@example.org") })
+    }
+
+    @Test(expected = java.util.concurrent.CancellationException::class)
+    fun cancelledDiagnosticsDoNotProduceClipboardText() {
+        ReportScrub.diagnostics { throw java.util.concurrent.CancellationException() }
+    }
 
     @Test fun masksWhatAContentUriPointsAtButKeepsItsProvider() {
         assertEquals(

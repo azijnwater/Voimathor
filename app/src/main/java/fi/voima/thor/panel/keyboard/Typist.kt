@@ -1,0 +1,311 @@
+package fi.voima.thor.panel.keyboard
+
+/** What the Enter key says and does. */
+enum class EnterAction { NEW_LINE, GO, SEARCH, SEND, NEXT, DONE, PREVIOUS }
+
+/** The text field on the top screen, without anything that is in it. */
+data class TextFieldInfo(
+    val kind: FieldKind = FieldKind.NONE,
+    val capSentences: Boolean = false,
+    val capWords: Boolean = false,
+    val capAll: Boolean = false,
+    /** The field takes suggestions: never a password, an address or one that asked for none. */
+    val suggest: Boolean = false,
+    val enter: EnterAction = EnterAction.NEW_LINE,
+) {
+    /** Letters go into the field as text. Without a field they are keys of the virtual keyboard. */
+    val takesText: Boolean get() = kind != FieldKind.NONE
+    val secret: Boolean get() = kind == FieldKind.PASSWORD || kind == FieldKind.NUMBER_PASSWORD
+}
+
+/** Where typing ends up. */
+interface TypingSink {
+    fun commit(text: String)
+
+    /** Removes [count] characters before the cursor. */
+    fun deleteBefore(count: Int)
+    fun backspace()
+    fun enter(action: EnterAction)
+
+    /** A key of the virtual keyboard. */
+    fun key(scan: Int, down: Boolean)
+}
+
+enum class ShiftState { OFF, ONCE, CAPS }
+
+/**
+ * What typing means: capitals, pages, double space, picking a word. It keeps the last few words before the
+ * cursor in memory for that, never those of a password, and drops them with the field.
+ */
+class Typist(private val sink: TypingSink, private val onChange: () -> Unit = {}) {
+    var field = TextFieldInfo()
+        private set
+    var page = TypePage.LETTERS
+        private set
+    var shift = ShiftState.OFF
+        private set
+    var ctrl = false
+        private set
+    var suggestions: List<String> = emptyList()
+        private set
+
+    /** What was typed and what the player picked for it. Backspace right after that gives the typed word back. */
+    private var undo: Pair<String, String>? = null
+    private var before = ""
+    private var shiftHeld = false
+    private var shiftUsed = false
+    private var lastShiftAt = NEVER
+    private var lastSpaceAt = NEVER
+
+    /** The word the cursor is right behind. */
+    val word: String get() = before.takeLastWhile { it.isLetter() || it == '\'' }
+    val upper: Boolean get() = shift != ShiftState.OFF || shiftHeld
+
+    fun start(info: TextFieldInfo, textBefore: String) {
+        field = info
+        before = if (info.secret) "" else textBefore.takeLast(KEEP)
+        page = KeyboardLayouts.firstPage(info.kind)
+        shift = ShiftState.OFF
+        ctrl = false
+        clearSuggestions()
+        undo = null
+        lastSpaceAt = NEVER
+        autoShift()
+        onChange()
+    }
+
+    /** The cursor moved or the app changed the text, so what we remember no longer holds. */
+    fun textBefore(text: String) {
+        if (field.secret) return
+        before = text.takeLast(KEEP)
+        undo = null
+        clearSuggestions()
+        autoShift()
+        onChange()
+    }
+
+    fun forget() {
+        before = ""
+        undo = null
+        clearSuggestions()
+    }
+
+    fun show(page: TypePage) {
+        this.page = page
+        onChange()
+    }
+
+    fun type(text: String) {
+        val out = if (upper) text.uppercase() else text
+        undo = null
+        lastSpaceAt = NEVER
+        if (ctrl) {
+            combine(text)
+            return
+        }
+        if (field.takesText) {
+            sink.commit(out)
+            remember(out)
+        } else {
+            out.forEach(::tap)
+        }
+        if (shiftHeld) shiftUsed = true
+        // An apostrophe is part of a word, so the letters are needed again.
+        if (out == "'" && page != TypePage.NUMBERS) page = TypePage.LETTERS
+        if (shift == ShiftState.ONCE) shift = ShiftState.OFF
+        clearSuggestions()
+        autoShift()
+        onChange()
+    }
+
+    /** Holds a character's key down on the virtual keyboard, for as long as the finger does. Null when it has none. */
+    fun hold(text: String): (() -> Unit)? {
+        val (scan, needsShift) = Scan.of((if (upper) text.uppercase() else text).singleOrNull() ?: return null) ?: return null
+        val withCtrl = ctrl
+        if (withCtrl) sink.key(Scan.CTRL, true)
+        if (needsShift) sink.key(Scan.SHIFT, true)
+        sink.key(scan, true)
+        if (shiftHeld) shiftUsed = true
+        if (shift == ShiftState.ONCE) shift = ShiftState.OFF
+        ctrl = false
+        onChange()
+        return {
+            sink.key(scan, false)
+            if (needsShift) sink.key(Scan.SHIFT, false)
+            if (withCtrl) sink.key(Scan.CTRL, false)
+        }
+    }
+
+    fun space(now: Long) {
+        val twice = now - lastSpaceAt <= DOUBLE_MS
+        lastSpaceAt = now
+        ctrl = false
+        if (!field.takesText) {
+            tap(' ')
+            return
+        }
+        undo = null
+        when {
+            twice && field.kind == FieldKind.TEXT && before.endsWith(' ') && before.dropLast(1).lastOrNull()?.let(::endsWord) == true -> {
+                sink.deleteBefore(1)
+                sink.commit(". ")
+                before = before.dropLast(1)
+                remember(". ")
+                lastSpaceAt = NEVER
+            }
+            else -> {
+                sink.commit(" ")
+                remember(" ")
+            }
+        }
+        if (page == TypePage.SYMBOLS || page == TypePage.MORE) page = TypePage.LETTERS
+        clearSuggestions()
+        autoShift()
+        onChange()
+    }
+
+    fun backspace() {
+        lastSpaceAt = NEVER
+        val taken = undo
+        undo = null
+        if (taken != null && before.endsWith(taken.second)) {
+            sink.deleteBefore(taken.second.length)
+            sink.commit(taken.first)
+            before = before.dropLast(taken.second.length)
+            remember(taken.first)
+        } else if (field.takesText) {
+            sink.backspace()
+            before = before.dropLast(if (before.length > 1 && before.last().isLowSurrogate()) 2 else 1)
+        } else {
+            sink.key(Scan.BACKSPACE, true)
+            sink.key(Scan.BACKSPACE, false)
+        }
+        clearSuggestions()
+        autoShift()
+        onChange()
+    }
+
+    fun enter() {
+        undo = null
+        lastSpaceAt = NEVER
+        clearSuggestions()
+        if (!field.takesText) {
+            sink.key(Scan.ENTER, true)
+            sink.key(Scan.ENTER, false)
+            return
+        }
+        sink.enter(field.enter)
+        if (field.enter == EnterAction.NEW_LINE) remember("\n")
+        autoShift()
+        onChange()
+    }
+
+    fun shiftDown(now: Long) {
+        shiftHeld = true
+        shiftUsed = false
+        shift = when {
+            shift == ShiftState.CAPS -> ShiftState.OFF
+            now - lastShiftAt <= DOUBLE_SHIFT_MS -> ShiftState.CAPS
+            shift == ShiftState.ONCE -> ShiftState.OFF
+            else -> ShiftState.ONCE
+        }
+        lastShiftAt = now
+        onChange()
+    }
+
+    fun shiftUp() {
+        shiftHeld = false
+        // Held while typing, Shift was for those letters only.
+        if (shiftUsed && shift != ShiftState.CAPS) {
+            shift = ShiftState.OFF
+            lastShiftAt = NEVER
+        }
+        shiftUsed = false
+        onChange()
+    }
+
+    fun toggleCtrl() {
+        ctrl = !ctrl
+        // Ctrl goes with a letter: Ctrl and A, C, V.
+        if (ctrl) page = TypePage.LETTERS
+        onChange()
+    }
+
+    /**
+     * Offers [words] for [forWord], unless more was typed since. Nothing replaces a word by itself: the spell checker knows
+     * one language, and would turn names and every other language into it.
+     */
+    fun suggest(forWord: String, words: List<String>) {
+        if (!field.suggest || forWord != word || forWord.isEmpty()) return
+        suggestions = words
+        onChange()
+    }
+
+    fun pick(index: Int) {
+        val picked = suggestions.getOrNull(index) ?: return
+        val typed = word
+        sink.deleteBefore(typed.length)
+        sink.commit("$picked ")
+        before = before.dropLast(typed.length)
+        remember("$picked ")
+        undo = typed to "$picked "
+        clearSuggestions()
+        autoShift()
+        onChange()
+    }
+
+    private fun combine(text: String) {
+        ctrl = false
+        val key = text.singleOrNull()?.lowercaseChar()?.let(Scan::of)
+        if (key != null) {
+            sink.key(Scan.CTRL, true)
+            sink.key(key.first, true)
+            sink.key(key.first, false)
+            sink.key(Scan.CTRL, false)
+        }
+        onChange()
+    }
+
+    private fun tap(c: Char) {
+        val (scan, needsShift) = Scan.of(c) ?: return
+        if (needsShift) sink.key(Scan.SHIFT, true)
+        sink.key(scan, true)
+        sink.key(scan, false)
+        if (needsShift) sink.key(Scan.SHIFT, false)
+    }
+
+    private fun remember(text: String) {
+        if (!field.secret) before = (before + text).takeLast(KEEP)
+    }
+
+    private fun clearSuggestions() {
+        suggestions = emptyList()
+    }
+
+    private fun autoShift() {
+        if (shift == ShiftState.CAPS || shiftHeld) return
+        shift = if (wantsCapital()) ShiftState.ONCE else ShiftState.OFF
+    }
+
+    private fun wantsCapital(): Boolean {
+        if (!field.takesText || field.secret) return false
+        if (field.capAll) return true
+        val text = before
+        if (field.capWords && (text.isEmpty() || text.last().isWhitespace())) return true
+        if (!field.capSentences) return false
+        if (text.isBlank()) return true
+        if (!text.last().isWhitespace()) return false
+        if (text.trimEnd(' ').endsWith('\n')) return true
+        return text.trimEnd().trimEnd('"', '\'', ')', '”', '’').lastOrNull() in SENTENCE_ENDS
+    }
+
+    private fun endsWord(c: Char) = c.isLetterOrDigit() || c in ")]\"'%”’"
+
+    companion object {
+        const val DOUBLE_MS = 700L
+        const val DOUBLE_SHIFT_MS = 350L
+        private const val KEEP = 80
+        private const val NEVER = Long.MIN_VALUE / 2
+        private val SENTENCE_ENDS = setOf('.', '!', '?', '…')
+    }
+}

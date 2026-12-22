@@ -3,7 +3,7 @@ package fi.voima.thor.power.engine
 import fi.voima.thor.power.device.FanNodes
 import fi.voima.thor.power.device.FanPlans
 
-/** Section 8: sets Thor stock, drives every Voima mode through the helper, and hands the fan to the vendor at screen off. */
+/** Sets Thor stock, drives every Voima mode through the helper, and hands the fan to the vendor at screen off. */
 internal class FanDriver(
     private val port: PowerPort,
     private val ledger: LedgerBook,
@@ -157,8 +157,19 @@ internal class FanDriver(
 
     private fun record() {
         if (ledger.value.fanDriven) return
-        val before = port.shell("settings get system ${FanPlans.KEY_MODE}").getOrNull()?.trim()?.toIntOrNull()
+        val before = vendorFanMode() ?: port.shell("settings get system ${FanPlans.KEY_MODE}").getOrNull()?.trim()?.toIntOrNull()
         ledger.edit { it.fan(before) }
+    }
+
+    /**
+     * The first connection after power was gone: a mode other than the one power sets for [want] was picked since, or is
+     * what the helper handed back, so it replaces the recorded one. Passthrough is always power's own.
+     */
+    fun adoptPickedMode(want: FanWant?) {
+        if (!ledger.value.fanDriven) return
+        val mode = vendorFanMode()?.takeIf { it != FanPlans.VENDOR_CUSTOM } ?: return
+        if (want == FanWant.Stock && mode == FanPlans.VENDOR_SMART) return
+        ledger.edit { it.copy(fanBefore = mode) }
     }
 
     private fun allowed(want: FanWant, fromTick: Boolean): Boolean {
@@ -291,8 +302,7 @@ internal class FanDriver(
     private fun giveBack(fromTick: Boolean) {
         if (!allowed(FanWant.Unmanaged, fromTick)) return
         stopDriving()
-        val before = ledger.value.fanBefore?.takeIf { it != FanPlans.VENDOR_CUSTOM } ?: FanPlans.VENDOR_SMART
-        val result = port.apply(FanPlans.vendorRaw(before)).getOrNull() ?: return
+        val result = port.apply(FanPlans.handBack(ledger.value.handBackState().fanBefore)).getOrNull() ?: return
         if (!outcome(FanWant.Unmanaged, result.lastOrNull()?.ok == true)) return
         ledger.edit { it.fanRestored() }
         applied = Applied.None

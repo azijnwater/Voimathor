@@ -1,5 +1,6 @@
 package fi.voima.thor.update
 
+import fi.voima.thor.core.str
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -18,26 +19,26 @@ object UpdateNotice {
 
     /** The title the notification and the window's prompt share. */
     fun title(release: Release): String =
-        if (release.toStable) "Stable ${release.version} is ready" else "Voimathor ${release.version} is ready"
+        if (release.toStable) str(R.string.stable_x_is_ready, release.version) else str(R.string.voimathor_x_is_ready, release.version)
 
     fun post(context: Context, release: Release) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         if (!nm.areNotificationsEnabled()) return
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Updates", NotificationManager.IMPORTANCE_DEFAULT).apply { setShowBadge(false) },
+            NotificationChannel(CHANNEL_ID, str(R.string.updates), NotificationManager.IMPORTANCE_DEFAULT).apply { setShowBadge(false) },
         )
         val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?.let { PendingIntent.getActivity(context, ID, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_voima)
             .setContentTitle(title(release))
-            .setContentText("Voimathor closes and opens again in a few seconds. Your settings stay.")
+            .setContentText(str(R.string.voimathor_closes_and_opens_again_in_a_few))
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
             // Swiping it away is a Later.
-            .setDeleteIntent(action(context, ACTION_LATER))
-            .addAction(0, if (release.toStable) "Switch" else "Install", action(context, ACTION_INSTALL))
-            .addAction(0, "Later", action(context, ACTION_LATER))
+            .setDeleteIntent(action(context, ACTION_LATER, release))
+            .addAction(0, if (release.toStable) str(R.string.t_switch) else str(R.string.install), action(context, ACTION_INSTALL, release))
+            .addAction(0, str(R.string.later), action(context, ACTION_LATER, release))
             .build()
         nm.notify(ID, notification)
     }
@@ -46,8 +47,10 @@ object UpdateNotice {
         context.getSystemService(NotificationManager::class.java)?.cancel(ID)
     }
 
-    private fun action(context: Context, action: String): PendingIntent = PendingIntent.getBroadcast(
-        context, action.hashCode(), Intent(context, UpdateNoticeReceiver::class.java).setAction(action),
+    private fun action(context: Context, action: String, release: Release): PendingIntent = PendingIntent.getBroadcast(
+        context, action.hashCode(),
+        // Extras alone do not distinguish pending intents. An old action must keep its original release.
+        Intent(context, UpdateNoticeReceiver::class.java).setAction(action).setIdentifier(release.key),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 }
@@ -55,11 +58,11 @@ object UpdateNotice {
 /** The notification's Install and Later. */
 class UpdateNoticeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        UpdateNotice.cancel(context)
+        val key = intent.identifier ?: return
         val updater = Updater.get(context)
         when (intent.action) {
-            UpdateNotice.ACTION_INSTALL -> updater.install()
-            UpdateNotice.ACTION_LATER -> updater.later()
+            UpdateNotice.ACTION_INSTALL -> updater.install(key)
+            UpdateNotice.ACTION_LATER -> updater.later(key)
         }
     }
 }

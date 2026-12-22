@@ -1,5 +1,8 @@
 package fi.voima.thor.panel.theme
 
+import androidx.annotation.StringRes
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -57,21 +60,22 @@ object PanelThemeId {
     }
 }
 
-/** A named colour swatch: an accent preset, or one of the Custom theme's colours. */
+/** A named accent colour. */
 data class AccentPreset(
-    val name: String,
+    @StringRes private val nameRes: Int,
     val color: Color,
 ) {
+    val name: String get() = str(nameRes)
     val argb: Int get() = color.toArgb()
 }
 
-/** The Custom theme's colours as ARGB, each picked from [PanelThemes.CUSTOM_BACKGROUNDS], `_CARDS` and `_TEXTS`. */
+/** The Custom theme's colours as ARGB, used as the player picked them. */
 data class CustomThemeColors(val background: Int, val card: Int, val text: Int) {
     companion object {
         val DEFAULT = CustomThemeColors(
-            background = PanelThemes.CUSTOM_BACKGROUNDS[1].argb,
-            card = PanelThemes.CUSTOM_CARDS[1].argb,
-            text = PanelThemes.CUSTOM_TEXTS[0].argb,
+            background = 0xFF121214.toInt(),
+            card = 0xFF1E1E21.toInt(),
+            text = 0xFFFFFFFF.toInt(),
         )
     }
 }
@@ -112,7 +116,7 @@ data class RingGaugeColors(
 /** Complete resolved colour palette for the Thor bottom-screen panel. */
 data class PanelPalette(
     val id: Int,
-    val name: String,
+    @StringRes private val nameRes: Int,
     val isDark: Boolean,
     val isStock: Boolean,
     val supportsCustomAccent: Boolean,
@@ -142,6 +146,8 @@ data class PanelPalette(
     val ringGaugeColors: RingGaugeColors,
     val cardBorder: Color? = null,
 ) {
+    val name: String get() = str(nameRes)
+
     val toastText: Color get() = if (isStock) Color.White else primary
 
     fun toastBackground(cardTransparencyPercent: Int): Color {
@@ -156,7 +162,7 @@ data class PanelPalette(
      * cards and background differ in lightness needs other text there; every other theme returns itself.
      */
     fun onBackground(): PanelPalette {
-        if (PanelThemes.contrast(primary, primaryBackground) >= PanelThemes.MIN_TEXT_CONTRAST) return this
+        if (listOf(primary, secondary).all { PanelThemes.contrast(it, primaryBackground) >= PanelThemes.MIN_TEXT_CONTRAST }) return this
         val text = PanelThemes.readableText(primary, primaryBackground)
         val muted = PanelThemes.mutedText(text, primaryBackground)
         return copy(primary = text, secondary = muted, tertiary = muted, isDark = primaryBackground.luminance() < 0.2f)
@@ -261,61 +267,24 @@ object PanelThemes {
 
     /** Accent presets for Dark and Dark OLED, in display order. */
     val ACCENT_PRESETS: List<AccentPreset> = listOf(
-        AccentPreset("Voimathor blue", Color(0xFF2F74D8)),
-        AccentPreset("Crimson", Color(0xFFCC0000)),
-        AccentPreset("Red", Color(0xFFFF5252)),
-        AccentPreset("Vibrant Orange", Color(0xFFFF760A)),
-        AccentPreset("Deep Orange", Color(0xFFFF7043)),
-        AccentPreset("Orange", Color(0xFFFFA726)),
-        AccentPreset("Amber", Color(0xFFFFCA28)),
-        AccentPreset("Green", Color(0xFF66BB6A)),
-        AccentPreset("Teal", Color(0xFF26A69A)),
-        AccentPreset("Cyan Teal", Color(0xFF03DAC5)),
-        AccentPreset("Light Blue", Color(0xFF29B6F6)),
-        AccentPreset("Blue", Color(0xFF42A5F5)),
-        AccentPreset("Deep Purple", Color(0xFF7E57C2)),
-        AccentPreset("Pink", Color(0xFFEC407A)),
-    )
-
-    /** Backgrounds for the Custom theme, dark ones first. */
-    val CUSTOM_BACKGROUNDS: List<AccentPreset> = listOf(
-        AccentPreset("Black", Color(0xFF000000)),
-        AccentPreset("Graphite", Color(0xFF121214)),
-        AccentPreset("Navy", Color(0xFF0A1628)),
-        AccentPreset("Pine", Color(0xFF0E2419)),
-        AccentPreset("Plum", Color(0xFF1C0F2B)),
-        AccentPreset("Wine", Color(0xFF2B1222)),
-        AccentPreset("Stone", Color(0xFFE6E6E3)),
-        AccentPreset("Sand", Color(0xFFEAE0CC)),
-    )
-
-    /** Card colours for the Custom theme, dark ones first. */
-    val CUSTOM_CARDS: List<AccentPreset> = listOf(
-        AccentPreset("Black", Color(0xFF000000)),
-        AccentPreset("Charcoal", Color(0xFF1E1E21)),
-        AccentPreset("Slate", Color(0xFF2E3640)),
-        AccentPreset("Moss", Color(0xFF163526)),
-        AccentPreset("Violet", Color(0xFF2A1748)),
-        AccentPreset("Berry", Color(0xFF3E1B30)),
-        AccentPreset("White", Color(0xFFFAFAF8)),
-        AccentPreset("Cream", Color(0xFFFAF3E3)),
-    )
-
-    /** Text colours for the Custom theme: light ones for dark cards, dark ones for light cards. */
-    val CUSTOM_TEXTS: List<AccentPreset> = listOf(
-        AccentPreset("White", Color(0xFFFFFFFF)),
-        AccentPreset("Soft white", Color(0xFFE2E4EA)),
-        AccentPreset("Mint", Color(0xFFD6F5E3)),
-        AccentPreset("Peach", Color(0xFFFFE3D6)),
-        AccentPreset("Ink", Color(0xFF141414)),
-        AccentPreset("Brown", Color(0xFF2B2416)),
+        AccentPreset(R.string.voimathor_blue, Color(0xFF2F74D8)),
+        AccentPreset(R.string.crimson, Color(0xFFCC0000)),
+        AccentPreset(R.string.red, Color(0xFFFF5252)),
+        AccentPreset(R.string.vibrant_orange, Color(0xFFFF760A)),
+        AccentPreset(R.string.deep_orange, Color(0xFFFF7043)),
+        AccentPreset(R.string.orange, Color(0xFFFFA726)),
+        AccentPreset(R.string.amber, Color(0xFFFFCA28)),
+        AccentPreset(R.string.green, Color(0xFF66BB6A)),
+        AccentPreset(R.string.teal, Color(0xFF26A69A)),
+        AccentPreset(R.string.cyan_teal, Color(0xFF03DAC5)),
+        AccentPreset(R.string.light_blue, Color(0xFF29B6F6)),
+        AccentPreset(R.string.blue, Color(0xFF42A5F5)),
+        AccentPreset(R.string.deep_purple, Color(0xFF7E57C2)),
+        AccentPreset(R.string.pink, Color(0xFFEC407A)),
     )
 
     /** WCAG AA for body text, which every theme's primary and secondary text meets on its cards. */
     const val MIN_TEXT_CONTRAST: Float = 4.5f
-
-    /** WCAG's floor for shapes such as the accent's slider fills and gauge arcs against the cards. */
-    const val MIN_ACCENT_CONTRAST: Float = 3f
 
     /** [text] when it reads on [card], else white or ink, whichever reads better. */
     fun readableText(text: Color, card: Color): Color =
@@ -330,7 +299,7 @@ object PanelThemes {
     /** Stock Dark (ID 4). */
     val STOCK_DARK: PanelPalette = PanelPalette(
         id = PanelThemeId.STOCK_DARK,
-        name = "Dark (Stock)",
+        nameRes = R.string.dark_stock,
         isDark = true,
         isStock = true,
         supportsCustomAccent = false,
@@ -369,7 +338,7 @@ object PanelThemes {
     /** Stock Light (ID 3). */
     val STOCK_LIGHT: PanelPalette = PanelPalette(
         id = PanelThemeId.STOCK_LIGHT,
-        name = "Light (Stock)",
+        nameRes = R.string.light_stock,
         isDark = false,
         isStock = true,
         supportsCustomAccent = false,
@@ -438,7 +407,7 @@ object PanelThemes {
             PanelThemeId.CUSTOM -> customTheme(customColors, customAccent)
             PanelThemeId.DARK -> customPalette(
                 id = PanelThemeId.DARK,
-                name = "Dark",
+                nameRes = R.string.dark,
                 supportsCustomAccent = true,
                 primaryBackground = Color(0xFF121214),
                 panelBackground = Color(0xFF1E1E21),
@@ -451,7 +420,7 @@ object PanelThemes {
             )
             PanelThemeId.DARK_OLED -> customPalette(
                 id = PanelThemeId.DARK_OLED,
-                name = "Dark OLED",
+                nameRes = R.string.dark_oled,
                 supportsCustomAccent = true,
                 primaryBackground = Color(0xFF000000),
                 panelBackground = Color(0xFF000000),
@@ -466,7 +435,7 @@ object PanelThemes {
             )
             PanelThemeId.FOREST -> customPalette(
                 id = PanelThemeId.FOREST,
-                name = "Forest",
+                nameRes = R.string.forest,
                 primaryBackground = Color(0xFF0E2419),
                 panelBackground = Color(0xFF163526),
                 fourth = Color(0xFF1F4733),
@@ -478,7 +447,7 @@ object PanelThemes {
             )
             PanelThemeId.STEEL -> customPalette(
                 id = PanelThemeId.STEEL,
-                name = "Steel",
+                nameRes = R.string.steel,
                 primaryBackground = Color(0xFF2A3038),
                 panelBackground = Color(0xFF38404A),
                 fourth = Color(0xFF47505C),
@@ -490,7 +459,7 @@ object PanelThemes {
             )
             PanelThemeId.SUNSET -> customPalette(
                 id = PanelThemeId.SUNSET,
-                name = "Sunset",
+                nameRes = R.string.sunset,
                 primaryBackground = Color(0xFF2B1222),
                 panelBackground = Color(0xFF3E1B30),
                 fourth = Color(0xFF522540),
@@ -502,7 +471,7 @@ object PanelThemes {
             )
             PanelThemeId.AURORA -> customPalette(
                 id = PanelThemeId.AURORA,
-                name = "Aurora",
+                nameRes = R.string.aurora,
                 primaryBackground = Color(0xFF071A2B),
                 panelBackground = Color(0xFF0C2740),
                 fourth = Color(0xFF123555),
@@ -514,7 +483,7 @@ object PanelThemes {
             )
             PanelThemeId.PHOSPHOR -> customPalette(
                 id = PanelThemeId.PHOSPHOR,
-                name = "Phosphor",
+                nameRes = R.string.phosphor,
                 primaryBackground = Color(0xFF050805),
                 panelBackground = Color(0xFF0B110B),
                 fourth = Color(0xFF142014),
@@ -526,7 +495,7 @@ object PanelThemes {
             )
             PanelThemeId.GOLD -> customPalette(
                 id = PanelThemeId.GOLD,
-                name = "Gold",
+                nameRes = R.string.gold,
                 primaryBackground = Color(0xFF17120A),
                 panelBackground = Color(0xFF251C0E),
                 fourth = Color(0xFF342814),
@@ -538,7 +507,7 @@ object PanelThemes {
             )
             PanelThemeId.DUSK -> customPalette(
                 id = PanelThemeId.DUSK,
-                name = "Dusk",
+                nameRes = R.string.dusk,
                 primaryBackground = Color(0xFF181926),
                 panelBackground = Color(0xFF24273A),
                 fourth = Color(0xFF363A4F),
@@ -550,7 +519,7 @@ object PanelThemes {
             )
             PanelThemeId.SAKURA -> customPalette(
                 id = PanelThemeId.SAKURA,
-                name = "Sakura",
+                nameRes = R.string.sakura,
                 primaryBackground = Color(0xFFF6E4EA),
                 panelBackground = Color(0xFFFFF7F9),
                 fourth = Color(0xFFF0D5DE),
@@ -562,7 +531,7 @@ object PanelThemes {
             )
             PanelThemeId.ARCADE -> customPalette(
                 id = PanelThemeId.ARCADE,
-                name = "Arcade",
+                nameRes = R.string.arcade,
                 primaryBackground = Color(0xFF140A26),
                 panelBackground = Color(0xFF21103D),
                 fourth = Color(0xFF2E1752),
@@ -574,7 +543,7 @@ object PanelThemes {
             )
             PanelThemeId.PAPER -> customPalette(
                 id = PanelThemeId.PAPER,
-                name = "Paper",
+                nameRes = R.string.paper,
                 primaryBackground = Color(0xFFE8E8E6),
                 panelBackground = Color(0xFFFAFAF8),
                 fourth = Color(0xFFE0E0DD),
@@ -586,7 +555,7 @@ object PanelThemes {
             )
             PanelThemeId.SAND -> customPalette(
                 id = PanelThemeId.SAND,
-                name = "Sand",
+                nameRes = R.string.sand,
                 primaryBackground = Color(0xFFEAE0CC),
                 panelBackground = Color(0xFFFAF5EA),
                 fourth = Color(0xFFE6DAC2),
@@ -603,7 +572,7 @@ object PanelThemes {
     /** Voimathor light palette (ID 111), matching the main app's surface and accent tokens. */
     private val VOIMATHOR_PALETTE: PanelPalette = PanelPalette(
         id = PanelThemeId.VOIMATHOR,
-        name = "Voimathor",
+        nameRes = R.string.voimathor,
         isDark = false,
         isStock = false,
         supportsCustomAccent = false,
@@ -642,13 +611,15 @@ object PanelThemes {
     )
 
     /** A titled group of themes in the pickers. */
-    data class ThemeGroup(val title: String, val ids: List<Int>)
+    data class ThemeGroup(@StringRes private val titleRes: Int, val ids: List<Int>) {
+        val title: String get() = str(titleRes)
+    }
 
     /** Every theme the pickers offer, grouped, in display order. Both panel styles offer the same list. */
     val THEME_GROUPS: List<ThemeGroup> = listOf(
-        ThemeGroup("Voimathor", listOf(PanelThemeId.VOIMATHOR, PanelThemeId.DARK, PanelThemeId.DARK_OLED, PanelThemeId.CUSTOM)),
+        ThemeGroup(R.string.voimathor, listOf(PanelThemeId.VOIMATHOR, PanelThemeId.DARK, PanelThemeId.DARK_OLED, PanelThemeId.CUSTOM)),
         ThemeGroup(
-            "Palettes",
+            R.string.palettes,
             listOf(
                 PanelThemeId.FOREST,
                 PanelThemeId.STEEL,
@@ -663,34 +634,33 @@ object PanelThemes {
                 PanelThemeId.SAND,
             ),
         ),
-        ThemeGroup("Stock", listOf(PanelThemeId.FOLLOW_SYSTEM, PanelThemeId.STOCK_LIGHT, PanelThemeId.STOCK_DARK)),
+        ThemeGroup(R.string.stock, listOf(PanelThemeId.FOLLOW_SYSTEM, PanelThemeId.STOCK_LIGHT, PanelThemeId.STOCK_DARK)),
     )
 
     val ALL_THEME_IDS: List<Int> = THEME_GROUPS.flatMap { it.ids }
 
     /** The picker name for [themeId]. */
     fun name(themeId: Int): String = when (PanelThemeId.RETIRED[themeId] ?: themeId) {
-        PanelThemeId.FOLLOW_SYSTEM -> "Follow system"
-        PanelThemeId.STOCK_LIGHT -> "Stock light"
-        PanelThemeId.STOCK_DARK -> "Stock dark"
+        PanelThemeId.FOLLOW_SYSTEM -> str(R.string.follow_system)
+        PanelThemeId.STOCK_LIGHT -> str(R.string.stock_light)
+        PanelThemeId.STOCK_DARK -> str(R.string.stock_dark)
         else -> resolve(themeId).name
     }
 
     /**
-     * The Custom theme from the player's swatches. Text that would not read on the cards becomes white or ink
-     * ([readableText]); the muted text is the text eased toward the card as far as it still reads; a card as dark as
-     * the background gets a hairline border so it still shows.
+     * The Custom theme in the player's own colours. The muted text is the text eased toward the card as far as it still
+     * reads; a card as dark as the background gets a hairline border so it still shows.
      */
     private fun customTheme(colors: CustomThemeColors, accent: Color): PanelPalette {
         val background = Color(colors.background)
         val card = Color(colors.card)
-        val text = readableText(Color(colors.text), card)
+        val text = Color(colors.text)
         val muted = mutedText(text, card)
         // The cards carry the text, so they decide whether the theme counts as dark.
         val dark = card.luminance() < 0.2f
         return customPalette(
             id = PanelThemeId.CUSTOM,
-            name = "Custom",
+            nameRes = R.string.custom,
             supportsCustomAccent = true,
             primaryBackground = background,
             panelBackground = card,
@@ -708,7 +678,7 @@ object PanelThemes {
 
     private fun customPalette(
         id: Int,
-        name: String,
+        @StringRes nameRes: Int,
         primaryBackground: Color,
         panelBackground: Color,
         fourth: Color,
@@ -728,7 +698,7 @@ object PanelThemes {
         val solidAccent = VerticalFillSpec(baseColor = accent)
         return PanelPalette(
             id = id,
-            name = name,
+            nameRes = nameRes,
             isDark = isDark,
             isStock = false,
             supportsCustomAccent = supportsCustomAccent,

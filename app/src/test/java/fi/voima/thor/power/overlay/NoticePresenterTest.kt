@@ -109,8 +109,17 @@ class NoticePresenterTest {
 
     @Test fun withoutAWindowTheNoticeGoesToTheSystemToast() = runTest {
         canAttach = false
-        presenter().show("Couldn’t update wallpaper")
+        val p = presenter()
+        p.show("Couldn’t update wallpaper")
         assertEquals(listOf("Couldn’t update wallpaper"), fallbacks)
+        assertTrue(created.single().removed)
+
+        // Once overlay permission is granted later, the next notice attaches a fresh banner window instead of sticking to Toast.
+        canAttach = true
+        p.show("Saved last 30 s")
+        assertEquals(listOf("Couldn’t update wallpaper"), fallbacks)
+        assertEquals(2, created.size)
+        assertTrue(created.last().shown)
     }
 
     @Test fun aForgottenWindowIsRemovedAndBuiltAgain() = runTest {

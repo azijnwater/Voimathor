@@ -8,7 +8,7 @@ import java.io.BufferedInputStream
 import java.io.InputStream
 
 /**
- * Follows gamepad key records for the button shortcut and for capturing a new one (section 10). Only the shortcut's
+ * Follows gamepad key records for the button shortcut and for capturing a new one. Only the shortcut's
  * own codes are tracked, and capture takes only gamepad buttons, so other keys are never reported.
  */
 class ChordTracker(private val now: () -> Long) {
@@ -190,7 +190,7 @@ class ButtonWatcher(
 
     private fun read(stream: InputStream) {
         runCatching {
-            InputRecord.readAll(BufferedInputStream(stream, InputRecord.SIZE * 64)) { r ->
+            InputRecord.readAll(BufferedInputStream(stream, InputRecord.SIZE * 64), keysOnly = true) { r ->
                 onRecord(r)?.let { emit(it) }
             }
         }

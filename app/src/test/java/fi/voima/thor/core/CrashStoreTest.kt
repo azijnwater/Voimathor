@@ -16,6 +16,23 @@ class CrashStoreTest {
         assertEquals(emptyList<Crash>(), store().all())
     }
 
+    @Test fun threadNamesAreBoundedAndScrubbedOnDiskIncludingOlderEntries() {
+        val file = tmp.root.resolve("crashes.txt")
+        file.writeText("10\nsync person@example.org\njava.lang.Error\nold trace")
+        val name = "worker 192.168.1.23 " + "x".repeat(275) + " private@example.org"
+        store().record(name, IllegalStateException("failed"))
+
+        assertEquals(listOf("worker <ip> " + "x".repeat(275), "sync <email>"), store().all().map { it.thread })
+        val saved = file.readText()
+        assertTrue("the stored names still contain private data", "@" !in saved && "192.168" !in saved && "private" !in saved)
+    }
+
+    @Test fun aLongMessageCannotLeavePartOfAnAddressInTheCrashFile() {
+        val padding = "x".repeat(260)
+        store().record("main", IllegalStateException("$padding private@example.org"))
+        assertEquals("java.lang.IllegalStateException: $padding", store().all().single().trace.lines().first())
+    }
+
     @Test fun keepsTheLastThreeNewestFirstAcrossReloads() {
         listOf("one", "two", "three", "four").forEach {
             store().record("main", IllegalStateException(it))
@@ -43,5 +60,21 @@ class CrashStoreTest {
         store().record("main", short)
         val trace = store().all().first().trace
         assertTrue(trace, "Caused by: java.lang.RuntimeException: mail me at <email>" in trace)
+    }
+
+    @Test fun anIpAddressAcrossTheLineLimitIsOmitted() {
+        val padding = "x".repeat(252)
+        store().record("main", IllegalStateException("$padding host 192.168.42.199"))
+        assertEquals("java.lang.IllegalStateException: $padding host", store().all().single().trace.lines().first())
+    }
+
+    @Test fun failedMoveDeletesTemporaryFile() {
+        val target = tmp.root.resolve("crashes-dir").apply { mkdirs() }
+        target.resolve("keep").writeText("non-empty")
+        val tmpFile = tmp.root.resolve("crashes-dir.tmp")
+
+        CrashStore(target) { now }.record("main", IllegalStateException("boom"))
+
+        assertTrue("temporary crash file should be removed when move fails", !tmpFile.exists())
     }
 }

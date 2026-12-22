@@ -1,5 +1,6 @@
 package fi.voima.thor.sleep
 
+import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.sleep.DeepDoze.Companion.HOLD
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -392,17 +393,40 @@ class DeepDozeTest {
         assertEquals(listOf("unset", "unset"), DeepDoze.earlierWindows(""))
     }
 
+    /** Through the real root client, which reads the bare "null" of an unset key as no output. */
     @Test fun rootDozeParsesTheThorsReplies() {
-        val replies = mapOf(
-            "dumpsys deviceidle | grep -E 'mDeepEnabled|mForceIdle' | tr '\\n' ' '" to "  mLightEnabled=false  mDeepEnabled=true   mForceIdle=false ",
-            "device_config get device_idle idle_to" to "null",
-            "device_config get device_idle max_idle_to" to "21600000",
-        )
-        val doze = RootDoze { Result.success(replies[it]) }
+        val config = mapOf("idle_to" to "null", "max_idle_to" to "21600000")
+        val root = RootClient({ command ->
+            val key = config.keys.firstOrNull { command.endsWith("device_idle $it)") || command.endsWith("device_idle $it") }
+            when {
+                key != null && command.startsWith("echo =$(") -> "=${config[key]}\n"
+                key != null -> "${config[key]}\n"
+                command.startsWith("dumpsys deviceidle |") -> "  mLightEnabled=false  mDeepEnabled=true   mForceIdle=false "
+                else -> ""
+            }.toByteArray()
+        })
+        val doze = RootDoze(root)
         assertEquals(DozeState(deepEnabled = true, forced = false), doze.read())
         assertEquals(DeepDoze.UNSET, doze.constant("idle_to"))
         assertEquals("21600000", doze.constant("max_idle_to"))
         assertNull(RootDoze { Result.success("") }.read())
+        assertNull("a command that printed nothing is unknown", RootDoze { Result.success("=") }.constant("idle_to"))
+        assertNull(RootDoze { Result.success(null) }.constant("idle_to"))
         assertNull(RootDoze { Result.failure(Exception()) }.constant("idle_to"))
+    }
+
+    /** Qualcomm's compile pass reads the property as Doze starts; the same root command puts it back. */
+    @Test fun forcingSkipsTheVendorsAppCompile() {
+        val sent = mutableListOf<String>()
+        RootDoze { sent += it; Result.success("Now forced in to deep idle mode") }.force()
+        val steps = sent.single().split("; ")
+        assertEquals(
+            listOf(
+                "p=\$(getprop pm.dexopt.bg-dexopt)", "setprop pm.dexopt.bg-dexopt speed",
+                "dumpsys deviceidle force-idle deep", "sleep 1", "setprop pm.dexopt.bg-dexopt \"\$p\"",
+            ),
+            steps,
+        )
+        assertTrue("fits the root service", sent.single().length < 250)
     }
 }

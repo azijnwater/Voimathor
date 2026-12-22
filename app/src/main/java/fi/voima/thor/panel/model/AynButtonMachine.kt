@@ -41,8 +41,8 @@ data class AynButtonState(
  *    If long-press is enabled and the bottom screen is not already blanked, blanks the bottom screen.
  * 4. `!keyActionDown` (release):
  *    - If `longPressConsumed`, clears it and returns no-op.
+ *    - If `bottomScreenBlanked`, wakes the bottom screen back to Dual Screen, even when short press is disabled.
  *    - If `!shortPressEnabled`, returns no-op.
- *    - If `bottomScreenBlanked`, wakes the bottom screen back to Dual Screen.
  *    - Otherwise toggles the panel with a `200 ms` debounce.
  */
 object AynButtonMachine {
@@ -97,5 +97,36 @@ object AynButtonMachine {
             nextState = state.copy(lastShortPressAtMs = nowElapsedMs),
             action = AynButtonAction.TOGGLE_PANEL,
         )
+    }
+}
+
+/**
+ * The AYN press that ends "Turn off displays" does nothing else. Two reports of it arrive, in either order: the worker's
+ * key watcher, which turns the displays on, and the firmware's broadcast, which would open the panel.
+ */
+class WakePress {
+    private var wokenAtMs: Long? = null
+    private var held = false
+
+    /** The key watcher turned the displays on. */
+    fun wokenByKey(nowMs: Long) {
+        wokenAtMs = nowMs
+    }
+
+    /** True while a broadcast belongs to that press, up to and including its release. */
+    fun owns(keyActionDown: Boolean, displaysOff: Boolean, nowMs: Long): Boolean {
+        if (keyActionDown) {
+            val woken = wokenAtMs
+            if (displaysOff || (woken != null && nowMs - woken < SAME_PRESS_MS)) held = true
+            wokenAtMs = null
+        }
+        val owned = held || displaysOff
+        if (!keyActionDown) held = false
+        return owned
+    }
+
+    companion object {
+        /** How far the broadcast can trail the key itself. */
+        const val SAME_PRESS_MS: Long = 500L
     }
 }

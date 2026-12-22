@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.controls
 
+import fi.voima.thor.power.device.FanNodes
+import fi.voima.thor.power.device.ProcMeminfo
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -17,6 +19,8 @@ class TelemetryCollectorTest {
     private class FakeTelemetryDataSource : TelemetryDataSource {
         val files = mutableMapOf<String, String>()
         var fanSpeedRatio: Float = 0f
+        override var cpuThermalZone: String = TelemetryParsers.THERMAL_ZONE_48
+        override var hasFanNodes: Boolean = true
         var perGameFps: Float? = null
         var surfaceFlingerFlips: Long? = null
         var systemMemory: SystemMemoryBytes? = null
@@ -36,11 +40,75 @@ class TelemetryCollectorTest {
             batchCalls += paths
             return paths.map { files[it] }
         }
-        override fun readFanSpeedPercentage(): Float { fanCalls++; return fanSpeedRatio }
-        override fun readPerGameFps(): Float? { perGameFpsCalls++; return perGameFps }
+        /** Runs while a read is under way, as when a helper is slow and the panel closes meanwhile. */
+        var duringRead: () -> Unit = {}
+        override fun readFanSpeedPercentage(): Float { fanCalls++; duringRead(); return fanSpeedRatio }
+        override fun readPerGameFps(): Float? { perGameFpsCalls++; duringRead(); return perGameFps }
         override fun readSurfaceFlingerFlips(): Long? { flipCalls++; return surfaceFlingerFlips }
-        override fun readSystemMemory(): SystemMemoryBytes? = systemMemory
+        var systemMemoryCalls = 0
+        override fun readSystemMemory(): SystemMemoryBytes? { systemMemoryCalls++; return systemMemory }
         override fun elapsedRealtimeMs(): Long = nowMs
+    }
+
+    @Test
+    fun `a read that ends after the panel closed leaves no value behind`() = runTest {
+        val source = FakeTelemetryDataSource().apply {
+            perGameFps = 58f
+            files[TelemetryParsers.CPU7_INFO_CUR_FREQ] = "1800000"
+        }
+        val collector = TelemetryCollector(source, this, StandardTestDispatcher(testScheduler))
+        fun open(fps: Boolean, sensors: Boolean) = collector.update(fps, sensors, { true }, { false }, { 60 })
+
+        source.duringRead = { collector.stop() }
+        open(fps = true, sensors = false)
+        advanceTimeBy(3_000)
+        assertEquals(1, source.perGameFpsCalls)
+        assertEquals(0, collector.snapshot.value.fps)
+        assertEquals(emptyList<Float>(), collector.snapshot.value.frameTimesMs)
+
+        open(fps = false, sensors = true)
+        advanceTimeBy(3_000)
+        assertEquals(1, source.fanCalls)
+        assertEquals(0f, collector.snapshot.value.cpuCurFreqMhz, 0f)
+
+        // Only one of the two is hidden: that one stays empty, the other goes on.
+        source.duringRead = { if (source.perGameFpsCalls == 2) open(fps = false, sensors = true) }
+        open(fps = true, sensors = true)
+        advanceTimeBy(3_000)
+        assertEquals(0, collector.snapshot.value.fps)
+        assertEquals(1800f, collector.snapshot.value.cpuCurFreqMhz, 0f)
+        collector.stop()
+    }
+
+    /** AYN's fan service does root work for every question, so it is asked only when the fan's own files say nothing. */
+    @Test
+    fun `the fan speed comes from its files and only without them from the vendor service`() = runTest {
+        val source = FakeTelemetryDataSource().apply {
+            fanSpeedRatio = 0.5f
+            files[FanNodes.DUTY] = "44000\n"
+            files[FanNodes.PERIOD] = "50000\n"
+        }
+        val collector = TelemetryCollector(source, this, StandardTestDispatcher(testScheduler))
+        collector.pollHardwareMetricsOnce(useScalingFreq = false)
+        assertEquals(88, collector.snapshot.value.fanPercent)
+        assertEquals(0, source.fanCalls)
+
+        source.files[FanNodes.DUTY] = "0"
+        collector.pollHardwareMetricsOnce(useScalingFreq = false)
+        assertEquals(0, collector.snapshot.value.fanPercent)
+        assertEquals(0, source.fanCalls)
+
+        source.files.remove(FanNodes.DUTY)
+        collector.pollHardwareMetricsOnce(useScalingFreq = false)
+        assertEquals(50, collector.snapshot.value.fanPercent)
+        assertEquals(1, source.fanCalls)
+
+        // Another model: the same path could be some other output.
+        source.files[FanNodes.DUTY] = "44000"
+        source.hasFanNodes = false
+        collector.pollHardwareMetricsOnce(useScalingFreq = false)
+        assertEquals(50, collector.snapshot.value.fanPercent)
+        assertFalse(source.batchCalls.last().contains(FanNodes.DUTY))
     }
 
     // --- Pure parser tests ---
@@ -90,12 +158,12 @@ class TelemetryCollectorTest {
         """.trimIndent()
         // 11.52 GB raw total -> 12 GB nominal; 50% available -> 6.00 GB used of 12.0 GB
         val fallback = SystemMemoryBytes(totalBytes = 11_520_000_000L, availableBytes = 4_000_000_000L)
-        val (used, total) = TelemetryParsers.parseRamUsageGb(memInfo, fallback)!!
+        val (used, total) = TelemetryParsers.ramUsageGb(ProcMeminfo.parse(memInfo), fallback)!!
         assertEquals(12.0f, total, 0.01f)
         assertEquals(6.0f, used, 0.01f)
 
         // Fallback to ActivityManager.MemoryInfo when /proc/meminfo is unavailable
-        val (fbUsed, fbTotal) = TelemetryParsers.parseRamUsageGb(null, fallback)!!
+        val (fbUsed, fbTotal) = TelemetryParsers.ramUsageGb(null, fallback)!!
         assertEquals(12.0f, fbTotal, 0.01f)
         assertTrue(fbUsed in 7.8f..7.9f)
     }
@@ -138,6 +206,20 @@ class TelemetryCollectorTest {
     }
 
     // --- Collector polling & lifecycle tests ---
+
+    @Test
+    fun `the CPU temperature comes from the zone the device names`() = runTest {
+        val ds = FakeTelemetryDataSource().apply {
+            cpuThermalZone = "/sys/class/thermal/thermal_zone7"
+            files["/sys/class/thermal/thermal_zone7/type"] = "cpu-0-0-step"
+            files["/sys/class/thermal/thermal_zone7/temp"] = "52000"
+            files[TelemetryParsers.THERMAL_ZONE_48_TYPE] = "cpuss-0-usr"
+            files[TelemetryParsers.THERMAL_ZONE_48_TEMP] = "61200"
+        }
+        val collector = TelemetryCollector(ds, scope = this, ioDispatcher = StandardTestDispatcher(testScheduler))
+        collector.pollHardwareMetricsOnce(useScalingFreq = false)
+        assertEquals(52f, collector.snapshot.value.cpuTempC, 0.01f)
+    }
 
     @Test
     fun `collector polls accurate FPS and hardware metrics and zeroes ring gauges on stop`() = runTest {
@@ -259,6 +341,30 @@ class TelemetryCollectorTest {
     }
 
     @Test
+    fun `CPU gauge follows the next core while the fastest one is offline`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val ds = FakeTelemetryDataSource().apply {
+            files[TelemetryParsers.CPU7_INFO_CUR_FREQ] = "595200"
+            files[TelemetryParsers.CPU7_ONLINE] = "1"
+        }
+        val collector = TelemetryCollector(ds, scope = this, ioDispatcher = dispatcher)
+        collector.pollHardwareMetricsOnce(useScalingFreq = false)
+        assertEquals(595.2f, collector.snapshot.value.cpuCurFreqMhz, 0.01f)
+
+        // As the Thor reads with core 7 offline: no clock, an old scaling value and no limit.
+        ds.files[TelemetryParsers.CPU7_ONLINE] = "0\n"
+        ds.files[TelemetryParsers.CPU7_INFO_CUR_FREQ] = "<unknown>"
+        ds.files[TelemetryParsers.CPU7_SCALING_CUR_FREQ] = "3187200"
+        ds.files[TelemetryParsers.CPU3_INFO_CUR_FREQ] = "1171200"
+        ds.files[TelemetryParsers.CPU3_SCALING_CUR_FREQ] = "2803200"
+        ds.files[TelemetryParsers.CPU3_DCVSH_FREQ_LIMIT] = "2016000"
+        collector.pollHardwareMetricsOnce(useScalingFreq = false)
+        assertEquals(1171.2f, collector.snapshot.value.cpuCurFreqMhz, 0.01f)
+        collector.pollHardwareMetricsOnce(useScalingFreq = true)
+        assertEquals(2016f, collector.snapshot.value.cpuCurFreqMhz, 0.01f)
+    }
+
+    @Test
     fun `hardware metrics poll reads all sysfs and procfs nodes in one batched call`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val ds = FakeTelemetryDataSource().apply {
@@ -275,16 +381,16 @@ class TelemetryCollectorTest {
         }
         val collector = TelemetryCollector(ds, scope = this, ioDispatcher = dispatcher)
 
-        // First poll includes thermal_zone48/type + temp + 8 metrics in 1 batch, 0 individual reads.
+        // First poll includes thermal_zone48/type + temp + 11 metrics in 1 batch, 0 individual reads.
         collector.pollHardwareMetricsOnce(useScalingFreq = false)
         assertEquals(1, ds.batchCalls.size)
-        assertEquals(10, ds.batchCalls[0].size)
+        assertEquals(13, ds.batchCalls[0].size)
         assertTrue(ds.singleCalls.isEmpty())
 
-        // Subsequent poll skips thermal_zone48/type -> 9 paths in 1 batch, 0 individual reads.
+        // Subsequent poll skips thermal_zone48/type -> 12 paths in 1 batch, 0 individual reads.
         collector.pollHardwareMetricsOnce(useScalingFreq = false)
         assertEquals(2, ds.batchCalls.size)
-        assertEquals(9, ds.batchCalls[1].size)
+        assertEquals(12, ds.batchCalls[1].size)
         assertTrue(ds.singleCalls.isEmpty())
     }
 
@@ -364,5 +470,49 @@ class TelemetryCollectorTest {
         assertEquals(fanCountAtHide, ds.fanCalls)
 
         collector.stop()
+    }
+
+    @Test
+    fun `total memory is asked for once and free memory comes from meminfo`() = runTest {
+        val source = FakeTelemetryDataSource().apply {
+            systemMemory = SystemMemoryBytes(11_520_000_000L, 5_000_000_000L)
+            files[TelemetryParsers.PROC_MEMINFO] = "MemTotal: 1000 kB\nMemAvailable: 500 kB\n"
+        }
+        val collector = TelemetryCollector(source, backgroundScope, StandardTestDispatcher(testScheduler))
+
+        repeat(5) { collector.pollHardwareMetricsOnce(useScalingFreq = false) }
+        assertEquals(1, source.systemMemoryCalls)
+        assertEquals(12f, collector.snapshot.value.ramTotalGb, 0.01f)
+        assertEquals(6f, collector.snapshot.value.ramUsedGb, 0.01f)
+
+        // Without meminfo Android's own free memory is the reading, so it has to be fresh.
+        source.files.remove(TelemetryParsers.PROC_MEMINFO)
+        source.systemMemory = SystemMemoryBytes(11_520_000_000L, 2_880_000_000L)
+        collector.pollHardwareMetricsOnce(useScalingFreq = false)
+        assertEquals(9f, collector.snapshot.value.ramUsedGb, 0.01f)
+    }
+
+    @Test
+    fun `unreadable meminfo shows Android's own fresh memory`() = runTest {
+        val invalidReadings = listOf(
+            "garbage",
+            "MemTotal: 1000 kB\n",
+            "MemTotal: 0 kB\nMemAvailable: 0 kB\n",
+            "MemTotal: 1000 kB\nMemAvailable: 1001 kB\n",
+        )
+        for (broken in invalidReadings) {
+            val source = FakeTelemetryDataSource().apply {
+                systemMemory = SystemMemoryBytes(11_520_000_000L, 5_760_000_000L)
+                files[TelemetryParsers.PROC_MEMINFO] = "MemTotal: 1000 kB\nMemAvailable: 500 kB\n"
+            }
+            val collector = TelemetryCollector(source, backgroundScope, StandardTestDispatcher(testScheduler))
+            collector.pollHardwareMetricsOnce(useScalingFreq = false)
+            assertEquals(6f, collector.snapshot.value.ramUsedGb, 0.01f)
+
+            source.files[TelemetryParsers.PROC_MEMINFO] = broken
+            source.systemMemory = SystemMemoryBytes(11_520_000_000L, 2_880_000_000L)
+            collector.pollHardwareMetricsOnce(useScalingFreq = false)
+            assertEquals(broken, 9f, collector.snapshot.value.ramUsedGb, 0.01f)
+        }
     }
 }

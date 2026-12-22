@@ -29,6 +29,10 @@ val voimaVersionCode: Int = providers.gradleProperty("voimathor.versionCode").or
 // From 1.1.1 a switch to Stable saves them as shares first (PowerStore.saveAsScreenShares), so it is 1 again.
 val settingsFormat = 1
 
+// The Thor Lite test build: -Pvoimathor.lite=true makes a build that runs only on the Thor Lite. Every other build runs
+// only on the Base, Pro and Max. The APK carries which one it is as meta-data, so a finished APK can be checked.
+val lite: Boolean = providers.gradleProperty("voimathor.lite").getOrElse("false").toBooleanStrict()
+
 // The GitHub API the updater asks. A local test server for the updater sets it to an http:// address; then that one
 // host may be reached without TLS. Normal builds keep api.github.com and no cleartext.
 val updateApi: String = providers.gradleProperty("voimathor.updateApi").getOrElse("https://api.github.com").trimEnd('/')
@@ -66,6 +70,8 @@ android {
         buildConfigField("String", "UPDATE_API", "\"$updateApi\"")
         buildConfigField("int", "SETTINGS_FORMAT", "$settingsFormat")
         manifestPlaceholders["settingsFormat"] = settingsFormat
+        buildConfigField("boolean", "THOR_LITE", "$lite")
+        manifestPlaceholders["builtFor"] = if (lite) "LITE" else "THOR"
     }
 
     signingConfigs {
@@ -88,7 +94,7 @@ android {
             signingConfig = signingConfigs.findByName("voimathor")
         }
     }
-    // Release lint over the three built-in modules takes minutes on the shared server; debug builds are what gets tested.
+    // Release lint takes minutes on a small build machine; debug builds are what gets tested.
     lint { checkReleaseBuilds = false }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

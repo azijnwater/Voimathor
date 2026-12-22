@@ -7,7 +7,9 @@ import fi.voima.thor.power.device.Bursts
 import fi.voima.thor.power.device.FrameProbe
 import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.GpuPeriodicity
 import fi.voima.thor.power.device.OverlayLayer
+import fi.voima.thor.power.device.Periodicity
 import fi.voima.thor.power.device.HandBackState
 import fi.voima.thor.power.device.InputDeviceList
 import fi.voima.thor.power.device.Step
@@ -59,12 +61,32 @@ class WireTest {
             Request.Capture(false),
             Request.Frames("com.example.game", 60, 120),
             Request.FramesStop,
+            Request.GameIdentity,
         )
         for (r in requests) {
             val line = r.encode()
             assertTrue("one line: $line", '\n' !in line)
             assertEquals(r, Request.decode(line))
         }
+    }
+
+    @Test fun commandLinesReadAsPsPrintsThem() {
+        val proc = kotlin.io.path.createTempDirectory("proc").toFile()
+        try {
+            fun process(pid: String, cmdline: String?) {
+                val dir = java.io.File(proc, pid).apply { mkdirs() }
+                if (cmdline != null) java.io.File(dir, "cmdline").writeText(cmdline)
+            }
+            process("100", "wine64\u0000C:\\Games\\My Game\\My Game.exe\u0000-windowed\u0000")
+            process("9", "/system/bin/init\u0000second_stage\u0000")
+            process("2", "")
+            process("300", null)
+            process("self", "not a pid")
+            assertEquals(listOf("/system/bin/init second_stage", "wine64 C:\\Games\\My Game\\My Game.exe -windowed"), readCommandLines(proc))
+        } finally {
+            proc.deleteRecursively()
+        }
+        assertEquals(emptyList<String>(), readCommandLines(proc))
     }
 
     @Test fun nullsAndEscapesSurvive() {
@@ -81,6 +103,30 @@ class WireTest {
         assertEquals(HelperPush.Pressed(emptyList()), HelperPush.decode(HelperPush.Pressed(emptyList()).encode()))
         assertNull(HelperPush.decode(Wire.ok("pong")))
         assertNull(HelperPush.decode(Wire.err("bad")))
+    }
+
+    @Test fun frameCodecRejectsNonFiniteDoubles() {
+        for (bad in listOf("NaN", "Infinity", "-Infinity")) {
+            try {
+                FrameCodec.parse(listOf("60", bad, "0"))
+                throw AssertionError("expected ProtocolException for $bad")
+            } catch (_: ProtocolException) {
+                // expected
+            }
+        }
+        val parsed = FrameCodec.parse(
+            listOf(
+                "60", "60.0", "0", "0",
+                "1", "60", "0", "60", "60", "ov", "NaN",
+                "60", "Infinity",
+                "2", "NaN", "5.0",
+                "2", "0.8", "Infinity",
+            ),
+        )!!
+        assertNull(parsed.probe?.overlay)
+        assertNull(parsed.probe?.periodicity)
+        assertNull(parsed.probe?.gpuPeriodicity)
+        assertNull(parsed.overlay)
     }
 }
 
@@ -188,12 +234,37 @@ class FrameReaderTest {
         assertEquals(TimeStats.DUMP_AND_CLEAR, process[1])
     }
 
+    @Test fun retriesEnableAfterTransientNullDump() {
+        var available = false
+        val calls = mutableListOf<List<String>>()
+        val reader = FrameReader { args ->
+            calls += args
+            if (!available) null else if (args == TimeStats.DUMP_AND_CLEAR_ARGS) dump else ""
+        }
+        assertNull(reader.read("com.example.game", 60, 120))
+        available = true
+        val w = reader.read("com.example.game", 60, 120)!!.window
+        assertEquals(60L, w.frames)
+        val enable = listOf("--timestats", "-enable")
+        assertEquals(listOf(enable, enable, TimeStats.DUMP_AND_CLEAR_ARGS), calls)
+    }
+
     @Test fun framesReplyRoundTrips() {
         fun trip(r: FrameRead?) = FrameCodec.parse(Wire.fields(Wire.ok(FrameCodec.fields(r))).drop(1))
         val w = FrameWindow(60, 59.5, 2, 1)
         assertEquals(FrameRead(w), trip(FrameRead(w)))
         assertNull(trip(null))
-        val probed = FrameRead(w, FrameProbe(BufferFates(64, 60), Bursts(120, 62), OverlayLayer("com.fg.app/Overlay#9", 60.0)), FrameWindow(61, 60.5, 0))
+        val probed = FrameRead(
+            w,
+            FrameProbe(
+                BufferFates(64, 60),
+                Bursts(120, 62),
+                OverlayLayer("com.fg.app/Overlay#9", 60.0),
+                Periodicity(2, 0.85, 9.5),
+                GpuPeriodicity(2, 0.80, 2.1),
+            ),
+            FrameWindow(61, 60.5, 0),
+        )
         assertEquals(probed, trip(probed))
         val empty = FrameRead(w, FrameProbe(null, null, null))
         assertEquals(empty, trip(empty))
@@ -201,12 +272,16 @@ class FrameReaderTest {
 
     @Test fun readsTheWindowOfAnOlderHelper() {
         assertEquals(FrameRead(FrameWindow(60, 59.5, 2)), FrameCodec.parse(listOf("60", "59.5", "2")))
+        // 13-field legacy reply (before periodicity/gpuPeriodicity fields).
+        val legacy = listOf("60", "59.5", "2", "1", "1", "64", "0", "120", "62", null, null, null, null)
+        assertEquals(FrameRead(FrameWindow(60, 59.5, 2, 1), FrameProbe(BufferFates(64, 0), Bursts(120, 62), null)), FrameCodec.parse(legacy))
     }
 
     @Test fun framesRequestRoundTripsAndOlderRequestsStillDecode() {
-        val r = Request.Frames("com.example.game", 60, 120, probe = true, overlay = "Overlay#9")
+        val r = Request.Frames("com.example.game", 60, 120, probe = true, overlay = "Overlay#9", gpuSweep = true)
         assertEquals(r, Request.decode(r.encode()))
         assertEquals(Request.Frames("com.example.game", 60, 120), Request.decode("frames\tcom.example.game\t60\t120"))
+        assertEquals(Request.Frames("com.example.game", 60, 120, probe = true, overlay = "Overlay#9"), Request.decode("frames\tcom.example.game\t60\t120\t1\tOverlay#9"))
     }
 
     @Test fun staleLatencyLayerIsClearedSoNewSurfaceViewIsFoundWithoutDoubleDump() {
@@ -361,6 +436,39 @@ class ConnectionTest {
         pad.close()
     }
 
+    @Test fun steadyFanReschedulesTickerForShorterComboHold() {
+        val ticking = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
+        helper.onTickNeeded = { ticking += it }
+        val serving = startServing()
+        val period = fi.voima.thor.power.device.FanNodes.period(device)
+        device.fs.files[fi.voima.thor.power.device.FanNodes.DUTY] = "0"
+        send(Request.Fan(period))
+        assertEquals(Wire.ok(), replies.readLine())
+        assertEquals(listOf(true), ticking)
+        assertEquals(Helper.FAST_TICK_MS, helper.tickIntervalMs)
+
+        // Advance ticks until the fan ramp settles at the steady 500 ms interval.
+        repeat(100) {
+            clock.ms += Helper.FAST_TICK_MS
+            helper.tick()
+            if (helper.tickIntervalMs == Helper.STEADY_TICK_MS) return@repeat
+        }
+        assertEquals(Helper.STEADY_TICK_MS, helper.tickIntervalMs)
+
+        // Pressing a 200 ms hold while the fan is steady must ask the ticker to reschedule earlier.
+        send(Request.Holds(listOf(HoldCombo(4, setOf(314, 315), 200))))
+        assertEquals(Wire.ok(), replies.readLine())
+        pad.write(records(key(314, 1), syn(), key(315, 1), syn()))
+        pad.flush()
+        waitFor { ticking.size >= 2 }
+        assertEquals(listOf(true, true), ticking)
+        assertEquals(200L, helper.tickIntervalMs)
+
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        pad.close()
+    }
+
     @Test fun inputHoldsTheButtonReaderWithoutPowerAndReportsLive() {
         var powerHeld = false
         helper.onPowerHeld = { powerHeld = it }
@@ -426,6 +534,20 @@ class ConnectionTest {
         assertEquals("closing doesn't hand back again", before, device.log.size)
     }
 
+    /** Asked every 30 s while such a game runs, so it must not start a shell and `ps`. */
+    @Test fun theGameIdentityStartsNoProcess() {
+        val serving = startServing()
+        device.commandLines = listOf("/system/bin/init", "wine64 C:\\Games\\Hades.exe", "steam.exe SteamLaunch AppId=1145360 -- Hades.exe")
+        send(Request.GameIdentity)
+        assertEquals(Wire.ok("steam:1145360"), replies.readLine())
+        device.commandLines = emptyList()
+        send(Request.GameIdentity)
+        assertEquals(Wire.ok(null), replies.readLine())
+        assertEquals(emptyList<String>(), device.commands())
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+    }
+
     @Test fun handBackSetsSmartWhenTheFanWasDriven() {
         val serving = startServing()
         send(Request.Ledger(HandBackState(fanDriven = true)))
@@ -439,6 +561,15 @@ class ConnectionTest {
         )
     }
 
+    @Test fun handBackPutsTheAynFanModeFromBeforeBack() {
+        val serving = startServing()
+        send(Request.Ledger(HandBackState(fanDriven = true, fanBefore = 5)))
+        assertEquals(Wire.ok(), replies.readLine())
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        assertEquals("settings put system fan_mode 5", device.commands().last { "put system fan_mode" in it })
+    }
+
     @Test fun handBackPutsTheAynPerformanceModeBack() {
         val serving = startServing()
         send(Request.Ledger(HandBackState(perfModeBefore = 2)))
@@ -449,7 +580,7 @@ class ConnectionTest {
     }
 
     @Test fun ledgerFieldsRoundTripThePerformanceMode() {
-        val state = HandBackState(governors = mapOf(0 to "walt"), fanDriven = true, perfModeBefore = 2)
+        val state = HandBackState(governors = mapOf(0 to "walt"), fanDriven = true, fanBefore = 5, perfModeBefore = 2)
         assertEquals(state, LedgerCodec.parse(LedgerCodec.fields(state)))
     }
 

@@ -2,7 +2,7 @@ package fi.voima.thor.lights
 
 import kotlin.math.abs
 
-/** The `Settings.System` keys lights use (section 12). */
+/** The `Settings.System` keys lights use. */
 object LightSettings {
     const val KEY_ENABLED = "joystick_light_enabled"
     const val KEY_COLOR = "joystick_led_light_picker_color"
@@ -21,7 +21,8 @@ fun interface SettingsWriter {
 }
 
 /**
- * Section 6's player, in the helper. [play] replaces what plays; a static frame is written once, an animated one up
+ * Plays a look on the sticks, in the root helper. [play] replaces what plays; a static frame is written once, an
+ * animated one up
  * to [FPS] times a second, skipping frames whose max per-channel RGB delta from the last write is below
  * [MIN_COLOR_DELTA] unless [KEEP_MS] has passed since the last write. The thread starts at the first [play] and sleeps
  * without a timeout whenever nothing animates, so an idle player never wakes.
@@ -93,9 +94,11 @@ class LightsPlayer(
     }
 
     fun inputs(batteryPercent: Int, charging: Boolean) = synchronized(lock) {
+        if (battery == batteryPercent && this.charging == charging) return
         battery = batteryPercent
         this.charging = charging
-        if (look != null) {
+        val l = look
+        if (l != null && (beat || l.effect == Effect.BATTERY)) {
             dirty = true
             lock.notifyAll()
         }
@@ -118,7 +121,7 @@ class LightsPlayer(
 
     fun ledger(ledger: LightsLedger) = synchronized(lock) { this.ledger = ledger }
 
-    /** Section 7 in the helper: stops playing, then puts back the ledger's colour. Returns whether each write worked. */
+    /** Hand-back in the helper: stops playing, then puts back the ledger's colour. Returns whether each write worked. */
     fun handBack(): List<Boolean> = synchronized(lock) {
         stop()
         lastWrittenPair = null

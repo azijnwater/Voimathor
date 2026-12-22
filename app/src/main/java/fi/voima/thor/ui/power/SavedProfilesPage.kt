@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.power
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import fi.voima.thor.power.device.Limits
+import fi.voima.thor.core.readPickedText
+import fi.voima.thor.core.replaceText
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.engine.Tables
 import fi.voima.thor.power.facade.ImportResult
@@ -25,6 +29,7 @@ import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.SavedSetup
 import fi.voima.thor.ui.GuardDraft
+import fi.voima.thor.ui.NO_FILE_PICKER
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.SecondaryButton
 import fi.voima.thor.ui.components.Section
@@ -33,6 +38,7 @@ import fi.voima.thor.ui.components.SmallButton
 import fi.voima.thor.ui.components.TextInputRow
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.khzAsMhz
+import fi.voima.thor.ui.openOther
 import fi.voima.thor.ui.rememberDraftGate
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.Dispatchers
@@ -71,20 +77,20 @@ internal fun SavedProfilesPage(core: PowerCore, st: PowerState, tables: Tables?)
         return
     }
     Section("") {
-        Txt("Each profile holds clock limits. Opening one only shows it; Use runs it in Custom mode.", style = VoimaType.Muted)
+        Txt(str(R.string.each_profile_holds_clock_limits_opening_one), style = VoimaType.Muted)
         s.setups.forEach { setup ->
             val inUse = setup.id == s.selectedSetup && s.mode == PowerMode.CUSTOM
             val games = gamesUsing(setup.id, s)
             val detail = listOfNotNull(
                 tables?.let { limitsPreview(setup.limits, it) },
-                if (games == 1) "1 game" else if (games > 1) "$games games" else null,
+                if (games == 1) str(R.string.t_1_game) else if (games > 1) str(R.string.x_games, games) else null,
             ).joinToString(" · ")
             SettingRow(setup.name, detail.ifEmpty { null }, onClick = { editing = setup.id }) {
-                if (inUse) Txt("In use", style = VoimaType.BodyStrong) else SmallButton("Use") { core.applySetup(setup.id) }
+                if (inUse) Txt(str(R.string.in_use), style = VoimaType.BodyStrong) else SmallButton(str(R.string.use)) { core.applySetup(setup.id) }
             }
         }
-        if (s.setups.isEmpty()) Txt("No saved profiles yet.", style = VoimaType.Muted)
-        Row { SecondaryButton("New profile") { editing = NEW_PROFILE } }
+        if (s.setups.isEmpty()) Txt(str(R.string.no_saved_profiles_yet), style = VoimaType.Muted)
+        Row { SecondaryButton(str(R.string.new_profile)) { editing = NEW_PROFILE } }
     }
     ProfilesBackup(core)
 }
@@ -108,7 +114,7 @@ private fun ProfileEditor(
     onDelete: () -> Unit,
 ) {
     var name by rememberSaveable(setup?.id) { mutableStateOf(setup?.name.orEmpty()) }
-    var limits by remember(setup?.id) { mutableStateOf(initial) }
+    var limits by rememberSaveable(setup?.id) { mutableStateOf(initial) }
     var confirmDelete by remember { mutableStateOf(false) }
     val dirty = name != setup?.name.orEmpty() || limits != initial
     val gate = rememberDraftGate()
@@ -117,17 +123,17 @@ private fun ProfileEditor(
         onSave(name, limits)
         return true
     }
-    GuardDraft(gate, name.ifBlank { "this profile" }, dirty) { save() }
+    GuardDraft(gate, name.ifBlank { str(R.string.this_profile) }, dirty) { save() }
     BackHandler { gate.leave(onDone) }
 
-    Section(if (setup == null) "New profile" else "Edit ${setup.name}") {
+    Section(if (setup == null) str(R.string.new_profile) else str(R.string.edit_x, setup.name)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PrimaryButton("Save", enabled = name.isNotBlank()) { if (save()) onDone() }
-            SecondaryButton("Cancel", onClick = onDone)
+            PrimaryButton(str(R.string.save), enabled = name.isNotBlank()) { if (save()) onDone() }
+            SecondaryButton(str(R.string.cancel), onClick = onDone)
         }
-        TextInputRow("Profile name", name, placeholder = "Name") { name = it }
+        TextInputRow(str(R.string.profile_name), name, placeholder = str(R.string.name)) { name = it }
         if (tables == null) {
-            Txt("The clock tables could not be read, so the limits can't be changed here.", style = VoimaType.Muted)
+            Txt(str(R.string.the_clock_tables_could_not_be_read_so_the), style = VoimaType.Muted)
         } else {
             tables.policies.forEach { p ->
                 ClusterStepper(p, clusterName(p, tables.policies), limits.cpuKhz[p.id] ?: p.top, null) {
@@ -138,13 +144,13 @@ private fun ProfileEditor(
         }
         if (setup != null) {
             if (confirmDelete) {
-                Txt("Delete ${setup.name} for good? This cannot be undone.", style = VoimaType.Muted)
+                Txt(str(R.string.delete_x_for_good_this_cannot_be_undone, setup.name), style = VoimaType.Muted)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryButton("Delete for good") { onDelete(); onDone() }
-                    SecondaryButton("Keep it") { confirmDelete = false }
+                    SecondaryButton(str(R.string.delete_for_good)) { onDelete(); onDone() }
+                    SecondaryButton(str(R.string.keep_it)) { confirmDelete = false }
                 }
             } else {
-                Row { SecondaryButton("Delete") { confirmDelete = true } }
+                Row { SecondaryButton(str(R.string.delete)) { confirmDelete = true } }
             }
         }
     }
@@ -157,49 +163,60 @@ private fun ProfilesBackup(core: PowerCore) {
     var confirmDelete by remember { mutableStateOf(false) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
-        val json = core.exportSetups() ?: return@rememberLauncherForActivityResult ctx.toast("No saved profiles to export")
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching { ctx.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) } != null }.getOrDefault(false)
+            val message = withContext(Dispatchers.IO) {
+                try {
+                    val json = core.exportSetups() ?: return@withContext str(R.string.no_saved_profiles_to_export)
+                    ctx.contentResolver.replaceText(uri, json)
+                    str(R.string.exported_your_profiles)
+                } catch (_: Exception) {
+                    str(R.string.could_not_write_the_file)
+                }
             }
-            ctx.toast(if (ok) "Exported your profiles" else "Could not write the file")
+            ctx.toast(message)
         }
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         scope.launch {
-            val json = withContext(Dispatchers.IO) {
-                runCatching { ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
-            }
+            val read = withContext(Dispatchers.IO) { runCatching { ctx.contentResolver.readPickedText(uri) } }
+            val json = read.getOrNull()
             ctx.toast(
-                when (val r = json?.let(core::importSetups)) {
-                    null -> "Could not read the file"
-                    is ImportResult.Imported -> r.text
-                    is ImportResult.Failed -> r.reason
+                when {
+                    read.isFailure -> str(R.string.could_not_read_the_file)
+                    json == null -> str(R.string.this_file_is_too_large_to_hold_profiles)
+                    else -> when (val r = core.importSetups(json)) {
+                        is ImportResult.Imported -> r.text
+                        is ImportResult.Failed -> r.reason
+                    }
                 },
             )
         }
     }
-    Section("Back up") {
-        SettingRow("Back up or restore") {
+    Section(str(R.string.back_up)) {
+        SettingRow(str(R.string.back_up_or_restore)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallButton("Import") { import.launch(arrayOf("application/json", "text/*")) }
-                SmallButton("Export") { export.launch("voimathor-setups.json") }
+                SmallButton(str(R.string.t_import)) { ctx.openOther(NO_FILE_PICKER) { import.launch(arrayOf("application/json", "text/*")) } }
+                SmallButton(str(R.string.export)) {
+                    // Asked first: picking a place creates the file.
+                    if (core.store.value.setups.isEmpty()) ctx.toast(str(R.string.no_saved_profiles_to_export))
+                    else ctx.openOther(NO_FILE_PICKER) { export.launch("voimathor-setups.json") }
+                }
             }
         }
-        SettingRow("Delete all saved profiles") {
+        SettingRow(str(R.string.delete_all_saved_profiles)) {
             if (confirmDelete) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallButton("Delete all") {
+                    SmallButton(str(R.string.delete_all)) {
                         confirmDelete = false
                         core.deleteAllSetups()
                     }
-                    SmallButton("Cancel") { confirmDelete = false }
+                    SmallButton(str(R.string.cancel)) { confirmDelete = false }
                 }
             } else {
-                SmallButton("Delete all") { confirmDelete = true }
+                SmallButton(str(R.string.delete_all)) { confirmDelete = true }
             }
         }
-        if (confirmDelete) Txt("This cannot be undone.", style = VoimaType.Muted)
+        if (confirmDelete) Txt(str(R.string.this_cannot_be_undone), style = VoimaType.Muted)
     }
 }

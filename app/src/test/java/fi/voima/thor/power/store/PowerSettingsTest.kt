@@ -74,6 +74,9 @@ class PowerSettingsTest {
         assertEquals(20, PowerSettings.pointStepUp(0))
         assertEquals(25, PowerSettings.pointStepUp(20))
         assertEquals(100, PowerSettings.pointStepUp(100))
+        assertEquals(0, PowerSettings.pointPercent(Double.NaN))
+        assertEquals(0, PowerSettings.pointPercent(Double.POSITIVE_INFINITY))
+        assertEquals(0, PowerSettings.pointPercent(Double.NEGATIVE_INFINITY))
     }
 
     @Test fun stepsAndRangesAreKept() {

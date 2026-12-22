@@ -1,5 +1,7 @@
 package fi.voima.thor.ui
 
+import fi.voima.thor.core.Words
+import fi.voima.thor.core.str
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -110,6 +112,9 @@ class MainActivity : ComponentActivity() {
     /** Bumped when the panel asks for the Sleep page. */
     private val openSleep = mutableStateOf(0)
 
+    /** Bumped when a hold on the Swap Screens tile asks for the apps that stay. */
+    private val openSwapScreens = mutableStateOf(0)
+
     /** Counts the times Voimathor is opened (created, or brought back by a new intent); the update prompt asks once per open. */
     private val opens = mutableStateOf(0)
 
@@ -126,6 +131,13 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_OVERLAY, false) == true) openOverlay.value++
         if (intent?.getBooleanExtra(EXTRA_OPEN_LIGHTS, false) == true) openLights.value++
         if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_SLEEP, false) == true) openSleep.value++
+        if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_SWAP_SCREENS, false) == true) openSwapScreens.value++
+    }
+
+    /** The shell answers every count above zero when it is built, so before setup replaces it the answered ones go. */
+    private fun forgetRequests() {
+        listOf(openAssistantSettings, openAppearance, openPower, openPowerTune, openFan, openOverlay, openLights, openSleep, openSwapScreens)
+            .forEach { it.value = 0 }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
@@ -150,7 +162,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handle(intent)
+        // The language may have been picked in Android's settings, which recreates this window.
+        Words.refresh()
+        // A recreated window still holds the intent it was opened with; the saved page is where the player is.
+        if (savedInstanceState == null) handle(intent)
         val core = VoimaCore.get(this)
         val previous = Changelog.recordOpen(this, core.settings.state.value.onboardingDone)
         VoimaService.start(this)
@@ -185,10 +200,12 @@ class MainActivity : ComponentActivity() {
                         openOverlay = openOverlay.value,
                         openLights = openLights.value,
                         openSleep = openSleep.value,
-                        rerunSetup = { rerun = true },
+                        openSwapScreens = openSwapScreens.value,
+                        rerunSetup = { forgetRequests(); rerun = true },
                         onResetAll = {
                             if (!resetting) {
                                 resetting = true
+                                forgetRequests()
                                 rerun = false
                                 backToSystem = false
                                 resetScope.launch(Dispatchers.IO) {
@@ -215,7 +232,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        /** A boolean extra: open on the Lights page (lights.md section 10, the panel's "More in Voimathor"). */
+        /** A boolean extra: open on the Lights page (the panel's "More in Voimathor"). */
         const val EXTRA_OPEN_LIGHTS = "fi.voima.thor.extra.OPEN_LIGHTS"
     }
 }
@@ -233,6 +250,7 @@ fun AppShell(
     openOverlay: Int = 0,
     openLights: Int = 0,
     openSleep: Int = 0,
+    openSwapScreens: Int = 0,
     onResetAll: () -> Unit = {},
     nav: AppNav = rememberAppNav(start),
     rerunSetup: () -> Unit,
@@ -240,7 +258,7 @@ fun AppShell(
     val dest = nav.route.dest
     // Each outside request routes once per press (a counter), including while the window is already open.
     androidx.compose.runtime.LaunchedEffect(openAssistantSettings) {
-        if (openAssistantSettings > 0) nav.go(AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.QUICK_TOGGLES.name))
+        if (openAssistantSettings > 0) nav.go(AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.EDIT_PANEL.name))
     }
     androidx.compose.runtime.LaunchedEffect(openAppearance) {
         if (openAppearance > 0) nav.go(AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.APPEARANCE.name))
@@ -251,8 +269,11 @@ fun AppShell(
     androidx.compose.runtime.LaunchedEffect(openOverlay) { if (openOverlay > 0) nav.go(AppRoute(Dest.POWER, PowerTab.OVERLAY.name)) }
     androidx.compose.runtime.LaunchedEffect(openLights) { if (openLights > 0) nav.select(Dest.LIGHTS) }
     androidx.compose.runtime.LaunchedEffect(openSleep) { if (openSleep > 0) nav.select(Dest.SLEEP) }
+    androidx.compose.runtime.LaunchedEffect(openSwapScreens) {
+        if (openSwapScreens > 0) nav.go(AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.SWAP_SCREENS.name))
+    }
     androidx.activity.compose.BackHandler(enabled = nav.canGoBack) { nav.back() }
-    val editingTiles = dest == Dest.BOTTOM_SCREEN && nav.route.child == AssistantTab.QUICK_TOGGLES.name
+    val editingTiles = dest == Dest.BOTTOM_SCREEN && nav.route.child == AssistantTab.EDIT_PANEL.name
     val railFocus = remember { Dest.entries.associateWith { FocusRequester() } }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // Start with focus on the selected rail item so the first D-pad press is meaningful.
@@ -273,7 +294,8 @@ fun AppShell(
         val compact = compactWidth()
         // The app bar: the mark, the app's name (the rail names the page; on the icon-only rail the page name shows
         // here instead), and Close.
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Edit panel takes the whole screen: it has a title and Done of its own, and needs the room.
+        if (!editingTiles) Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.background(Voima.Sunken, fi.voima.thor.ui.components.ChipShape).padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Image(painterResource(R.drawable.ic_mark), contentDescription = "Voimathor", modifier = Modifier.size(20.dp))
             }
@@ -292,7 +314,7 @@ fun AppShell(
         }
         Row(Modifier.fillMaxSize()) {
             // Category rail: entering the group focuses the selected item.
-            Column(
+            if (!editingTiles) Column(
                 Modifier.width(if (compact) 68.dp else 196.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(start = if (compact) 8.dp else 12.dp, end = if (compact) 8.dp else 12.dp, top = 12.dp, bottom = 12.dp)
                     .focusProperties { enter = { railFocus.getValue(dest) } }.focusGroup(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -326,7 +348,7 @@ fun AppShell(
                 val scroll = nav.scrolls.getOrPut(nav.route.scrollKey) { ScrollState(0) }
                 Column(
                     Modifier.fillMaxSize().then(if (editingTiles) Modifier else Modifier.verticalScroll(scroll))
-                        .padding(start = 12.dp, end = 16.dp, bottom = 16.dp)
+                        .padding(start = if (editingTiles) 16.dp else 12.dp, end = 16.dp, bottom = 16.dp)
                         .widthIn(max = 900.dp),
                 ) {
                     CompositionLocalProvider(LocalNav provides nav) {
@@ -348,7 +370,7 @@ fun AppShell(
 }
 
 /** What Close does, said where a screen reader and a hint can tell it apart from Back. */
-const val CloseLabel = "Close window, services keep running"
+val CloseLabel: String get() = str(R.string.close_window_services_keep_running)
 
 /** The status and navigation bars take the page colour, with icons that read on it. */
 @Composable

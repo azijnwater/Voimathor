@@ -1,5 +1,7 @@
 package fi.voima.thor.power.overlay
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import fi.voima.thor.power.auto.AutoStatus
 import fi.voima.thor.power.auto.FrameGenText
 import fi.voima.thor.power.device.CpuPolicy
@@ -36,7 +38,7 @@ data class OverlayInput(
     val sinceMs: Long?,
 )
 
-/** Section 10's numbers. */
+/** Thresholds and formats of the overlay's readings. */
 object OverlayMath {
     const val AVERAGE_WINDOW = 30
     const val LOW_WINDOW = 100
@@ -57,7 +59,7 @@ object OverlayMath {
     /** Minutes left: charge counter (µAh) times voltage over the average draw. Null while charging or under 0.5 W. */
     fun minutesLeft(chargeUah: Long?, voltageMv: Int?, averageDrawW: Double?, charging: Boolean): Int? {
         if (charging || chargeUah == null || voltageMv == null || averageDrawW == null) return null
-        if (averageDrawW < MIN_DRAW_W || chargeUah <= 0 || voltageMv <= 0) return null
+        if (!averageDrawW.isFinite() || averageDrawW < MIN_DRAW_W || chargeUah <= 0 || voltageMv <= 0) return null
         val wh = chargeUah / 1e6 * (voltageMv / 1e3)
         return (wh / averageDrawW * 60).toInt()
     }
@@ -92,29 +94,32 @@ object OverlayMath {
     /** All cores' busy %, each weighted by its cluster's clock against that cluster's top, averaged. */
     fun cpuLoad(coreBusy: Map<Int, Int>, policies: List<CpuPolicy>, curMhz: Map<Int, Int>): Int? {
         if (coreBusy.isEmpty()) return null
-        val weighted = coreBusy.map { (cpu, busy) ->
+        var sum = 0.0
+        var count = 0
+        for ((cpu, busy) in coreBusy) {
             val p = policies.firstOrNull { cpu in it.cpus }
             val top = p?.freqsKhz?.maxOrNull()?.div(1000)
             val cur = p?.let { curMhz[it.id] }
-            if (top == null || cur == null || top <= 0) busy.toDouble() else busy * cur.toDouble() / top
+            sum += if (top == null || cur == null || top <= 0) busy.toDouble() else busy * cur.toDouble() / top
+            count++
         }
-        return weighted.average().roundToInt().coerceIn(0, 100)
+        return (sum / count).roundToInt().coerceIn(0, 100)
     }
 
     fun autoText(a: AutoStatus?): String = when {
         a == null -> "--"
-        a.cooling -> "Cooling"
-        a.notRendering -> "Not rendering"
+        a.cooling -> str(R.string.cooling)
+        a.notRendering -> str(R.string.not_rendering)
         else -> "${a.target.fps} · GPU ${a.gpuMhz ?: "--"} MHz"
     }
 
     fun watts(w: Double?, charging: Boolean): String =
-        w?.let { (if (charging) "+" else "") + String.format(Locale.ROOT, "%.1f W", it) } ?: "--"
+        w?.takeIf { it.isFinite() }?.let { (if (charging) "+" else "") + String.format(Locale.ROOT, "%.1f W", it) } ?: "--"
 
     fun gigabytes(kb: Long): String = String.format(Locale.ROOT, "%.1f", kb / 1024.0 / 1024.0)
 }
 
-/** The cells for [elements], in section 10's order. An element with nothing to say (Time left while charging) is left out. */
+/** The cells for [elements], in drawing order. One with nothing to say (Time left while charging) is left out. */
 object OverlayContent {
     fun cells(elements: Set<OverlayElement>, input: OverlayInput): List<OverlayCell> =
         elements.sorted().mapNotNull { cell(it, input) }
@@ -127,32 +132,32 @@ object OverlayContent {
                 OverlayMath.fpsTone(s.fps, i.auto?.target?.fps),
             )
             OverlayElement.FPS_TREND -> OverlayCell(
-                e, "Avg", OverlayMath.average(i.fps).whole(),
+                e, str(R.string.avg), OverlayMath.average(i.fps).whole(),
                 trend = TrendParts(OverlayMath.onePercentLow(i.fps).whole(), OverlayMath.line(i.fps)),
             )
             OverlayElement.GPU_LOAD -> {
                 val top = i.tables?.gpu?.freqsHz?.maxOrNull()?.let { (it / 1_000_000).toInt() }
                 OverlayCell(e, "GPU", OverlayMath.gpuLoad(s.gpuBusy, s.gpuMhz, top).percent())
             }
-            OverlayElement.GPU_CLOCK -> OverlayCell(e, "GPU clock", s.gpuMhz?.let { "$it MHz" } ?: "--")
-            OverlayElement.GPU_TEMP -> OverlayCell(e, "GPU temp", s.gpuC.degrees(), OverlayMath.tempTone(s.gpuC))
+            OverlayElement.GPU_CLOCK -> OverlayCell(e, str(R.string.gpu_clock), s.gpuMhz?.let { "$it MHz" } ?: "--")
+            OverlayElement.GPU_TEMP -> OverlayCell(e, str(R.string.gpu_temp), s.gpuC.degrees(), OverlayMath.tempTone(s.gpuC))
             OverlayElement.CPU_LOAD ->
                 OverlayCell(e, "CPU", OverlayMath.cpuLoad(s.coreBusy, i.tables?.policies.orEmpty(), s.cpuMhz).percent())
-            OverlayElement.CPU_CLOCK -> OverlayCell(e, "CPU clock", s.cpuMhz.values.maxOrNull()?.let { "$it MHz" } ?: "--")
-            OverlayElement.CPU_TEMP -> OverlayCell(e, "CPU temp", s.cpuC.degrees(), OverlayMath.tempTone(s.cpuC))
+            OverlayElement.CPU_CLOCK -> OverlayCell(e, str(R.string.cpu_clock), s.cpuMhz.values.maxOrNull()?.let { "$it MHz" } ?: "--")
+            OverlayElement.CPU_TEMP -> OverlayCell(e, str(R.string.cpu_temp), s.cpuC.degrees(), OverlayMath.tempTone(s.cpuC))
             OverlayElement.RAM -> OverlayCell(
                 e, "RAM", s.ram?.let { "${OverlayMath.gigabytes(it.usedKb)}/${OverlayMath.gigabytes(it.totalKb)} GB" } ?: "--",
             )
-            OverlayElement.POWER -> OverlayCell(e, "Power", OverlayMath.watts(s.watts, s.charging))
+            OverlayElement.POWER -> OverlayCell(e, str(R.string.power), OverlayMath.watts(s.watts, s.charging))
             OverlayElement.TIME_LEFT ->
                 OverlayMath.minutesLeft(s.chargeUah, s.voltageMv, i.averageDrawW, s.charging)
-                    ?.let { OverlayCell(e, "Left", OverlayMath.hoursMinutes(it)) }
-            OverlayElement.AUTO -> OverlayCell(e, "Auto", OverlayMath.autoText(i.auto))
-            OverlayElement.TIMER -> OverlayCell(e, "Time", i.sinceMs?.let { OverlayMath.timer(it) } ?: "--")
+                    ?.let { OverlayCell(e, str(R.string.left), OverlayMath.hoursMinutes(it)) }
+            OverlayElement.AUTO -> OverlayCell(e, str(R.string.auto), OverlayMath.autoText(i.auto))
+            OverlayElement.TIMER -> OverlayCell(e, str(R.string.time), i.sinceMs?.let { OverlayMath.timer(it) } ?: "--")
         }
     }
 
-    private fun Double?.whole() = this?.roundToInt()?.toString() ?: "--"
+    private fun Double?.whole() = this?.takeIf { it.isFinite() }?.roundToInt()?.toString() ?: "--"
     private fun Int?.percent() = this?.let { "$it%" } ?: "--"
     private fun Int?.degrees() = this?.let { "$it°C" } ?: "--"
 }
@@ -175,21 +180,30 @@ class OverlayTracker {
     }
 
     fun onSample(s: PowerSample, now: Long) {
-        s.fps?.let {
+        s.fps?.takeIf { it.isFinite() }?.let {
             fps.addLast(it)
             while (fps.size > OverlayMath.LOW_WINDOW) fps.removeFirst()
         }
         if (s.charging) draw.clear()
-        else s.watts?.let { draw.addLast(now to it) }
+        else s.watts?.takeIf { it.isFinite() }?.let { draw.addLast(now to it) }
         while (draw.isNotEmpty() && now - draw.first().first > OverlayMath.DRAW_WINDOW_MS) draw.removeFirst()
     }
 
-    fun input(s: PowerSample, auto: AutoStatus?, tables: Tables?, now: Long) = OverlayInput(
-        sample = s,
-        auto = auto,
-        tables = tables,
-        fps = fps.toList(),
-        averageDrawW = draw.takeIf { it.isNotEmpty() }?.map { it.second }?.average(),
-        sinceMs = since?.let { now - it },
-    )
+    fun input(s: PowerSample, auto: AutoStatus?, tables: Tables?, now: Long): OverlayInput {
+        val avgDraw = if (draw.isEmpty()) {
+            null
+        } else {
+            var sum = 0.0
+            for (i in 0 until draw.size) sum += draw[i].second
+            sum / draw.size
+        }
+        return OverlayInput(
+            sample = s,
+            auto = auto,
+            tables = tables,
+            fps = fps.toList(),
+            averageDrawW = avgDraw,
+            sinceMs = since?.let { now - it },
+        )
+    }
 }

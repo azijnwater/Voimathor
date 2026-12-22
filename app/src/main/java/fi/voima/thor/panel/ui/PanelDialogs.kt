@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.ui
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,6 +52,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
@@ -81,7 +84,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/** All Thor bottom-screen overlay dialogs (per locked owner decisions). */
+/** Every dialog the bottom-screen panel can open. */
 sealed interface PanelDialog {
     data object PerformanceMode : PanelDialog
     data object FanControl : PanelDialog
@@ -124,7 +127,7 @@ data class PanelDialogOption(
 
 private const val FAN_OFF = 0
 
-private const val THORS_OWN_MODES = "$THORS_OWN modes"
+private val THORS_OWN_MODES: String get() = str(R.string.x_modes, THORS_OWN)
 
 private val GRADIENT_DIVIDER_COLOR = Color(0x88E4E4ED)
 
@@ -147,8 +150,11 @@ private fun Modifier.dialogCard(background: Color) = this
     .focusGroup()
     .pointerInput(Unit) { detectTapGestures { } }
 
+private const val OPTION_ROW_HEIGHT = 46
+private const val OPTIONS_MAX_HEIGHT = 320
+
 /**
- * Standard modal option dialog frame (§4.1):
+ * Standard modal option dialog frame:
  * - `#73000000` backdrop scrim (tap to dismiss)
  * - Width `301` raw dp (clamped `<= 78%` viewport), max height `90%` viewport
  * - `18` raw dp corner radius, opaque `dialogBackground`, `12` raw dp vertical padding
@@ -226,12 +232,16 @@ fun PanelOptionDialogFrame(
             }
 
             if (options.isNotEmpty()) {
+                // Opens with the row in use in the middle. Focus can't do this: in touch mode a row takes none.
+                val rowsAbove = (OPTION_ROW_HEIGHT.tdp + 1.dp) * initialFocusIndex
+                val roomAbove = (OPTIONS_MAX_HEIGHT.tdp - OPTION_ROW_HEIGHT.tdp) / 2
+                val start = with(LocalDensity.current) { (rowsAbove - roomAbove).roundToPx() }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(max = 320.tdp)
-                        .verticalScroll(rememberScrollState()),
+                        .heightIn(max = OPTIONS_MAX_HEIGHT.tdp)
+                        .verticalScroll(rememberScrollState(start.coerceAtLeast(0))),
                 ) {
                     options.forEachIndexed { index, option ->
                         if (index > 0) {
@@ -294,7 +304,7 @@ private fun PanelOptionRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 46.tdp)
+            .heightIn(min = OPTION_ROW_HEIGHT.tdp)
             .background(if (focused) palette.panelBackgroundSelected else Color.Transparent)
             .onFocusChanged { focused = it.isFocused }
             .semantics { this.selected = selected }
@@ -414,7 +424,7 @@ fun PanelDialogHost(
                 }
             }
             PanelOptionDialogFrame(
-                title = LocalPanelStyle.current.pick("Performance Mode", "Performance"),
+                title = LocalPanelStyle.current.pick(str(R.string.performance_mode), str(R.string.performance)),
                 subtitle = state.performanceScopeNote ?: THORS_OWN_MODES.takeIf { list.all { it.thorsOwn } },
                 options = options,
                 selectedId = state.performanceMode,
@@ -449,12 +459,12 @@ fun PanelDialogHost(
                 }
             }
             val fanSubtitle = when {
-                state.fanCurveActive -> "Custom curve"
+                state.fanCurveActive -> str(R.string.custom_curve)
                 isStockFan -> THORS_OWN_MODES
                 else -> null
             }
             PanelOptionDialogFrame(
-                title = LocalPanelStyle.current.pick("Fan Control", "Fan"),
+                title = LocalPanelStyle.current.pick(str(R.string.fan_control), str(R.string.fan)),
                 subtitle = fanSubtitle,
                 options = options,
                 selectedId = if (state.fanCurveActive && localFanMode == 6) -1 else localFanMode,
@@ -478,7 +488,7 @@ fun PanelDialogHost(
                                 .padding(horizontal = 20.tdp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            PanelHorizontalSlider(
+                            PanelSlider(
                                 value = localFanSpeed,
                                 onValueChange = { speed, temp ->
                                     localFanSpeed = speed
@@ -515,7 +525,7 @@ fun PanelDialogHost(
             } else {
                 val options = remember(target.options) { target.options.map { PanelDialogOption(it.id, it.label) } }
                 PanelOptionDialogFrame(
-                    title = LocalPanelStyle.current.pick("FPS Target", "Target fps"),
+                    title = LocalPanelStyle.current.pick(str(R.string.fps_target), str(R.string.target_fps)),
                     subtitle = target.note,
                     options = options,
                     selectedId = target.selected ?: -1,
@@ -533,13 +543,13 @@ fun PanelDialogHost(
             val style = LocalPanelStyle.current
             val options = remember(style) {
                 listOf(
-                    PanelDialogOption(DisplayMode.FOCUS_AUTO, style.pick("Auto-lock", "Follow touch"), leading = OptionLeadingVisual.Icon(PanelIcons.focusAuto)),
-                    PanelDialogOption(DisplayMode.FOCUS_TOP, "Top screen", leading = OptionLeadingVisual.Icon(PanelIcons.focusTop)),
-                    PanelDialogOption(DisplayMode.FOCUS_BOTTOM, "Bottom screen", leading = OptionLeadingVisual.Icon(PanelIcons.focusBottom)),
+                    PanelDialogOption(DisplayMode.FOCUS_AUTO, style.pick(str(R.string.auto_lock), str(R.string.follow_touch)), leading = OptionLeadingVisual.Icon(PanelIcons.focusAuto)),
+                    PanelDialogOption(DisplayMode.FOCUS_TOP, str(R.string.top_screen), leading = OptionLeadingVisual.Icon(PanelIcons.focusTop)),
+                    PanelDialogOption(DisplayMode.FOCUS_BOTTOM, str(R.string.bottom_screen), leading = OptionLeadingVisual.Icon(PanelIcons.focusBottom)),
                 )
             }
             PanelOptionDialogFrame(
-                title = style.pick("Focus Mode", "Focus"),
+                title = style.pick(str(R.string.focus_mode), str(R.string.focus)),
                 options = options,
                 selectedId = state.focusLock,
                 onSelect = { id ->
@@ -554,13 +564,13 @@ fun PanelDialogHost(
         PanelDialog.ControllerStyle -> {
             val options = remember {
                 listOf(
-                    PanelDialogOption(ControllerStyle.XBOX.modeValue, "Xbox (ABXY)", leading = OptionLeadingVisual.Icon(PanelIcons.controllerXbox)),
-                    PanelDialogOption(ControllerStyle.ODIN.modeValue, "Nintendo (BAYX)", leading = OptionLeadingVisual.Icon(PanelIcons.controllerStandard)),
-                    PanelDialogOption(ControllerStyle.DISABLED.modeValue, "Disabled", leading = OptionLeadingVisual.Icon(PanelIcons.controllerDisabled)),
+                    PanelDialogOption(ControllerStyle.XBOX.modeValue, str(R.string.xbox_abxy), leading = OptionLeadingVisual.Icon(PanelIcons.controllerXbox)),
+                    PanelDialogOption(ControllerStyle.ODIN.modeValue, str(R.string.nintendo_bayx), leading = OptionLeadingVisual.Icon(PanelIcons.controllerStandard)),
+                    PanelDialogOption(ControllerStyle.DISABLED.modeValue, str(R.string.disabled), leading = OptionLeadingVisual.Icon(PanelIcons.controllerDisabled)),
                 )
             }
             PanelOptionDialogFrame(
-                title = "Controller Layout",
+                title = str(R.string.controller_layout),
                 options = options,
                 selectedId = state.controllerStyle.modeValue,
                 onSelect = { id ->
@@ -595,7 +605,7 @@ fun PanelDialogHost(
                 }
             }
             PanelOptionDialogFrame(
-                title = LocalPanelStyle.current.pick("Theme Mode", "Theme"),
+                title = LocalPanelStyle.current.pick(str(R.string.theme_mode), str(R.string.theme)),
                 options = options,
                 selectedId = localThemeId,
                 onSelect = { id ->
@@ -625,13 +635,13 @@ fun PanelDialogHost(
         PanelDialog.TriggerMode -> {
             val options = remember {
                 listOf(
-                    PanelDialogOption(TriggerMode.ANALOG.value, "Analog Only"),
-                    PanelDialogOption(TriggerMode.DIGITAL.value, "Digital Only"),
-                    PanelDialogOption(TriggerMode.BOTH.value, "Both (Analog + Digital)"),
+                    PanelDialogOption(TriggerMode.ANALOG.value, str(R.string.analog_only)),
+                    PanelDialogOption(TriggerMode.DIGITAL.value, str(R.string.digital_only)),
+                    PanelDialogOption(TriggerMode.BOTH.value, str(R.string.both_analog_digital)),
                 )
             }
             PanelOptionDialogFrame(
-                title = LocalPanelStyle.current.pick("L2 / R2 Trigger Mode", "Triggers"),
+                title = LocalPanelStyle.current.pick(str(R.string.l2_r2_trigger_mode), str(R.string.triggers)),
                 options = options,
                 selectedId = state.triggerMode.value,
                 onSelect = { id ->
@@ -647,13 +657,13 @@ fun PanelDialogHost(
             // Each choice takes the screenshot at once. The default target lives in the app (Capture > Screenshots).
             val options = remember {
                 listOf(
-                    PanelDialogOption(0, "Capture Top Screen", leading = OptionLeadingVisual.Icon(PanelIcons.displayTopOnly)),
-                    PanelDialogOption(1, "Capture Bottom Screen", leading = OptionLeadingVisual.Icon(PanelIcons.displayBottomOnly)),
-                    PanelDialogOption(2, "Capture Both Screens", leading = OptionLeadingVisual.Icon(PanelIcons.displayDual)),
+                    PanelDialogOption(0, str(R.string.capture_top_screen), leading = OptionLeadingVisual.Icon(PanelIcons.displayTopOnly)),
+                    PanelDialogOption(1, str(R.string.capture_bottom_screen), leading = OptionLeadingVisual.Icon(PanelIcons.displayBottomOnly)),
+                    PanelDialogOption(2, str(R.string.capture_both_screens), leading = OptionLeadingVisual.Icon(PanelIcons.displayDual)),
                 )
             }
             PanelOptionDialogFrame(
-                title = LocalPanelStyle.current.pick("Capture Screenshot", "Screenshot"),
+                title = LocalPanelStyle.current.pick(str(R.string.capture_screenshot), str(R.string.screenshot)),
                 options = options,
                 selectedId = state.screenshotDefaultTarget,
                 showRadio = false,
@@ -665,7 +675,7 @@ fun PanelDialogHost(
                 modifier = modifier,
                 footer = {
                     PanelToggleRow(
-                        label = "Join Both Screens",
+                        label = str(R.string.join_both_screens),
                         checked = state.screenshotCombineBoth,
                         onCheckedChange = callbacks.onScreenshotCombineChange,
                     )
@@ -680,15 +690,15 @@ fun PanelDialogHost(
                     emptyList()
                 } else {
                     listOf(
-                        PanelDialogOption(0, "Record Top Screen", leading = OptionLeadingVisual.Icon(PanelIcons.displayTopOnly)),
-                        PanelDialogOption(1, "Record Bottom Screen", leading = OptionLeadingVisual.Icon(PanelIcons.displayBottomOnly)),
-                        PanelDialogOption(2, "Record Both Screens", leading = OptionLeadingVisual.Icon(PanelIcons.displayDual)),
+                        PanelDialogOption(0, str(R.string.record_top_screen), leading = OptionLeadingVisual.Icon(PanelIcons.displayTopOnly)),
+                        PanelDialogOption(1, str(R.string.record_bottom_screen), leading = OptionLeadingVisual.Icon(PanelIcons.displayBottomOnly)),
+                        PanelDialogOption(2, str(R.string.record_both_screens), leading = OptionLeadingVisual.Icon(PanelIcons.displayDual)),
                     )
                 }
             }
             PanelOptionDialogFrame(
-                title = panelLabel("Record Screen"),
-                subtitle = if (isRecording) "Recording in progress. Settings apply to the next recording." else null,
+                title = panelLabel(str(R.string.record_screen)),
+                subtitle = if (isRecording) str(R.string.recording_in_progress_settings_apply_to_the) else null,
                 options = options,
                 selectedId = -1,
                 showRadio = false,
@@ -700,19 +710,19 @@ fun PanelDialogHost(
                 modifier = modifier,
                 footer = {
                     PanelToggleRow(
-                        label = "Internal Game Audio",
+                        label = str(R.string.internal_game_audio),
                         checked = state.recordInternalAudio,
                         onCheckedChange = callbacks.onRecordInternalAudioChange,
                     )
                     PanelDialogDivider()
                     PanelToggleRow(
-                        label = "Microphone",
+                        label = str(R.string.microphone),
                         checked = state.recordMicrophone,
                         onCheckedChange = callbacks.onRecordMicrophoneChange,
                     )
                     PanelDialogDivider()
                     PanelSegmentedRow(
-                        label = "Frame Rate",
+                        label = str(R.string.frame_rate),
                         options = listOf(30 to "30 FPS", 60 to "60 FPS"),
                         selected = state.recordFps,
                         onSelect = callbacks.onRecordFpsChange,
@@ -729,7 +739,7 @@ fun PanelDialogHost(
             }
             val palette = LocalPanelPalette.current
             PanelOptionDialogFrame(
-                title = panelLabel("Instant Replay"),
+                title = panelLabel(str(R.string.instant_replay)),
                 options = options,
                 selectedId = state.replayDefaultOption,
                 showRadio = false,
@@ -741,12 +751,12 @@ fun PanelDialogHost(
                 modifier = modifier,
                 footer = {
                     PanelToggleRow(
-                        label = "Keep recording",
+                        label = str(R.string.keep_recording),
                         checked = state.replayEnabled,
                         onCheckedChange = callbacks.onReplayEnabledChange,
                     )
                     Text(
-                        text = "Turning off clears the unsaved replay",
+                        text = str(R.string.turning_off_clears_the_unsaved_replay),
                         color = palette.secondary,
                         fontSize = 11.tsp,
                         modifier = Modifier.padding(start = 20.tdp, end = 20.tdp, bottom = 6.tdp),
@@ -757,7 +767,7 @@ fun PanelDialogHost(
 
         PanelDialog.Lights -> {
             val lights = state.lightsState ?: LightsPanelState(
-                title = if (state.stockLightsOn) "Stick lights" else "Lights off",
+                title = if (state.stockLightsOn) str(R.string.stick_lights_2) else str(R.string.lights_off),
                 sticksOn = state.stockLightsOn,
                 brightness = state.stockLightsBrightness,
                 preview = LightDot(0xFFFFFF, 0xFFFFFF),
@@ -792,9 +802,9 @@ fun PanelDialogHost(
 
         PanelDialog.ConfirmCleanMemory -> {
             PanelConfirmDialog(
-                title = panelLabel("Close Background Apps"),
-                message = "You may lose unsaved work. Apps playing music or downloading files stay open if they use a foreground service.",
-                confirmLabel = panelLabel("Close Apps"),
+                title = panelLabel(str(R.string.close_background_apps)),
+                message = str(R.string.you_may_lose_unsaved_work_apps_playing),
+                confirmLabel = panelLabel(str(R.string.close_apps)),
                 onCancel = callbacks.onDismissDialog,
                 onConfirm = {
                     callbacks.onDismissDialog()
@@ -806,9 +816,9 @@ fun PanelDialogHost(
 
         PanelDialog.ConfirmDisableController -> {
             PanelConfirmDialog(
-                title = panelLabel("Turn Off the Built-in Controller?"),
-                message = "You can turn it back on by tapping Controller Layout on the bottom screen.",
-                confirmLabel = panelLabel("Turn Off"),
+                title = panelLabel(str(R.string.turn_off_the_built_in_controller)),
+                message = str(R.string.you_can_turn_it_back_on_by_tapping),
+                confirmLabel = panelLabel(str(R.string.turn_off_2)),
                 onCancel = callbacks.onDismissDialog,
                 onConfirm = {
                     callbacks.onDismissDialog()
@@ -886,7 +896,7 @@ private fun LightsPickerDialog(
     }
 
     PanelOptionDialogFrame(
-        title = "Lights",
+        title = str(R.string.lights),
         options = emptyList(),
         selectedId = -1,
         onSelect = {},
@@ -935,7 +945,7 @@ private fun LightsPickerDialog(
 
                 // 3. Sticks switch row
                 PanelToggleRow(
-                    label = "Sticks",
+                    label = str(R.string.sticks),
                     checked = lights.sticksOn,
                     onCheckedChange = onSetSticks,
                     modifier = if (chips.isEmpty()) Modifier.focusRequester(initialChipFocus) else Modifier,
@@ -949,7 +959,7 @@ private fun LightsPickerDialog(
                         .padding(horizontal = 20.tdp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PanelHorizontalSlider(
+                    PanelSlider(
                         value = lights.brightness.coerceIn(
                             minBrightness,
                             LightsPanelContract.MAX_BRIGHTNESS,
@@ -958,7 +968,7 @@ private fun LightsPickerDialog(
                             onSetBrightness(pct.coerceAtLeast(minBrightness), temp)
                         },
                         leading = {
-                            Text("Brightness", color = palette.primary, fontSize = 13.tsp, fontWeight = FontWeight.Medium)
+                            Text(str(R.string.brightness), color = palette.primary, fontSize = 13.tsp, fontWeight = FontWeight.Medium)
                             Spacer(Modifier.width(4.dp))
                         },
                         icon = null,
@@ -1034,7 +1044,7 @@ private fun LightsPickerDialog(
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     Text(
-                        text = "Open Lights on top screen",
+                        text = str(R.string.open_lights_on_top_screen),
                         color = palette.accent,
                         fontSize = 13.tsp,
                         fontWeight = FontWeight.Medium,
@@ -1194,7 +1204,7 @@ private fun LightsPresetChip(
 }
 
 /**
- * Close Bottom Screen Tip dialog (§4.2 #11):
+ * Close Bottom Screen Tip dialog:
  * - Width `420` raw dp (clamped `<= 80%` viewport), `18` raw dp radius, `dialogBackground`
  * - Header: `22` raw dp info icon + `"Tip"` (`17` raw sp Bold)
  * - Body text + `"Do not show again"` checkbox
@@ -1248,7 +1258,7 @@ private fun CloseBottomScreenTipDialog(
                 )
                 Spacer(modifier = Modifier.width(8.tdp))
                 Text(
-                    text = panelLabel("Turn Off Bottom Screen"),
+                    text = panelLabel(str(R.string.turn_off_bottom_screen)),
                     color = palette.primary,
                     fontSize = 17.tsp,
                     fontWeight = FontWeight.Bold,
@@ -1258,7 +1268,7 @@ private fun CloseBottomScreenTipDialog(
             Spacer(modifier = Modifier.height(14.tdp))
 
             Text(
-                text = "Tap the AYN button to turn it back on.",
+                text = str(R.string.tap_the_ayn_button_to_turn_it_back_on),
                 color = palette.primary,
                 fontSize = 14.tsp,
                 lineHeight = 18.tsp,
@@ -1283,7 +1293,7 @@ private fun CloseBottomScreenTipDialog(
                 PanelCheckbox(checked = doNotShowAgain)
                 Spacer(modifier = Modifier.width(8.tdp))
                 Text(
-                    text = panelLabel("Do not show again"),
+                    text = panelLabel(str(R.string.do_not_show_again)),
                     color = palette.secondary,
                     fontSize = 13.tsp,
                 )
@@ -1324,7 +1334,7 @@ private fun CloseBottomScreenTipDialog(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Cancel",
+                        text = str(R.string.cancel),
                         color = palette.primary,
                         fontSize = 15.tsp,
                         fontWeight = FontWeight.Medium,
@@ -1358,7 +1368,7 @@ private fun CloseBottomScreenTipDialog(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = panelLabel("Turn Off"),
+                        text = panelLabel(str(R.string.turn_off_2)),
                         color = palette.accent,
                         fontSize = 15.tsp,
                         fontWeight = FontWeight.Bold,
@@ -1437,7 +1447,7 @@ internal fun PanelConfirmDialog(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Cancel",
+                        text = str(R.string.cancel),
                         color = palette.primary,
                         fontSize = 15.tsp,
                         fontWeight = FontWeight.Medium,

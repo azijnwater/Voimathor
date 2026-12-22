@@ -249,6 +249,7 @@ class SleepCycle(
         fire(onSleepStarted)
         val lines = mutableListOf<String>()
         if (!steps.beforeSleepSync(lines)) {
+            record.setActive(false)
             lines += "Woke during the sync, sleep abandoned"
             return log.write(LogKind.SLEEP, lines)
         }

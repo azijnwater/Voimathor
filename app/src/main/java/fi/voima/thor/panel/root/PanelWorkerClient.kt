@@ -17,6 +17,7 @@ import fi.voima.thor.panel.media.MediaOutputs
 import fi.voima.thor.panel.media.RemoteRoutes
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -31,10 +32,17 @@ class PanelWorkerClient(
 ) {
     private val clientToken = Binder()
     private val spawnLock = Any()
+    /** The screens that are off now, by their transaction, and whether the worker shows its own cover there. */
+    private val covered = java.util.concurrent.ConcurrentHashMap<Int, Boolean>()
     @Volatile private var displayWakeCallbackBinder: Binder? = null
     @Volatile private var lastSpawnElapsedMs: Long = 0L
     @Volatile private var screenOn = true
     @Volatile private var brightnessListener: ((Int) -> Unit)? = null
+    /** The panel shows game fps. A worker that starts meanwhile is told, whoever started it. */
+    @Volatile private var fpsWanted = false
+    /** How often [getGameFps] may still start a worker, so one that never comes up is not tried for as long as the panel is open. */
+    private val fpsStartsLeft = AtomicInteger(0)
+    private val startsLeft = AtomicInteger(0)
     private val brightnessCallback = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (code == WorkerProtocol.TX_ON_BRIGHTNESS_CHANGED) {
@@ -90,6 +98,9 @@ class PanelWorkerClient(
             }
             activeBinder.set(binder)
             if (brightnessListener != null && screenOn) sendBrightnessCallback(binder, brightnessCallback)
+            if (fpsWanted) sendFpsTracking(binder, true)
+            displayWakeCallbackBinder?.let { sendDisplayWake(binder, it) }
+            covered.forEach { (screen, showCoverWindow) -> sendCovered(binder, screen, true, showCoverWindow) }
             return binder
         } finally {
             pendingLatch.set(null)
@@ -107,7 +118,7 @@ class PanelWorkerClient(
             return false
         }
         val linked = runCatching {
-            binder.linkToDeath({ activeBinder.compareAndSet(binder, null) }, 0)
+            binder.linkToDeath({ activeBinder.compareAndSet(binder, null); restartIfNeeded() }, 0)
         }.isSuccess
         if (!linked) return false
         return transact(binder, WorkerProtocol.TX_REGISTER_CLIENT, { data ->
@@ -159,6 +170,9 @@ class PanelWorkerClient(
         }) == true
 
     fun shutdown() {
+        // Ended on purpose, so nothing is left to start another one for.
+        displayWakeCallbackBinder = null
+        covered.clear()
         val binder = activeBinder.getAndSet(null) ?: return
         shutdownBinder(binder)
     }
@@ -199,21 +213,35 @@ class PanelWorkerClient(
         return transact(binder, WorkerProtocol.TX_SET_PIN_SCREEN_MODE, { it.writeInt(mode) }, { it.readInt() != 0 }) == true
     }
 
-    fun setTopScreenBlanked(blank: Boolean, showCoverWindow: Boolean): Boolean {
-        val binder = ensureConnected() ?: return false
-        return transact(binder, WorkerProtocol.TX_SET_TOP_SCREEN_BLANKED, { data ->
-            data.writeInt(if (blank) 1 else 0)
-            data.writeInt(if (showCoverWindow) 1 else 0)
-        }, { it.readInt() != 0 }) == true
+    fun setTopScreenBlanked(blank: Boolean, showCoverWindow: Boolean): Boolean =
+        setCovered(WorkerProtocol.TX_SET_TOP_SCREEN_BLANKED, blank, showCoverWindow)
+
+    fun setBottomScreenBlanked(blank: Boolean, showCoverWindow: Boolean): Boolean =
+        setCovered(WorkerProtocol.TX_SET_BOTTOM_SCREEN_BLANKED, blank, showCoverWindow)
+
+    /** [screen] is the transaction for one of the two screens. The next worker covers it as well until it is uncovered. */
+    private fun setCovered(screen: Int, blank: Boolean, showCoverWindow: Boolean): Boolean {
+        if (blank) {
+            covered[screen] = showCoverWindow
+            startsLeft.set(MAX_NEEDED_STARTS)
+        } else {
+            covered.remove(screen)
+            // Without a worker there is no cover either, so none is started just to hear that.
+            if (!isConnected) return true
+        }
+        val binder = ensureConnected()
+        if (binder == null) {
+            restartIfNeeded()
+            return false
+        }
+        return sendCovered(binder, screen, blank, showCoverWindow)
     }
 
-    fun setBottomScreenBlanked(blank: Boolean, showCoverWindow: Boolean): Boolean {
-        val binder = ensureConnected() ?: return false
-        return transact(binder, WorkerProtocol.TX_SET_BOTTOM_SCREEN_BLANKED, { data ->
+    private fun sendCovered(binder: IBinder, screen: Int, blank: Boolean, showCoverWindow: Boolean): Boolean =
+        transact(binder, screen, { data ->
             data.writeInt(if (blank) 1 else 0)
             data.writeInt(if (showCoverWindow) 1 else 0)
         }, { it.readInt() != 0 }) == true
-    }
 
     /**
      * Sends the IWindowSession transaction [code] with [data] to [sessionBinder] from the UID 0 worker, copying
@@ -244,9 +272,15 @@ class PanelWorkerClient(
         return transact(binder, WorkerProtocol.TX_SKIP_SCREENSHOT, { it.writeTypedObject(surface, 0) }, { it.readInt() != 0 }) == true
     }
 
-    fun swapDisplayTasks(): Int {
+    fun swapDisplayTasks(stay: Set<String>): Int {
         val binder = ensureConnected() ?: return -1
-        return transact(binder, WorkerProtocol.TX_SWAP_DISPLAY_TASKS, {}, { it.readInt() }) ?: -1
+        return transact(binder, WorkerProtocol.TX_SWAP_DISPLAY_TASKS, { it.writeStringArray(stay.toTypedArray()) }, { it.readInt() }) ?: -1
+    }
+
+    /** 1 when the top screen's app got the focus, 0 when it had it already, -1 when that failed. */
+    fun focusTopScreen(): Int {
+        val binder = ensureConnected() ?: return -1
+        return transact(binder, WorkerProtocol.TX_FOCUS_TOP_SCREEN, {}, { it.readInt() }) ?: -1
     }
 
     fun clearAllRecentTasks(): Int {
@@ -255,16 +289,27 @@ class PanelWorkerClient(
     }
 
     fun setFpsTrackingActive(active: Boolean): Boolean {
-        val binder = if (active) ensureConnected() else activeBinder.get()?.takeIf { it.isBinderAlive }
-        if (binder == null) return false
-        return transact(binder, WorkerProtocol.TX_SET_FPS_TRACKING_ACTIVE, {
-            it.writeInt(if (active) 1 else 0)
-        }, { it.readInt() != 0 }) == true
+        fpsWanted = active
+        fpsStartsLeft.set(if (active) MAX_FPS_STARTS else 0)
+        val existing = activeBinder.get()?.takeIf { it.isBinderAlive }
+        if (existing != null) return sendFpsTracking(existing, active)
+        return active && ensureConnected() != null
     }
 
+    private fun sendFpsTracking(binder: IBinder, active: Boolean): Boolean =
+        transact(binder, WorkerProtocol.TX_SET_FPS_TRACKING_ACTIVE, {
+            it.writeInt(if (active) 1 else 0)
+        }, { it.readInt() != 0 }) == true
+
     fun getGameFps(): Float? {
-        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return null
+        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: startForFps() ?: return null
         return transact(binder, WorkerProtocol.TX_GET_GAME_FPS, {}, { it.readFloat() })
+    }
+
+    private fun startForFps(): IBinder? {
+        if (!fpsWanted || SystemClock.elapsedRealtime() - lastSpawnElapsedMs < SPAWN_COOLDOWN_MS) return null
+        if (fpsStartsLeft.getAndUpdate { maxOf(0, it - 1) } == 0) return null
+        return ensureConnected()
     }
 
     fun getSurfaceFlingerFlips(connectIfNeeded: Boolean = false): Long? {
@@ -419,13 +464,8 @@ class PanelWorkerClient(
         if (!enabled) {
             displayWakeCallbackBinder = null
             val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return true
-            return transact(binder, WorkerProtocol.TX_SET_DISPLAY_WAKE_ON_KEY, { data ->
-                data.writeStrongBinder(null)
-            }, { reply ->
-                reply.readInt() != 0
-            }) == true
+            return sendDisplayWake(binder, null)
         }
-        val binder = ensureConnected() ?: return false
         val callback = object : Binder() {
             override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
                 if (code == WorkerProtocol.TX_ON_DISPLAY_WAKE_KEY) {
@@ -436,12 +476,47 @@ class PanelWorkerClient(
                 return super.onTransact(code, data, reply, flags)
             }
         }
+        startsLeft.set(MAX_NEEDED_STARTS)
+        // Kept before a worker is there: one that starts later gets it from here.
         displayWakeCallbackBinder = callback
-        return transact(binder, WorkerProtocol.TX_SET_DISPLAY_WAKE_ON_KEY, { data ->
+        val binder = ensureConnected()
+        if (binder == null) {
+            restartIfNeeded()
+            return false
+        }
+        return sendDisplayWake(binder, callback)
+    }
+
+    private fun sendDisplayWake(binder: IBinder, callback: IBinder?): Boolean =
+        transact(binder, WorkerProtocol.TX_SET_DISPLAY_WAKE_ON_KEY, { data ->
             data.writeStrongBinder(callback)
         }, { reply ->
             reply.readInt() != 0
         }) == true
+
+    /**
+     * Starts a worker for a window that is about to open. Adding the window waits for one on the main thread, so what
+     * is started before that is not waited for. Returns at once.
+     */
+    fun startAhead() {
+        if (isConnected) return
+        Thread({ ensureConnected() }, "voima-worker-ahead").apply { isDaemon = true; start() }
+    }
+
+    /**
+     * With the displays off, or one screen covered, nothing else asks for a worker. Without one no controller button turns
+     * the displays on, and the covered screen has lost its cover and shows the status bar again.
+     */
+    private fun restartIfNeeded() {
+        fun needed() = displayWakeCallbackBinder != null || covered.isNotEmpty()
+        if (!needed()) return
+        Thread({
+            // A start is refused this soon after the last one, so it is tried again after that time.
+            while (needed() && startsLeft.getAndUpdate { maxOf(0, it - 1) } > 0) {
+                if (ensureConnected() != null) break
+                Thread.sleep(SPAWN_COOLDOWN_MS)
+            }
+        }, "voima-needed-worker").apply { isDaemon = true; start() }
     }
 
     private fun readRecordState(reply: Parcel): ScreenRecordState {
@@ -492,6 +567,8 @@ class PanelWorkerClient(
         private const val LAUNCHER_SCRIPT_NAME = "launch_panel_worker.sh"
         private const val SPAWN_COOLDOWN_MS = 1_500L
         private const val SPAWN_WAIT_TIMEOUT_MS = 3_000L
+        private const val MAX_FPS_STARTS = 3
+        private const val MAX_NEEDED_STARTS = 3
 
         private val activeBinder = AtomicReference<IBinder?>(null)
         private val pendingLatch = AtomicReference<CountDownLatch?>(null)

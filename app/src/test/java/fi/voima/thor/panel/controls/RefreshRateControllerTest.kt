@@ -15,10 +15,12 @@ class RefreshRateControllerTest {
         var writeResult: Boolean = true,
     ) : RefreshRateSettingsIo {
         val writes = mutableListOf<Pair<Float, Float>>()
+        var beforeWrite: () -> Unit = {}
 
         override fun readPeakRefreshRate(): Float? = peakHz
         override fun readMinRefreshRate(): Float? = minHz
         override fun writeRefreshRates(minHz: Float, peakHz: Float): Boolean {
+            beforeWrite()
             writes += minHz to peakHz
             if (!writeResult) return false
             this.minHz = minHz
@@ -126,6 +128,33 @@ class RefreshRateControllerTest {
     }
 
     @Test
+    fun `a missing or invalid refresh rate cannot suppress a requested write`() {
+        for (invalid in listOf(null, Float.NaN, Float.POSITIVE_INFINITY)) {
+            val io = FakeRefreshRateIo(minHz = 120f, peakHz = invalid, activeDisplayHz = 60f)
+            val controller = RefreshRateController(io, FakeMainLooperScheduler())
+            assertEquals(60, controller.currentRefreshRateHz.value)
+            controller.requestRefreshRate(120f)
+            assertTrue(controller.flush())
+            assertEquals(listOf(120f to 120f), io.writes)
+            io.minHz = invalid
+            controller.requestRefreshRate(120f)
+            assertTrue(controller.flush())
+            assertEquals(120f, io.minHz)
+        }
+    }
+
+    @Test
+    fun `invalid display readings fall back to the supported rates`() {
+        val io = FakeRefreshRateIo(peakHz = null, activeDisplayHz = Float.NaN, maxSupportedHz = Float.POSITIVE_INFINITY)
+        val controller = RefreshRateController(io, FakeMainLooperScheduler())
+        assertEquals(60, controller.refresh())
+        assertEquals(120f, controller.toggleRefreshRate())
+        controller.requestRefreshRate(Float.NaN)
+        assertTrue(controller.flush())
+        assertEquals(listOf(120f to 120f), io.writes)
+    }
+
+    @Test
     fun `unregister flushes pending write immediately`() {
         val io = FakeRefreshRateIo(minHz = 60f, peakHz = 60f)
         val scheduler = FakeMainLooperScheduler()
@@ -192,5 +221,18 @@ class RefreshRateControllerTest {
         io.peakHz = 60f
         assertEquals(60, controller.refresh())
         assertEquals(60, controller.currentRefreshRateHz.value)
+    }
+
+    /** Opening the panel reads the rate on another thread, which can fall just before the write. */
+    @Test
+    fun `a read just before the write does not leave the old rate on the tile`() {
+        val io = FakeRefreshRateIo(minHz = 60f, peakHz = 60f)
+        val controller = RefreshRateController(io, FakeMainLooperScheduler())
+        io.beforeWrite = { controller.refresh() }
+
+        controller.requestRefreshRate(120f)
+        assertTrue(controller.flush())
+        assertEquals(120f, io.peakHz)
+        assertEquals(120, controller.currentRefreshRateHz.value)
     }
 }

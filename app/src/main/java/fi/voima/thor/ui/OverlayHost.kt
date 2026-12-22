@@ -1,5 +1,6 @@
 package fi.voima.thor.ui
 
+import fi.voima.thor.core.InLanguage
 import android.content.Context
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -80,7 +81,7 @@ class OverlayHost(
         val o = WindowOwner().also { it.start() }
         val compose = ComposeView(ctx).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-            setContent(content)
+            setContent { InLanguage(content) }
         }
         // ComposeView is final, so a thin frame sees keys first (B/Back handling for the panel).
         val v = object : FrameLayout(ctx) {

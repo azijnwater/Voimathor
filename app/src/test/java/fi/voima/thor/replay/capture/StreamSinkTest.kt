@@ -41,4 +41,24 @@ class StreamSinkTest {
         assertEquals(CaptureFailure.ENCODER, (RecordCodec.read(input) as Record.Failed).reason)
         assertNull(RecordCodec.read(input))
     }
+
+    @Test fun audioOnlyStillScreenFlushesWithinThreeChunks() {
+        var flushes = 0
+        val bytes = object : ByteArrayOutputStream() {
+            override fun flush() {
+                super.flush()
+                flushes++
+            }
+        }
+        var nowNs = 1_000_000_000L
+        val sink = StreamSink(bytes, onBroken = {}, nowNs = { nowNs })
+        val pcm = ByteArray(1024)
+        sink.sample(Track.AUDIO, true, 100_000L, pcm, pcm.size)
+        nowNs += 100_000_000L
+        sink.sample(Track.AUDIO, true, 200_000L, pcm, pcm.size)
+        nowNs += 160_000_000L
+        sink.sample(Track.AUDIO, true, 300_000L, pcm, pcm.size)
+        assertEquals("still-screen audio must flush by the 3rd chunk (>250ms)", 1, flushes)
+        assertEquals(3 * RecordCodec.sampleSize(pcm.size).toInt(), bytes.size())
+    }
 }

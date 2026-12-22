@@ -1,5 +1,7 @@
 package fi.voima.thor.sleep
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -12,7 +14,7 @@ fun interface TailscaleProbe {
     fun connected(): Boolean?
 }
 
-/** Tailscale's public intents, sent to `com.tailscale.ipn/.IPNReceiver` (section 8). */
+/** Tailscale's public intents, sent to `com.tailscale.ipn/.IPNReceiver`. */
 object Tailscale {
     const val PACKAGE = "com.tailscale.ipn"
     const val CONNECT = "$PACKAGE.CONNECT_VPN"
@@ -21,7 +23,7 @@ object Tailscale {
     const val DISCONNECTED = "disconnected"
 }
 
-/** Key Mapper's intent API (section 8). The actions keep the release package's name in every build. */
+/** Key Mapper's intent API. The actions keep the release package's name in every build. */
 object KeyMapper {
     val PACKAGES = listOf("io.github.sds100.keymapper", "io.github.sds100.keymapper.debug", "io.github.sds100.keymapper.ci")
     private const val API = "io.github.sds100.keymapper"
@@ -33,10 +35,14 @@ object KeyMapper {
     const val RUNNING = "running"
     const val PAUSED = "paused"
 
+    private val VERSION_PREFIX = Regex("""^(\d+)\.(\d+)""")
+
     /** "4.7.3-foss" and newer. Without the report there is no telling whether the owner had paused it. */
     fun reportsState(versionName: String?): Boolean {
-        val (major, minor) = Regex("""^(\d+)\.(\d+)""").find(versionName.orEmpty())?.destructured ?: return false
-        return major.toInt() > 4 || (major.toInt() == 4 && minor.toInt() >= 7)
+        val (majorStr, minorStr) = VERSION_PREFIX.find(versionName.orEmpty())?.destructured ?: return false
+        val major = majorStr.toLongOrNull() ?: return false
+        val minor = minorStr.toLongOrNull() ?: return false
+        return major > 4L || (major == 4L && minor >= 7L)
     }
 }
 
@@ -57,7 +63,7 @@ class KeyMapperStates {
 }
 
 /**
- * Tailscale and Key Mapper in the apps step (section 8). Both are recorded before their command is sent and given
+ * Tailscale and Key Mapper in the apps step. Both are recorded before their command is sent and given
  * back only when sleep changed them: Tailscale reconnects only if it was connected, Key Mapper resumes only if it was
  * running.
  */
@@ -185,8 +191,8 @@ class VpnAndKeys(
     fun tailscaleStatus(): AppStatus {
         val facts = packages.find(Tailscale.PACKAGE) ?: return AppStatus(false, null, null, false)
         val state = when (tailscale.connected()) {
-            true -> "Connected"
-            false -> "Not connected"
+            true -> str(R.string.connected)
+            false -> str(R.string.not_connected)
             null -> null
         }
         return AppStatus(true, facts.versionName, state, true)
@@ -196,17 +202,17 @@ class VpnAndKeys(
         val facts = keyMapperPackage()?.let(packages::find) ?: return AppStatus(false, null, null, false)
         if (!KeyMapper.reportsState(facts.versionName)) return AppStatus(true, facts.versionName, KEYMAPPER_NEEDS, false)
         val state = when (keyMapperStates.latest) {
-            true -> "Paused"
-            false -> "Running"
+            true -> str(R.string.paused)
+            false -> str(R.string.running)
             null -> null
         }
         return AppStatus(true, facts.versionName, state, true)
     }
 
-    fun tailscaleBlocker(): String? = if (packages.find(Tailscale.PACKAGE) == null) "Tailscale is not installed." else null
+    fun tailscaleBlocker(): String? = if (packages.find(Tailscale.PACKAGE) == null) str(R.string.tailscale_is_not_installed) else null
 
     fun keyMapperBlocker(): String? {
-        val pkg = keyMapperPackage() ?: return "Key Mapper is not installed."
+        val pkg = keyMapperPackage() ?: return str(R.string.key_mapper_is_not_installed)
         return if (KeyMapper.reportsState(packages.find(pkg)?.versionName)) null else KEYMAPPER_NEEDS
     }
 
@@ -214,7 +220,7 @@ class VpnAndKeys(
         const val CONFIRM_MS = 5_000L
         const val FRESH_MS = 1_500L
         const val POLL_MS = 250L
-        const val KEYMAPPER_NEEDS = "Needs Key Mapper 4.7 or newer."
+        val KEYMAPPER_NEEDS: String get() = str(R.string.needs_key_mapper_4_7_or_newer)
     }
 }
 

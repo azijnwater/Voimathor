@@ -95,4 +95,37 @@ class ReplayFeedbackTest {
         val attrs = vibrator.vibrationAttributesFromLastVibration as VibrationAttributes
         assertEquals(VibrationAttributes.USAGE_ACCESSIBILITY, attrs.usage)
     }
+
+    @Test fun cleanStaleDiskRingsPreservesExcludedActiveRingDirectory() {
+        val base = java.io.File(ctx.cacheDir, "replay-clean-test-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val stale = java.io.File(base, "ring-stale").apply { mkdirs() }
+            java.io.File(stale, "seg-0.bin").writeBytes(byteArrayOf(1, 2, 3))
+            val active = java.io.File(base, "ring-active").apply { mkdirs() }
+            val activeSeg = java.io.File(active, "seg-0.bin").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+
+            Replay.cleanStaleDiskRings(base, exclude = active)
+
+            assertFalse("stale ring directory should be deleted", stale.exists())
+            assertTrue("active ring directory must be preserved", active.exists())
+            assertTrue("active segment must be preserved", activeSeg.exists())
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+
+    @Test fun throwingOnClipSavedHookDoesNotFailClipSave() {
+        val prev = Replay.onClipSaved
+        try {
+            var invoked = false
+            Replay.onClipSaved = {
+                invoked = true
+                throw IllegalStateException("lights hook failed")
+            }
+            Replay.notifyClipSaved(ctx)
+            assertTrue(invoked)
+        } finally {
+            Replay.onClipSaved = prev
+        }
+    }
 }

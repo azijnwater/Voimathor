@@ -15,7 +15,7 @@ interface LogStore {
 }
 
 /**
- * Section 15. Steps of the same kind within [JOIN_MS] of the previous step join its group, while it has room for
+ * Steps of the same kind within [JOIN_MS] of the previous step join its group, while it has room for
  * them; otherwise they start a new one. Keeps the last [KEEP_COUNT] groups and only those of the last 7 days.
  */
 class ActivityLog(private val store: LogStore, private val now: () -> Long) : SleepLog {

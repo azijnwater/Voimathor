@@ -11,7 +11,7 @@ import fi.voima.thor.power.store.FanStyle
 import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.PowerSettings
 
-/** What Auto wants for the game in front during its session (unit 4 produces this). */
+/** What Auto wants for the game in front during its session ([fi.voima.thor.power.auto.AutoRunner] produces this). */
 data class AutoOutput(val pkg: String, val gpuLevel: Int, val parkBig: Boolean, val frameFps: Int?)
 
 /** Everything the desired state depends on. */
@@ -79,7 +79,7 @@ data class Desired(
     val source: Source,
 )
 
-/** Section 5 and 9: the state power should hold for [inputs]. Null when power shouldn't run at all. */
+/** The state power should hold for [inputs]. Null when power shouldn't run at all. */
 fun desire(inputs: PowerInputs, tables: Tables): Desired? {
     if (!inputs.run) return null
     val s = inputs.settings
@@ -93,7 +93,7 @@ fun desire(inputs: PowerInputs, tables: Tables): Desired? {
         mode == GameMode.Stock -> Tuning.Stock to Source.STOCK
         mode is GameMode.Setup -> tuned(tables, PowerMode.CUSTOM, s, setupLimits(s, mode.id)) to own
         auto != null -> tuned(tables, PowerMode.AUTO, s).copy(
-            gpuLevel = tables.gpu?.let { auto.gpuLevel.coerceIn(0, it.slowest) },
+            gpuLevel = tables.gpu?.let { auto.gpuLevel.coerceIn(0, it.floor) },
             offline = if (auto.parkBig) setOf(ThorLayout.BIG_CPU) else emptySet(),
         ) to own
         else -> tuned(tables, (mode as GameMode.Of).mode, s, globalLimits(s)) to own

@@ -1,9 +1,10 @@
 package fi.voima.thor.power.store
 
+import fi.voima.thor.power.device.FanPlans
 import fi.voima.thor.power.device.HandBackState
 
 /**
- * What power changed and what it was before (section 5). Record before making a change; the first record of a kind
+ * What power changed on the Thor, with the value from before. Record before making a change; the first record of a kind
  * wins, so a later record never overwrites the original "before".
  */
 data class Ledger(
@@ -41,6 +42,10 @@ data class Ledger(
         perfModeBefore = perfModeBefore.takeUnless { restored.perfModeBefore != null },
     )
 
-    /** What the hand-back plan and the helper's own hand-back need. */
-    fun handBackState() = HandBackState(governors, framePackages, fanDriven, perfModeBefore)
+    /**
+     * What the hand-back plan and the helper's own hand-back need. AYN's Off is left out, so the fan goes to Smart
+     * instead: this also runs when the app dies during a hot game, and in Off nothing would cool the Thor.
+     */
+    fun handBackState() =
+        HandBackState(governors, framePackages, fanDriven, fanBefore.takeIf { it != FanPlans.VENDOR_OFF }, perfModeBefore)
 }

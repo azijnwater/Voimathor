@@ -43,7 +43,7 @@ class HomeScreenUiTest {
         assertTrue("Power mode should sit above Fan and sleep", powerTop < fanTop)
         // The panel's tiles have one home, Bottom screen.
         rule.onNodeWithText("Bottom screen panel").assertDoesNotExist()
-        rule.onNodeWithText("Edit tiles").assertDoesNotExist()
+        rule.onNodeWithText("Edit panel").assertDoesNotExist()
     }
 
     @Test

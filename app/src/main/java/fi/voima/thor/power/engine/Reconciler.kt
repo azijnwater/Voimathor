@@ -13,13 +13,13 @@ import fi.voima.thor.power.store.PowerStore
 
 /**
  * The store's ledger, saved before each change and copied to the helper whenever what a hand-back may put back
- * changes. While the screen is off that leaves out the fan, since any `fan_mode` write turns it on (section 8).
+ * changes. While the screen is off that leaves out the fan, since any `fan_mode` write turns it on.
  */
 internal class LedgerBook(private val store: PowerStore, private val port: PowerPort, private val screenOn: () -> Boolean) {
     val value: Ledger get() = store.ledger
 
     /** What a hand-back run now puts back. */
-    fun handBackState(): HandBackState = store.ledger.handBackState().let { if (screenOn()) it else it.copy(fanDriven = false) }
+    fun handBackState(): HandBackState = store.ledger.handBackState().let { if (screenOn()) it else it.withoutFan() }
 
     fun edit(transform: (Ledger) -> Ledger) {
         val before = handBackState()
@@ -90,6 +90,9 @@ internal class Reconciler(
     private var settleUntil: Long? = null
     private val frames = mutableMapOf<String, Int>()
 
+    /** Refused tries per package at this fps. Android refuses the cap for apps that don't call themselves a game. */
+    private val framesRefused = mutableMapOf<String, Pair<Int, Int>>()
+
     /** Packages whose frame-cap clear failed on this connection: they stay in the ledger for the next hand-back. */
     private val clearFailed = mutableSetOf<String>()
 
@@ -104,6 +107,7 @@ internal class Reconciler(
         clearGaveUp()
         settleUntil = null
         frames.clear()
+        framesRefused.clear()
         clearFailed.clear()
         problems.set(SOURCE, null)
     }
@@ -192,6 +196,17 @@ internal class Reconciler(
         if (mode == PowerPlans.PERF_STANDARD) return
         port.apply(listOf(PowerPlans.perfMode(PowerPlans.PERF_STANDARD)))
         settleUntil = now() + PERF_SETTLE_MS
+    }
+
+    /**
+     * The first connection after power was gone (the app was disabled or killed, and the helper handed back by itself):
+     * a mode other than the Standard power holds was picked since, so it replaces the recorded one. Standard may still
+     * be power's own, so then the record stays.
+     */
+    fun adoptPickedPerfMode() {
+        if (ledger.value.perfModeBefore == null) return
+        val mode = vendorPerfMode()?.takeIf { it != PowerPlans.PERF_STANDARD } ?: return
+        ledger.edit { it.copy(perfModeBefore = mode) }
     }
 
     private fun settling(): Boolean = settleUntil?.let { now() < it } == true
@@ -318,11 +333,20 @@ internal class Reconciler(
             frames.remove(pkg)
             if (outcomes.all { it.ok }) ledger.edit { it.frameCapCleared(pkg) } else clearFailed += pkg
         }
+        framesRefused.keys.retainAll(want.keys)
         for ((pkg, fps) in want) {
             if (frames[pkg] == fps) continue
+            val refused = framesRefused[pkg]?.takeIf { it.first == fps }?.second ?: 0
+            if (refused >= MAX_FRAME_TRIES) continue
             clearFailed -= pkg
             ledger.edit { it.frameCap(pkg) }
-            if (port.apply(FrameCap.set(pkg, fps)).getOrNull()?.all { it.ok } == true) frames[pkg] = fps
+            val outcomes = port.apply(FrameCap.set(pkg, fps)).getOrNull() ?: continue
+            if (outcomes.all { it.ok }) {
+                frames[pkg] = fps
+                framesRefused -= pkg
+            } else {
+                framesRefused[pkg] = fps to refused + 1
+            }
         }
     }
 
@@ -356,6 +380,9 @@ internal class Reconciler(
 
         /** How long after power changes AYN's performance mode a failed read-back doesn't count. */
         const val PERF_SETTLE_MS = 5_000L
+
+        /** A refused frame cap costs three processes a try, so it isn't asked for on every tick. */
+        const val MAX_FRAME_TRIES = 3
 
         fun clusterName(p: CpuPolicy): String = when {
             ThorLayout.BIG_CPU in p.cpus -> "big cores"

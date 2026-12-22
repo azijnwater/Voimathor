@@ -64,7 +64,7 @@ data class DiagnosticsData(
     val logOmitted: Int = 0,
 )
 
-/** Section 15's "Copy diagnostics" text. */
+/** The text Copy diagnostics on the Sleep page puts on the clipboard. */
 object Diagnostics {
     fun text(d: DiagnosticsData): String = buildString {
         fun section(title: String) = append("\n== ").append(title).append(" ==\n")

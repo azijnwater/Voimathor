@@ -79,15 +79,18 @@ object CaptureMain {
 
         lateinit var video: VideoCapture<*>
         var audio: AudioCapture? = null
+        val stopping = java.util.concurrent.atomic.AtomicBoolean(false)
         val stopAll = {
-            runCatching { audio?.stop() }
-            runCatching { video.stop() }
-            runCatching { socket.close() }
-            Process.killProcess(Process.myPid())
+            if (stopping.compareAndSet(false, true)) {
+                runCatching { audio?.stop() }
+                runCatching { video.stop() }
+                runCatching { socket.close() }
+                Process.killProcess(Process.myPid())
+            }
         }
         // Off the calling thread: a capture's own thread asks for the stop, and stopping joins it.
         val requestStop = { Thread(stopAll, "replay-stop").start() }
-        val sink = StreamSink(socket.outputStream, requestStop)
+        val sink = StreamSink(socket.outputStream, onBroken = requestStop)
         video = VideoCapture(AndroidVideoPlatform, args, sink, requestStop)
         video.start()?.let { failure ->
             sink.fail(failure)
@@ -156,7 +159,11 @@ object CaptureMain {
  * Writes [Record]s to the app. Encoders on two threads share it, so every write holds the lock. The first write that
  * fails (the app went away) calls [onBroken] once; later writes are dropped.
  */
-class StreamSink(stream: OutputStream, private val onBroken: () -> Unit) : CaptureSink {
+class StreamSink(
+    stream: OutputStream,
+    private val nowNs: () -> Long = System::nanoTime,
+    private val onBroken: () -> Unit,
+) : CaptureSink {
     private val out = DataOutputStream(BufferedOutputStream(stream, 1 shl 16))
     private val headerBuf = ByteArray(RecordCodec.HEADER_SIZE)
     private var broken = false
@@ -167,10 +174,11 @@ class StreamSink(stream: OutputStream, private val onBroken: () -> Unit) : Captu
 
     override fun sample(track: Track, key: Boolean, ptsUs: Long, bytes: ByteArray, length: Int) = guarded {
         RecordCodec.writeSample(out, track, key, ptsUs, bytes, length, headerBuf)
-        // Batch socket writes to ~4 flushes/s instead of per frame; a save misses at most the last 250 ms.
-        if (track == Track.VIDEO || ++audioSamplesSinceFlushCheck >= 8) {
+        // Batch socket writes to ~4 flushes/s instead of per frame; check every 3 audio chunks (~300 ms) so
+        // audio on a still screen (no video frames) doesn't sit unflushed in the 64 KiB buffer.
+        if (track == Track.VIDEO || ++audioSamplesSinceFlushCheck >= AUDIO_FLUSH_CHECK_SAMPLES) {
             audioSamplesSinceFlushCheck = 0
-            val now = System.nanoTime()
+            val now = nowNs()
             if (now - lastFlush > FLUSH_NS) {
                 out.flush()
                 lastFlush = now
@@ -182,6 +190,7 @@ class StreamSink(stream: OutputStream, private val onBroken: () -> Unit) : Captu
 
     private companion object {
         const val FLUSH_NS = 250_000_000L
+        const val AUDIO_FLUSH_CHECK_SAMPLES = 3
     }
 
     @Synchronized private fun guarded(block: () -> Unit) {

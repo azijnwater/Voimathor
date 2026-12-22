@@ -1,8 +1,11 @@
 package fi.voima.thor.lights
 
-/** Section 5: what the sticks show now and why. Only [Playing] writes colours. */
+import fi.voima.thor.core.str
+import fi.voima.thor.R
+
+/** What the sticks show now and why. Only [Playing] writes colours. */
 sealed interface InEffect {
-    /** Section 5's line under the preview; null for the global look. */
+    /** The line under the preview; null for the global look. */
     val line: String?
 
     data object SticksOff : InEffect {
@@ -10,15 +13,15 @@ sealed interface InEffect {
     }
 
     data object ThorsOwn : InEffect {
-        override val line = "Off: the Thor's own colours apply"
+        override val line: String get() = str(R.string.off_the_thors_own_colours_apply)
     }
 
     data class Playing(val look: Look, val beat: Boolean) : InEffect {
-        override val line: String? = if (beat) "Battery colour while charging" else null
+        override val line: String? get() = if (beat) str(R.string.battery_colour_while_charging) else null
     }
 
     companion object {
-        /** First match wins, in section 5's order. */
+        /** First match wins, in the order written here. */
         fun of(sticksOn: Boolean, manage: Boolean, charging: Boolean, look: Look): InEffect = when {
             !sticksOn -> SticksOff
             !manage -> ThorsOwn
