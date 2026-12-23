@@ -14,15 +14,18 @@ REPO = "azijnwater/Voimathor"
 BASE = f"https://github.com/{REPO}/releases"
 
 
-def published():
+def github(path=""):
     headers = {"User-Agent": "Voimathor-site"}
     if token := os.getenv("SITE_GITHUB_TOKEN"):
         headers["Authorization"] = f"Bearer {token}"
+    with urlopen(Request(f"https://api.github.com/repos/{REPO}{path}", headers=headers), timeout=20) as response:
+        return json.load(response)
+
+
+def published():
     page = 1
     while True:
-        url = f"https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}"
-        with urlopen(Request(url, headers=headers), timeout=20) as response:
-            rows = json.load(response)
+        rows = github(f"/releases?per_page=100&page={page}")
         yield from rows
         if len(rows) < 100:
             return
@@ -102,13 +105,22 @@ def changes(stable, newer, highlights, changelog):
         <div class="timeline">{"".join(groups)}</div>'''
 
 
-def render(template, rows, highlights, changelog):
+def star_count(stars):
+    """Empty when the page is built offline from a saved release list, which has no stars."""
+    if stars is None:
+        return ""
+    return (f'<a class="stars" href="https://github.com/{REPO}"><img src="art/star.svg" width="48" height="48" alt="">'
+            f'<span><b>{stars:,}</b> GitHub star{"" if stars == 1 else "s"}</span></a>')
+
+
+def render(template, rows, highlights, changelog, stars=None):
     stable, newer = channels(rows)
     nightly = download(newer[0], "Nightly", highlights) if newer else f'''
         <p class="stamp">Up to date with Stable</p>
         <p>There’s nothing newer to try yet. Install Stable and choose Nightly in System → Updates to get the next one.</p>
         <a class="download" href="#stable">Go to Stable</a>'''
     return (template.replace("<!-- stable version -->", stable["tag_name"][1:])
+            .replace("<!-- stars -->", star_count(stars))
             .replace("<!-- stable -->", download(stable, "Stable", highlights))
             .replace("<!-- nightly -->", nightly)
             .replace("<!-- changes -->", changes(stable, newer, highlights, changelog)))
@@ -130,7 +142,9 @@ if __name__ == "__main__":
     index = site / "index.html"
     highlights = json.loads((ROOT / "docs/releases/highlights.json").read_text())
     entries = json.loads((ROOT / "app/src/main/assets/changelog.json").read_text())
-    rows = json.loads(Path(sys.argv[2]).read_text()) if len(sys.argv) > 2 else list(published())
-    index.write_text(render(index.read_text(), rows, highlights, {e["version"]: e for e in entries}))
+    offline = len(sys.argv) > 2
+    rows = json.loads(Path(sys.argv[2]).read_text()) if offline else list(published())
+    stars = None if offline else github()["stargazers_count"]
+    index.write_text(render(index.read_text(), rows, highlights, {e["version"]: e for e in entries}, stars))
     pages = site / "sitemap.xml"
     pages.write_text(sitemap(pages.read_text(), rows))

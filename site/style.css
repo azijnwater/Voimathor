@@ -126,6 +126,28 @@ h1 span { display: block; font-size: .48em; letter-spacing: -.04em; color: var(-
 .download:active { transform: translateY(3px); box-shadow: 0 1px 0 #094cbd }
 .tour { gap: 6px; font-size: 16px }
 .tour .icon { width: 18px }
+.stars {
+  display: flex;
+  width: fit-content;
+  margin: 34px 0 0 10px;
+  align-items: center;
+  gap: 7px;
+  height: 38px;
+  padding-right: 17px;
+  border-radius: 40px;
+  background: #fff;
+  box-shadow: 0 3px 0 #b5daf4, 0 8px 16px #2b74a31f;
+  color: var(--text);
+  font-size: 15px;
+  text-decoration: none;
+  white-space: nowrap;
+  rotate: -2deg;
+  transition: translate .15s, box-shadow .15s;
+}
+.stars b { font-size: 19px; font-weight: 900; color: var(--ink) }
+.stars img { width: 48px; height: 48px; margin: -12px 0 -6px -12px; transition: transform .25s cubic-bezier(.3,1.9,.5,1) }
+.stars:hover img { transform: translateY(-4px) rotate(-12deg) scale(1.12) }
+.stars:active { translate: 0 3px; box-shadow: 0 0 0 #b5daf4 }
 .device { position: relative; width: 106%; justify-self: start; aspect-ratio: 1.08; z-index: 1 }
 .viewer { position: absolute; inset: 0 }
 #inspect { margin: auto; width: 100%; height: 100%; max-width: none; max-height: none; padding: 0; border: 0; background: transparent; color: var(--ink) }
@@ -415,6 +437,7 @@ footer .brand { margin-right: auto }
 [data-theme=dark] footer { background-image: var(--waves), linear-gradient(var(--snow), #4370a0 60%, var(--snow)) }
 [data-theme=dark] .night { background-image: url(art/night.svg#dark), linear-gradient(#10264a,#1a4380) }
 [data-theme=dark] .source, [data-theme=dark] .controls, [data-theme=dark] .credits p, [data-theme=dark] .skip { background-color: #112d51; border-color: #638abf }
+[data-theme=dark] .stars { background: #112d51; box-shadow: 0 3px 0 #0a1f3b, 0 8px 16px #0a1f3b40 }
 [data-theme=dark] .source:hover, [data-theme=dark] .controls button:hover, [data-theme=dark] .panel:before { background: #204675 }
 [data-theme=dark] nav a[aria-current] { background: #204675; color: #d5f0ff }
 [data-theme=dark] legend strong { color: var(--text) }
@@ -482,6 +505,9 @@ footer .brand { margin-right: auto }
   .intro p { font-size: 17px; width: min(98%, 37ch); margin: 22px auto 0 }
   .actions { justify-content: center; margin-top: 22px }
   .actions .download { padding: .85em 1.35em }
+  .stars { margin: 28px auto 0; height: 34px; padding-right: 12px; gap: 5px; font-size: 13px }
+  .stars b { font-size: 17px }
+  .stars img { width: 42px; height: 42px }
   .tour { display: flex; font-size: 14px; gap: 3px }
   .device { width: min(108%, 490px); align-self: center }
   .controls button { width: 44px; height: 42px }
