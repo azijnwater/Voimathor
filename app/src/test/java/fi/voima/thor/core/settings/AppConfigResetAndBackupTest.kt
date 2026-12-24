@@ -131,14 +131,15 @@ class AppConfigResetAndBackupTest {
         assertEquals(ReplayPrefs(), ReplaySettings.get(ctx).value)
 
         // Sleep + auxiliary sleep stores
-        assertEquals(SleepSettings(), VoimaSleep.settings(ctx).value)
+        assertEquals(SleepSettings.SUGGESTED, VoimaSleep.settings(ctx).value)
         for (file in SleepHost.SLEEP_PREFS_FILES) {
             assertTrue("Expected $file to be empty", ctx.getSharedPreferences(file, Context.MODE_PRIVATE).all.isEmpty())
         }
 
         // Updater
         assertTrue(Updater.get(ctx).autoUpdate.value)
-        assertEquals(UpdateChannel.STABLE, Updater.get(ctx).channel.value)
+        assertNull("nothing picked", Updater.get(ctx).pickedChannel)
+        assertEquals(UpdateChannel.default(Updater.get(ctx).installed), Updater.get(ctx).channel.value)
 
         // Charge limit (voima_charge)
         assertTrue(ctx.getSharedPreferences(fi.voima.thor.power.charge.ChargeLimiter.FILE, Context.MODE_PRIVATE).all.isEmpty())
@@ -220,7 +221,7 @@ class AppConfigResetAndBackupTest {
         AppConfigResetter.resetAll(ctx)
         assertEquals(PowerSettings(), VoimaPower.of(ctx).store.value)
         assertEquals(LightsSettings(), VoimaLights.of(ctx).store.value)
-        assertEquals(SleepSettings(), VoimaSleep.settings(ctx).value)
+        assertEquals(SleepSettings.SUGGESTED, VoimaSleep.settings(ctx).value)
         assertEquals(ReplayPrefs(), ReplaySettings.get(ctx).value)
         assertFalse(runtime.oledIdleAutoDim)
         assertEquals(PanelFont.DEFAULT, runtime.panelFont)

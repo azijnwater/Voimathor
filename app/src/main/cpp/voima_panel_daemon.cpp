@@ -87,7 +87,12 @@ constexpr int64_t kInteractiveRespawnIntervalMs = 1'500;
 constexpr int64_t kSleepWindowMs = 10 * 60 * 1000LL;
 constexpr int kSleepMaxRespawnsPerWindow = 5;
 constexpr int64_t kSleepBackoffMs[] = {5'000, 15'000, 30'000, 60'000};
-constexpr int64_t kBroadcastSafetyRefreezeMs = 350;
+// Stock is one of the last to get a screen broadcast, and Android waits up to 10 s for each receiver before it. Stopped
+// before its turn, it holds up the broadcast for those 10 s itself. The app says when the broadcast is through, so this
+// is only for when it can't.
+constexpr int64_t kOrderedBroadcastMs = 15'000;
+// For a broadcast that goes to everyone at once. Nobody says when stock has had it.
+constexpr int64_t kPlainBroadcastMs = 350;
 constexpr int64_t kStockMonitorIntervalMs = 5'000;
 constexpr int64_t kEscapeBackoffMs[] = {3'000, 3'000, 15'000, 60'000, 300'000};
 constexpr int64_t kEscapeResetMs = 60'000;
@@ -839,6 +844,7 @@ struct DaemonContext {
 
     pid_t cachedStockPid = -1;
     bool broadcastThawed = false;
+    int64_t broadcastThawedAtMs = 0;
     int64_t broadcastRefreezeAtMs = 0;
 
     int rapidCrashCount = 0;
@@ -1106,7 +1112,7 @@ bool isStockAssistantActive(DaemonContext& ctx) {
 // Fast path for the Android 13 ordered-broadcast dance: only a signal and the wake lock change here.
 // Any slower verification is handed to the stock worker so the reply stays well inside the 3 s
 // control timeout.
-bool setStockFrozenForBroadcast(DaemonContext& ctx, bool frozen) {
+bool setStockFrozenForBroadcast(DaemonContext& ctx, bool frozen, bool ordered = true) {
     std::string stockPkg;
     pid_t targetPid = -1;
     bool suppressionOn = false;
@@ -1135,8 +1141,12 @@ bool setStockFrozenForBroadcast(DaemonContext& ctx, bool frozen) {
         }
         {
             std::lock_guard<std::mutex> lock(ctx.mu);
+            int64_t now = nowMonotonicMs();
+            if (!ctx.broadcastThawed) ctx.broadcastThawedAtMs = now;
+            // A short one may come while a long one still runs, and must not cut it off.
+            ctx.broadcastRefreezeAtMs = std::max(
+                ctx.broadcastThawed ? ctx.broadcastRefreezeAtMs : 0, now + (ordered ? kOrderedBroadcastMs : kPlainBroadcastMs));
             ctx.broadcastThawed = true;
-            ctx.broadcastRefreezeAtMs = nowMonotonicMs() + kBroadcastSafetyRefreezeMs;
         }
         ctx.wakeLoop();
         return true;
@@ -1684,7 +1694,12 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
                 sendResponse(fd, reqId, kStatusBadRequest, reply);
                 return;
             }
-            bool ok = setStockFrozenForBroadcast(ctx, frozen);
+            bool ordered = true;
+            if (!frozen && !r.readBool(ordered)) {
+                sendResponse(fd, reqId, kStatusBadRequest, reply);
+                return;
+            }
+            bool ok = setStockFrozenForBroadcast(ctx, frozen, ordered);
             appendU8(reply, ok ? 1 : 0);
             sendResponse(fd, reqId, kStatusOk, reply);
             return;
@@ -1876,16 +1891,18 @@ void tickTimers(DaemonContext& ctx, int64_t now) {
         }
     }
 
-    // 2. Broadcast 350 ms safety refreeze timer.
+    // 2. A broadcast whose end the app didn't tell.
     bool needSafetyRefreeze = false;
+    int64_t thawedForMs = 0;
     {
         std::lock_guard<std::mutex> lock(ctx.mu);
         if (ctx.broadcastThawed && ctx.broadcastRefreezeAtMs > 0 && now >= ctx.broadcastRefreezeAtMs) {
             needSafetyRefreeze = true;
+            thawedForMs = now - ctx.broadcastThawedAtMs;
         }
     }
     if (needSafetyRefreeze) {
-        LOGW("Broadcast safety refreeze timer fired");
+        if (thawedForMs >= kOrderedBroadcastMs) LOGW("Stock refrozen after %lld ms: no word that the broadcast is through", static_cast<long long>(thawedForMs));
         setStockFrozenForBroadcast(ctx, true);
     }
 

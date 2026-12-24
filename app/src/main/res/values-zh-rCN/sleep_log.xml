@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="sleep_log">
+        <item>重启后已恢复</item>
+        <item>睡眠管理已关闭</item>
+        <item>合盖时屏幕亮起</item>
+        <item>延迟期间被唤醒，未做任何更改</item>
+        <item>没有需要恢复的项目</item>
+        <item>已接通电源</item>
+        <item>深度休眠选项已关闭</item>
+        <item>暂停游戏选项已关闭</item>
+        <item>要暂停的应用已更改</item>
+        <item>已忽略待恢复项目：%1$s</item>
+        <item>已跳过睡眠</item>
+        <item>同步期间被唤醒，已取消睡眠</item>
+        <item>正在充电，未开启省电模式</item>
+        <item>全部更改完成前被唤醒</item>
+        <item>已睡眠，无需更改</item>
+        <item>重新进入睡眠</item>
+        <item>电量为 %1$s，正在关闭 Thor</item>
+        <item>未恢复：%1$s</item>
+        <item>电源键：%1$s</item>
+        <item>睡眠步骤失败：%1$s</item>
+        <item>合盖功能已停止，下次启动时恢复</item>
+        <item>合盖状态下断开外接屏，已进入睡眠</item>
+        <item>合盖时按下电源键，已进入睡眠</item>
+        <item>合盖时被唤醒，已重新进入睡眠</item>
+        <item>已合盖，进入睡眠</item>
+        <item>合盖后仍未睡眠，已再次发送睡眠指令</item>
+        <item>合盖后发送 %1$s 次睡眠指令仍未睡眠，已放弃</item>
+        <item>睡眠前已同步</item>
+        <item>唤醒后已同步</item>
+        <item>屏幕关闭，同步已取消</item>
+        <item>没有网络，已跳过同步</item>
+        <item>同步超时</item>
+        <item>睡眠前和唤醒后同步已停用</item>
+        <item>休眠维护窗口状态未知，保持不变</item>
+        <item>休眠维护窗口已推迟</item>
+        <item>无法保存恢复记录，未推迟休眠维护窗口</item>
+        <item>已推迟休眠维护窗口</item>
+        <item>无法推迟休眠维护窗口</item>
+        <item>休眠维护窗口状态未知，未恢复</item>
+        <item>无法恢复休眠维护窗口</item>
+        <item>休眠维护窗口已恢复</item>
+        <item>休眠维护窗口已被更改，保持不变</item>
+        <item>前台应用未知，未暂停游戏</item>
+        <item>前台没有游戏</item>
+        <item>前台游戏未知，未暂停</item>
+        <item>游戏进程未知，未暂停</item>
+        <item>游戏未运行，未暂停</item>
+        <item>无法保存恢复记录，未暂停游戏</item>
+        <item>未暂停游戏</item>
+        <item>无法完全暂停游戏（%1$s）</item>
+        <item>无法暂停游戏</item>
+        <item>已暂停游戏（%1$s）</item>
+        <item>无法读取已暂停游戏的记录，已丢弃</item>
+        <item>已暂停的游戏已关闭</item>
+        <item>游戏已继续</item>
+        <item>无法继续游戏</item>
+        <item>无法保存恢复记录，未暂停应用</item>
+        <item>未暂停应用</item>
+        <item>无法暂停应用（%1$s）</item>
+        <item>已暂停应用（%1$s）</item>
+        <item>应用已继续</item>
+        <item>无法继续应用</item>
+        <item>BasicSync 之后已被更改，保持不变</item>
+        <item>BasicSync 已切换到自动</item>
+        <item>Syncthing-Fork 已恢复按运行条件工作</item>
+        <item>Tailscale 未确认重新连接</item>
+        <item>Tailscale 未连接</item>
+        <item>Tailscale 已断开连接</item>
+        <item>Tailscale 已重新连接</item>
+        <item>Tailscale 已处于连接状态</item>
+        <item>无法断开 Tailscale</item>
+        <item>无法重新连接 Tailscale</item>
+        <item>Key Mapper 已处于暂停状态</item>
+        <item>Key Mapper 版本过旧，已跳过</item>
+        <item>未安装 %1$s，已跳过</item>
+        <item>未安装 %1$s，已丢弃记录</item>
+        <item>无法读取 %1$s 的记录，已丢弃</item>
+        <item>%1$s状态未知，保持不变</item>
+        <item>%1$s状态未知，未恢复</item>
+        <item>无法保存恢复记录，未更改%1$s</item>
+        <item>无法保存恢复记录，未开启%1$s</item>
+        <item>无法开启%1$s</item>
+        <item>无法关闭%1$s</item>
+        <item>%1$s已开启</item>
+        <item>%1$s已关闭</item>
+        <item>%1$s原本已开启</item>
+        <item>%1$s原本已关闭</item>
+        <item>%1$s 已处于停止状态</item>
+        <item>%1$s 已处于%2$s状态</item>
+        <item>%1$s已恢复开启</item>
+        <item>%1$s已恢复关闭</item>
+        <item>%1$s 已恢复为%2$s</item>
+        <item>%1$s 未确认%2$s</item>
+        <item>%1$s 未启动</item>
+        <item>无法停止 %1$s</item>
+        <item>无法暂停 %1$s</item>
+        <item>无法继续 %1$s</item>
+        <item>无法恢复 %1$s</item>
+        <item>%1$s 选项已关闭</item>
+        <item>%1$s 已停止</item>
+        <item>%1$s 已暂停</item>
+        <item>%1$s 已继续</item>
+        <item>%1$s已开启</item>
+        <item>%1$s已关闭</item>
+        <item>已暂停的游戏</item>
+        <item>已暂停的应用</item>
+        <item>省电模式</item>
+        <item>省电模式的深色主题</item>
+        <item>蓝牙</item>
+        <item>位置信息</item>
+        <item>Wi-Fi 扫描</item>
+        <item>蓝牙扫描</item>
+        <item>深度休眠</item>
+        <item>充电分离</item>
+    </string-array>
+</resources>

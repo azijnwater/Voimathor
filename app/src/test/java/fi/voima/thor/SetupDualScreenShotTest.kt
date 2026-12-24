@@ -87,8 +87,7 @@ open class SetupDualScreenShotTest {
         runtime.themeId = PanelThemeId.STOCK_DARK
         runtime.oledPixelShift = true
         runtime.oledIdleAutoDim = false
-        runtime.onRequestShowForSetupPreview = { true }
-        runtime.onRequestHideAfterSetupPreview = {}
+        runtime.onRequestShowForApp = {}
     }
 
     @After fun tearDown() {
@@ -98,8 +97,7 @@ open class SetupDualScreenShotTest {
         VoimaPower.of(ctx).setFanMode(null)
         val runtime = PanelRuntime.get(ctx)
         runtime.setSetupPreviewMode(false)
-        runtime.onRequestShowForSetupPreview = null
-        runtime.onRequestHideAfterSetupPreview = null
+        runtime.onRequestShowForApp = null
         runtime.setLayout(PanelLayout())
         runtime.themeId = PanelThemeId.DEFAULT
         runtime.oledPixelShift = true
@@ -119,6 +117,9 @@ open class SetupDualScreenShotTest {
     }
 
     private fun snap(name: String, dir: File) {
+        // Voima is still on the way for a while. The opening takes the longest.
+        rule.mainClock.advanceTimeBy(3_500)
+        rule.waitForIdle()
         val scroll = SemanticsProperties.VerticalScrollAxisRange
         rule.onAllNodes(SemanticsMatcher.keyIsDefined(scroll)).fetchSemanticsNodes().forEach { node ->
             check(node.config[scroll].maxValue() == 0f) { "$name needs vertical scrolling" }
@@ -167,6 +168,29 @@ open class SetupDualScreenShotTest {
         choose("Continue")
         choose("Let's go")
         snap("03_access_grant_all", dir)
+    }
+
+    /** Edit panel, as setup opens it over the whole top screen. */
+    @Test
+    @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
+    fun editPanelFromSetup() {
+        val dir = outDir()
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            VoimaTheme {
+                SetupWizard(
+                    core = VoimaCore.get(LocalContext.current),
+                    readAccess = { Grant.entries.associateWith { true } },
+                    start = {},
+                    dualScreenOverride = true,
+                    finished = {},
+                )
+            }
+        }
+        settle()
+        repeat(8) { if (!onScreen(shown("Edit panel", ::onScreen))) advanceFooter() }
+        choose("Edit panel")
+        snap("06_edit_panel", dir)
     }
 
     @Test fun renderEveryStepOnBothScreens() {

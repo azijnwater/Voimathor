@@ -1,5 +1,11 @@
 package fi.voima.thor.ui.power
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Thermostat
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import androidx.compose.foundation.Canvas
@@ -11,6 +17,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,10 +54,12 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.engine.AutoTier
 import fi.voima.thor.power.engine.FanProfiles
 import fi.voima.thor.power.engine.FanSpeed
+import fi.voima.thor.power.facade.PanelDelegate
 import fi.voima.thor.power.facade.PowerCore
 import fi.voima.thor.power.facade.PowerSample
 import fi.voima.thor.power.facade.PowerState
@@ -59,7 +69,9 @@ import fi.voima.thor.power.store.FanPoint
 import fi.voima.thor.power.store.FanStyle
 import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.ui.celsius
+import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.percent
+import fi.voima.thor.ui.components.CheckChip
 import fi.voima.thor.ui.components.ChipShape
 import fi.voima.thor.ui.components.ChoiceChips
 import fi.voima.thor.ui.components.Metric
@@ -147,13 +159,35 @@ internal fun FanPage(core: PowerCore, st: PowerState) {
         mode != null && FanProfiles.curveFor(mode) != null ->
             PresetCurve(core, str(R.string.x_curve, Banner.fanName(mode)), FanProfiles.curveFor(mode), mode, sample, socC)
     }
+    PanelFanMenu()
+}
+
+/** Which fan modes the bottom panel's Fan menu offers. One that keeps the fan going always stays. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PanelFanMenu() {
+    val ctx = LocalContext.current
+    val runtime = remember(ctx) { PanelRuntime.get(ctx) }
+    val rev by runtime.prefs.revision.collectAsStateWithLifecycle()
+    val shown = remember(rev) { runtime.fanMenu }
+    Section(str(R.string.in_the_panels_fan_menu)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FanMode.PANEL_MENU.forEach { mode ->
+                val on = mode.value in shown
+                CheckChip(PanelDelegate.fanName(mode), on) {
+                    val next = if (on) shown - mode.value else shown + mode.value
+                    if (next.any { it != FanMode.OFF.value }) runtime.fanMenu = next
+                }
+            }
+        }
+    }
 }
 
 /** The fan profiles offered: Custom (curves) only with Advanced settings on or while it runs; Thor's own last. */
 internal fun shownFanModes(current: FanMode?, advanced: Boolean): List<FanMode> =
     FanMode.PROFILES.filter { advanced || it != FanMode.CUSTOM || it == current } + FanMode.STOCK
 
-/** Four readings in one balanced row, as on the Performance tab. */
+/** Four readings in even boxes, as on the Performance tab. */
 @Composable
 private fun FanNowSection(sample: PowerSample, socC: Int?) {
     val fanLabel = sample.fanPercent?.let { pct ->
@@ -164,15 +198,24 @@ private fun FanNowSection(sample: PowerSample, socC: Int?) {
         }
     } ?: "-"
     Section(str(R.string.now)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val w = Modifier.weight(1f)
-            Metric(str(R.string.chip_temp), socC?.let { celsius(it) } ?: "-", w)
-            Metric(str(R.string.battery_2), sample.batteryC?.let { celsius(it, 1) } ?: "-", w)
-            Metric(str(R.string.inside), sample.skinC?.let { celsius(it, 1) } ?: "-", w)
-            Metric(str(R.string.fan), fanLabel, w)
+        val readings = listOf(
+            str(R.string.chip_temp) to (socC?.let { celsius(it) } ?: "-"),
+            str(R.string.battery_2) to (sample.batteryC?.let { celsius(it, 1) } ?: "-"),
+            str(R.string.inside) to (sample.skinC?.let { celsius(it, 1) } ?: "-"),
+            str(R.string.fan) to fanLabel,
+        )
+        // Four in a row on the top screen; two by two on the narrow bottom screen, as on Home.
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            readings.zip(ReadingIcons).chunked(if (compactWidth()) 2 else 4).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { (reading, icon) -> Metric(reading.first, reading.second, icon, Modifier.weight(1f)) }
+                }
+            }
         }
     }
 }
+
+private val ReadingIcons = listOf(Icons.Rounded.Memory, Icons.Rounded.BatteryStd, Icons.Rounded.Thermostat, Icons.Rounded.Air)
 
 /** A preset's read-only curve with the live target; [curve] is null while Auto hasn't picked a tier yet. */
 @Composable
@@ -214,7 +257,7 @@ private fun PresetCurve(
                     batteryGuard = battGuard,
                     skinGuard = skinGuard,
                 ).percent
-                val guardNote = if (boostedByBatt) str(R.string.battery_guard_active) else ""
+                val guardNote = if (boostedByBatt) str(R.string.cooling_the_battery) else ""
                 val targetText = if (target == 0) str(R.string.off_2) else percent(target)
                 Txt(str(R.string.now_x_target_x_running_x_x, socC?.let { celsius(it) } ?: "-", targetText, sample.fanPercent?.let { percent(it) } ?: "-", guardNote), style = VoimaType.Muted)
             }
@@ -241,10 +284,10 @@ internal fun autoTierName(tier: AutoTier): String = when (tier) {
 /** One-line description for the selected fan profile. */
 internal fun fanModeLine(mode: FanMode?): String? = when (mode) {
     FanMode.AUTO -> str(R.string.default_quiet_in_menus_and_light_games)
-    FanMode.PERFORMANCE -> str(R.string.strong_cooling_for_docked_play_and_heavy)
-    FanMode.BALANCED -> str(R.string.everyday_steady_curve_that_stays_under_the)
-    FanMode.QUIET -> str(R.string.fan_off_while_cool_at_most_36_up_to_92_c)
-    FanMode.CUSTOM -> str(R.string.your_own_curve_or_temperature_hold_battery)
+    FanMode.PERFORMANCE -> str(R.string.the_most_cooling_for_heavy_games)
+    FanMode.BALANCED -> str(R.string.steady_airflow_for_everyday_games)
+    FanMode.QUIET -> str(R.string.low_noise_for_indies_retro_games_and_menus)
+    FanMode.CUSTOM -> null // Its controls are right below.
     FanMode.STOCK -> str(R.string.the_thor_runs_the_fan_itself)
     FanMode.OFF -> str(R.string.fan_stays_off_unless_the_thor_gets_hot_then)
     null -> str(R.string.the_thor_runs_the_fan_itself)
@@ -271,11 +314,11 @@ private fun CustomFan(
             Stepper(
                 str(R.string.target_temperature),
                 celsius(target.value),
-                str(R.string.t_1_5_c_deadband_keeps_the_fan_calm_around),
                 onDec = { target.value = (target.value - 1).coerceIn(HOLD_TEMPS) },
                 onInc = { target.value = (target.value + 1).coerceIn(HOLD_TEMPS) },
+                icon = Icons.Rounded.Thermostat,
             )
-            ToggleRow(str(R.string.protect_the_battery), s.fanBatteryGuard, BATTERY_GUARD_DETAIL) {
+            ToggleRow(str(R.string.protect_the_battery), s.fanBatteryGuard, BATTERY_GUARD_DETAIL, icon = Icons.Rounded.BatteryStd) {
                 core.setFanBatteryGuard(it)
             }
         }
@@ -447,7 +490,7 @@ private fun InteractiveCurveEditor(
 
     val shiftState = rememberDebounced(shift) { core.setFanShift(it) }
     Section(str(R.string.curve_options)) {
-        ToggleRow(str(R.string.protect_the_battery), batteryGuardOn, BATTERY_GUARD_DETAIL) {
+        ToggleRow(str(R.string.protect_the_battery), batteryGuardOn, BATTERY_GUARD_DETAIL, icon = Icons.Rounded.BatteryStd) {
             core.setFanBatteryGuard(it)
         }
         Stepper(
@@ -457,9 +500,9 @@ private fun InteractiveCurveEditor(
                 shiftState.value > 0 -> "+${percent(shiftState.value)}"
                 else -> percent(shiftState.value)
             },
-            str(R.string.cooler_quieter),
             onDec = { shiftState.value = (shiftState.value - SPEED_STEP).coerceIn(-MAX_SHIFT, MAX_SHIFT) },
             onInc = { shiftState.value = (shiftState.value + SPEED_STEP).coerceIn(-MAX_SHIFT, MAX_SHIFT) },
+            icon = Icons.Rounded.SwapHoriz,
         )
     }
 }

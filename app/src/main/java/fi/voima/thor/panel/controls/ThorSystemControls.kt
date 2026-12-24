@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
@@ -103,6 +104,7 @@ data class ThorControlState(
     val gamepadMouseMode: Boolean = false,
     val keyMapperEnabled: Boolean = true,
     val keepScreenOn: Boolean = false,
+    val ultraBlack: Boolean = false,
     val preventAccidentalHome: Boolean = true,
     val micMuted: Boolean = false,
     val micMuteState: MicMuteState = MicMuteState.UNMUTED,
@@ -142,6 +144,8 @@ interface ThorPlatformGateway {
     fun isBluetoothEnabledDirect(): Boolean?
     fun setBluetoothEnabledDirect(enabled: Boolean): Boolean
     fun isDndEnabledDirect(): Boolean?
+    /** AYN's OLED Ultra Black Mode, or null where the Thor doesn't have it. */
+    fun isUltraBlackDirect(): Boolean? = null
     fun isMicrophoneMutedDirect(): Boolean?
     fun setMicrophoneMutedDirect(muted: Boolean): Boolean
     fun getMediaRouterCastInfo(): ScreenCastInfo?
@@ -319,6 +323,9 @@ class AndroidThorPlatformGateway(
             notificationManager?.let { it.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL }
         }.getOrNull()
     }
+
+    override fun isUltraBlackDirect(): Boolean? =
+        runCatching { File(ThorSystemControls.NODE_ULTRA_BLACK).readText().trim() == "1" }.getOrNull()
 
     override fun isMicrophoneMutedDirect(): Boolean? {
         return runCatching { audioManager?.isMicrophoneMute }.getOrNull()
@@ -581,9 +588,7 @@ class ThorSystemControls(
         val airplane = platform.getIntSetting(SettingsNamespace.GLOBAL, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
         val cast = if (includePrivilegedCast) readScreenCastInfo() else _state.value.screenCast
 
-        val controllerStyle = ControllerStyle.fromModeValue(
-            platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_TEMP_ABXY_LAYOUT_MODE, ControllerStyle.ODIN.modeValue),
-        )
+        val controllerStyle = readControllerStyle()
         val chargingSep = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_IS_CHARGING_SEPARATION, 0) == 1
         val vibration = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_VIBRATE_ON, 1) == 1
         val forceLandscape = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_FORCE_LANDSCAPE, 1) == 1
@@ -632,6 +637,7 @@ class ThorSystemControls(
             gamepadMouseMode = mouseMode,
             keyMapperEnabled = keyMapper,
             keepScreenOn = keepScreenOn,
+            ultraBlack = platform.isUltraBlackDirect() ?: false,
             preventAccidentalHome = preventHome,
             micMuted = micMuted,
             micMuteState = micState,
@@ -1092,8 +1098,8 @@ class ThorSystemControls(
     }
 
     private fun readLiveBrightnessInfo(displayId: Int): DisplayBrightnessInfo? {
-        val info = backend.getDisplayBrightnessInfo(displayId)
-            ?: platform.getDisplayBrightnessInfoReflection(displayId)
+        val info = backend.getDisplayBrightnessInfo(displayId)?.takeIf { it.known }
+            ?: platform.getDisplayBrightnessInfoReflection(displayId)?.takeIf { it.known }
             ?: return null
         if (info.max > info.min) brightnessRanges[displayId] = info.min..info.max
         return info
@@ -1443,6 +1449,15 @@ class ThorSystemControls(
         return ClearMemoryResult(killedCount = confirmedStops, availableRamGbFormatted = fi.voima.thor.ui.gigabytes(availGb))
     }
 
+    private fun readControllerStyle() = ControllerStyle.fromModeValue(
+        platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_TEMP_ABXY_LAYOUT_MODE, ControllerStyle.ODIN.modeValue),
+    )
+
+    fun refreshControllerStyle() {
+        val style = readControllerStyle()
+        _state.update { it.copy(controllerStyle = style) }
+    }
+
     fun setControllerStyle(style: ControllerStyle): Boolean {
         val prev = _state.value.controllerStyle
         val ok1 = writeIntSetting(SettingsNamespace.SYSTEM, KEY_TEMP_ABXY_LAYOUT_MODE, style.modeValue)
@@ -1551,6 +1566,19 @@ class ThorSystemControls(
         return true
     }
 
+    /** The kernel holds the value and Android announces no change to it. */
+    fun refreshUltraBlack() {
+        val on = platform.isUltraBlackDirect() ?: return
+        _state.update { it.copy(ultraBlack = on) }
+    }
+
+    fun setUltraBlack(enabled: Boolean): Boolean {
+        backend.runShellCommand("echo ${if (enabled) "0x1" else "0x0"} > $NODE_ULTRA_BLACK")
+        if (platform.isUltraBlackDirect() != enabled) return false
+        _state.update { it.copy(ultraBlack = enabled) }
+        return true
+    }
+
     fun setPreventAccidentalHome(enabled: Boolean): Boolean {
         if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_PREVENT_PRESS_HOME_ACCIDENTALLY, if (enabled) 1 else 0)) return false
         _state.update { it.copy(preventAccidentalHome = enabled) }
@@ -1639,6 +1667,9 @@ class ThorSystemControls(
         const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         const val KEY_PREVENT_PRESS_HOME_ACCIDENTALLY = "prevent_press_home_accidentally"
         const val KEY_ZEN_MODE = "zen_mode"
+
+        /** Reads 0 or 1, readable without root. */
+        const val NODE_ULTRA_BLACK = "/sys/class/enhance_color_class/enhance_color_device/enhance_color"
 
         const val PROP_TEMP_DISABLED_TOUCH = "sys.temp.disabled.touch"
         const val PROP_LIGHT_CURR_IS_SHOW = "sys.light.curr.is.show"

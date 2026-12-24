@@ -1,24 +1,27 @@
 package fi.voima.thor.replay
 
-import androidx.annotation.StringRes
 import fi.voima.thor.R
+import fi.voima.thor.core.ButtonPress
+import fi.voima.thor.core.ShortcutAction
+import fi.voima.thor.core.ShortcutPick
 import fi.voima.thor.core.str
+import fi.voima.thor.panel.model.GateShortcut
+import fi.voima.thor.power.device.InputDeviceList
 import fi.voima.thor.power.helper.HoldCombo
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * What a controller shortcut does. New actions go here.
+ * One controller shortcut: press [buttons], and nothing else with them, to run [action]. [holdMs] is for a hold. Only a
+ * single button can be pressed twice.
  */
-enum class ShortcutAction(@StringRes private val labelRes: Int) {
-    SAVE_CLIP(R.string.save_a_replay_clip),
-    SCREENSHOT(R.string.take_a_screenshot);
-
-    val label: String get() = str(labelRes)
-}
-
-/** One controller shortcut: hold [buttons] together, and nothing else, for [holdMs] to run [action]. */
-data class ControllerShortcut(val id: Int, val action: ShortcutAction, val buttons: Set<Int>, val holdMs: Int = DEFAULT_HOLD_MS) {
+data class ControllerShortcut(
+    val id: Int,
+    val action: ShortcutPick,
+    val buttons: Set<Int>,
+    val press: ButtonPress = ButtonPress.HOLD,
+    val holdMs: Int = DEFAULT_HOLD_MS,
+) {
     companion object {
         const val DEFAULT_HOLD_MS = 600
         const val MIN_HOLD_MS = 300
@@ -28,8 +31,7 @@ data class ControllerShortcut(val id: Int, val action: ShortcutAction, val butto
 }
 
 /**
- * The controller shortcuts' buttons, checks and storage. The root helper times the combos (power/helper/Buttons.kt);
- * the Home (AYN) button is left out because the system and the panel already use it.
+ * The controller shortcuts' buttons, checks and storage. The root helper times the combos (power/helper/Buttons.kt).
  */
 object CaptureShortcuts {
     /** Bindable buttons, in the order chips show them. Linux key codes, as the helper reads them. */
@@ -38,15 +40,20 @@ object CaptureShortcuts {
         310 to "L1", 311 to "R1", 312 to "L2", 313 to "R2",
         314 to "Select", 315 to "Start", 317 to "L3", 318 to "R3",
         544 to str(R.string.up), 545 to str(R.string.down), 546 to str(R.string.left_2), 547 to str(R.string.right),
-        158 to str(R.string.back),
+        KEY_BACK to str(R.string.back), KEY_HOME to str(R.string.home), KEY_AYN to "AYN",
     )
+
+    const val KEY_BACK = 158
+    const val KEY_HOME = InputDeviceList.KEY_HOME
+    const val KEY_AYN = InputDeviceList.KEY_F24
     val BUTTONS: Set<Int> = LABELS.keys
 
     /** At most this many buttons in one combo. */
     const val MAX_BUTTONS = 4
 
     /** "Select + Start", in chip order. */
-    fun label(buttons: Set<Int>): String = sorted(buttons).joinToString(" + ") { LABELS[it] ?: "$it" }.ifEmpty { str(R.string.no_buttons) }
+    fun label(buttons: Set<Int>, name: (Int) -> String = { LABELS[it] ?: "$it" }): String =
+        sorted(buttons).joinToString(" + ", transform = name).ifEmpty { str(R.string.no_buttons) }
 
     fun sorted(buttons: Set<Int>): List<Int> {
         val order = LABELS.keys.toList()
@@ -55,37 +62,53 @@ object CaptureShortcuts {
 
     fun holdLabel(ms: Int): String = str(R.string.x_s, "%.1f".format(java.util.Locale.US, ms / 1000.0))
 
-    /** What the helper times. */
-    fun combos(list: List<ControllerShortcut>): List<HoldCombo> =
-        list.filter { it.buttons.isNotEmpty() }.map { HoldCombo(it.id, it.buttons, it.holdMs.toLong()) }
+    /** From letting go of a button to pressing it again. Longer is easier to hit, and a single press of Home waits as long. */
+    const val TWICE_MS = 300L
 
-    fun nextId(list: List<ControllerShortcut>): Int = (list.maxOfOrNull { it.id } ?: 0) + 1
+    /** For Home where the Thor asks for two presses anyway, so nothing waits for the second. */
+    const val HOME_TWICE_MS = 600L
 
-    /** Why [candidate] can't be saved into [list], or null when it can. */
-    fun problem(list: List<ControllerShortcut>, candidate: ControllerShortcut): String? {
-        if (candidate.buttons.isEmpty()) return str(R.string.record_a_button_combination_first)
-        val same = list.firstOrNull { it.id != candidate.id && it.buttons == candidate.buttons }
-        return same?.let { str(R.string.x_is_already_set_to_x, label(it.buttons), it.action.label.replaceFirstChar(Char::lowercase)) }
+    /** What the helper times. [homeNeedsTwo]: one press of Home does nothing on this Thor. */
+    fun combos(list: List<ControllerShortcut>, homeNeedsTwo: Boolean = false): List<HoldCombo> =
+        timed(list).map { HoldCombo(it.id, it.buttons, ms(it, list, homeNeedsTwo), it.press) }
+
+    /** The same shortcuts for the gate, which keeps their buttons from the game. */
+    fun gated(list: List<ControllerShortcut>, homeNeedsTwo: Boolean): List<GateShortcut> =
+        timed(list).map { GateShortcut(it.buttons, it.press, ms(it, list, homeNeedsTwo)) }
+
+    /** Without the ones that would only hold up a press: "Nothing" on two presses of buttons that do something on one. */
+    private fun timed(list: List<ControllerShortcut>) = list.filter {
+        val idle = it.press == ButtonPress.TWICE && it.action.action == ShortcutAction.NOTHING
+        it.buttons.isNotEmpty() && !(idle && find(list, it.buttons, ButtonPress.CLICK) != null)
     }
 
-    /**
-     * A warning when [buttons] overlap the quick-menu shortcut ([quickMenu], key codes), or null. The same buttons
-     * or more open the quick menu too; fewer can fire while the quick-menu buttons go down one by one.
-     */
-    fun quickMenuClash(buttons: Set<Int>, quickMenu: Collection<Int>): String? {
-        if (buttons.isEmpty() || quickMenu.isEmpty()) return null
-        val menu = quickMenu.toSet()
-        val name = fi.voima.thor.power.store.ShortcutButtons.label(quickMenu.toList())
+    private fun ms(s: ControllerShortcut, list: List<ControllerShortcut>, homeNeedsTwo: Boolean): Long = when (s.press) {
+        ButtonPress.CLICK -> 0L
+        ButtonPress.HOLD -> s.holdMs.toLong()
+        ButtonPress.TWICE -> if (homeNeedsTwo && s.buttons == setOf(KEY_HOME) && find(list, s.buttons, ButtonPress.CLICK) == null) HOME_TWICE_MS else TWICE_MS
+    }
+
+    fun find(list: List<ControllerShortcut>, buttons: Set<Int>, press: ButtonPress): ControllerShortcut? =
+        list.firstOrNull { it.buttons == buttons && it.press == press }
+
+    /** [list] with [pick] on [buttons], in place of what was there; null takes it away. */
+    fun with(list: List<ControllerShortcut>, buttons: Set<Int>, press: ButtonPress, pick: ShortcutPick?, holdMs: Int): List<ControllerShortcut> {
+        val old = find(list, buttons, press)
         return when {
-            buttons.containsAll(menu) -> str(R.string.the_quick_menu_also_opens_with_x_so_holding, name)
-            menu.containsAll(buttons) -> str(R.string.part_of_the_quick_menu_shortcut_x_press, name)
-            else -> null
+            pick == null -> list - listOfNotNull(old).toSet()
+            old != null -> list.map { if (it === old) it.copy(action = pick, holdMs = clampHold(holdMs)) else it }
+            else -> list + ControllerShortcut(nextId(list), pick, buttons, press, clampHold(holdMs))
         }
     }
 
+    fun nextId(list: List<ControllerShortcut>): Int = (list.maxOfOrNull { it.id } ?: 0) + 1
+
     fun encode(list: List<ControllerShortcut>): String = JSONArray().apply {
         list.forEach { s ->
-            put(JSONObject().put("id", s.id).put("action", s.action.name).put("buttons", JSONArray(sorted(s.buttons))).put("holdMs", s.holdMs))
+            put(
+                JSONObject().put("id", s.id).put("action", s.action.encode()).put("buttons", JSONArray(sorted(s.buttons)))
+                    .put("holdMs", s.holdMs).put("press", s.press.name),
+            )
         }
     }.toString()
 
@@ -95,12 +118,14 @@ object CaptureShortcuts {
         val out = mutableListOf<ControllerShortcut>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val action = ShortcutAction.entries.firstOrNull { it.name == o.optString("action") } ?: continue
+            val action = ShortcutPick.decode(o.optString("action")) ?: continue
             val b = o.optJSONArray("buttons") ?: continue
             val buttons = (0 until b.length()).map { b.optInt(it) }.filter { it in BUTTONS }.toSet()
-            if (buttons.isEmpty() || buttons.size > MAX_BUTTONS || out.any { it.buttons == buttons }) continue
+            // Builds from before the choice wrote `twice`, or nothing for a hold.
+            val press = ButtonPress.entries.firstOrNull { it.name == o.optString("press") } ?: if (o.optBoolean("twice")) ButtonPress.TWICE else ButtonPress.HOLD
+            if (buttons.isEmpty() || buttons.size > MAX_BUTTONS || press == ButtonPress.TWICE && buttons.size > 1 || find(out, buttons, press) != null) continue
             val id = o.optInt("id", 0).takeIf { it > 0 && out.none { s -> s.id == it } } ?: nextId(out)
-            out += ControllerShortcut(id, action, buttons, clampHold(o.optInt("holdMs", ControllerShortcut.DEFAULT_HOLD_MS)))
+            out += ControllerShortcut(id, action, buttons, press, clampHold(o.optInt("holdMs", ControllerShortcut.DEFAULT_HOLD_MS)))
         }
         return out
     }
@@ -112,13 +137,13 @@ object CaptureShortcuts {
     }
 
     /**
-     * The single-button holds of the first version (one key code each, held 0.8 s), as shortcuts. Home is no longer
-     * bindable, so a Home hold is dropped.
+     * The single-button holds of the first version (one key code each, held 0.8 s), as shortcuts. A button that can't
+     * be used is dropped.
      */
     fun fromOldHolds(replayHold: Int, shotHold: Int): List<ControllerShortcut> {
         val out = mutableListOf<ControllerShortcut>()
-        if (replayHold in BUTTONS) out += ControllerShortcut(1, ShortcutAction.SAVE_CLIP, setOf(replayHold), OLD_HOLD_MS)
-        if (shotHold in BUTTONS && shotHold != replayHold) out += ControllerShortcut(nextId(out), ShortcutAction.SCREENSHOT, setOf(shotHold), OLD_HOLD_MS)
+        if (replayHold in BUTTONS) out += ControllerShortcut(1, ShortcutPick(ShortcutAction.SAVE_CLIP), setOf(replayHold), holdMs = OLD_HOLD_MS)
+        if (shotHold in BUTTONS && shotHold != replayHold) out += ControllerShortcut(nextId(out), ShortcutPick(ShortcutAction.SCREENSHOT), setOf(shotHold), holdMs = OLD_HOLD_MS)
         return out
     }
 

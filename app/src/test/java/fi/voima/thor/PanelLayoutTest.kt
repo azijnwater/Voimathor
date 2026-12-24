@@ -142,6 +142,23 @@ class PanelLayoutTest {
         assertEquals("rip.moth.cocoonshell", fi.voima.thor.core.TopScreen.topAppOnDisplay(listing, 4, emptySet()))
     }
 
+    @Test fun theActiveAppIsOnTheScreenWithTheFocus() {
+        assertEquals(4, fi.voima.thor.core.TopScreen.focusedDisplay(listOf("  FocusedDisplayId: 4", "RootTask id=700 displayId=0")))
+        assertEquals(0, fi.voima.thor.core.TopScreen.focusedDisplay(listOf("RootTask id=669 displayId=4")))
+    }
+
+    @Test fun aFloatingVideoIsNotTheAppInFront() {
+        val listing = """
+            RootTask id=31 bounds=[1400,700][1880,970] displayId=0 userId=0
+             configuration={1.0 ?mcc?mnc winConfig={ mBounds=Rect(1400, 700 - 1880, 970) mWindowingMode=pinned mActivityType=standard}}
+              taskId=31: com.video/com.video.Player bounds=[1400,700][1880,970] userId=0 visible=true topActivity=ComponentInfo{com.video/com.video.Player}
+            RootTask id=30 bounds=[0,0][1920,1080] displayId=0 userId=0
+             configuration={1.0 ?mcc?mnc winConfig={ mBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=standard}}
+              taskId=30: com.game.a/com.game.a.Main bounds=[0,0][1920,1080] userId=0 visible=true topActivity=ComponentInfo{com.game.a/com.game.a.Main}
+        """.trimIndent().lines()
+        assertEquals("com.game.a", fi.voima.thor.core.TopScreen.topAppOnDisplay(listing, 0, emptySet()))
+    }
+
     @Test fun launcherOnTopMeansNothingToClose() {
         val listing = listOf(
             "RootTask id=2 bounds=[0,0][1920,1080] displayId=0 userId=0",

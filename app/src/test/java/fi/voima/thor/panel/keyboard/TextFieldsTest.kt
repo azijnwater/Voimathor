@@ -24,7 +24,7 @@ class TextFieldsTest {
         assertEquals(FieldKind.EMAIL, text(T.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS).kind)
         assertEquals(FieldKind.URL, text(T.TYPE_TEXT_VARIATION_URI).kind)
         assertEquals(FieldKind.PHONE, TextFields.of(T.TYPE_CLASS_PHONE, 0).kind)
-        assertEquals(FieldKind.NUMBER, TextFields.of(T.TYPE_CLASS_DATETIME, 0).kind)
+        assertEquals(FieldKind.DATE, TextFields.of(T.TYPE_CLASS_DATETIME, 0).kind)
         assertFalse(text(T.TYPE_TEXT_VARIATION_URI).suggest)
     }
 

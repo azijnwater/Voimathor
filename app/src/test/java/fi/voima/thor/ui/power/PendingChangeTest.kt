@@ -13,7 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.settings.VoimaSettings
@@ -101,8 +100,8 @@ class PendingChangeTest {
             VoimaTheme { if (shown) Column(Modifier.verticalScroll(rememberScrollState())) { FanPage(core, st) } }
         }
         change { }
-        // The profile chip comes first, the curve's starting point after it.
-        rule.onAllNodesWithText("Quiet").onLast().performSemanticsAction(SemanticsActions.OnClick)
+        // The profile chip comes first, then the curve's starting point, then the panel's Fan menu.
+        rule.onAllNodesWithText("Quiet")[1].performSemanticsAction(SemanticsActions.OnClick)
         change { }
         Thread.sleep(100)
         assertEquals("still resting", 20, startsAt())

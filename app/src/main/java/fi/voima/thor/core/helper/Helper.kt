@@ -1,6 +1,9 @@
 package fi.voima.thor.core.helper
 
 import fi.voima.thor.lights.LightsPlayer
+import fi.voima.thor.power.device.InputDeviceList
+import fi.voima.thor.power.device.InputRecord
+import fi.voima.thor.power.device.PadWriter
 import fi.voima.thor.power.device.FanNodes
 import fi.voima.thor.power.device.GameIdentity
 import fi.voima.thor.power.device.HandBackState
@@ -9,7 +12,6 @@ import fi.voima.thor.power.device.Step
 import fi.voima.thor.power.device.ThorLayout
 import fi.voima.thor.power.helper.BoundedDump
 import fi.voima.thor.power.helper.ButtonWatcher
-import fi.voima.thor.power.helper.ChordTracker
 import fi.voima.thor.power.helper.FanKeeper
 import fi.voima.thor.power.helper.FrameReader
 import fi.voima.thor.power.helper.GpuPeriodicityProbe
@@ -33,6 +35,9 @@ class Helper(
     private val lights: LightsPlayer,
     openInput: (String) -> InputStream,
     gpuProbe: GpuPeriodicityProbe,
+    private val pressKey: (Int) -> Boolean = { false },
+    writeInput: (node: String, bytes: ByteArray) -> Boolean = { _, _ -> false },
+    private val writeHomeLock: (on: Boolean) -> Boolean = { false },
 ) {
     constructor(
         io: DeviceIo,
@@ -43,9 +48,13 @@ class Helper(
     ) : this(io, surface, now, lights, openInput, NoopGpuProbe)
     private var out: LineOut? = null
     private val keeper = FanKeeper(SysDutyNode(io), FanNodes.period(io), now)
-    private val tracker = ChordTracker(now)
     private val holds = ComboHolds(now)
-    private val buttons = ButtonWatcher(io, openInput, { tracker.active || holds.active }, ::onButton) { p -> out?.send(p.encode()) }
+    private val pad = PadWriter({ io.read(InputDeviceList.PATH).orEmpty() }, writeInput)
+    private val buttons = ButtonWatcher(io, openInput, { holds.active }, { r -> if (r.code in heard) emptyList() else onButton(r) }) { p -> out?.send(p.encode()) }
+    /** These come from the app, which hears of them first. The gamepad node has only what it let through. */
+    @Volatile private var heard = emptySet<Int>()
+    /** AYN's Home lock was on, and is off because the app asked. */
+    private var homeUnlocked = false
     private val dumps = BoundedDump(surface, DUMP_TIMEOUT_MS)
     private val frames = FrameReader(dumps, gpuProbe)
     @Volatile private var ledger = HandBackState()
@@ -55,16 +64,15 @@ class Helper(
 
     val fanRewrites: Int get() = keeper.rewrites
     val dumpTimeouts: Int get() = dumps.timeouts
-    val needsTick: Boolean get() = keeper.driving || tracker.isCapturing || holds.pending
+    val needsTick: Boolean get() = keeper.driving || holds.pending
 
     /**
-     * Recommended delay before the next [tick]: 100 ms while ramping/capturing/recovering, 500 ms when the fan is
+     * Recommended delay before the next [tick]: 100 ms while ramping, 500 ms when the fan is
      * steady, and no later than a timing combo is due.
      */
     val tickIntervalMs: Long
         get() {
             val others = when {
-                tracker.isCapturing -> FAST_TICK_MS
                 keeper.driving -> if (keeper.steady) STEADY_TICK_MS else FAST_TICK_MS
                 else -> Long.MAX_VALUE
             }
@@ -79,25 +87,20 @@ class Helper(
     var onPowerHeld: (Boolean) -> Unit = {}
 
     /**
-     * Called when [needsTick] changes: true while the fan keeper is driving, button-chord capture is active or a
-     * combo is timing; false when none needs ticks.
+     * Called when [needsTick] changes: true while the fan keeper is driving or a combo is timing; false when
+     * neither needs ticks.
      */
     var onTickNeeded: (Boolean) -> Unit = {}
 
     private var lastTickNeeded = false
     private var lastTickIntervalMs = 0L
 
-    /**
-     * A record from a button reader thread. Combos time only outside a quick-menu capture; the ticker starts when one
-     * begins. A live report goes out at once; the quick-menu tracker's push is the return value.
-     */
-    private fun onButton(r: fi.voima.thor.power.device.InputRecord): HelperPush? {
-        if (!tracker.isCapturing) {
-            val was = holds.pending
-            holds.onRecord(r)?.let { buttons.emit(it) }
-            if (holds.pending || was) updateTicker()
-        }
-        return tracker.onRecord(r)
+    /** A record from a button reader thread, or a press the app passed on. */
+    private fun onButton(r: InputRecord): List<HelperPush> {
+        val was = holds.pending
+        val pushes = holds.onRecord(r)
+        if (holds.pending || was) updateTicker()
+        return pushes
     }
 
     @Synchronized private fun updateTicker() {
@@ -133,12 +136,8 @@ class Helper(
     fun tick() {
         keeper.tick()
         syncTickerInterval()
-        tracker.tick()?.let {
-            buttons.emit(it)
-            updateTicker()
-        }
         holds.tick()?.let {
-            buttons.emit(it)
+            out?.send(it.encode())
             updateTicker()
         }
     }
@@ -155,10 +154,13 @@ class Helper(
             Request.GameIdentity -> Wire.ok(GameIdentity.parse(io.commandLines()))
             is Request.Fan -> { keeper.target(r.duty); updateTicker(); Wire.ok() }
             is Request.Ledger -> { ledger = r.state; Wire.ok() }
-            is Request.Shortcut -> { tracker.shortcut(r.codes); buttons.update(); Wire.ok() }
             is Request.Holds -> { holds.watch(r.combos); buttons.update(); updateTicker(); Wire.ok() }
+            is Request.Key -> if (pressKey(r.keyCode)) Wire.ok() else Wire.err("could not press ${r.keyCode}")
+            is Request.Heard -> { heard = r.codes; Wire.ok() }
+            is Request.Press -> { onButton(InputRecord.key(r.code, r.down)).forEach { out?.send(it.encode()) }; Wire.ok() }
+            is Request.Pass -> if (pad.pass(r.code, r.down)) Wire.ok() else Wire.err("could not pass ${r.code} on")
             is Request.Live -> { holds.live(r.on); buttons.update(); updateTicker(); Wire.ok() }
-            is Request.Capture -> { tracker.capture(r.on); buttons.update(); updateTicker(); Wire.ok() }
+            is Request.HomeLock -> if (homeLock(r.on)) Wire.ok() else Wire.err("could not write the Home lock")
             is Request.Frames -> Wire.ok(FrameCodec.fields(frames.read(r.pkg, r.targetFps, r.refreshHz, r.probe, r.overlay, r.gpuSweep)))
             Request.FramesStop -> { frames.stop(); Wire.ok() }
             is Request.LightsLook -> { lights.play(r.look, r.startMs, r.beat); Wire.ok() }
@@ -180,12 +182,20 @@ class Helper(
         HelperOwner.INPUT -> { inputHandBack(); emptyList() }
     }
 
-    /** The shortcuts let go: no combos, no live report, and the button reader closes unless power's shortcut needs it. */
+    /** The shortcuts let go: no combos, no live report, and the button reader closes. */
     private fun inputHandBack() {
         holds.watch(emptyList())
         holds.live(false)
+        heard = emptySet()
+        if (homeUnlocked) homeLock(true)
         buttons.update()
         updateTicker()
+    }
+
+    private fun homeLock(on: Boolean?): Boolean {
+        if (on != null && !writeHomeLock(on)) return false
+        homeUnlocked = on == false
+        return true
     }
 
     /** Hands [who] back now. Power's reply is what went back, so the app clears just that from its ledger. */
@@ -221,16 +231,13 @@ class Helper(
     }
 
     /**
-     * Stops driving the fan and watching power's button shortcut, turns TimeStats off, then runs power's hand-back. The
+     * Stops driving the fan, turns TimeStats off, then runs power's hand-back. The
      * big core comes online first so its policy can be read. The fan goes back to AYN's mode from before when
      * the ledger says power drove it or the keeper was driving it.
      */
     private fun powerHandBack(): PowerHandBack {
         val wasDriving = keeper.driving
         keeper.target(null)
-        tracker.shortcut(emptySet())
-        tracker.capture(false)
-        buttons.update()
         runCatching { frames.stop() }
         val first = if (ThorLayout.bigCoreOffline(io)) io.run(listOf<Step>(PowerPlans.coreOnline(ThorLayout.BIG_CPU, true))) else emptyList()
         val state = ledger.let { if (wasDriving) it.copy(fanDriven = true) else it }

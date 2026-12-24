@@ -10,6 +10,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.runtime.Composable
@@ -33,6 +34,7 @@ enum class Dest(@StringRes private val labelRes: Int, val icon: ImageVector) {
     HOME(R.string.home_2, Icons.Rounded.Home),
     BOTTOM_SCREEN(R.string.bottom_screen, Icons.Rounded.ViewAgenda),
     POWER(R.string.power_2, Icons.Rounded.Bolt),
+    SHORTCUTS(R.string.shortcuts, Icons.Rounded.TouchApp),
     CAPTURE(R.string.capture, Icons.Rounded.Videocam),
     SLEEP(R.string.sleep, Icons.Rounded.Bedtime),
     LIGHTS(R.string.lights, Icons.Rounded.Lightbulb),

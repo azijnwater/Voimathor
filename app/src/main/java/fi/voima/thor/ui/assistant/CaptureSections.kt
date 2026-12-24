@@ -1,5 +1,9 @@
 package fi.voima.thor.ui.assistant
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Screenshot
+import androidx.compose.material.icons.rounded.Splitscreen
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import androidx.compose.runtime.Composable
@@ -32,11 +36,11 @@ internal fun TileLocatorRow(key: String, s: PanelSettingsSnapshot, layout: Panel
     val name = PanelTile.fromKey(key)?.defaultLabel ?: key
     val pages = TileOrder.pages(s.tileOrder, QuickToggleModel(s).activeKeys, layout.perPage)
     when (val spot = tileSpot(key, pages, s.availableTileKeys)) {
-        is TileSpot.On -> SettingRow(str(R.string.x_tile, name), str(R.string.page_x_position_x_on_the_panel, spot.page, spot.position)) {
+        is TileSpot.On -> SettingRow(str(R.string.x_tile, name), str(R.string.page_x_position_x_on_the_panel, spot.page, spot.position), icon = Icons.Rounded.Dashboard) {
             SmallButton(str(R.string.show_in_editor)) { locate(key) }
         }
-        TileSpot.Off -> SettingRow(str(R.string.x_tile, name), str(R.string.not_on_the_panel)) { SmallButton(str(R.string.add_to_panel)) { locate(key) } }
-        TileSpot.Unsupported -> SettingRow(str(R.string.x_tile, name), str(R.string.not_available_on_this_device))
+        TileSpot.Off -> SettingRow(str(R.string.x_tile, name), str(R.string.not_on_the_panel), icon = Icons.Rounded.Dashboard) { SmallButton(str(R.string.add_to_panel)) { locate(key) } }
+        TileSpot.Unsupported -> SettingRow(str(R.string.x_tile, name), str(R.string.not_available_on_this_device), icon = Icons.Rounded.Dashboard)
     }
 }
 
@@ -58,6 +62,7 @@ internal fun ScreenshotSection(panel: PanelSettings, s: PanelSettingsSnapshot, l
             ScreenshotTarget.entries,
             target,
             ::screenshotTargetLabel,
+            icon = Icons.Rounded.Screenshot,
         ) { v ->
             panel.write { screenshotTargetMode = v.value }
         }
@@ -68,6 +73,7 @@ internal fun ScreenshotSection(panel: PanelSettings, s: PanelSettingsSnapshot, l
             s.screenshotCombineBoth,
             enabled = joins,
             detail = if (joins) str(R.string.one_image_instead_of_two_when_capturing) else str(R.string.choose_both_screens_or_ask_every_time_to),
+            icon = Icons.Rounded.Splitscreen,
         ) { v -> panel.write { screenshotCombineBoth = v } }
         TileLocatorRow(PanelTile.SCREENSHOT.key, s, layout, locate)
     }

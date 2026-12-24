@@ -1,5 +1,20 @@
 package fi.voima.thor.ui.power
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Balance
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Bookmarks
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.QueryStats
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ViewInAr
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import androidx.activity.compose.BackHandler
@@ -82,16 +97,16 @@ internal fun PerformancePage(core: PowerCore, st: PowerState, openProfiles: () -
     val tables = rememberTables(st)
     val advanced = advanced()
     Section("") {
-        ToggleRow(str(R.string.manage_power), s.manage, if (s.manage) null else str(R.string.off_the_thors_own_settings_apply)) { core.setManage(it) }
+        ToggleRow(str(R.string.manage_power), s.manage, if (s.manage) null else str(R.string.off_the_thors_own_settings_apply), icon = Icons.Rounded.Bolt) { core.setManage(it) }
     }
-    Attention(st)
+    Attention(core, st)
     Section(str(R.string.mode)) {
         ChoiceChips(fi.voima.thor.ui.screens.shownModes(s.mode, advanced), s.mode, Banner::modeName) { core.setMode(it) }
         val held = st.source == Source.GAME || st.source == Source.STOCK
         fi.voima.thor.ui.screens.powerReason(s.manage, held, if (s.perGame) s.games.size else 0)?.let {
             Txt(it, style = VoimaType.Muted)
         }
-        if (advanced) NavRow(str(R.string.saved_profiles), value = profilesSummary(s), modifier = Modifier.focusOnReturn(PROFILES)) { openProfiles() }
+        if (advanced) NavRow(str(R.string.saved_profiles), value = profilesSummary(s), modifier = Modifier.focusOnReturn(PROFILES), icon = Icons.Rounded.Bookmarks) { openProfiles() }
     }
     when (s.mode) {
         PowerMode.AUTO -> AutoSection(core, st, advanced)
@@ -101,7 +116,7 @@ internal fun PerformancePage(core: PowerCore, st: PowerState, openProfiles: () -
     LiveSection(st, sample)
     if (advanced) CpuGpuSection(st, tables, sample)
     ChargingSection()
-    if (advanced) ShortcutsSection()
+    if (advanced) QuickSettingsSection()
 }
 
 /** The Saved profiles row: how many there are, and the one Custom runs. */
@@ -117,20 +132,24 @@ internal fun profilesSummary(s: fi.voima.thor.power.store.PowerSettings): String
 
 /** What keeps power from doing what the page says, each with the fix when there is one. */
 @Composable
-private fun Attention(st: PowerState) {
+private fun Attention(core: PowerCore, st: PowerState) {
     val ctx = LocalContext.current
     val s = st.settings
     val lines = buildList<@Composable () -> Unit> {
         if (st.blocked == null && !st.grants.usageAccess) add {
-            SettingRow(str(R.string.allow_usage_access_so_per_game_settings_can), onClick = { ctx.openGrant(Grant.USAGE_ACCESS) }) {
+            SettingRow(str(R.string.allow_usage_access_so_per_game_settings_can), onClick = { ctx.openGrant(Grant.USAGE_ACCESS) }, icon = Icons.Rounded.QueryStats) {
                 ActionPill(str(R.string.allow))
             }
         }
         if (st.blocked == null && s.overlay && !st.grants.overlay) add {
-            SettingRow(str(R.string.allow_display_over_other_apps_for_the_in), onClick = { ctx.openGrant(Grant.OVERLAY) }) { ActionPill(str(R.string.allow)) }
+            SettingRow(str(R.string.allow_display_over_other_apps_for_the_in), onClick = { ctx.openGrant(Grant.OVERLAY) }, icon = Icons.Rounded.Layers) { ActionPill(str(R.string.allow)) }
         }
-        (st.helper as? HelperStatus.NotRunning)?.takeIf { st.managing }?.let { add { Notice(it.message, Status.ERROR) } }
-        st.problem?.takeIf { st.managing }?.let { add { Notice(it, Status.ERROR) } }
+        val down = (st.helper as? HelperStatus.NotRunning)?.takeIf { st.managing }
+        if (down != null) add {
+            SettingRow(str(R.string.the_root_helper_is_not_running), onClick = core::retryHelper, icon = Icons.Rounded.Refresh) { ActionPill(str(R.string.try_again)) }
+        }
+        // The engine reports the helper as its problem too.
+        st.problem?.takeIf { st.managing && it != down?.message }?.let { add { Notice(it, Status.ERROR) } }
     }
     if (lines.isNotEmpty()) Section(str(R.string.needs_attention)) { lines.forEach { it() } }
 }
@@ -142,14 +161,14 @@ internal fun LiveSection(st: PowerState, sample: PowerSample) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val w = Modifier.weight(1f)
             if (st.settings.mode == PowerMode.AUTO && st.blocked != Blocked.LITE) {
-                Metric(str(R.string.target_fps), st.frameTarget.fps.toString(), w)
+                Metric(str(R.string.target_fps), st.frameTarget.fps.toString(), Icons.Rounded.Speed, w)
             } else {
-                Metric(str(R.string.cpu_speed), sample.cpuMhz.values.maxOrNull()?.let(::mhz) ?: "-", w)
+                Metric(str(R.string.cpu_speed), sample.cpuMhz.values.maxOrNull()?.let(::mhz) ?: "-", Icons.Rounded.Memory, w)
             }
             val (label, value) = drawTile(sample)
-            Metric(label, value, w)
-            Metric(str(R.string.cpu_temp), sample.cpuC?.let(::celsius) ?: "-", w)
-            Metric(str(R.string.gpu_temp), sample.gpuC?.let(::celsius) ?: "-", w)
+            Metric(label, value, Icons.Rounded.Bolt, w)
+            Metric(str(R.string.cpu_temp), sample.cpuC?.let(::celsius) ?: "-", Icons.Rounded.Thermostat, w)
+            Metric(str(R.string.gpu_temp), sample.gpuC?.let(::celsius) ?: "-", Icons.Rounded.Thermostat, w)
         }
     }
 }
@@ -170,8 +189,8 @@ private fun AutoSection(core: PowerCore, st: PowerState, advanced: Boolean) {
         ThorRefreshRow()
         FrameTargetRow(st.offers, FrameTarget.resolve(s.frameShare, st.screenHz).running, frameGenNote(st)) { core.setFrameShare(it) }
         if (advanced) {
-            ChoiceRow(str(R.string.priority), null, Priority.entries, s.priority, ::priorityName) { core.setPriority(it) }
-            ToggleRow(str(R.string.park_big_cores), s.park, PARK_DETAIL) { core.setPark(it) }
+            ChoiceRow(str(R.string.priority), null, Priority.entries, s.priority, ::priorityName, icon = Icons.Rounded.Balance) { core.setPriority(it) }
+            ToggleRow(str(R.string.park_big_cores), s.park, PARK_DETAIL, icon = Icons.Rounded.Memory) { core.setPark(it) }
         }
     }
 }
@@ -185,7 +204,7 @@ internal fun FrameTargetRow(
     onPick: (fi.voima.thor.power.store.FrameShare) -> Unit,
 ) {
     if (offers.isEmpty()) return
-    ChoiceRow(str(R.string.target_fps), note, offers, offers.firstOrNull { it.share == running }, { it.label }) { onPick(it.share) }
+    ChoiceRow(str(R.string.target_fps), note, offers.reversed(), offers.firstOrNull { it.share == running }, { it.label }, icon = Icons.Rounded.Speed) { onPick(it.share) }
 }
 
 /** Why the target isn't capping the game now, when frame generation is the reason. */
@@ -216,7 +235,7 @@ private fun ThorRefreshRow() {
     val ctx = LocalContext.current
     val refreshRate = remember { fi.voima.thor.panel.service.PanelRuntime.get(ctx).refreshRate }
     val current by refreshRate.currentRefreshRateHz.collectAsStateWithLifecycle()
-    ChoiceRow(str(R.string.refresh_rate_2), null, listOf(60, 120), current, { "$it Hz" }) { refreshRate.requestRefreshRate(it.toFloat()) }
+    ChoiceRow(str(R.string.refresh_rate_2), null, listOf(60, 120), current, { "$it Hz" }, icon = Icons.Rounded.MonitorHeart) { refreshRate.requestRefreshRate(it.toFloat()) }
 }
 
 // ---- Custom ---------------------------------------------------------------------------------------------------
@@ -237,7 +256,7 @@ private fun ClockLimitsSection(core: PowerCore, st: PowerState, tables: Tables?,
             tables.gpu?.let { g -> GpuStepper(g, limits.gpuKhz ?: g.khz(0), sample.gpuMhz) { core.setCustomGpu(it) } }
             Row { PrimaryButton(if (s.selectedSetup == null) str(R.string.apply_limits) else str(R.string.apply_these_limits)) { core.applyLimits() } }
         }
-        ChoiceRow(str(R.string.cpu_governor), null, CustomGovernor.entries, s.customGovernor, ::governorName) { core.setCustomGovernor(it) }
+        ChoiceRow(str(R.string.cpu_governor), null, CustomGovernor.entries, s.customGovernor, ::governorName, icon = Icons.Rounded.Tune) { core.setCustomGovernor(it) }
         ThorRefreshRow()
     }
 }
@@ -254,6 +273,7 @@ internal fun ClusterStepper(policy: CpuPolicy, name: String, khz: Int, nowMhz: I
         enabled = enabled && freqs.isNotEmpty(),
         onDec = { if (index > 0) onChange(freqs[index - 1]) },
         onInc = { if (index < freqs.lastIndex) onChange(freqs[index + 1]) },
+        icon = Icons.Rounded.Memory,
     )
 }
 
@@ -267,6 +287,7 @@ internal fun GpuStepper(gpu: GpuTable, khz: Int, nowMhz: Int?, onChange: (Int) -
         nowMhz?.let { str(R.string.now_x_2, mhz(it)) },
         onDec = { if (level < gpu.slowest) onChange(gpu.khz(level + 1)) },
         onInc = { if (level > 0) onChange(gpu.khz(level - 1)) },
+        icon = Icons.Rounded.ViewInAr,
     )
 }
 
@@ -294,6 +315,7 @@ private fun CpuGpuSection(st: PowerState, tables: Tables?, sample: PowerSample) 
             SettingRow(
                 "${clusterName(p, policies)} ×${p.cpus.size}",
                 cap?.takeIf { it < p.top }?.let { str(R.string.capped_at_x, percent(Math.round(it * 100f / p.top))) },
+                icon = Icons.Rounded.Memory,
             ) { Txt(sample.cpuMhz[p.id]?.let(::mhz) ?: "-", style = VoimaType.Metric) }
         }
         val gpu = tables?.gpu
@@ -302,6 +324,7 @@ private fun CpuGpuSection(st: PowerState, tables: Tables?, sample: PowerSample) 
             SettingRow(
                 "GPU",
                 if (gpu != null && level != null && level > 0) str(R.string.capped_at_x, khzAsMhz(gpu.khz(level))) else null,
+                icon = Icons.Rounded.ViewInAr,
             ) { Txt(sample.gpuMhz?.let(::mhz) ?: "-", style = VoimaType.Metric) }
         }
         if (policies.isEmpty() && gpu == null && sample.gpuMhz == null) Txt(str(R.string.the_clocks_could_not_be_read), style = VoimaType.Muted)
@@ -336,18 +359,19 @@ internal fun ChargingSection() {
             options = fi.voima.thor.power.charge.ChargeCap.entries,
             selected = cap,
             optionLabel = { it.label },
+            icon = Icons.Rounded.BatteryChargingFull,
         ) { limiter.setCap(it) }
     }
 }
 
-// ---- Shortcuts ------------------------------------------------------------------------------------------------
+// ---- Quick Settings ------------------------------------------------------------------------------------------------
 
 /** Android's Quick Settings tile (not a panel tile): Add asks System UI to place it; "Added" once it is there. */
 @Composable
-private fun ShortcutsSection() {
+private fun QuickSettingsSection() {
     val ctx = LocalContext.current
     var added by remember { mutableStateOf(VoimaPower.tileAdded(ctx)) }
-    Section(str(R.string.shortcuts)) {
+    Section("") {
         SettingRow(
             str(R.string.quick_settings_tile),
             if (added) str(R.string.added) else str(R.string.tap_cycles_the_mode_long_press_opens_power),
@@ -357,6 +381,7 @@ private fun ShortcutsSection() {
                     if (!ok) ctx.toast(str(R.string.the_tile_was_not_added))
                 }
             },
+            icon = Icons.Rounded.TouchApp,
         ) { if (!added) ActionPill(str(R.string.add)) }
     }
 }

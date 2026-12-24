@@ -1,6 +1,15 @@
 package fi.voima.thor.ui.assistant
 
 import androidx.annotation.StringRes
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.BrightnessLow
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Grain
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Opacity
+import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.ui.graphics.vector.ImageVector
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import fi.voima.thor.panel.overlay.Toasts
@@ -32,6 +41,7 @@ import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.ui.PanelWallpaper
+import fi.voima.thor.panel.ui.WallpaperPreset
 import fi.voima.thor.ui.NO_FILE_PICKER
 import fi.voima.thor.ui.lights.ColourPicker
 import fi.voima.thor.ui.openOther
@@ -47,37 +57,10 @@ import kotlinx.coroutines.launch
 
 internal fun themeLabel(themeId: Int): String = PanelThemes.name(themeId)
 
-/** Keeps the panel open on the bottom screen while this is shown, and puts it back as it was afterwards. */
-@Composable
-internal fun ShowPanelMeanwhile(runtime: PanelRuntime, bothScreens: Boolean) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(runtime, bothScreens, lifecycle) {
-        // Another app in front puts the panel back too. It returns only if this page was what kept it open.
-        var again = bothScreens
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> if (again) {
-                    again = false
-                    runtime.showForLook()
-                }
-                Lifecycle.Event.ON_STOP -> again = runtime.hideAfterLook()
-                else -> Unit
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose {
-            lifecycle.removeObserver(observer)
-            runtime.hideAfterLook()
-        }
-    }
-}
-
 /** Look & theme settings for the Thor bottom-screen panel. */
 @Composable
 internal fun AppearancePage(panel: PanelSettings, s: PanelSettingsSnapshot) {
     val context = LocalContext.current
-    val displayMode = panel.runtime.displayMode()
-    ShowPanelMeanwhile(panel.runtime, remember(context, displayMode) { canEditOnBothScreens(context, displayMode) })
     val selected = PanelThemeId.migrate(s.themeId)
     Section(str(R.string.style)) {
         Column(Modifier.padding(vertical = 10.dp)) {
@@ -106,7 +89,7 @@ internal fun AppearancePage(panel: PanelSettings, s: PanelSettingsSnapshot) {
     val soften = wallpaper && prefs.getBoolean(PanelWallpaper.SOFTEN, true)
     WallpaperSettings(panel)
     Section(str(R.string.transparency_and_blur)) {
-        PercentStepper(str(R.string.background_transparency), s.overlayTransparencyPercent) { v ->
+        PercentStepper(str(R.string.background_transparency), s.overlayTransparencyPercent, icon = Icons.Rounded.Opacity) { v ->
             panel.write { overlayTransparencyPercent = v }
         }
         val blurEnabled = if (wallpaper) soften else s.overlayTransparencyPercent > 0
@@ -114,16 +97,17 @@ internal fun AppearancePage(panel: PanelSettings, s: PanelSettingsSnapshot) {
             str(R.string.background_blur),
             s.overlayBlurPercent,
             enabled = blurEnabled,
+            icon = Icons.Rounded.BlurOn,
         ) { v -> panel.write { overlayBlurPercent = v } }
-        PercentStepper(str(R.string.card_transparency), s.overlayCardTransparencyPercent) { v ->
+        PercentStepper(str(R.string.card_transparency), s.overlayCardTransparencyPercent, icon = Icons.Rounded.Layers) { v ->
             panel.write { overlayCardTransparencyPercent = v }
         }
     }
     Section(str(R.string.oled_protection)) {
-        ToggleRow(str(R.string.pixel_shift), s.oledPixelShift) { v ->
+        ToggleRow(str(R.string.pixel_shift), s.oledPixelShift, icon = Icons.Rounded.Grain) { v ->
             panel.write { oledPixelShift = v }
         }
-        ToggleRow(str(R.string.dim_when_idle), s.oledIdleAutoDim) { v ->
+        ToggleRow(str(R.string.dim_when_idle), s.oledIdleAutoDim, icon = Icons.Rounded.BrightnessLow) { v ->
             panel.write { oledIdleAutoDim = v }
         }
     }
@@ -155,18 +139,21 @@ private fun WallpaperRows(prefs: PanelPrefs) {
             }
         }
     }
+    val preset = remember(rev) { WallpaperPreset.of(prefs.getLong(PanelWallpaper.VERSION, 0)) }
+    WallpaperPresets(preset) { scope.launch(prefs.writeDispatcher) { PanelWallpaper.pick(context, prefs, it) } }
     val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri -> if (uri != null) replace(uri) }
     SettingRow(
         if (saving) str(R.string.saving_wallpaper) else str(R.string.panel_photo),
         onClick = if (saving) null else ({
             context.openOther(NO_FILE_PICKER) { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
         }),
-    ) { ActionPill(if (selected) str(R.string.change) else str(R.string.choose)) }
+        icon = Icons.Rounded.Wallpaper,
+    ) { ActionPill(if (selected && preset == null) str(R.string.change) else str(R.string.choose)) }
     if (selected) {
-        ToggleRow(str(R.string.dim_and_blur), soften) {
+        ToggleRow(str(R.string.dim_and_blur), soften, icon = Icons.Rounded.BlurOn) {
             prefs.putBoolean(PanelWallpaper.SOFTEN, it)
         }
-        SettingRow(str(R.string.remove_wallpaper), onClick = if (saving) null else ({ replace(null) }))
+        SettingRow(str(R.string.remove_wallpaper), onClick = if (saving) null else ({ replace(null) }), icon = Icons.Rounded.Delete)
     }
 }
 
@@ -175,10 +162,11 @@ private fun PercentStepper(
     label: String,
     value: Int,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
     onSet: (Int) -> Unit,
 ) {
     Stepper(
-        label, "$value%", null, enabled,
+        label, "$value%", null, enabled, icon,
         onDec = { if (value > 0) onSet((value - 5).coerceAtLeast(0)) },
         onInc = { if (value < 100) onSet((value + 5).coerceAtMost(100)) },
     )

@@ -18,6 +18,7 @@ import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.media.MediaAccess
 import fi.voima.thor.panel.ui.PanelWallpaper
+import fi.voima.thor.panel.ui.WallpaperPreset
 import fi.voima.thor.power.auto.FrameTarget
 import fi.voima.thor.power.charge.ChargeCap
 import fi.voima.thor.power.charge.ChargeLimiter
@@ -97,7 +98,6 @@ object AppConfigBackup {
         "onboardingDone" to "Setup state of this install; a restore never sends anyone back through setup",
         "clipTree" to "Save folder: its access grant belongs to this install",
         "shotTree" to "Save folder: its access grant belongs to this install",
-        PanelWallpaper.VERSION to "Panel wallpaper: the photo stays on this Thor and is not copied into backups",
         Changelog.LAST_SEEN to "Which changelog this install showed last; restoring it would hide or repeat What's new",
         PanelPrefs.KEY_DUAL_BRIGHTNESS_ACTIVE to "Follows the Thor's displays, not a choice",
         PanelPrefs.KEY_DUAL_VOLUME_ACTIVE to "Follows the Thor's speakers, not a choice",
@@ -171,6 +171,7 @@ object AppConfigBackup {
                 stopWifiDebugLog = parsed.stopWifiDebugLog,
                 advancedSettings = parsed.advancedSettings ?: it.advancedSettings,
                 appTheme = parsed.appTheme ?: it.appTheme,
+                buttonLook = parsed.buttonLook ?: it.buttonLook,
             )
         }
         if (parsed.stopWifiDebugLog != stoppedWifiLog) WifiDebugLog.applySetting(app)
@@ -179,10 +180,10 @@ object AppConfigBackup {
 
         // 2. Updater
         Updater.get(app).setAutoUpdate(parsed.autoUpdate)
-        Updater.get(app).setChannel(parsed.updateChannel)
+        parsed.updateChannel?.let { Updater.get(app).setChannel(it) }
 
         // 3. Panel (PanelPrefs mirrors every write to both CE and DE; PanelLayoutStore writes DE)
-        applyPanel(PanelRuntime.get(app), parsed.panel)
+        applyPanel(context, PanelRuntime.get(app), parsed.panel)
 
         // 4. Power. Targets from a backup written before they were fixed rates keep the fps they ran at.
         val power = if (parsed.fixedTargets) parsed.power else fixTargets(parsed.power, VoimaPower.of(app).state.value.screenHz)
@@ -215,11 +216,13 @@ object AppConfigBackup {
         put("stopWifiDebugLog", s.stopWifiDebugLog)
         put("advancedSettings", s.advancedSettings)
         put("appTheme", s.appTheme.name)
+        put("buttonLook", s.buttonLook.name)
     }
 
     private fun exportUpdater(updater: Updater) = JSONObject().apply {
         put("autoUpdate", updater.autoUpdate.value)
-        put("channel", updater.channel.value.key)
+        // Left out while nothing is picked: loading the backup must not look like a choice.
+        updater.pickedChannel?.let { put("channel", it.key) }
     }
 
     private fun exportPanel(runtime: PanelRuntime): JSONObject {
@@ -264,6 +267,9 @@ object AppConfigBackup {
             put("replaceStockPreferred", runtime.replaceStockPreferred)
             put("hwShortPressEnabled", runtime.hwShortPressEnabled)
             put("hwLongPressEnabled", runtime.hwLongPressEnabled)
+            put("hwPressAction", prefs.getString(PanelPrefs.KEY_HW_PRESS_ACTION).orEmpty())
+            put("hwHoldAction", prefs.getString(PanelPrefs.KEY_HW_HOLD_ACTION).orEmpty())
+            put("hwDoublePressAction", prefs.getString(PanelPrefs.KEY_HW_DOUBLE_PRESS_ACTION).orEmpty())
             put("rememberLastTab", runtime.rememberLastTab)
             put("rememberLastQuickTogglePage", runtime.rememberLastQuickTogglePage)
             put("noMoreCloseTip", runtime.noMoreCloseTip)
@@ -273,6 +279,7 @@ object AppConfigBackup {
             put("keyboardForTextFields", runtime.keyboardForTextFields)
             put("showEditButton", runtime.showEditButton)
             put("showTasksButton", runtime.showTasksButton)
+            put("fanMenu", JSONArray(runtime.fanMenu.sorted()))
             put("showNetworkSpeed", runtime.showNetworkSpeed)
             put("showBatteryTimeLeft", runtime.showBatteryTimeLeft)
             put("showFrameTimeGraph", runtime.showFrameTimeGraph)
@@ -286,6 +293,8 @@ object AppConfigBackup {
             put("recordMicrophone", runtime.recordMicrophone)
             put("recordFps", runtime.recordFps)
             put("mediaIsland", prefs.getBoolean(MediaAccess.ENABLED, false))
+            // A photo stays on this Thor; one of Voimathor's own is only a name.
+            WallpaperPreset.of(prefs.getLong(PanelWallpaper.VERSION, 0))?.let { put("wallpaper", it.name) }
             put("wallpaperSoften", prefs.getBoolean(PanelWallpaper.SOFTEN, true))
         }
     }
@@ -340,6 +349,8 @@ object AppConfigBackup {
         put("locationOff", s.locationOff)
         put("deepDoze", s.deepDoze)
         put("pauseGame", s.pauseGame)
+        put("pausedApps", JSONArray(s.pausedApps.sorted()))
+        put("powerOffAt", s.powerOffAt)
         put("delayMs", s.delayMs)
         put("batteryCondition", s.batteryCondition)
         put("batteryBelow", s.batteryBelow)
@@ -405,6 +416,9 @@ object AppConfigBackup {
         val replaceStockPreferred: Boolean,
         val hwShortPressEnabled: Boolean,
         val hwLongPressEnabled: Boolean,
+        val hwPressAction: String,
+        val hwHoldAction: String,
+        val hwDoublePressAction: String,
         val rememberLastTab: Boolean,
         val rememberLastQuickTogglePage: Boolean,
         val noMoreCloseTip: Boolean,
@@ -415,6 +429,8 @@ object AppConfigBackup {
         val keyboardForTextFields: Boolean?,
         val showEditButton: Boolean,
         val showTasksButton: Boolean,
+        /** Null in a backup from before it existed: the choice on this Thor stays. */
+        val fanMenu: Set<Int>?,
         val showNetworkSpeed: Boolean,
         val showBatteryTimeLeft: Boolean,
         val showFrameTimeGraph: Boolean,
@@ -429,6 +445,7 @@ object AppConfigBackup {
         val recordFps: Int,
         /** Null in backups written before the value was backed up: it stays as it is. */
         val mediaIsland: Boolean?,
+        val wallpaper: WallpaperPreset?,
         val wallpaperSoften: Boolean?,
     )
 
@@ -439,8 +456,10 @@ object AppConfigBackup {
         /** Null when the backup predates the choice: it stays as it is. */
         val language: AppLanguage?,
         val appTheme: AppTheme?,
+        val buttonLook: ButtonLook?,
         val autoUpdate: Boolean,
-        val updateChannel: UpdateChannel,
+        /** Null when no channel was picked. */
+        val updateChannel: UpdateChannel?,
         val panel: PanelBackup,
         val power: PowerSettings,
         /** False for backups whose frame targets are shares of the screen's rate. */
@@ -480,6 +499,7 @@ object AppConfigBackup {
             advancedSettings = if (coreObj.has("advancedSettings")) coreObj.optBoolean("advancedSettings") else null,
             language = if (coreObj.has("language")) AppLanguage.of(coreObj.optString("language")) else null,
             appTheme = if (coreObj.has("appTheme")) AppTheme.parse(coreObj.optString("appTheme")) else null,
+            buttonLook = if (coreObj.has("buttonLook")) ButtonLook.parse(coreObj.optString("buttonLook")) else null,
             autoUpdate = updaterObj?.optBoolean("autoUpdate", true) ?: true,
             updateChannel = UpdateChannel.of(updaterObj?.optString("channel")),
             panel = parsePanel(panelObj),
@@ -531,6 +551,9 @@ object AppConfigBackup {
             replaceStockPreferred = o.optBoolean("replaceStockPreferred", true),
             hwShortPressEnabled = o.optBoolean("hwShortPressEnabled", true),
             hwLongPressEnabled = o.optBoolean("hwLongPressEnabled", true),
+            hwPressAction = o.optString("hwPressAction"),
+            hwHoldAction = o.optString("hwHoldAction"),
+            hwDoublePressAction = o.optString("hwDoublePressAction"),
             rememberLastTab = o.optBoolean("rememberLastTab", true),
             rememberLastQuickTogglePage = o.optBoolean("rememberLastQuickTogglePage", true),
             noMoreCloseTip = o.optBoolean("noMoreCloseTip", false),
@@ -540,6 +563,7 @@ object AppConfigBackup {
             keyboardForTextFields = if (o.has("keyboardForTextFields")) o.getBoolean("keyboardForTextFields") else null,
             showEditButton = o.optBoolean("showEditButton", true),
             showTasksButton = o.optBoolean("showTasksButton", true),
+            fanMenu = o.optJSONArray("fanMenu")?.let { a -> (0 until a.length()).mapTo(mutableSetOf()) { a.getInt(it) } },
             showNetworkSpeed = o.optBoolean("showNetworkSpeed", true),
             showBatteryTimeLeft = o.optBoolean("showBatteryTimeLeft", true),
             showFrameTimeGraph = o.optBoolean("showFrameTimeGraph", true),
@@ -553,6 +577,7 @@ object AppConfigBackup {
             recordMicrophone = o.optBoolean("recordMicrophone", false),
             recordFps = if (o.optInt("recordFps", 60) == 30) 30 else 60,
             mediaIsland = o.optBooleanOrNull("mediaIsland"),
+            wallpaper = WallpaperPreset.entries.find { it.name == o.optString("wallpaper") },
             wallpaperSoften = o.optBooleanOrNull("wallpaperSoften"),
         )
     }
@@ -636,6 +661,8 @@ object AppConfigBackup {
             locationOff = o.optBoolean("locationOff", d.locationOff),
             deepDoze = o.optBoolean("deepDoze", d.deepDoze),
             pauseGame = o.optBoolean("pauseGame", d.pauseGame),
+            pausedApps = o.optJSONArray("pausedApps")?.let { a -> (0 until a.length()).mapTo(mutableSetOf()) { a.getString(it) } } ?: d.pausedApps,
+            powerOffAt = o.optInt("powerOffAt", d.powerOffAt),
             delayMs = o.optLong("delayMs", d.delayMs),
             batteryCondition = o.optBoolean("batteryCondition", d.batteryCondition),
             batteryBelow = o.optInt("batteryBelow", d.batteryBelow),
@@ -693,7 +720,7 @@ object AppConfigBackup {
         )
     }
 
-    private fun applyPanel(runtime: PanelRuntime, p: PanelBackup) {
+    private fun applyPanel(context: Context, runtime: PanelRuntime, p: PanelBackup) {
         runtime.setLayout(p.layout)
         val prefs = runtime.prefs
         prefs.putString(PanelPrefs.KEY_QUICK_TILE_ORDER, p.tileOrder)
@@ -714,6 +741,9 @@ object AppConfigBackup {
         runtime.prefs.writeAsync { runtime.applyReplaceStock(p.replaceStockPreferred) }
         runtime.hwShortPressEnabled = p.hwShortPressEnabled
         runtime.hwLongPressEnabled = p.hwLongPressEnabled
+        prefs.putString(PanelPrefs.KEY_HW_PRESS_ACTION, p.hwPressAction)
+        prefs.putString(PanelPrefs.KEY_HW_HOLD_ACTION, p.hwHoldAction)
+        prefs.putString(PanelPrefs.KEY_HW_DOUBLE_PRESS_ACTION, p.hwDoublePressAction)
         runtime.rememberLastTab = p.rememberLastTab
         runtime.rememberLastQuickTogglePage = p.rememberLastQuickTogglePage
         runtime.noMoreCloseTip = p.noMoreCloseTip
@@ -723,6 +753,7 @@ object AppConfigBackup {
         p.keyboardForTextFields?.let { runtime.keyboardForTextFields = it }
         runtime.showEditButton = p.showEditButton
         runtime.showTasksButton = p.showTasksButton
+        p.fanMenu?.let { runtime.fanMenu = it }
         runtime.showNetworkSpeed = p.showNetworkSpeed
         runtime.showBatteryTimeLeft = p.showBatteryTimeLeft
         runtime.showFrameTimeGraph = p.showFrameTimeGraph
@@ -736,6 +767,7 @@ object AppConfigBackup {
         runtime.recordMicrophone = p.recordMicrophone
         runtime.recordFps = p.recordFps
         p.mediaIsland?.let { prefs.putBoolean(MediaAccess.ENABLED, it) }
+        p.wallpaper?.let { PanelWallpaper.pick(context, prefs, it) }
         p.wallpaperSoften?.let { prefs.putBoolean(PanelWallpaper.SOFTEN, it) }
     }
 

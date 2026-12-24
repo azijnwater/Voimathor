@@ -5,12 +5,13 @@ import fi.voima.thor.R
 import android.content.Context
 
 /**
- * Other apps that drive the same hardware as a part of Voimathor. While one is installed and enabled, that part stays
- * off and the app says why with [label].
+ * Other apps that drive the same hardware as a part of Voimathor. While one is installed and enabled, power or sleep
+ * stays off and the app says why with [label]. The bottom panel stays on and says so at its switch: players also use
+ * those apps for other things than the panel.
  */
 enum class Conflict(val pkgs: Set<String>, @StringRes private val labelRes: Int) {
     POWER(setOf("com.kei.pulse", "com.aure.clustertune"), R.string.another_power_app),
-    SLEEP(setOf("com.med.sleepmanager"), R.string.another_sleep_app),
+    SLEEP(setOf("com.med.sleepmanager", "io.github.acrylicus.bettersuspend"), R.string.another_sleep_app),
     PANEL(
         setOf("com.stormpanda.betterdualscreenassistant", "app.wayfinder", "com.thorwayfinder.app"),
         R.string.another_bottom_screen_app,

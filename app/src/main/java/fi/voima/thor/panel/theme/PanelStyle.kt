@@ -30,12 +30,6 @@ enum class PanelStyle(val id: Int, @StringRes private val titleRes: Int) {
     companion object {
         fun fromId(id: Int): PanelStyle = entries.firstOrNull { it.id == id } ?: AYN
 
-        /**
-         * The style a device starts with: AYN Style for someone who already finished setup (an upgrade
-         * must not change their panel), Voima Style for a fresh install, where setup offers both.
-         */
-        fun initial(onboardingDone: Boolean): PanelStyle = if (onboardingDone) AYN else VOIMA
-
         /** Proper nouns and units that keep their capital inside a sentence. */
         private val KEEP = setOf(
             "Thor", "Thor's", "AYN", "Voimathor", "Voima", "Android", "Bluetooth", "Nintendo", "Xbox", "Odin",

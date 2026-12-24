@@ -1,24 +1,13 @@
 package fi.voima.thor.ui.setup
 
-import fi.voima.thor.R
-import fi.voima.thor.core.AppLanguage
-import fi.voima.thor.core.Words
-import fi.voima.thor.core.str
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -32,8 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -41,10 +32,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import fi.voima.thor.R
+import fi.voima.thor.core.AppLanguage
+import fi.voima.thor.core.Words
+import fi.voima.thor.core.str
 import fi.voima.thor.panel.ui.SetupCompanionKind
 import fi.voima.thor.panel.ui.SetupCompanionState
 import fi.voima.thor.ui.components.Txt
@@ -55,59 +52,116 @@ import fi.voima.thor.ui.theme.VoimaType
  * Display 4 Setup Companion rendered in canonical 720dp coordinates inside [fi.voima.thor.panel.ui.PanelViewport].
  *
  * Calm, airy, softly lit visuals with our little seal companion guiding the user through each step
- * on the bottom screen of the AYN Thor clamshell.
+ * on the bottom screen of the AYN Thor clamshell. The words change with the step; Voima is one and the same throughout.
  */
 @Composable
 fun SetupCompanionScreen(
     state: SetupCompanionState,
     modifier: Modifier = Modifier,
 ) {
-    val bgTop = when (state.kind) {
-        SetupCompanionKind.LIGHTS -> Color(0xFF141824)
-        SetupCompanionKind.SLEEP -> Color(0xFF161C2E)
-        else -> if (Voima.Dark) Voima.Raised else Color(0xFFE7ECF5)
-    }
-    val bgBottom = when (state.kind) {
-        SetupCompanionKind.LIGHTS -> Color(0xFF0E121C)
-        SetupCompanionKind.SLEEP -> Color(0xFF101524)
-        else -> if (Voima.Dark) Voima.Surface else Color(0xFFDCE4F2)
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(bgTop, bgBottom))),
-        contentAlignment = Alignment.Center,
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
+        state.kind.scene?.let { SetupScenery(rememberSceneChange(it, state.stepIndex), Voima.Dark, Modifier.fillMaxSize()) }
         AnimatedContent(
             targetState = state,
             contentKey = { it.kind },
             transitionSpec = {
-                val forward = targetState.stepIndex >= initialState.stepIndex
-                val enter = slideInHorizontally(
-                    animationSpec = tween(340, easing = FastOutSlowInEasing),
-                    initialOffsetX = { if (forward) it / 4 else -it / 4 },
-                ) + fadeIn(tween(280))
-                val exit = slideOutHorizontally(
-                    animationSpec = tween(260, easing = FastOutSlowInEasing),
-                    targetOffsetX = { if (forward) -it / 5 else it / 5 },
-                ) + fadeOut(tween(200))
-                (enter togetherWith exit).using(SizeTransform(clip = false))
+                arrivalTransform((targetState.kind.scene ?: SetupScene.CLOUDS).arrival, targetState.stepIndex >= initialState.stepIndex)
             },
             label = "companion_step",
         ) { target ->
+            // What the last step said fades out as it is.
+            val speech = { if (target.kind == state.kind) SealStage.flight?.speech ?: 1f else 1f }
             when (target.kind) {
-                SetupCompanionKind.LANGUAGE -> LanguageCompanion()
-                SetupCompanionKind.WELCOME -> WelcomeCompanion()
-                SetupCompanionKind.LIGHTS -> LightsCompanion(target)
-                SetupCompanionKind.REPLAY -> ReplayCompanion(target)
-                SetupCompanionKind.SLEEP -> SleepCompanion(target)
-                SetupCompanionKind.FINISH -> FinishCompanion()
+                SetupCompanionKind.LANGUAGE -> LanguageCompanion(speech)
+                SetupCompanionKind.WELCOME -> WelcomeCompanion(speech)
+                SetupCompanionKind.ACCESS -> AccessCompanion(speech)
+                SetupCompanionKind.LIGHTS -> LightsCompanion(target, speech)
+                SetupCompanionKind.REPLAY -> ReplayCompanion(target, speech)
+                SetupCompanionKind.SLEEP -> SleepCompanion(target, speech)
+                SetupCompanionKind.FINISH -> FinishCompanion(speech)
                 SetupCompanionKind.LIVE_PANEL -> Unit
             }
         }
+        if (state.kind != SetupCompanionKind.LIVE_PANEL) SettledSeal(state, Modifier.align(Alignment.TopCenter))
     }
 }
+
+/** What Voima does on a step. A new [cue] starts the movement again. */
+private data class SealAct(val mood: SealMood, val cue: Any? = null, val left: Color = Color.Transparent, val right: Color = Color.Transparent)
+
+/** Voima in its one place on this screen, or on the way to or from there. */
+@Composable
+private fun SettledSeal(state: SetupCompanionState, modifier: Modifier) {
+    val language by Words.language.collectAsState()
+    val brightness = glow(state.stickBrightness)
+    val act = when (state.kind) {
+        SetupCompanionKind.LANGUAGE -> SealAct(SealMood.WORLDLY, AppLanguage.shown(language))
+        SetupCompanionKind.LIGHTS -> SealAct(
+            SealMood.GLOWING, state.stickLabel, Color(state.stickLeftArgb).copy(alpha = brightness), Color(state.stickRightArgb).copy(alpha = brightness),
+        )
+        SetupCompanionKind.ACCESS -> SealAct(SealMood.PATIENT)
+        SetupCompanionKind.REPLAY -> SealAct(if (state.replayEnabled) SealMood.PLAYFUL else SealMood.PEEKING)
+        SetupCompanionKind.SLEEP -> SealAct(if (state.sleepEnabled) SealMood.SLEEPY else SealMood.PATIENT)
+        SetupCompanionKind.FINISH -> SealAct(SealMood.CHEERING)
+        else -> SealAct(SealMood.WAVING)
+    }
+    // It leaves in the pose it had, and takes the new one out of sight.
+    val leaving by remember { derivedStateOf { SealStage.flight?.leaving == true } }
+    val here by remember { derivedStateOf { SealStage.flight.let { it == null || it.height != null } } }
+    val last = remember { arrayOf(act) }
+    if (!leaving) last[0] = act
+    val shown = last[0]
+    if (!here) return
+    key(shown.cue) {
+        SealCompanion(
+            shown.mood,
+            modifier.padding(top = SEAL_TOP.dp).graphicsLayer {
+                val height = SealStage.flight?.height ?: 0f
+                // Below its place Voima squashes instead of sinking.
+                translationY = -height.coerceAtLeast(0f) * (SEAL_TOP + SEAL + 30).dp.toPx()
+                val squash = (-height).coerceIn(0f, 0.3f)
+                scaleX = 1f + squash
+                scaleY = 1f - squash
+                transformOrigin = TransformOrigin(0.5f, 0.84f)
+            },
+            size = SEAL.dp, glowLeft = shown.left, glowRight = shown.right,
+        )
+    }
+}
+
+private const val SEAL = 260
+
+/** Dim sticks still show their colour here; at 0 % they are out. */
+private fun glow(brightness: Float) = if (brightness <= 0f) 0f else brightness.coerceIn(0.15f, 1f)
+private const val SEAL_TOP = 104
+
+/** What a step says, under Voima. */
+@Composable
+private fun UnderSeal(speech: () -> Float, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(start = 48.dp, end = 48.dp, top = (SEAL_TOP + SEAL + 18).dp).graphicsLayer {
+            val shown = speech()
+            alpha = shown.coerceIn(0f, 1f)
+            scaleX = 0.6f + 0.4f * shown
+            scaleY = scaleX
+            transformOrigin = TransformOrigin(0.5f, 0f)
+        },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        content = content,
+    )
+}
+
+private val SetupCompanionKind.scene: SetupScene?
+    get() = when (this) {
+        SetupCompanionKind.LANGUAGE -> Step.LANGUAGE.scene
+        SetupCompanionKind.WELCOME -> Step.WELCOME.scene
+        SetupCompanionKind.ACCESS -> Step.ACCESS.scene
+        SetupCompanionKind.LIGHTS -> Step.LIGHTS.scene
+        SetupCompanionKind.REPLAY -> Step.REPLAY.scene
+        SetupCompanionKind.SLEEP -> Step.SLEEP.scene
+        SetupCompanionKind.FINISH -> Step.FINISH.scene
+        SetupCompanionKind.LIVE_PANEL -> null
+    }
 
 @Composable
 private fun CompanionBubble(title: String, line: String, night: Boolean = false) {
@@ -142,81 +196,53 @@ private fun CompanionBubble(title: String, line: String, night: Boolean = false)
 /** Hello in the language the app speaks now, and in the others below it, so nobody has to read a sentence. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LanguageCompanion() {
+private fun LanguageCompanion(speech: () -> Float) = UnderSeal(speech) {
     val language by Words.language.collectAsState()
     val shown = AppLanguage.shown(language)
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+    Txt(
+        shown.hello,
+        Modifier.speechBubble(if (Voima.Dark) Voima.Sunken else Voima.Raised, belowSeal = true).padding(horizontal = 44.dp, vertical = 18.dp),
+        style = VoimaType.Title.copy(fontSize = 46.sp, lineHeight = 56.sp),
+    )
+    Spacer(Modifier.height(26.dp))
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        key(shown) { SealCompanion(mood = SealMood.WORLDLY, size = 300.dp) }
-        Spacer(Modifier.height(18.dp))
-        Txt(
-            shown.hello,
-            Modifier.speechBubble(if (Voima.Dark) Voima.Sunken else Voima.Raised, belowSeal = true)
-                .padding(horizontal = 44.dp, vertical = 18.dp),
-            style = VoimaType.Title.copy(fontSize = 46.sp, lineHeight = 56.sp),
-        )
-        Spacer(Modifier.height(26.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            AppLanguage.entries.filter { it != AppLanguage.SYSTEM && it != shown }.forEach {
-                Txt(
-                    it.hello,
-                    Modifier.background(Voima.Raised.copy(alpha = 0.6f), RoundedCornerShape(50)).padding(horizontal = 24.dp, vertical = 10.dp),
-                    style = VoimaType.BodyStrong.copy(fontSize = 26.sp, lineHeight = 34.sp, color = Voima.Muted),
-                )
-            }
+        AppLanguage.entries.filter { it != AppLanguage.SYSTEM && it != shown }.forEach {
+            Txt(
+                it.hello,
+                Modifier.background(Voima.Raised.copy(alpha = 0.6f), RoundedCornerShape(50)).padding(horizontal = 24.dp, vertical = 10.dp),
+                style = VoimaType.BodyStrong.copy(fontSize = 26.sp, lineHeight = 34.sp, color = Voima.Muted),
+            )
         }
     }
 }
 
 @Composable
-private fun WelcomeCompanion() {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        SealCompanion(mood = SealMood.WAVING, size = 280.dp)
-        Spacer(Modifier.height(18.dp))
-        CompanionBubble(str(R.string.hi_im_voima), str(R.string.ill_take_the_bottom_bunk_you_take_the_top))
-        Spacer(Modifier.height(28.dp))
-        MiniClamshellBadge(label = str(R.string.choose_above_preview_below))
-    }
+private fun WelcomeCompanion(speech: () -> Float) = UnderSeal(speech) {
+    CompanionBubble(str(R.string.hi_im_voima), str(R.string.ill_take_the_bottom_bunk_you_take_the_top))
+    Spacer(Modifier.height(28.dp))
+    MiniClamshellBadge(label = str(R.string.choose_above_preview_below))
 }
 
 @Composable
-private fun LightsCompanion(state: SetupCompanionState) {
-    val leftColor = Color(state.stickLeftArgb)
-    val rightColor = Color(state.stickRightArgb)
-    val brightness = state.stickBrightness.coerceIn(0.15f, 1f)
+private fun AccessCompanion(speech: () -> Float) = UnderSeal(speech) {
+    CompanionBubble(str(R.string.may_i), str(R.string.ill_wait_right_here))
+}
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 44.dp, vertical = 36.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+@Composable
+private fun LightsCompanion(state: SetupCompanionState, speech: () -> Float) {
+    val brightness = glow(state.stickBrightness)
+    Row(
+        Modifier.fillMaxWidth().padding(start = 44.dp, end = 44.dp, top = SEAL_TOP.dp).height(SEAL.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            GlowingStickRing("L", leftColor, brightness)
-            key(state.stickLabel) {
-                SealCompanion(
-                    mood = SealMood.GLOWING,
-                    size = 220.dp,
-                    glowLeft = leftColor.copy(alpha = brightness),
-                    glowRight = rightColor.copy(alpha = brightness),
-                )
-            }
-            GlowingStickRing("R", rightColor, brightness)
-        }
-        Spacer(Modifier.height(22.dp))
+        GlowingStickRing("L", Color(state.stickLeftArgb), brightness)
+        GlowingStickRing("R", Color(state.stickRightArgb), brightness)
+    }
+    UnderSeal(speech) {
         CompanionBubble(
             state.stickLabel,
             when (state.stickLabel) {
@@ -252,7 +278,7 @@ private fun GlowingStickRing(label: String, color: Color, intensity: Float) {
                 center = c,
             )
             drawCircle(
-                color = color.copy(alpha = intensity.coerceIn(0.25f, 1f)),
+                color = color.copy(alpha = if (intensity > 0f) intensity.coerceAtLeast(0.25f) else 0.1f),
                 radius = r,
                 center = c,
                 style = Stroke(width = 14.dp.toPx()),
@@ -268,68 +294,27 @@ private fun GlowingStickRing(label: String, color: Color, intensity: Float) {
 }
 
 @Composable
-private fun ReplayCompanion(state: SetupCompanionState) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 36.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        SealCompanion(if (state.replayEnabled) SealMood.PLAYFUL else SealMood.PEEKING, size = 260.dp)
-        Spacer(Modifier.height(18.dp))
-        if (state.replayEnabled) {
-            CompanionBubble(
-                str(R.string.replay_on),
-                str(R.string.while_recording_tap_instant_replay_to_save, state.replayLengthLabel),
-            )
-        } else {
-            CompanionBubble(
-                str(R.string.replay_off),
-                str(R.string.tap_instant_replay_to_turn_it_on_tap_again),
-            )
-        }
+private fun ReplayCompanion(state: SetupCompanionState, speech: () -> Float) = UnderSeal(speech) {
+    if (state.replayEnabled) {
+        CompanionBubble(str(R.string.replay_on), str(R.string.while_recording_tap_instant_replay_to_save, state.replayLengthLabel))
+    } else {
+        CompanionBubble(str(R.string.replay_off), str(R.string.tap_instant_replay_to_turn_it_on_tap_again))
     }
 }
 
 @Composable
-private fun SleepCompanion(state: SetupCompanionState) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 36.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        // Gentle crescent moon + stars above the curled-up seal.
-        Canvas(modifier = Modifier.width(360.dp).height(70.dp)) {
-            val moonCenter = Offset(size.width * 0.78f, size.height * 0.50f)
-            val moonR = 24.dp.toPx()
-            drawCircle(Color(0xFFFDE68A), radius = moonR, center = moonCenter)
-            drawCircle(Color(0xFF151B2D), radius = moonR * 0.88f, center = Offset(moonCenter.x + moonR * 0.42f, moonCenter.y - moonR * 0.15f))
-            // Soft little stars.
-            drawCircle(Color(0xFFE0E7FF).copy(alpha = 0.8f), radius = 3.dp.toPx(), center = Offset(size.width * 0.18f, size.height * 0.40f))
-            drawCircle(Color(0xFFE0E7FF).copy(alpha = 0.55f), radius = 2.dp.toPx(), center = Offset(size.width * 0.34f, size.height * 0.22f))
-            drawCircle(Color(0xFFE0E7FF).copy(alpha = 0.7f), radius = 2.5.dp.toPx(), center = Offset(size.width * 0.56f, size.height * 0.30f))
-        }
-        SealCompanion(if (state.sleepEnabled) SealMood.SLEEPY else SealMood.PATIENT, size = 250.dp)
-        Spacer(Modifier.height(18.dp))
-        CompanionBubble(
-            if (state.sleepEnabled) str(R.string.sleep_mode_on) else str(R.string.sleep_mode_off),
-            if (state.sleepEnabled) str(R.string.one_little_nap_ill_put_things_back_when_you)
-            else str(R.string.still_awake_your_thor_will_sleep_as_usual),
-            night = true,
-        )
-    }
+private fun SleepCompanion(state: SetupCompanionState, speech: () -> Float) = UnderSeal(speech) {
+    CompanionBubble(
+        if (state.sleepEnabled) str(R.string.sleep_mode_on) else str(R.string.sleep_mode_off),
+        if (state.sleepEnabled) str(R.string.one_little_nap_ill_put_things_back_when_you)
+        else str(R.string.still_awake_your_thor_will_sleep_as_usual),
+        night = true,
+    )
 }
 
 @Composable
-private fun FinishCompanion() {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        SealCompanion(mood = SealMood.CHEERING, size = 280.dp)
-        Spacer(Modifier.height(18.dp))
-        CompanionBubble(str(R.string.high_flipper), str(R.string.we_did_it_what_are_we_playing_first))
-    }
+private fun FinishCompanion(speech: () -> Float) = UnderSeal(speech) {
+    CompanionBubble(str(R.string.high_flipper), str(R.string.we_did_it_what_are_we_playing_first))
 }
 
 @Composable

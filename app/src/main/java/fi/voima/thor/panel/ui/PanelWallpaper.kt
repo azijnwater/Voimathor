@@ -7,6 +7,7 @@ import android.graphics.ImageDecoder
 import android.graphics.Rect
 import android.net.Uri
 import android.util.AtomicFile
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -17,21 +18,49 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import fi.voima.thor.R
 import fi.voima.thor.panel.controls.PanelPrefs
+import fi.voima.thor.ui.setup.SetupScene
+import fi.voima.thor.ui.setup.drawStill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.lang.ref.WeakReference
 import kotlin.math.ceil
 
+/** Voimathor's own wallpapers. They are drawn when needed, so no file is kept. [id] is what the settings store. */
+internal enum class WallpaperPreset(val id: Int, val scene: SetupScene, @StringRes val label: Int) {
+    COAST(1, SetupScene.COAST, R.string.wallpaper_coast),
+    PEAKS(2, SetupScene.PEAKS, R.string.wallpaper_mountains),
+    UNDERWATER(3, SetupScene.UNDERWATER, R.string.wallpaper_under_water),
+    SUNSET(4, SetupScene.SUNSET, R.string.wallpaper_sunset),
+    LIGHTS(5, SetupScene.GLOW, R.string.wallpaper_northern_lights),
+    NIGHT(6, SetupScene.NIGHT, R.string.wallpaper_night);
+
+    fun DrawScope.draw() { drawStill(scene) }
+
+    companion object {
+        fun of(version: Long) = entries.firstOrNull { -it.id.toLong() == version }
+    }
+}
+
 internal object PanelWallpaper {
+    /** 0 without a wallpaper, above 0 the count of photos so far, under 0 the [WallpaperPreset] with that id. */
     const val VERSION = "wallpaper_version"
     const val SOFTEN = "wallpaper_soften"
     private const val WIDTH = 1240
@@ -48,8 +77,23 @@ internal object PanelWallpaper {
     private fun recent(version: Long): Bitmap? = recent?.takeIf { it.first == version }?.second?.get()
 
     internal fun load(context: Context, version: Long): Bitmap? = recent(version)
-        ?: runCatching { BitmapFactory.decodeFile(file(context).path) }.getOrNull()
+        ?: (WallpaperPreset.of(version)?.let(::render) ?: runCatching { BitmapFactory.decodeFile(file(context).path) }.getOrNull())
             ?.also { recent = version to WeakReference(it) }
+
+    private fun render(preset: WallpaperPreset): Bitmap {
+        val image = ImageBitmap(WIDTH, HEIGHT)
+        CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(image), Size(WIDTH.toFloat(), HEIGHT.toFloat())) {
+            with(preset) { draw() }
+        }
+        return image.asAndroidBitmap()
+    }
+
+    /** A drawing is shown sharp, a photo softened, until the player says otherwise. */
+    fun pick(context: Context, prefs: PanelPrefs, preset: WallpaperPreset) {
+        if (prefs.getLong(VERSION, 0) >= 0) prefs.putBoolean(SOFTEN, false)
+        prefs.putLong(VERSION, -preset.id.toLong())
+        AtomicFile(file(context)).delete()
+    }
 
     suspend fun replace(context: Context, prefs: PanelPrefs, uri: Uri?) = withContext(prefs.writeDispatcher) {
         // A removed photo gives its version to the next one.
@@ -83,7 +127,9 @@ internal object PanelWallpaper {
         } finally {
             image.recycle()
         }
-        prefs.putLong(VERSION, prefs.getLong(VERSION, 0) + 1)
+        val before = prefs.getLong(VERSION, 0)
+        if (before < 0) prefs.putBoolean(SOFTEN, true)
+        prefs.putLong(VERSION, before.coerceAtLeast(0) + 1)
     }
 
     @Composable

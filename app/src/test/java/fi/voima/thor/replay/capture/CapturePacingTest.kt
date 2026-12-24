@@ -132,14 +132,6 @@ class CapturePacingTest {
         assertEquals(TICK_NS, pacer.delayNs(now))
     }
 
-    @Test fun aStallWatchTripsOnlyAfterItsLimitWithoutOutput() {
-        val watch = StallWatch(3 * 1_000_000_000L)
-        assertFalse(watch.stalled(0))
-        watch.output(1_000_000_000L)
-        assertFalse(watch.stalled(4_000_000_000L))
-        assertTrue(watch.stalled(4_000_000_001L))
-    }
-
     @Test fun aStaticStreamWithNoNewFramesMakesZeroKeyframeRequests() {
         val pacer = KeyframePacer()
         pacer.keyframeOut(0L)

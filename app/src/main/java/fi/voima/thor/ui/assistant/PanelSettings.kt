@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import fi.voima.thor.core.ShortcutPick
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.panel.model.TileOrderState
 import fi.voima.thor.panel.service.PanelRuntime
@@ -31,8 +32,10 @@ data class PanelSettingsSnapshot(
     val overlayBlurPercent: Int,
     val oledPixelShift: Boolean,
     val oledIdleAutoDim: Boolean,
-    val hwShortPressEnabled: Boolean,
-    val hwLongPressEnabled: Boolean,
+    /** What the AYN button does on a press, a hold and two presses; null for nothing. */
+    val hwPressAction: ShortcutPick?,
+    val hwHoldAction: ShortcutPick?,
+    val hwDoublePressAction: ShortcutPick? = null,
     val rememberLastTab: Boolean,
     val rememberLastQuickTogglePage: Boolean,
     val showCloseBottomScreenTip: Boolean,
@@ -95,8 +98,9 @@ class PanelSettings(context: Context) {
         overlayBlurPercent = runtime.overlayBlurPercent,
         oledPixelShift = runtime.oledPixelShift,
         oledIdleAutoDim = runtime.oledIdleAutoDim,
-        hwShortPressEnabled = runtime.hwShortPressEnabled,
-        hwLongPressEnabled = runtime.hwLongPressEnabled,
+        hwPressAction = runtime.hwPressAction,
+        hwHoldAction = runtime.hwHoldAction,
+        hwDoublePressAction = runtime.hwDoublePressAction,
         rememberLastTab = runtime.rememberLastTab,
         rememberLastQuickTogglePage = runtime.rememberLastQuickTogglePage,
         showCloseBottomScreenTip = !runtime.noMoreCloseTip,

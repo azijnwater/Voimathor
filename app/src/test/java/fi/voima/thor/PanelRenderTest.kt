@@ -33,6 +33,7 @@ import fi.voima.thor.panel.theme.CustomSwatches
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.ui.PanelDialog
 import fi.voima.thor.panel.ui.PanelWallpaper
+import fi.voima.thor.panel.ui.QuickToggleTileUi
 import fi.voima.thor.panel.ui.ThorPanelScreen
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -111,6 +112,7 @@ class PanelRenderTest {
         expand: Boolean = false,
         outputs: Boolean = false,
         tilePage: Int = 0,
+        firstTiles: List<QuickToggleTileUi> = emptyList(),
     ) {
         val dir = out()
         runtime.setLayout(layout)
@@ -122,6 +124,8 @@ class PanelRenderTest {
                 state = state.copy(
                     activeTab = tab,
                     initialQuickTogglePage = tilePage,
+                    quickTiles = firstTiles + state.quickTiles,
+                    tilePages = state.tilePages.takeIf { firstTiles.isEmpty() },
                     telemetry = if (playing) state.telemetry.copy(
                         cpuTempC = 43f, fanPercent = 20,
                         cpuCurFreqMhz = 3187f, gpuCurFreqMhz = 615f, powerWatts = 2.55f,
@@ -312,6 +316,26 @@ class PanelRenderTest {
         }
     }
 
+    /** Voimathor's own wallpapers, on a dark and a light theme. */
+    private fun preset(preset: fi.voima.thor.panel.ui.WallpaperPreset, theme: Int, suffix: String) {
+        out()
+        PanelWallpaper.pick(ctx, runtime.prefs, preset)
+        // In memory before the panel asks for it, so the picture is there in the first frame.
+        val drawn = PanelWallpaper.load(ctx, runtime.prefs.getLong(PanelWallpaper.VERSION, 0))
+        try {
+            render("preset_${preset.name.lowercase()}_$suffix", 1, theme = theme, playing = true)
+        } finally {
+            org.junit.Assert.assertEquals(1240, drawn?.width)
+            runBlocking { PanelWallpaper.replace(ctx, runtime.prefs, null) }
+        }
+    }
+    @Test fun presetCoast() = preset(fi.voima.thor.panel.ui.WallpaperPreset.COAST, PanelThemeId.VOIMATHOR, "light")
+    @Test fun presetPeaks() = preset(fi.voima.thor.panel.ui.WallpaperPreset.PEAKS, PanelThemeId.DARK, "dark")
+    @Test fun presetUnderwater() = preset(fi.voima.thor.panel.ui.WallpaperPreset.UNDERWATER, PanelThemeId.DARK, "dark")
+    @Test fun presetSunset() = preset(fi.voima.thor.panel.ui.WallpaperPreset.SUNSET, PanelThemeId.DARK, "dark")
+    @Test fun presetLights() = preset(fi.voima.thor.panel.ui.WallpaperPreset.LIGHTS, PanelThemeId.DARK, "dark")
+    @Test fun presetNight() = preset(fi.voima.thor.panel.ui.WallpaperPreset.NIGHT, PanelThemeId.DARK, "dark")
+
     @Test fun closeApps() = render("close_apps", 1, dialog = PanelDialog.ConfirmCleanMemory, style = PanelStyle.VOIMA)
     @Test fun playing() = render("playing", 1, playing = true)
     @Test fun playingLight() = render("playing_light", 1, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA, playing = true)
@@ -391,6 +415,13 @@ class PanelRenderTest {
     @Test fun allToggles() = render("settings_all_toggles_6x3", 1, PanelLayout(columns = 9, rows = 9, fpsCard = false, readouts = Readouts.OFF))
     @Test fun allTogglesNoNames() = render("settings_all_nonames_7x4", 1, PanelLayout(columns = 9, rows = 9, fpsCard = false, toggleNames = false, readouts = Readouts.OFF))
     @Test fun sparse() = render("settings_nofps_3x1", 1, PanelLayout(columns = 3, rows = 1, fpsCard = false))
+
+    /** Offered only with the display driver's file, which a test machine doesn't have. */
+    private fun ultraBlack(name: String, on: Boolean) =
+        render("ultra_black_$name", 1, firstTiles = listOf(QuickToggleTileUi(PanelTile.ULTRA_BLACK, active = on)))
+    @Test fun ultraBlackOn() = ultraBlack("on", true)
+    @Test fun ultraBlackOff() = ultraBlack("off", false)
+    @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun ultraBlackChinese() = ultraBlack("zh", true)
 
     @Test fun newTiles() {
         newTilesFirst()

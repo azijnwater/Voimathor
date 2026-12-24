@@ -116,11 +116,21 @@ internal class IslandState(val pinned: Boolean = false) {
     var tile: FocusRequester? = null
     var restoreTile = false
 
+    /** Opened with the D-pad, so the focus moves along. */
+    var byButtons = false
+        private set
+
     fun open() { page = Page.CONTROLS }
+
+    fun openByButtons() {
+        byButtons = true
+        open()
+    }
     fun outputs() { page = Page.OUTPUTS }
 
     fun close() {
-        restoreTile = true
+        restoreTile = byButtons
+        byButtons = false
         page = Page.COMPACT
     }
 
@@ -148,7 +158,7 @@ internal fun IslandState.tileModifier(firstRow: Boolean): Modifier {
         .onPreviewKeyEvent {
             val event = it.nativeKeyEvent
             if (firstRow && event.keyCode == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN) {
-                open()
+                openByButtons()
                 true
             } else false
         }
@@ -254,10 +264,10 @@ internal fun BoxScope.MediaIsland(
             if (picking) {
                 val list = Modifier.padding(top = 108.dp, bottom = 17.dp, start = 22.dp, end = 22.dp)
                 if (remote == null) {
-                    OutputList(outputs, { rows = it }, list)
+                    OutputList(outputs, { rows = it }, list, state.byButtons)
                 } else key(player, track.sessionToken) {
                     RemoteOutputs(remote, player, routes, command, { remoteRoutes(player, track.sessionToken, it) },
-                        { state.close(); openPlayer(player) }, { rows = it }, list)
+                        { state.close(); openPlayer(player) }, { rows = it }, list, state.byButtons)
                 }
             } else {
                 Progress(track, Modifier.offset(27.dp, 106.dp).width(394.dp).height(28.dp))
@@ -273,6 +283,7 @@ internal fun BoxScope.MediaIsland(
                     },
                     modifier = Modifier.offset(y = 140.dp),
                     focusable = !state.pinned,
+                    byButtons = state.byButtons,
                 )
             }
         }
@@ -336,16 +347,17 @@ private fun Progress(track: MediaTrack, modifier: Modifier) {
                 drawLine(accent, start, point, 6.dp.toPx(), StrokeCap.Round)
             }
         }
-        Text(if (track.durationMs > 0) "−" + clock(track.durationMs - position) else "LIVE",
+        Text(if (track.durationMs > 0) "−" + clock(track.durationMs - position) else str(R.string.live_stream),
             color = ink.secondary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
     }
 }
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-private fun Controls(track: MediaTrack, command: (MediaCommand) -> Unit, output: () -> Unit, modifier: Modifier, focusable: Boolean = true) {
+private fun Controls(track: MediaTrack, command: (MediaCommand) -> Unit, output: () -> Unit, modifier: Modifier, focusable: Boolean = true, byButtons: Boolean = false) {
     val play = remember { FocusRequester() }
-    LaunchedEffect(Unit) { if (focusable) play.requestFocus() }
+    // Only for buttons: after a touch the ring looks like something is on.
+    LaunchedEffect(Unit) { if (byButtons) play.requestFocus() }
     val buttons = Modifier.focusProperties { canFocus = focusable }
     Box(modifier.width(448.dp).height(60.dp).focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()) {
         Control(str(R.string.previous), Icons.Rounded.SkipPrevious, Modifier.offset(x = 103.dp).then(buttons), enabled = track.canPrevious) {
@@ -398,6 +410,7 @@ private fun OutputList(
     query: suspend (Int?) -> MediaOutputs,
     onRows: (Int) -> Unit,
     modifier: Modifier,
+    byButtons: Boolean,
 ) {
     var snapshot by remember { mutableStateOf<MediaOutputs?>(null) }
     val requests = remember { Channel<Int>(Channel.CONFLATED) }
@@ -433,7 +446,7 @@ private fun OutputList(
     LaunchedEffect(devices.size, unavailable, manual) {
         onRows(devices.size + (if (unavailable) 1 else 0) + (if (manual) 1 else 0))
     }
-    LaunchedEffect(devices.map { it.id }) { if (first != null) focus.requestFocus() }
+    LaunchedEffect(devices.map { it.id }) { if (first != null && byButtons) focus.requestFocus() }
     Column(modifier.focusProperties { exit = { FocusRequester.Cancel } }.focusGroup().verticalScroll(rememberScrollState())) {
         if (result == null) Text(str(R.string.finding_audio_outputs), Modifier.padding(16.dp), color = ink.secondary)
         devices.forEach { device ->
@@ -507,6 +520,7 @@ private fun RemoteOutputs(
     openPlayer: () -> Unit,
     onRows: (Int) -> Unit,
     modifier: Modifier,
+    byButtons: Boolean,
 ) {
     val targets = routes?.targets.orEmpty()
     var pending by remember { mutableStateOf<String?>(null) }
@@ -525,7 +539,7 @@ private fun RemoteOutputs(
         onRows(1 + (if (adjustable) 1 else 0) + targets.size + (if (stuck) 2 else 0))
     }
     LaunchedEffect(adjustable, targets.isNotEmpty()) {
-        if (adjustable || targets.isNotEmpty()) focus.requestFocus()
+        if (byButtons && (adjustable || targets.isNotEmpty())) focus.requestFocus()
     }
     Column(modifier.focusProperties { exit = { FocusRequester.Cancel } }.focusGroup().verticalScroll(rememberScrollState())) {
         OutputRow(remote.name ?: if (player == SPOTIFY) "Spotify Connect" else remote.label,

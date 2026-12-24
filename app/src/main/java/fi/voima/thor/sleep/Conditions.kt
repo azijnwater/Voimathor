@@ -30,7 +30,7 @@ data class BatteryReading(val percent: Int?, val charging: Boolean) {
     }
 }
 
-/** Every enabled condition must hold for sleep to run. Checked once, when the delay ends. */
+/** Every enabled condition must hold for sleep to run. Checked when the delay ends, and again while they hold sleep back. */
 class SleepConditions(
     private val settings: () -> SleepSettings,
     private val battery: () -> BatteryReading,
@@ -53,7 +53,27 @@ class SleepConditions(
         }
     }
 
+    /**
+     * How long until a failed check could pass: at From for the time, after [BATTERY_RECHECK_MS] for the battery level, the
+     * later of the two when both fail. Null while charging holds sleep back: unplugging is an event.
+     */
+    fun recheckInMs(): Long? {
+        val s = settings()
+        val reading by lazy(battery)
+        if (s.notChargingOnly && reading.charging) return null
+        val minute = minuteOfDay()
+        val time = if (s.timeCondition && !inWindow(minute, s.fromMinute, s.untilMinute)) {
+            Math.floorMod(s.fromMinute - minute, 24 * 60) * 60_000L
+        } else {
+            0
+        }
+        val level = if (s.batteryCondition && (reading.percent ?: 100) >= s.batteryBelow) BATTERY_RECHECK_MS else 0
+        return maxOf(time, level).takeIf { it > 0 }
+    }
+
     companion object {
+        const val BATTERY_RECHECK_MS = 30 * 60_000L
+
         /** From is inclusive, Until exclusive. From after Until wraps past midnight; From equal to Until is all day. */
         fun inWindow(minute: Int, from: Int, until: Int): Boolean = when {
             from == until -> true

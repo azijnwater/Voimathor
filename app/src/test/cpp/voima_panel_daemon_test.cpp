@@ -320,6 +320,23 @@ void testRefreezeSkipsVerificationWhenSuppressionOff() {
     CHECK(countLog("tcc-check") == 0);
 }
 
+// The other receivers of a screen broadcast may take seconds, and an unlock in between must not stop stock early.
+void testAnOrderedBroadcastKeepsStockRunningUntilItsEnd() {
+    Harness h;
+    auto left = [&h]() {
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        return h.ctx.broadcastThawed ? h.ctx.broadcastRefreezeAtMs - nowMonotonicMs() : -1;
+    };
+    CHECK(setStockFrozenForBroadcast(h.ctx, false, false));
+    CHECK(left() > 0 && left() <= kPlainBroadcastMs);
+    CHECK(setStockFrozenForBroadcast(h.ctx, false, true));
+    CHECK(left() > 10'000);
+    CHECK(setStockFrozenForBroadcast(h.ctx, false, false));
+    CHECK(left() > 10'000);
+    CHECK(setStockFrozenForBroadcast(h.ctx, true));
+    CHECK(left() == -1);
+}
+
 // Before setup is finished, and with the takeover off, AYN's panel is the player's only one: it must keep running.
 void testRefreezeStopsStockOnlyWhileItIsTakenOver() {
     pid_t stock = fork();
@@ -997,6 +1014,7 @@ int main() {
     testSuppressRequestsCoalesce();
     testRefreezeRepliesWithoutWaitingForVerification();
     testRefreezeSkipsVerificationWhenSuppressionOff();
+    testAnOrderedBroadcastKeepsStockRunningUntilItsEnd();
     testRefreezeStopsStockOnlyWhileItIsTakenOver();
     testWorkerStopReleasesWaiters();
     testRequestAfterWorkerExitDoesNotHang();

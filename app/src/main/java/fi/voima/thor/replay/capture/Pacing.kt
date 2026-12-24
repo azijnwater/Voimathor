@@ -61,21 +61,6 @@ class TickPacer(private val tickNs: Long, private val maxLagTicks: Int = 4) {
     }
 }
 
-/** Reports a stall when nothing has come out of an encoder for [limitNs]. */
-class StallWatch(private val limitNs: Long) {
-    private var lastNs: Long? = null
-
-    fun output(nowNs: Long) {
-        lastNs = nowNs
-    }
-
-    /** The first call starts the watch. */
-    fun stalled(nowNs: Long): Boolean {
-        val last = lastNs ?: run { lastNs = nowNs; return false }
-        return nowNs - last > limitNs
-    }
-}
-
 /**
  * Asks for a keyframe when at least one non-keyframe has been produced since the last keyframe and [intervalNs] has
  * elapsed (e.g. a 30 fps game on a 60 fps preset). On a static screen with no new frames, stays silent so the

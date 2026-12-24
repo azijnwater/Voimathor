@@ -340,8 +340,12 @@ class PanelDaemonClient internal constructor(
         return null
     }
 
-    fun setStockFrozenForBroadcast(frozen: Boolean): Boolean {
-        val payload = PayloadWriter().writeBool(frozen).toByteArray()
+    /** Lets the stock panel run for a broadcast. [ordered]: one receiver after another, and [refreezeStock] follows at its end. */
+    fun thawStock(ordered: Boolean): Boolean = stockFrozen(PayloadWriter().writeBool(false).writeBool(ordered).toByteArray())
+
+    fun refreezeStock(): Boolean = stockFrozen(PayloadWriter().writeBool(true).toByteArray())
+
+    private fun stockFrozen(payload: ByteArray): Boolean {
         val resp = callControl(DaemonOp.SET_STOCK_FROZEN_FOR_BROADCAST, payload) ?: return false
         if (!resp.isOk) return false
         return runCatching { PayloadReader(resp.payload).readBool() }.getOrDefault(false)

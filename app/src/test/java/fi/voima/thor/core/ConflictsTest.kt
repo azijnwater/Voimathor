@@ -62,4 +62,15 @@ class ConflictsTest {
         assertTrue(Conflict.POWER.installed(ctx))
         assertEquals(listOf(Conflict.POWER), Conflict.installed(ctx))
     }
+
+    @Test fun bothSleepAppsCount() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(2, Conflict.SLEEP.pkgs.size)
+        for (pkg in Conflict.SLEEP.pkgs) {
+            val info = ApplicationInfo().apply { packageName = pkg; enabled = true }
+            shadowOf(ctx.packageManager).installPackage(PackageInfo().apply { packageName = pkg; applicationInfo = info })
+            assertTrue(pkg, Conflict.SLEEP.installed(ctx))
+            shadowOf(ctx.packageManager).removePackage(pkg)
+        }
+    }
 }

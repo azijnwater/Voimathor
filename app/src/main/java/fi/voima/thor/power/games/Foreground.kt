@@ -51,7 +51,7 @@ object Neutral {
 
 /**
  * Which game is in front on the top screen. [tick] once a second while the screen is on; [screenOff] when
- * it goes off. Not thread-safe: use it from the power loop.
+ * it goes off. Not thread-safe, apart from [screensSwapped]: use it from the power loop.
  */
 class ForegroundDetector(
     private val events: UsageEventSource,
@@ -66,6 +66,8 @@ class ForegroundDetector(
     private var neutralSince: Long? = null
     private var readTop = true
     private var lastQueryAt: Long? = null
+
+    @Volatile private var swapped = false
 
     /** Returns the game in front after this tick. */
     fun tick(): String? {
@@ -91,14 +93,25 @@ class ForegroundDetector(
         if (newest != null && newest.pkg != candidate) {
             candidate = newest.pkg
             readTop = false
-            val onTop = top.top()
-            if (onTop.isFailure || onTop.getOrNull() == newest.pkg) place(newest.pkg, newest.atMs)
+            val read = top.top()
+            val onTop = read.getOrNull()
+            if (read.isFailure || onTop == newest.pkg) {
+                place(newest.pkg, newest.atMs)
+            } else if (onTop != null) {
+                // The newest app is on the bottom screen. One that opened on the top screen just before it counts too.
+                val opened = list.filter { it.pkg == onTop }.maxOfOrNull { it.atMs }
+                if (opened != null || game == null) place(onTop, opened ?: t) else placeApp(onTop, t)
+            }
         } else if (newest == null && readTop) {
             readTop = false
             top.top().getOrNull()?.let {
                 candidate = it
                 place(it, t)
             }
+        }
+        if (swapped) {
+            swapped = false
+            top.top().getOrNull()?.let { placeApp(it, t) }
         }
         neutralSince?.let {
             if (t - it >= GRACE_MS) {
@@ -107,6 +120,11 @@ class ForegroundDetector(
             }
         }
         return game
+    }
+
+    /** Swap Screens moved the apps, which gives no usage event: the next tick looks at the top screen. From any thread. */
+    fun screensSwapped() {
+        swapped = true
     }
 
     /** The screen went off: the game ends, and the next tick reads the top screen again. */
@@ -118,6 +136,11 @@ class ForegroundDetector(
         neutralSince = null
         readTop = true
         lastQueryAt = null
+    }
+
+    /** For an app that came to the top screen without opening. A launcher doesn't end a game that moved down. */
+    private fun placeApp(pkg: String, t: Long) {
+        if (!Neutral.isNeutral(pkg, facts)) place(pkg, t)
     }
 
     private fun place(pkg: String, t: Long) {

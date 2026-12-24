@@ -93,6 +93,13 @@ class ThorLiteTest {
         }
     }
 
+    @Test fun ultraBlackNeedsTheDriversFile() {
+        for (model in ThorModel.entries) {
+            assertTrue(VendorFirmware(model, exists = { it == ThorSystemControls.NODE_ULTRA_BLACK }) { null }.offers(PanelTile.ULTRA_BLACK))
+            assertFalse(VendorFirmware(model, exists = { false }) { null }.offers(PanelTile.ULTRA_BLACK))
+        }
+    }
+
     @Test fun lightsWaitForAllThreeSwitchesInTheKnownForm() {
         val firmware = VendorFirmware.of(ctx)
         system(LightSettings.KEY_ENABLED, "1,1")
@@ -114,7 +121,7 @@ class ThorLiteTest {
 
     @Test fun theOtherThorsKeepEverySwitch() {
         for (model in listOf(ThorModel.THOR, null)) {
-            val firmware = VendorFirmware(model) { error("not read") }
+            val firmware = VendorFirmware(model, exists = { true }) { error("not read") }
             assertTrue(VendorFirmware.KEYS.all(firmware::has))
             assertTrue(PanelTile.entries.all(firmware::offers))
             assertTrue(firmware.hasTouchSwitch() && firmware.hasLights() && firmware.hasChargingSwitch())

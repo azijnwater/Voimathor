@@ -1,5 +1,12 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package fi.voima.thor.ui.components
 
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.geometry.Rect
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import android.os.SystemClock
@@ -71,10 +78,13 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
@@ -90,6 +100,7 @@ import androidx.compose.ui.unit.dp
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaColors
 import fi.voima.thor.ui.theme.VoimaType
+import kotlinx.coroutines.launch
 
 /** Cards and rail items. */
 val RowShape = RoundedCornerShape(18.dp)
@@ -161,6 +172,50 @@ fun Modifier.focusClick(
 }
 
 /**
+ * Takes the focus itself while no control inside has it, as after a touch. Android would otherwise hand the next press of
+ * Y or A, as a click, to the first control it finds, such as Close. Until a control has the focus again, A and the D-pad
+ * give it to one through [land], Y does nothing, and B still goes back.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+fun Modifier.holdsFocus(land: () -> Unit): Modifier {
+    val input = androidx.compose.ui.platform.LocalInputModeManager.current
+    val self = remember { androidx.compose.ui.focus.FocusRequester() }
+    var alone by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    // A key answered here on its way down. The control that got the focus would take its release for a press.
+    var taken by remember { mutableStateOf<Key?>(null) }
+    LaunchedEffect(focused) { if (!focused) runCatching { self.requestFocus() } }
+    return onPreviewKeyEvent { e ->
+        val pressed = e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0
+        if (!pressed && e.key == taken) {
+            if (e.type == KeyEventType.KeyUp) taken = null
+            return@onPreviewKeyEvent true
+        }
+        if (pressed) taken = null
+        if (!alone || e.key !in PressKeys && e.key !in MoveKeys && e.key != Key.ButtonY) return@onPreviewKeyEvent false
+        if (pressed) {
+            taken = e.key
+            if (e.key != Key.ButtonY) {
+                // Android leaves touch mode for the D-pad but not for A, and in touch mode no control takes the focus.
+                runCatching { input.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard) }
+                runCatching(land)
+            }
+        }
+        true
+    }
+        .focusRequester(self)
+        .onFocusChanged { alone = it.isFocused; focused = it.hasFocus }
+        .focusTarget()
+}
+
+/** What Android's key map turns into a press on a control that has the focus, Y aside. */
+private val PressKeys = setOf(
+    Key.ButtonA, Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.ButtonStart, Key.ButtonThumbLeft, Key.ButtonThumbRight,
+)
+private val MoveKeys = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
+
+/**
  * A titled card. Children stack with a hairline between each, like Cocoon's settings list. Rows ([SettingRow] and
  * friends) are the usual children; plain [Txt] notes and button rows sit in the same card.
  */
@@ -210,8 +265,10 @@ fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
 private class IntArrayHolder { var values: IntArray = IntArray(0) }
 
 @Composable
-fun Txt(text: String, modifier: Modifier = Modifier, style: TextStyle = VoimaType.Body, maxLines: Int = Int.MAX_VALUE) =
-    BasicText(text, modifier, style = style, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+fun Txt(text: String, modifier: Modifier = Modifier, style: TextStyle = VoimaType.Body, maxLines: Int = Int.MAX_VALUE) {
+    if (text.any { it in BUTTON_SHAPES }) BasicText(shapedText(text), modifier, style, maxLines = maxLines, overflow = TextOverflow.Ellipsis, inlineContent = buttonShapes(style.color))
+    else BasicText(text, modifier, style = style, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+}
 
 @Composable
 fun RowIcon(icon: ImageVector, tint: Color = Voima.Text, size: Dp = 24.dp) =
@@ -219,7 +276,8 @@ fun RowIcon(icon: ImageVector, tint: Color = Voima.Text, size: Dp = 24.dp) =
 
 /**
  * A settings row: optional icon, title and short description on the left, [trailing] control on the right. The whole
- * row is one focus target when [onClick] is set. [app] shows that package's own icon.
+ * row is one focus target when [onClick] is set. [app] shows that package's own icon. A control that [stretches] takes the
+ * whole line when it stands under the title.
  */
 @Composable
 fun SettingRow(
@@ -229,6 +287,7 @@ fun SettingRow(
     onClick: (() -> Unit)? = null,
     icon: ImageVector? = null,
     app: String? = null,
+    stretches: Boolean = false,
     trailing: @Composable () -> Unit = {},
 ) {
     val base = modifier.fillMaxWidth().heightIn(min = 46.dp)
@@ -259,7 +318,7 @@ fun SettingRow(
         val loose = c.copy(minWidth = 0, minHeight = 0)
         if (c.maxWidth - gap - controlWant >= titleMin) {
             // Side by side: the control at its own width on the right, the title in what is left.
-            val cp = control.measure(loose.copy(maxWidth = c.maxWidth - gap - titleMin))
+            val cp = control.measure(loose.copy(maxWidth = if (stretches) controlWant else c.maxWidth - gap - titleMin))
             val tp = title.measure(loose.copy(maxWidth = c.maxWidth - gap - cp.width))
             val h = maxOf(tp.height, cp.height, c.minHeight)
             layout(c.maxWidth, h) {
@@ -376,18 +435,19 @@ fun Chip(text: String, selected: Boolean, minHeight: Dp = 36.dp, onClick: () -> 
  * with a check mark, off is a plain sunken pill. A/Enter toggles it.
  */
 @Composable
-fun CheckChip(text: String, checked: Boolean, onClick: () -> Unit) {
+fun CheckChip(text: String, checked: Boolean, icon: ImageVector? = null, onClick: () -> Unit) {
     val fg = if (checked) Voima.OnAccent else Voima.Text
     Row(
         Modifier.defaultMinSize(minHeight = 40.dp)
             .focusClick(ChipShape, role = Role.Checkbox, outset = if (checked) FilledFocusOutset else DpSize.Zero, onClick = onClick)
             .semantics { toggleableState = androidx.compose.ui.state.ToggleableState(checked) }
             .background(if (checked) Voima.AccentFill else Voima.Sunken, ChipShape)
-            .padding(start = if (checked) 10.dp else 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = if (checked || icon != null) 10.dp else 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (checked) {
-            RowIcon(Icons.Rounded.Check, tint = fg, size = 20.dp)
+        val mark = icon ?: Icons.Rounded.Check.takeIf { checked }
+        if (mark != null) {
+            RowIcon(mark, tint = fg, size = 20.dp)
             Spacer(Modifier.width(6.dp))
         }
         Txt(text, style = VoimaType.BodyStrong.copy(color = fg), maxLines = 1)
@@ -415,19 +475,19 @@ fun <T> ChoiceRow(
         return
     }
     var open by rememberSaveable(label) { mutableStateOf(false) }
+    val whole = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
     // B closes the list before it leaves the page.
     androidx.activity.compose.BackHandler(enabled = open) { open = false }
-    Column {
-        SettingRow(label, detail, onClick = { open = !open }, icon = icon) {
-            Row(
-                Modifier.widthIn(max = 320.dp).background(Voima.Sunken.copy(alpha = 0.6f), ChipShape).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                @Suppress("UNCHECKED_CAST")
-                val shown = if (selected in options) optionLabel(selected as T) else str(R.string.choose)
-                Txt(shown, Modifier.weight(1f, fill = false), style = VoimaType.BodyStrong, maxLines = 1)
-                RowIcon(if (open) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown, size = 24.dp)
-            }
+    Column(Modifier.bringIntoViewRequester(whole)) {
+        val toggle = {
+            open = !open
+            // Near the bottom of a page the options would open below the edge.
+            if (open) scope.launch { whole.showAll() }
+        }
+        SettingRow(label, detail, onClick = toggle, icon = icon) {
+            @Suppress("UNCHECKED_CAST")
+            DropPill(if (selected in options) optionLabel(selected as T) else str(R.string.choose), open)
         }
         if (open) {
             Column(Modifier.fillMaxWidth().padding(start = if (icon != null) 38.dp else 0.dp, top = 2.dp)) {
@@ -447,6 +507,30 @@ fun <T> ChoiceRow(
             }
         }
     }
+}
+
+/** The value at the end of a row that opens a list under itself. */
+@Composable
+internal fun DropPill(text: String, open: Boolean) {
+    Row(
+        Modifier.widthIn(max = 320.dp).background(Voima.Sunken.copy(alpha = 0.6f), ChipShape).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Txt(text, Modifier.weight(1f, fill = false), style = VoimaType.BodyStrong, maxLines = 1)
+        RowIcon(if (open) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown, size = 24.dp)
+    }
+}
+
+/** Scrolls until everything in it is in view, or its top when it is taller than the page. Waits for a change just made. */
+internal suspend fun BringIntoViewRequester.showAll() {
+    repeat(2) { withFrameNanos { } }
+    bringIntoView()
+}
+
+/** Like [showAll], with [room] pixels from its top on in view. */
+internal suspend fun BringIntoViewRequester.showWithBelow(room: Float) {
+    repeat(2) { withFrameNanos { } }
+    bringIntoView(Rect(0f, 0f, 1f, room))
 }
 
 /**
@@ -503,6 +587,7 @@ fun SliderRow(
     valueText: (Int) -> String,
     detail: String? = null,
     track: Brush? = null,
+    icon: ImageVector? = null,
     onClick: () -> Unit = {},
     onChange: (Int) -> Unit,
 ) {
@@ -533,11 +618,11 @@ fun SliderRow(
     val sunken = Voima.Sunken
     val accent = Voima.Accent
     val border = Voima.Border
-    SettingRow(label, detail, modifier = keys, onClick = onClick) {
+    SettingRow(label, detail, modifier = keys, onClick = onClick, icon = icon, stretches = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // Measured after the value, so on a narrow row the track gives up width and the value stays whole.
+            // Measured after the value, which stands at the right edge; the track takes the rest.
             Canvas(
-                Modifier.weight(1f, fill = false).width(SliderWidth).height(32.dp)
+                Modifier.weight(1f).width(SliderWidth).height(32.dp)
                     .pointerInput(range) {
                         fun at(x: Float) = range.first + ((x / size.width).coerceIn(0f, 1f) * (range.last - range.first)).roundToInt()
                         awaitEachGesture {
@@ -574,7 +659,7 @@ fun SliderRow(
     }
 }
 
-private val SliderWidth = 200.dp
+private val SliderWidth = 160.dp
 private const val SliderSettleMs = 1_000L
 
 @Composable
@@ -615,9 +700,13 @@ fun TextInputRow(label: String, value: String, placeholder: String = "", modifie
 
 /** A live reading: small caption over a mono number. Non-focusable. */
 @Composable
-fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
+fun Metric(label: String, value: String, icon: ImageVector, modifier: Modifier = Modifier) {
     Column(modifier.background(Voima.Surface, RowShape).padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Txt(label, style = VoimaType.Muted)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RowIcon(icon, tint = Voima.Muted, size = 16.dp)
+            Spacer(Modifier.width(6.dp))
+            Txt(label, style = VoimaType.Muted, maxLines = 1)
+        }
         Txt(value, style = VoimaType.Metric, maxLines = 1)
     }
 }
@@ -736,7 +825,7 @@ fun SubPageTitle(parent: String, title: String, onBack: () -> Unit) {
 }
 
 /**
- * Save, Discard or Keep editing, while [gate] holds a way out of a page with an unsaved draft. Save asks for focus
+ * Keep editing, Discard or Save, while [gate] holds a way out of a page with an unsaved draft. Save asks for focus
  * first, so A keeps the work; B (dismiss) is Keep editing.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -747,15 +836,15 @@ fun DraftPrompt(gate: fi.voima.thor.ui.DraftGate) {
     val first = remember { androidx.compose.ui.focus.FocusRequester() }
     androidx.compose.ui.window.Dialog(onDismissRequest = gate::keep) {
         Column(
-            Modifier.background(Voima.Raised, RowShape).padding(24.dp).widthIn(max = 460.dp),
+            Modifier.holdsFocus { first.requestFocus() }.background(Voima.Raised, RowShape).padding(24.dp).widthIn(max = 460.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Txt(str(R.string.save_changes_to_x, draft.name), style = VoimaType.Heading)
             Txt(str(R.string.leaving_now_loses_them), style = VoimaType.Muted)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PrimaryButton(str(R.string.save), Modifier.focusRequester(first)) { gate.save() }
-                SecondaryButton(str(R.string.discard)) { gate.discard() }
+            FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.End), Arrangement.spacedBy(8.dp)) {
                 SecondaryButton(str(R.string.keep_editing)) { gate.keep() }
+                SecondaryButton(str(R.string.discard)) { gate.discard() }
+                PrimaryButton(str(R.string.save), Modifier.focusRequester(first)) { gate.save() }
             }
         }
         LaunchedEffect(Unit) { runCatching { first.requestFocus() } }

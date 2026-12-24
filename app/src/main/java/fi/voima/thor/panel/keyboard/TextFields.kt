@@ -19,7 +19,7 @@ internal object TextFields {
             }
             InputType.TYPE_CLASS_NUMBER ->
                 if (variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD) FieldKind.NUMBER_PASSWORD else FieldKind.NUMBER
-            InputType.TYPE_CLASS_DATETIME -> FieldKind.NUMBER
+            InputType.TYPE_CLASS_DATETIME -> FieldKind.DATE
             InputType.TYPE_CLASS_PHONE -> FieldKind.PHONE
             else -> FieldKind.NONE
         }
@@ -32,6 +32,7 @@ internal object TextFields {
             capAll = flag(InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS),
             suggest = text && !flag(InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) && variation != InputType.TYPE_TEXT_VARIATION_FILTER,
             enter = enterOf(imeOptions),
+            lines = flag(InputType.TYPE_TEXT_FLAG_MULTI_LINE) || flag(InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE),
         )
     }
 

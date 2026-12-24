@@ -14,7 +14,7 @@ class KeyTouchesTest {
         val enters = mutableListOf<EnterAction>()
         override fun commit(text: String) { this.text.append(text) }
         override fun deleteBefore(count: Int) { text.setLength(text.length - count) }
-        override fun backspace() { if (text.isNotEmpty()) text.setLength(text.length - 1) }
+        override fun backspace(count: Int) { if (text.isNotEmpty()) text.setLength(text.length - 1) }
         override fun enter(action: EnterAction) { enters += action }
         override fun key(scan: Int, down: Boolean) { keys += "$scan${if (down) "+" else "-"}" }
     }

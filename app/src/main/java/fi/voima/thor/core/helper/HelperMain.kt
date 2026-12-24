@@ -7,8 +7,13 @@ import android.os.Process
 import android.os.SystemClock
 import android.system.Os
 import android.util.Log
+import android.view.InputDevice
+import android.view.InputEvent
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import fi.voima.thor.lights.LightsPlayer
 import fi.voima.thor.lights.ProviderSettings
+import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.power.device.ThorLayout
 import fi.voima.thor.power.helper.DumpsysProcess
 import fi.voima.thor.power.helper.FanKeeper
@@ -30,6 +35,7 @@ import kotlin.system.exitProcess
  */
 object HelperMain {
     private const val TAG = "VoimaHelper"
+    private const val INJECT_ASYNC = 0
     private const val CONNECT_TIMEOUT_MS = 10_000L
 
     @JvmStatic
@@ -64,6 +70,8 @@ object HelperMain {
             socket.close()
             exitProcess(1)
         }
+        // What the app asks meanwhile waits in the socket.
+        if (!EarlierHelpers(uid, Process.myPid()).awaitGone()) Log.w(TAG, "an earlier helper is still handing back")
 
         val io = RealDeviceIo({ path, mode -> Os.chmod(path, mode) })
         val settings = ProviderSettings()
@@ -88,6 +96,9 @@ object HelperMain {
                 },
             ),
             gpuProbe = TracefsGpuProbe(),
+            pressKey = ::pressKey,
+            writeHomeLock = { settings.put(ThorSystemControls.KEY_PREVENT_PRESS_HOME_ACCIDENTALLY, if (it) "1" else "0") },
+            writeInput = { node, bytes -> runCatching { java.io.FileOutputStream(node).use { it.write(bytes) } }.isSuccess },
         )
         val ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "helper-tick").apply { isDaemon = true } }
         val tickLock = Any()
@@ -125,6 +136,18 @@ object HelperMain {
         Log.i(TAG, "handed back: ${outcomes.count { !it.ok }} of ${outcomes.size} steps failed; fan rewrites ${helper.fanRewrites}; dump timeouts ${helper.dumpTimeouts}")
         exitProcess(0)
     }
+
+    /** Down and up as from the Thor's own keys, without starting an `input` process. */
+    private fun pressKey(keyCode: Int): Boolean = runCatching {
+        val type = Class.forName("android.hardware.input.InputManager")
+        val manager = type.getMethod("getInstance").invoke(null)
+        val inject = type.getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
+        val at = SystemClock.uptimeMillis()
+        listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP).all { action ->
+            val event = KeyEvent(at, SystemClock.uptimeMillis(), action, keyCode, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD)
+            inject.invoke(manager, event, INJECT_ASYNC) as Boolean
+        }
+    }.onFailure { Log.w(TAG, "key $keyCode", it) }.getOrDefault(false)
 
     /** Background priority in the background cpuset (cores 0 to 2), away from the game. */
     private fun background() {

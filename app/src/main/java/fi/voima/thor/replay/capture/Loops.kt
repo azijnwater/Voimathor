@@ -21,7 +21,6 @@ private const val WAITED_NS = 1_000_000L
 /**
  * Moves one encoder's output to the sink until [stop]: formats as they change, samples through an [OutputFilter],
  * and every buffer index back to the encoder. With [keyframes], it asks for a keyframe when none came for a while.
- * With [stall], it fails when no sample has gone to the sink for that long, as a throwing encoder does.
  */
 class DrainLoop(
     private val track: Track,
@@ -29,7 +28,6 @@ class DrainLoop(
     private val sink: CaptureSink,
     private val nowNs: () -> Long,
     private val keyframes: KeyframePacer? = null,
-    private val stall: StallWatch? = null,
 ) {
     @Volatile private var running = true
     private val filter = OutputFilter()
@@ -43,15 +41,13 @@ class DrainLoop(
 
     fun step() {
         val out = encoder.dequeueOutput(OUTPUT_WAIT_US)
-        var sent = false
         when (out) {
             EncoderOutput.None -> Unit
             is EncoderOutput.Format -> sink.format(track, out.format)
             is EncoderOutput.Buffer -> {
                 var primary: Throwable? = null
                 try {
-                    sent = filter.admit(out)
-                    if (sent) sink.sample(track, out.key, out.ptsUs, out.bytes, out.size)
+                    if (filter.admit(out)) sink.sample(track, out.key, out.ptsUs, out.bytes, out.size)
                 } catch (t: Throwable) {
                     primary = t
                     throw t
@@ -64,14 +60,12 @@ class DrainLoop(
                 }
             }
         }
-        if (keyframes == null && stall == null) return
+        if (keyframes == null) return
         val now = nowNs()
-        if (sent) stall?.output(now)
         if (out is EncoderOutput.Buffer && !out.config && out.size > 0) {
-            if (out.key) keyframes?.keyframeOut(now) else keyframes?.nonKeyframeOut(now)
+            if (out.key) keyframes.keyframeOut(now) else keyframes.nonKeyframeOut(now)
         }
-        check(stall?.stalled(now) != true) { "no $track output for a while" }
-        if (keyframes?.shouldRequest(now) == true) encoder.requestKeyframe()
+        if (keyframes.shouldRequest(now)) encoder.requestKeyframe()
     }
 }
 
@@ -90,7 +84,7 @@ interface PcmSource {
     fun close()
 }
 
-/** Shared PCM reader/mixer/clock used by both [AudioFeed] (live AAC) and [RawAudioFeed] (deferred AAC). */
+/** Shared PCM reader/mixer/clock used by both [AudioFeed] (screen recording) and [RawAudioFeed] (replay). */
 private class PcmChunkReader(
     private val loopback: PcmSource?,
     private val mic: PcmSource?,

@@ -5,7 +5,6 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.os.Bundle
 import android.view.Surface
-import fi.voima.thor.replay.ReplayPrefs
 import fi.voima.thor.replay.TrackFormat
 import java.nio.ByteOrder
 
@@ -97,27 +96,6 @@ internal fun openAvc(width: Int, height: Int, fps: Int, bitRate: Int): VideoEnco
         captureLog("AVC encoder did not start", t)
         runCatching { codec.release() }
         runCatching { surface?.release() }
-        null
-    }
-}
-
-/** AAC-LC at 48 kHz stereo, started; null when any step fails. */
-internal fun openAac(): Encoder? {
-    val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, CHANNELS).apply {
-        setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-        setInteger(MediaFormat.KEY_BIT_RATE, ReplayPrefs.AUDIO_BIT_RATE)
-        setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, TickPacer.MAX_TAKE * TICK_SAMPLES * 2)
-        setInteger(MediaFormat.KEY_PRIORITY, 1)
-    }
-    val codec = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC) }
-        .getOrElse { captureLog("no AAC encoder", it); return null }
-    return try {
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        codec.start()
-        CodecEncoder(codec)
-    } catch (t: Exception) {
-        captureLog("AAC encoder did not start", t)
-        runCatching { codec.release() }
         null
     }
 }

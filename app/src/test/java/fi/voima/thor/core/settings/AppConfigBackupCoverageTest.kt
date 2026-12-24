@@ -79,7 +79,7 @@ class AppConfigBackupCoverageTest {
 
     private val setup = SavedSetup("s1", "Quiet RPG", mapOf(0 to 1_500_000), 500_000)
 
-    private val core = Settings(onboardingDone = true, stopWifiDebugLog = true, advancedSettings = true, appTheme = AppTheme.DARK)
+    private val core = Settings(onboardingDone = true, stopWifiDebugLog = true, advancedSettings = true, appTheme = AppTheme.DARK, buttonLook = ButtonLook.PLAYSTATION)
 
     private val layout = PanelLayout(
         columns = 5, rows = 3, toggleNames = false, fpsCard = false, readouts = Readouts.LINE,
@@ -132,7 +132,8 @@ class AppConfigBackupCoverageTest {
 
     private val sleep = SleepSettings(
         enabled = true, wifiOff = true, bluetoothOff = true, locationOff = false, batterySaverOn = true, deepDoze = true,
-        pauseGame = true, delayMs = 5 * 60_000L,
+        powerOffAt = 5,
+        pauseGame = true, pausedApps = setOf("com.discord", "org.mozilla.firefox"), delayMs = 5 * 60_000L,
         batteryCondition = true, batteryBelow = 40, notChargingOnly = true, timeCondition = true,
         fromMinute = 22 * 60, untilMinute = 6 * 60, lidStayAsleep = true, lidCharge = true, syncthing = true,
         syncthingPackage = "com.github.catfriend1.syncthingandroid", basicSync = true, syncAroundSleep = true,
@@ -172,9 +173,13 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_QUICK_TILE_PAGE_STARTS to "bluetooth",
         PanelPrefs.KEY_HW_SHORT_PRESS_ENABLED to false,
         PanelPrefs.KEY_HW_LONG_PRESS_ENABLED to false,
+        PanelPrefs.KEY_HW_PRESS_ACTION to "OPEN_APP com.example.app",
+        PanelPrefs.KEY_HW_HOLD_ACTION to "SCREENSHOT",
+        PanelPrefs.KEY_HW_DOUBLE_PRESS_ACTION to "SWAP_SCREENS",
         PanelPrefs.KEY_REMEMBER_LAST_TAB to false,
         PanelPrefs.KEY_REMEMBER_LAST_QUICK_TOGGLE_PAGE to false,
         PanelPrefs.KEY_NO_MORE_CLOSE_TIP to true,
+        PanelPrefs.KEY_FAN_MENU to "1,2",
         PanelPrefs.KEY_SHOW_LED_BRIGHTNESS_SLIDER to false,
         PanelPrefs.KEY_SHOW_SWAP_SCREENS_BUTTON to false,
         PanelPrefs.KEY_SWAP_STAY_APPS to "com.example.frontend,com.example.other",
@@ -208,6 +213,7 @@ class AppConfigBackupCoverageTest {
         PanelRuntime.KEY_REPLACE_STOCK_ASSISTANT to false,
         MediaAccess.ENABLED to true,
         PanelWallpaper.SOFTEN to false,
+        PanelWallpaper.VERSION to -fi.voima.thor.panel.ui.WallpaperPreset.SUNSET.id.toLong(),
     )
 
     /** The panel preference keys the app declares, read from the classes that hold them. */
@@ -304,6 +310,7 @@ class AppConfigBackupCoverageTest {
     private fun put(key: String, value: Any) = when (value) {
         is Boolean -> runtime.prefs.putBoolean(key, value)
         is Int -> runtime.prefs.putInt(key, value)
+        is Long -> runtime.prefs.putLong(key, value)
         is String -> runtime.prefs.putString(key, value)
         else -> error("Unexpected type for $key")
     }
@@ -311,6 +318,7 @@ class AppConfigBackupCoverageTest {
     private fun read(key: String): Any? = when (val v = panelValues.getValue(key)) {
         is Boolean -> runtime.prefs.getBoolean(key, !v)
         is Int -> runtime.prefs.getInt(key, v + 1)
+        is Long -> runtime.prefs.getLong(key, v + 1)
         is String -> runtime.prefs.getString(key)
         else -> null
     }

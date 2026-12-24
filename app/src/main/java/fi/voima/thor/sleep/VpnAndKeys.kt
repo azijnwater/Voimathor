@@ -78,7 +78,7 @@ class VpnAndKeys(
     private fun keyMapperPackage(): String? = KeyMapper.PACKAGES.firstOrNull { packages.find(it) != null }
 
     fun stop(s: SleepSettings, record: CycleRecord, log: MutableList<String>) {
-        if (s.tailscale) stopTailscale(record, log)
+        if (s.tailscale || s.pausesTailscale && packages.find(Tailscale.PACKAGE) != null) stopTailscale(record, log)
         if (s.keyMapper) stopKeyMapper(record, log)
     }
 
@@ -89,7 +89,7 @@ class VpnAndKeys(
 
     /** An app switched off while it has an entry is given back now. */
     fun settingsChanged(before: SleepSettings, after: SleepSettings, record: CycleRecord, log: MutableList<String>) {
-        if (before.tailscale && !after.tailscale && Item.TAILSCALE in record.changes) {
+        if (before.pausesTailscale && !after.pausesTailscale && Item.TAILSCALE in record.changes) {
             log += "Tailscale switched off"
             giveBackTailscale(record, log)
         }

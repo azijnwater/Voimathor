@@ -49,10 +49,11 @@ class TileOrderTest {
             "displays_off",
             "mic_mute",
             "keyboard",
+            "ultra_black",
         )
-        assertEquals(38, PanelTile.entries.size)
+        assertEquals(39, PanelTile.entries.size)
         assertEquals(expectedKeys, PanelTile.defaultOrder)
-        assertEquals(38, PanelTile.allKeys.size)
+        assertEquals(39, PanelTile.allKeys.size)
 
         for (key in expectedKeys) {
             assertNotNull("Expected tile for key $key", PanelTile.fromKey(key))

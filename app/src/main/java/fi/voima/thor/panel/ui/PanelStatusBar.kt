@@ -213,7 +213,7 @@ fun PanelStatusBar(
                 if (remaining != null) {
                     Text(
                         text = str(R.string.x_left, duration(remaining * 60_000L)),
-                        color = if (palette.isDark) palette.tertiary else palette.secondary,
+                        color = palette.smallLabel,
                         fontSize = 10.tsp,
                         fontWeight = FontWeight.Normal,
                         maxLines = 1,

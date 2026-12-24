@@ -20,14 +20,14 @@ data class Hardware(val sticks: String? = null, val colour: String? = null, val 
 
     /** 1 to 100; 100 when unreadable. */
     val brightnessPercent: Int
-        get() = brightness?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { (it * 100).roundToInt().coerceIn(1, 100) } ?: 100
+        get() = brightness?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { (it * 100).roundToInt().coerceIn(0, 100) } ?: 100
 
     companion object {
         const val STICKS_ON = "1,1"
         const val STICKS_OFF = "0,0"
 
         /** The brightness key's value for [percent]: a fraction, `0.8`, `1.0`. */
-        fun brightnessValue(percent: Int): String = (percent.coerceIn(1, 100) / 100.0).toString()
+        fun brightnessValue(percent: Int): String = (percent.coerceIn(0, 100) / 100.0).toString()
     }
 }
 

@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -105,7 +106,9 @@ fun PanelViewport(
             LocalPanelFont provides shown,
             // Roboto is the system font; bundled fonts get tabular figures so changing numbers don't jitter.
             LocalTextStyle provides (
-                shown.family?.let { LocalTextStyle.current.copy(fontFamily = it, fontFeatureSettings = "tnum") } ?: LocalTextStyle.current
+                LocalTextStyle.current.copy(textDirection = TextDirection.Ltr).let { base ->
+                    shown.family?.let { base.copy(fontFamily = it, fontFeatureSettings = "tnum") } ?: base
+                }
             ),
             LocalPanelCardColor provides palette.panelBackground.copy(alpha = cardAlpha),
             LocalPanelNormalizedDensity provides normalizedDensity,

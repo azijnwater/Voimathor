@@ -132,7 +132,7 @@ object HostPanelTiles {
                     HostTileState(
                         active = f.auto,
                         label = fpsLabel(f.fps),
-                        options = f.offers.map { HostTileOption(it.share.divisor, fpsLabel(it.fps)) },
+                        options = f.offers.reversed().map { HostTileOption(it.share.divisor, fpsLabel(it.fps)) },
                         selected = f.running.divisor,
                         note = fpsNote(f.auto, f.gameInFront, f.frameGenPaces),
                         badge = f.frameGen,

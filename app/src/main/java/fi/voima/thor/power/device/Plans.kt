@@ -1,8 +1,8 @@
 package fi.voima.thor.power.device
 
-enum class PowerMode { AUTO, MAX, BALANCED, BATTERY_SAVER, CUSTOM }
+enum class PowerMode { AUTO, BATTERY_SAVER, BALANCED, MAX, CUSTOM }
 
-enum class CustomGovernor { PERFORMANCE, BALANCED, POWER_SAVE }
+enum class CustomGovernor { POWER_SAVE, BALANCED, PERFORMANCE }
 
 /** The owner's Custom limits: kHz per policy id, and the GPU in kHz. Missing entries mean the top. */
 data class Limits(val cpuKhz: Map<Int, Int> = emptyMap(), val gpuKhz: Int? = null) : java.io.Serializable

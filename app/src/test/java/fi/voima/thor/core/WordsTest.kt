@@ -40,6 +40,15 @@ class WordsTest {
         assertTrue("$wrong", wrong.isEmpty())
     }
 
+    @Test fun theSleepLogHasTheSameLinesInBothLanguages() {
+        fun lines(locale: Locale) = app.createConfigurationContext(Configuration(app.resources.configuration).apply { setLocale(locale) })
+            .resources.getStringArray(R.array.sleep_log).toList()
+        val english = lines(Locale.ENGLISH)
+        val chinese = lines(Locale.SIMPLIFIED_CHINESE)
+        assertEquals(english.size, chinese.size)
+        assertEquals(english.map { l -> placeholder.findAll(l).map { it.value }.toList() }, chinese.map { l -> placeholder.findAll(l).map { it.value }.toList() })
+    }
+
     @Test fun textFollowsTheLanguageWithoutARestart() {
         val tile = PanelTile.SLEEP.defaultLabel
         val preset = Presets.BUILT_INS.first().name

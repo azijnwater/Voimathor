@@ -255,7 +255,7 @@ class FanPlansTest {
 
     @Test fun fanModeValuesAndLegacyMigration() {
         assertEquals(listOf(0, 1, 4, 5, 6, 7, 8), FanMode.entries.map { it.value })
-        assertEquals(listOf(FanMode.AUTO, FanMode.PERFORMANCE, FanMode.BALANCED, FanMode.QUIET, FanMode.CUSTOM), FanMode.PROFILES)
+        assertEquals(listOf(FanMode.AUTO, FanMode.QUIET, FanMode.BALANCED, FanMode.PERFORMANCE, FanMode.CUSTOM), FanMode.PROFILES)
         // Stored ints are the shipped vendor values: Silent 1, Smart 4, Sport 5, Custom 6.
         assertEquals(FanMode.OFF, FanMode.of(0))
         assertEquals(FanMode.QUIET, FanMode.of(1))

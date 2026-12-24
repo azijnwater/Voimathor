@@ -19,6 +19,8 @@ data class Settings(
     val advancedSettings: Boolean = false,
     // The app's own screens and its windows over games (notices, quick menu); the bottom-screen panel has its themes.
     val appTheme: AppTheme = AppTheme.SYSTEM,
+    // What is printed or stuck on the player's buttons; what they do is the Thor's own setting.
+    val buttonLook: ButtonLook = ButtonLook.NINTENDO,
     // Performance: owned by power (its own store, voima_power), see power/facade/VoimaPower.kt.
     // Sleep: owned by sleep (its own store, voima_sleep), see sleep/VoimaSleep.kt.
     // Bottom screen: owned by the panel (its own store, voima_panel_prefs), see panel/controls/PanelPrefs.kt.
@@ -26,9 +28,9 @@ data class Settings(
 
 /** Light, dark, or the system's night mode. */
 enum class AppTheme(@StringRes private val labelRes: Int) {
+    SYSTEM(R.string.follow_system),
     LIGHT(R.string.light),
-    DARK(R.string.dark),
-    SYSTEM(R.string.follow_system);
+    DARK(R.string.dark);
 
     val label: String get() = str(labelRes)
 
@@ -37,6 +39,17 @@ enum class AppTheme(@StringRes private val labelRes: Int) {
 
     companion object {
         fun parse(name: String?): AppTheme = entries.firstOrNull { it.name == name } ?: SYSTEM
+    }
+}
+
+/** What the four face buttons have on them. The Thor's own print is Nintendo's. [print]: bottom, right, left, top. */
+enum class ButtonLook(val label: String, val print: String) {
+    NINTENDO("Nintendo", "BAYX"),
+    XBOX("Xbox", "ABXY"),
+    PLAYSTATION("PlayStation", "✕○□△");
+
+    companion object {
+        fun parse(name: String?): ButtonLook = entries.firstOrNull { it.name == name } ?: NINTENDO
     }
 }
 
@@ -71,6 +84,7 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
             stopWifiDebugLog = prefs.getBoolean("stopWifiDebugLog", d.stopWifiDebugLog),
             advancedSettings = prefs.getBoolean("advancedSettings", d.advancedSettings),
             appTheme = AppTheme.parse(prefs.getString("appTheme", null)),
+            buttonLook = ButtonLook.parse(prefs.getString("buttonLook", null)),
         )
     }
 
@@ -80,6 +94,7 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
             .putBoolean("stopWifiDebugLog", s.stopWifiDebugLog)
             .putBoolean("advancedSettings", s.advancedSettings)
             .putString("appTheme", s.appTheme.name)
+            .putString("buttonLook", s.buttonLook.name)
             .apply()
     }
 

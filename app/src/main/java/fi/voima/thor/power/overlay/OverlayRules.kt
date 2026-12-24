@@ -22,29 +22,9 @@ object OverlayRules {
     fun quickMenuAllowed(state: PowerState): Boolean =
         state.settings.quickMenu && state.game != null && state.grants.overlay
 
-    /** The buttons the helper should watch: the shortcut while the quick menu is on and a game is in front. */
-    fun shortcutToWatch(state: PowerState): Set<Int> =
-        if (state.settings.quickMenu && state.game != null) state.settings.shortcut.toSet() else emptySet()
-
     /** [p] moved so a [w] x [h] overlay stays inside a [screenW] x [screenH] screen. */
     fun keepOnScreen(p: OverlayPosition, w: Int, h: Int, screenW: Int, screenH: Int) = OverlayPosition(
         p.x.coerceIn(0, (screenW - w).coerceAtLeast(0)),
         p.y.coerceIn(0, (screenH - h).coerceAtLeast(0)),
     )
-}
-
-/** The app ignores a second shortcut fire within 500 ms. */
-class ComboGate(private val windowMs: Long = WINDOW_MS) {
-    private var last: Long? = null
-
-    fun accept(now: Long): Boolean {
-        val l = last
-        if (l != null && now - l < windowMs) return false
-        last = now
-        return true
-    }
-
-    companion object {
-        const val WINDOW_MS = 500L
-    }
 }

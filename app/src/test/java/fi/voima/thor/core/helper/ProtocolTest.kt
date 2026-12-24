@@ -1,5 +1,7 @@
 package fi.voima.thor.core.helper
 
+import fi.voima.thor.core.ButtonPress
+import fi.voima.thor.power.helper.NoopGpuProbe
 import fi.voima.thor.power.helper.HoldCombo
 import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.device.BufferFates
@@ -51,14 +53,21 @@ class WireTest {
                     fanDriven = true,
                 ),
             ),
-            Request.Shortcut(setOf(314, 315)),
-            Request.Shortcut(emptySet()),
+            Request.Heard(setOf(102, 314)),
+            Request.Heard(emptySet()),
             Request.Holds(listOf(HoldCombo(1, setOf(314, 315), 600), HoldCombo(7, setOf(318), 2_000))),
+            Request.Holds(listOf(HoldCombo(2, setOf(102), 300, ButtonPress.TWICE), HoldCombo(3, setOf(317), 0, ButtonPress.CLICK))),
             Request.Holds(emptyList()),
+            Request.Key(3),
+            Request.Press(102, true),
+            Request.Press(102, false),
             Request.Live(true),
             Request.Live(false),
-            Request.Capture(true),
-            Request.Capture(false),
+            Request.HomeLock(true),
+            Request.HomeLock(false),
+            Request.HomeLock(null),
+            Request.Pass(314, true),
+            Request.Pass(314, false),
             Request.Frames("com.example.game", 60, 120),
             Request.FramesStop,
             Request.GameIdentity,
@@ -95,10 +104,8 @@ class WireTest {
     }
 
     @Test fun pushesAreNotReplies() {
-        assertEquals(HelperPush.Combo, HelperPush.decode(HelperPush.Combo.encode()))
-        assertEquals(HelperPush.Chord(listOf(315, 314)), HelperPush.decode(HelperPush.Chord(listOf(315, 314)).encode()))
-        assertEquals(HelperPush.Chord(emptyList()), HelperPush.decode(HelperPush.Chord(emptyList()).encode()))
         assertEquals(HelperPush.Held(3), HelperPush.decode(HelperPush.Held(3).encode()))
+        assertEquals(HelperPush.Began(3), HelperPush.decode(HelperPush.Began(3).encode()))
         assertEquals(HelperPush.Pressed(listOf(314, 315)), HelperPush.decode(HelperPush.Pressed(listOf(314, 315)).encode()))
         assertEquals(HelperPush.Pressed(emptyList()), HelperPush.decode(HelperPush.Pressed(emptyList()).encode()))
         assertNull(HelperPush.decode(Wire.ok("pong")))
@@ -369,10 +376,16 @@ class ConnectionTest {
     private val pad = PipedOutputStream()
     private val padIn = PipedInputStream(pad, 4096)
     private val clock = FakeClock()
-    private val helper = Helper(device, { null }, clock.now, quietLights()) { node ->
-        assertEquals("/dev/input/event5", node)
-        padIn
-    }
+    private val homeLock = mutableListOf<Boolean>()
+    private val helper = Helper(
+        device, { null }, clock.now, quietLights(),
+        openInput = { node ->
+            assertEquals("/dev/input/event5", node)
+            padIn
+        },
+        gpuProbe = NoopGpuProbe,
+        writeHomeLock = { homeLock += it; true },
+    )
 
     private val toHelper = PipedOutputStream()
     private val helperIn = PipedInputStream(toHelper, 65536)
@@ -392,12 +405,12 @@ class ConnectionTest {
         val serving = startServing()
         send(Request.Ping)
         assertEquals(Wire.ok("pong"), replies.readLine())
-        send(Request.Shortcut(setOf(314, 315)))
+        send(Request.Holds(listOf(HoldCombo(9, setOf(314, 315), 0, ButtonPress.CLICK))))
         assertEquals(Wire.ok(), replies.readLine())
 
         pad.write(records(key(314, 1), syn(), key(315, 1), syn()))
         pad.flush()
-        assertEquals(HelperPush.Combo.encode(), replies.readLine())
+        assertEquals(HelperPush.Held(9).encode(), replies.readLine())
         send(Request.Read(listOf("/sys/devices/system/cpu/possible")))
         assertEquals(Wire.ok("0-7"), replies.readLine())
 
@@ -430,6 +443,46 @@ class ConnectionTest {
         helper.tick()
         assertEquals(HelperPush.Held(4).encode(), replies.readLine())
         assertEquals(listOf(true, false), ticking)
+
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        pad.close()
+    }
+
+    /** What the game gets of these buttons is on the gamepad too, but the app has already told. */
+    @Test fun aButtonTheAppHearsOfIsNotCountedAgainFromTheGamepad() {
+        val serving = startServing()
+        send(Request.Holds(listOf(HoldCombo(4, setOf(314), 300, ButtonPress.TWICE), HoldCombo(5, setOf(312), 0, ButtonPress.CLICK))))
+        assertEquals(Wire.ok(), replies.readLine())
+        send(Request.Heard(setOf(314)))
+        assertEquals(Wire.ok(), replies.readLine())
+        pad.write(records(key(314, 1), key(314, 0), key(314, 1), key(314, 0), key(312, 1), syn()))
+        pad.flush()
+        assertEquals(HelperPush.Held(5).encode(), replies.readLine())
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        pad.close()
+    }
+
+    /** Home reaches the helper only this way: the app keeps it from everything that reads the gamepad. */
+    @Test fun aPressTheAppPassedOnCountsWithTheButtonsRead() {
+        val serving = startServing()
+        send(Request.Holds(listOf(HoldCombo(4, setOf(102, 310), 600), HoldCombo(5, setOf(102), 300, ButtonPress.TWICE))))
+        assertEquals(Wire.ok(), replies.readLine())
+        fun press(down: Boolean): List<String> {
+            send(Request.Press(102, down))
+            return generateSequence { replies.readLine() }.takeWhile { it != Wire.ok() }.toList()
+        }
+        val both = listOf(true, false, true, false).flatMap(::press)
+        assertEquals(listOf(HelperPush.Held(5).encode()), both)
+
+        pad.write(records(key(310, 1), syn()))
+        pad.flush()
+        waitFor { press(true).also { press(false) }.isNotEmpty() }
+        press(true)
+        clock.ms += 600
+        helper.tick()
+        assertEquals(HelperPush.Held(4).encode(), replies.readLine())
 
         toHelper.close()
         serving.get(5, TimeUnit.SECONDS)
@@ -487,6 +540,26 @@ class ConnectionTest {
         assertEquals(Wire.ok(), replies.readLine())
         toHelper.close()
         serving.get(5, TimeUnit.SECONDS)
+        pad.close()
+    }
+
+    @Test fun theHomeLockGoesBackOnWithTheShortcutsUnlessThePlayerSwitchedItOff() {
+        val serving = startServing()
+        fun ask(r: Request) {
+            send(r)
+            assertEquals(Wire.ok(), replies.readLine())
+        }
+        ask(Request.HomeLock(false))
+        ask(Request.Release(HelperOwner.INPUT))
+        assertEquals(listOf(false, true), homeLock)
+        ask(Request.HomeLock(false))
+        ask(Request.HomeLock(null))
+        ask(Request.Release(HelperOwner.INPUT))
+        assertEquals("left off", listOf(false, true, false), homeLock)
+        ask(Request.HomeLock(false))
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        assertEquals("the app went away", listOf(false, true, false, false, true), homeLock)
         pad.close()
     }
 

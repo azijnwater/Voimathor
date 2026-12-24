@@ -1,5 +1,11 @@
 package fi.voima.thor.replay
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Timer
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import androidx.compose.foundation.layout.Column
@@ -60,7 +66,7 @@ internal fun ReplaySettingsRows(
                 }
             }
         }
-        ToggleRow(str(R.string.instant_replay_2), prefs.enabled) { on -> update { it.copy(enabled = on) } }
+        ToggleRow(str(R.string.instant_replay_2), prefs.enabled, icon = Icons.Rounded.History) { on -> update { it.copy(enabled = on) } }
         ChoiceRow(
             str(R.string.record),
             detail = when (prefs.mode) {
@@ -71,6 +77,7 @@ internal fun ReplaySettingsRows(
             options = if (Thor.isLite()) listOf(ReplayMode.ALWAYS) else ReplayMode.entries,
             selected = prefs.mode,
             optionLabel = { it.label },
+            icon = Icons.Rounded.FiberManualRecord,
         ) { v -> update { it.copy(mode = v) } }
         if (needsGames) {
             Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -85,18 +92,14 @@ internal fun ReplaySettingsRows(
                 }
             }
         }
-        ChoiceRow(str(R.string.length), options = ClipLength.entries, selected = prefs.length, optionLabel = { it.label }) { v -> update { it.copy(length = v) } }
-        ChoiceRow(str(R.string.quality), options = ReplayQuality.entries, selected = prefs.quality, optionLabel = { it.label }) { v -> update { it.copy(quality = v) } }
+        ChoiceRow(str(R.string.length), options = ClipLength.entries, selected = prefs.length, optionLabel = { it.label }, icon = Icons.Rounded.Timer) { v -> update { it.copy(length = v) } }
+        ChoiceRow(str(R.string.quality), options = ReplayQuality.entries, selected = prefs.quality, optionLabel = { it.label }, icon = Icons.Rounded.HighQuality) { v -> update { it.copy(quality = v) } }
         ChoiceRow(
             str(R.string.audio),
-            detail = when (prefs.audio) {
-                ReplayAudio.OFF -> str(R.string.no_sound_for_new_footage_turn_instant)
-                ReplayAudio.GAME -> str(R.string.game_sound_only_for_new_footage_turn)
-                ReplayAudio.GAME_AND_MIC -> str(R.string.game_sound_and_your_microphone)
-            },
             options = ReplayAudio.entries,
             selected = prefs.audio,
             optionLabel = { it.label },
+            icon = Icons.AutoMirrored.Rounded.VolumeUp,
         ) { v -> update { it.copy(audio = v) } }
         tile()
     }

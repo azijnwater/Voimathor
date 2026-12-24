@@ -72,6 +72,7 @@ class PanelDelegate(
     private val core: PowerCore,
     vendorFan: Flow<Int?>,
     parentScope: CoroutineScope,
+    private val screensSwapped: () -> Unit = {},
 ) : PowerPanelDelegate {
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
 
@@ -120,6 +121,8 @@ class PanelDelegate(
 
     override fun setCustomFanSpeed(speed: Int) = core.setFanSlider(speed)
 
+    override fun onScreensSwapped() = screensSwapped()
+
     /** Makes the panel use this delegate. */
     fun install() {
         PowerPanelContract.install(this)
@@ -134,20 +137,17 @@ class PanelDelegate(
     companion object {
         val OPTIONS get() = listOf(
             PerformanceOption(PanelIds.AUTO, str(R.string.auto), R.drawable.panel_ic_qs_performance),
-            PerformanceOption(PanelIds.MAX, str(R.string.max), R.drawable.panel_ic_height_performance_mode),
-            PerformanceOption(PanelIds.BALANCED, str(R.string.balanced), R.drawable.panel_ic_performance_mode),
             PerformanceOption(PanelIds.SAVER, str(R.string.battery_saver), R.drawable.panel_ic_normal_mode),
+            PerformanceOption(PanelIds.BALANCED, str(R.string.balanced), R.drawable.panel_ic_performance_mode),
+            PerformanceOption(PanelIds.MAX, str(R.string.max), R.drawable.panel_ic_height_performance_mode),
             PerformanceOption(PanelIds.CUSTOM, str(R.string.custom), 0),
         )
 
-        /** The five profiles in the owner's order, then the Thor's own fan and Off. */
-        val FAN_OPTIONS get() = FanMode.PROFILES.map {
-            val label = if (it == FanMode.CUSTOM) str(R.string.fixed_speed) else Banner.fanName(it)
-            PerformanceOption(it.value, label, fanIcon(it))
-        } + listOf(
-            PerformanceOption(FanMode.STOCK.value, Banner.fanName(FanMode.STOCK), fanIcon(FanMode.STOCK)),
-            PerformanceOption(FanMode.OFF.value, Banner.fanName(FanMode.OFF), fanIcon(FanMode.OFF)),
-        )
+        /** Every fan mode the panel has. Its menu shows the ones picked in Power > Fan. */
+        val FAN_OPTIONS get() = FanMode.PANEL_MENU.map { PerformanceOption(it.value, fanName(it), fanIcon(it)) }
+
+        /** On the panel Custom is a slider for one speed, not a curve, so it has a name of its own. */
+        fun fanName(mode: FanMode): String = if (mode == FanMode.CUSTOM) str(R.string.your_own_speed) else Banner.fanName(mode)
 
         private fun fanIcon(mode: FanMode): Int = when (mode) {
             FanMode.AUTO -> R.drawable.panel_ic_fan_smart_mode

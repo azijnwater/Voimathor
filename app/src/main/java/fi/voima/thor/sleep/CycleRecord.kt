@@ -8,20 +8,27 @@ import android.content.SharedPreferences
 /** What sleep can change and give back. Restore runs in [restoreOrder]; apps are given back after the radios. */
 enum class Item(val label: String) {
     GAME("Paused game"),
+    APPS("Paused apps"),
     BATTERY_SAVER("Battery Saver"),
+    SAVER_THEME("Dark theme with Battery Saver"),
     BLUETOOTH("Bluetooth"),
     WIFI("Wi-Fi"),
     LOCATION("Location"),
+    WIFI_SCAN("Wi-Fi scanning"),
+    BLUETOOTH_SCAN("Bluetooth scanning"),
     DEEP_DOZE("Deep Doze"),
     DOZE_WINDOWS("Deep Doze"),
-    CHARGING_SEPARATION("Charging separation"),
+    CHARGING_SEPARATION("Direct Power Supply"),
     SYNCTHING("Syncthing-Fork"),
     BASICSYNC("BasicSync"),
     TAILSCALE("Tailscale"),
     KEYMAPPER("Key Mapper");
 
     companion object {
-        val SWITCHES = listOf(BATTERY_SAVER, BLUETOOTH, WIFI, LOCATION)
+        val SWITCHES = listOf(BATTERY_SAVER, SAVER_THEME, BLUETOOTH, WIFI, LOCATION, WIFI_SCAN, BLUETOOTH_SCAN)
+
+        /** Go off and on with their radio, so the log says nothing about them. */
+        val PART_OF_A_RADIO = setOf(WIFI_SCAN, BLUETOOTH_SCAN)
 
         /** "Wi-Fi, Deep Doze": each label once, for the pending-restore line. */
         fun labels(items: List<Item>) = items.map { it.label }.distinct().joinToString(", ")
@@ -30,11 +37,15 @@ enum class Item(val label: String) {
         fun shown(items: List<Item>) = items.map { item ->
             when (item) {
                 GAME -> str(R.string.paused_game)
+                APPS -> str(R.string.paused_apps)
                 BATTERY_SAVER -> str(R.string.battery_saver)
+                SAVER_THEME -> str(R.string.dark_theme_with_battery_saver)
                 BLUETOOTH -> str(R.string.bluetooth)
                 LOCATION -> str(R.string.location)
-                DEEP_DOZE, DOZE_WINDOWS -> str(R.string.deep_doze)
-                CHARGING_SEPARATION -> str(R.string.charging_separation)
+                WIFI_SCAN -> str(R.string.wi_fi_scanning)
+                BLUETOOTH_SCAN -> str(R.string.bluetooth_scanning)
+                DEEP_DOZE, DOZE_WINDOWS -> str(R.string.keep_apps_from_waking_it)
+                CHARGING_SEPARATION -> str(R.string.direct_power_supply)
                 else -> item.label
             }
         }.distinct().joinToString(str(R.string.list_separator))

@@ -55,7 +55,7 @@ class KeyboardRenderTest {
         val typist = Typist(object : TypingSink {
             override fun commit(text: String) { sent.append(text) }
             override fun deleteBefore(count: Int) = Unit
-            override fun backspace() = Unit
+            override fun backspace(count: Int) = Unit
             override fun enter(action: EnterAction) = Unit
             override fun key(scan: Int, down: Boolean) = Unit
         }) { refresh() }
@@ -124,6 +124,7 @@ class KeyboardRenderTest {
             typist.start(TextFieldInfo(FieldKind.PASSWORD, enter = EnterAction.DONE), ""); typist.shiftDown(0); typist.shiftUp(); typist.shiftDown(100); typist.shiftUp()
             save("$tag-password")
             typist.start(TextFieldInfo(FieldKind.PHONE, enter = EnterAction.DONE), ""); save("$tag-phone")
+            typist.start(TextFieldInfo(FieldKind.DATE, enter = EnterAction.DONE), ""); save("$tag-date")
             view.show(KeyboardMode.GAME, false); save("$tag-game")
             tapModifiers(); save("$tag-game-chord")
             touches.cancel(); view.show(KeyboardMode.TOUCHPAD, false); save("$tag-touchpad")

@@ -250,6 +250,15 @@ class GamepadTest {
         assertEquals(emptyList<String>(), InputDeviceList.gamepads(""))
     }
 
+    /** The Thor's own list: the AYN button is F24 on gpio-keys. The keyboard above has an F24 as well. */
+    @Test fun theAynButtonIsReadToo() {
+        val gpio = "\n\nI: Bus=0019 Vendor=0001 Product=0001 Version=0100\nN: Name=\"gpio-keys\"\nH: Handlers=event0\nB: EV=3\nB: KEY=4 0 8000000000000 0"
+        assertEquals(listOf("/dev/input/event5", "/dev/input/event12", "/dev/input/event0"), InputDeviceList.shortcutNodes(devices + gpio))
+        assertEquals(listOf("/dev/input/event5", "/dev/input/event12"), InputDeviceList.gamepads(devices + gpio))
+        val withF24 = devices.replace("B: KEY=ffffffffffffffff ffffffffffffffff", "B: KEY=ffffffffffffffff ffffffffffffffff ffffffffffffffff")
+        assertEquals(listOf("/dev/input/event5", "/dev/input/event12"), InputDeviceList.shortcutNodes(withF24))
+    }
+
     @Test fun bitmapWordsAreMostSignificantFirst() {
         assertTrue(InputDeviceList.hasBit("1 0", 64))
         assertFalse(InputDeviceList.hasBit("1 0", 0))

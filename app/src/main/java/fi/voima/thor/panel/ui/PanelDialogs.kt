@@ -176,15 +176,8 @@ fun PanelOptionDialogFrame(
 ) {
     val palette = LocalPanelPalette.current
     val style = LocalPanelStyle.current
-    val initialFocusIndex = remember(options, selectedId) {
+    val startIndex = remember(options, selectedId) {
         options.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 } ?: 0
-    }
-    val initialFocusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(options.size) {
-        if (options.isNotEmpty()) {
-            runCatching { initialFocusRequester.requestFocus() }
-        }
     }
 
     BoxWithConstraints(
@@ -232,8 +225,8 @@ fun PanelOptionDialogFrame(
             }
 
             if (options.isNotEmpty()) {
-                // Opens with the row in use in the middle. Focus can't do this: in touch mode a row takes none.
-                val rowsAbove = (OPTION_ROW_HEIGHT.tdp + 1.dp) * initialFocusIndex
+                // Opens with the row in use in the middle. No row takes the focus: it would look chosen.
+                val rowsAbove = (OPTION_ROW_HEIGHT.tdp + 1.dp) * startIndex
                 val roomAbove = (OPTIONS_MAX_HEIGHT.tdp - OPTION_ROW_HEIGHT.tdp) / 2
                 val start = with(LocalDensity.current) { (rowsAbove - roomAbove).roundToPx() }
                 Column(
@@ -252,11 +245,6 @@ fun PanelOptionDialogFrame(
                             selected = showRadio && option.id == selectedId,
                             showRadio = showRadio,
                             onClick = { onSelect(option.id) },
-                            modifier = if (index == initialFocusIndex) {
-                                Modifier.focusRequester(initialFocusRequester)
-                            } else {
-                                Modifier
-                            },
                         )
                     }
                 }
@@ -776,7 +764,7 @@ fun PanelDialogHost(
             )
             LightsPickerDialog(
                 lights = lights,
-                minBrightness = if (state.lightsState != null) LightsPanelContract.MIN_BRIGHTNESS else 0,
+                minBrightness = 0,
                 onSetSticks = callbacks.onLightsSetSticks,
                 onSetBrightness = callbacks.onLightsSetBrightness,
                 onPickChip = callbacks.onLightsPickChip,

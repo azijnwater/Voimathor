@@ -10,6 +10,9 @@ import org.json.JSONObject
 data class Version(val major: Int, val minor: Int, val patch: Int) : Comparable<Version> {
     override fun compareTo(other: Version): Int = compareValuesBy(this, other, Version::major, Version::minor, Version::patch)
 
+    /** Nightlies have an odd minor part, full releases an even one. */
+    val isNightly: Boolean get() = minor % 2 == 1
+
     override fun toString() = "$major.$minor.$patch"
 
     companion object {
@@ -64,7 +67,11 @@ enum class UpdateChannel(val key: String, @StringRes private val labelRes: Int, 
     fun takes(release: Release): Boolean = this == NIGHTLY || !release.prerelease
 
     companion object {
-        fun of(key: String?): UpdateChannel = entries.firstOrNull { it.key == key } ?: STABLE
+        /** The channel saved as [key], or null when the player never picked one. */
+        fun of(key: String?): UpdateChannel? = entries.firstOrNull { it.key == key }
+
+        /** The channel a copy at [installed] follows until the player picks one: its own kind. */
+        fun default(installed: Version): UpdateChannel = if (installed.isNightly) NIGHTLY else STABLE
     }
 }
 
@@ -155,8 +162,12 @@ private fun releaseApk(a: JSONObject): ReleaseApk {
     )
 }
 
-/** A release's text as the dialog shows it: plain line ends, no blank runs, and cut when very long. */
+private val HEADING = Regex("^#{1,6} +", RegexOption.MULTILINE)
+private val LINK = Regex("""\[([^\]\n]+)]\([^)\n]+\)""")
+
+/** A release's text as the dialog shows it: without Markdown's marks, plain line ends, no blank runs, cut when very long. */
 internal fun releaseNotes(body: String): String {
-    val text = body.replace("\r\n", "\n").replace('\r', '\n').trim().replace(Regex("\n{3,}"), "\n\n")
+    val text = body.replace("\r\n", "\n").replace('\r', '\n')
+        .replace(HEADING, "").replace(LINK, "$1").replace("**", "").replace("`", "").trim().replace(Regex("\n{3,}"), "\n\n")
     return if (text.length <= MAX_NOTES) text else text.take(MAX_NOTES).substringBeforeLast('\n').trimEnd() + "\n…"
 }

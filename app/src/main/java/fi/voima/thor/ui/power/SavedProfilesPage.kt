@@ -1,5 +1,8 @@
 package fi.voima.thor.ui.power
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import android.net.Uri
@@ -127,9 +130,9 @@ private fun ProfileEditor(
     BackHandler { gate.leave(onDone) }
 
     Section(if (setup == null) str(R.string.new_profile) else str(R.string.edit_x, setup.name)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PrimaryButton(str(R.string.save), enabled = name.isNotBlank()) { if (save()) onDone() }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
             SecondaryButton(str(R.string.cancel), onClick = onDone)
+            PrimaryButton(str(R.string.save), enabled = name.isNotBlank()) { if (save()) onDone() }
         }
         TextInputRow(str(R.string.profile_name), name, placeholder = str(R.string.name)) { name = it }
         if (tables == null) {
@@ -146,8 +149,8 @@ private fun ProfileEditor(
             if (confirmDelete) {
                 Txt(str(R.string.delete_x_for_good_this_cannot_be_undone, setup.name), style = VoimaType.Muted)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryButton(str(R.string.delete_for_good)) { onDelete(); onDone() }
                     SecondaryButton(str(R.string.keep_it)) { confirmDelete = false }
+                    SecondaryButton(str(R.string.delete_for_good)) { onDelete(); onDone() }
                 }
             } else {
                 Row { SecondaryButton(str(R.string.delete)) { confirmDelete = true } }

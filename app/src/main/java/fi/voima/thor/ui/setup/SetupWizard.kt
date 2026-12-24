@@ -1,26 +1,23 @@
 package fi.voima.thor.ui.setup
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.widthIn
 import fi.voima.thor.core.str
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +35,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -54,6 +54,10 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -77,14 +81,21 @@ import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.core.priv.Grant
 import fi.voima.thor.core.priv.Privileges
 import fi.voima.thor.dual.Assistant
+import fi.voima.thor.panel.model.PanelGrid
+import fi.voima.thor.panel.model.PanelPart
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.model.TileOrder
 import fi.voima.thor.panel.model.TileOrderState
 import fi.voima.thor.panel.service.DirectBootOnboarding
 import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.ui.components.FaceButtons
+import fi.voima.thor.ui.components.faceButtons
 import fi.voima.thor.panel.service.ThorPanelService
+import fi.voima.thor.panel.ui.SETUP_POINTS_AT_EDIT
 import fi.voima.thor.panel.ui.SetupCompanionKind
 import fi.voima.thor.panel.ui.SetupCompanionState
+import fi.voima.thor.panel.ui.ThorPanelUiState
+import fi.voima.thor.ui.components.holdsFocus
 import fi.voima.thor.ui.NO_SETTINGS_PAGE
 import fi.voima.thor.ui.assistant.PanelSettings
 import fi.voima.thor.ui.assistant.PanelEditorPage
@@ -100,10 +111,23 @@ import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.openOther
 import fi.voima.thor.ui.theme.Voima
+import fi.voima.thor.ui.theme.VoimaTheme
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** The tiles Power and fan is picked with. */
+internal val POWER_TILE_KEYS = setOf(PanelTile.PERFORMANCE_MODE.key, PanelTile.FAN_CONTROL.key)
+
+/** The tile page on the panel's Settings page that holds both [POWER_TILE_KEYS], or null when there is none. */
+internal fun powerTilesPage(panel: ThorPanelUiState): Int? {
+    if (panel.layout.pageOf(PanelPart.TILES) != PanelGrid.SETTINGS_PAGE) return null
+    return panel.tilePagesShown.indexOfFirst { page -> page.mapTo(mutableSetOf()) { it.tile.key }.containsAll(POWER_TILE_KEYS) }.takeIf { it >= 0 }
+}
 
 /** Every calm, single-focus step in order; [SetupWizard] includes only the ones that apply. */
 internal enum class Step(@StringRes private val titleRes: Int) {
@@ -144,7 +168,7 @@ internal val STARTER_TILE_KEYS = listOf(
 ).map { it.key }
 
 /**
- * Gives a first run [STARTER_TILE_KEYS] and a calm panel: no download speed and no frame-time graph. A rerun, an update
+ * Gives a first run [STARTER_TILE_KEYS] and a calm panel: no download speed and no stick lights slider. A rerun, an update
  * and a saved tile order keep the panel as it is.
  */
 internal fun seedStarterPanelIfFresh(ctx: Context, core: VoimaCore, runtime: PanelRuntime): Boolean {
@@ -163,7 +187,7 @@ internal fun seedStarterPanelIfFresh(ctx: Context, core: VoimaCore, runtime: Pan
         ),
     )
     runtime.showNetworkSpeed = false
-    runtime.showFrameTimeGraph = false
+    runtime.showLedBrightnessSlider = false
     return true
 }
 
@@ -189,14 +213,14 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-/** Display 4 shows the live panel or Voima, except during permission prompts. */
+/** Display 4 shows the live panel or Voima on every step, so no other app is there meanwhile. The panel stays open afterwards. */
 @Composable
 fun SetupWizard(core: VoimaCore, exit: (() -> Unit)? = null, finished: () -> Unit) {
     // Off a Thor setup goes no further than saying so: no panel, no access checks, no root.
     if (!Thor.supported()) NotThorStep()
     else {
         val ctx = LocalContext.current
-        SetupWizard(core, { withContext(Dispatchers.IO) { Privileges.status(it) } }, { startEverything(ctx, core, it) }, exit, null, finished)
+        SetupWizard(core, { withContext(Dispatchers.IO) { Privileges.status(it) } }, { startEverything(ctx, core, it) }, exit, null, intro = exit == null, finished)
     }
 }
 
@@ -208,6 +232,7 @@ internal fun SetupWizard(
     start: (replaceStock: Boolean) -> Unit,
     exit: (() -> Unit)? = null,
     dualScreenOverride: Boolean? = null,
+    intro: Boolean = false,
     finished: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -249,6 +274,9 @@ internal fun SetupWizard(
     var replaceStock by rememberSaveable { mutableStateOf(runtime.replaceStockPreferred) }
     var stepName by rememberSaveable { mutableStateOf(Step.LANGUAGE.name) }
     var lastIndex by rememberSaveable { mutableIntStateOf(0) }
+    // Once: not again when Android rebuilds the window for a language.
+    var introPlayed by rememberSaveable { mutableStateOf(!intro) }
+    val opening = remember { SetupIntro(playing = !introPlayed) }
     // A page of the step's own that covers setup: Edit panel, or the apps Swap Screens leaves alone.
     var pageOpen by rememberSaveable { mutableStateOf(false) }
     val step = runCatching { Step.valueOf(stepName) }.getOrDefault(Step.LANGUAGE)
@@ -294,15 +322,15 @@ internal fun SetupWizard(
     }
 
     fun ensurePanelServiceStarted() {
-        if (!ThorPanelService.isRunning && runtime.onRequestShowForSetupPreview == null && dualScreenOverride == null) {
+        if (!ThorPanelService.isRunning && runtime.onRequestShowForApp == null && dualScreenOverride == null) {
             runCatching { Assistant.start(ctx) }
         }
     }
 
-    fun companionKindFor(s: Step): SetupCompanionKind? = when (s) {
+    fun companionKindFor(s: Step): SetupCompanionKind = when (s) {
         Step.LANGUAGE -> SetupCompanionKind.LANGUAGE
         Step.WELCOME -> SetupCompanionKind.WELCOME
-        Step.ACCESS -> null // Keep Display 4 completely unobstructed for system permission prompts!
+        Step.ACCESS -> SetupCompanionKind.ACCESS
         // Power and fan shows the real panel too: its Performance and Fan tiles follow the picks.
         Step.MEET_PANEL, Step.PICK_LOOK, Step.CUSTOMIZE_TILES, Step.BOTH_SCREENS, Step.COOLING -> SetupCompanionKind.LIVE_PANEL
         Step.LIGHTS -> SetupCompanionKind.LIGHTS
@@ -311,30 +339,39 @@ internal fun SetupWizard(
         Step.FINISH -> SetupCompanionKind.FINISH
     }
 
+    val powerPage by remember(runtime) { runtime.uiState.map(::powerTilesPage).distinctUntilChanged() }
+        .collectAsState(powerTilesPage(runtime.uiState.value))
+    val powerManaged = remember(step) { fi.voima.thor.power.facade.VoimaPower.of(ctx).state.value.settings.manage }
+    // Null while the panel can't show both tiles together, or its modes wouldn't be Voimathor's: the step has them itself then.
+    val powerOnPanel = powerPage.takeIf { dualScreenLive && powerManaged }
+
+    fun pointAtFor(s: Step): Set<String> = when {
+        s == Step.COOLING && powerOnPanel != null -> POWER_TILE_KEYS
+        s == Step.CUSTOMIZE_TILES && runtime.showEditButton -> setOf(SETUP_POINTS_AT_EDIT)
+        else -> emptySet()
+    }
+
     fun syncDisplay4For(s: Step) {
         if (!dualScreenLive) {
             teardownDisplay4()
             return
         }
         val kind = companionKindFor(s)
-        if (kind == null) {
-            teardownDisplay4()
+        // Preserve live step fields if already on the same kind; otherwise switch smoothly.
+        val current = runtime.setupCompanion.value
+        val nextState = if (current.active && current.kind == kind) {
+            current.copy(stepIndex = index, stepCount = steps.size, pointAt = pointAtFor(s))
         } else {
-            // Preserve live step fields if already on the same kind; otherwise switch smoothly.
-            val current = runtime.setupCompanion.value
-            val nextState = if (current.active && current.kind == kind) {
-                current.copy(stepIndex = index, stepCount = steps.size)
-            } else {
-                SetupCompanionState(
-                    active = true,
-                    kind = kind,
-                    stepIndex = index,
-                    stepCount = steps.size,
-                )
-            }
-            runtime.setSetupCompanion(nextState)
-            ensurePanelServiceStarted()
+            SetupCompanionState(
+                active = true,
+                kind = kind,
+                stepIndex = index,
+                stepCount = steps.size,
+                pointAt = pointAtFor(s),
+            )
         }
+        runtime.setSetupCompanion(nextState)
+        ensurePanelServiceStarted()
     }
 
     // The panel setup shows is the one setup leads to: Voimathor's power and fan modes, unless another power app runs.
@@ -355,7 +392,9 @@ internal fun SetupWizard(
     DisposableEffect(lifecycleOwner, runtime, step, dualScreenLive) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> leftDisplay4()
+                // Android's own page for a permission covers setup on the top screen, and Voima waits below.
+                Lifecycle.Event.ON_STOP -> if (step != Step.ACCESS) leftDisplay4()
+                Lifecycle.Event.ON_DESTROY -> leftDisplay4()
                 Lifecycle.Event.ON_START -> syncDisplay4For(step)
                 else -> Unit
             }
@@ -363,7 +402,7 @@ internal fun SetupWizard(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    DisposableEffect(runtime, step, dualScreenLive) {
+    DisposableEffect(runtime, step, dualScreenLive, powerOnPanel != null) {
         syncDisplay4For(step)
         onDispose {}
     }
@@ -410,17 +449,17 @@ internal fun SetupWizard(
     var wholeFocused by remember { mutableStateOf(false) }
     var hasFocus by remember { mutableStateOf(false) }
 
-    // Each step starts on its A button so A alone walks through; when A is unavailable, focus the first control.
+    // Each step starts on its first choice, and Start goes on from anywhere. Where there is nothing to choose it starts on Continue.
     fun land() {
         runCatching {
             when {
-                // A pick rebuilt the window: go on where the player was.
-                step == Step.LANGUAGE && undo.changed -> languageFocus.requestFocus()
-                activeActions.enabled -> primary.requestFocus()
-                step == Step.ACCESS -> accessFocus.requestFocus()
+                step == Step.LANGUAGE -> languageFocus.requestFocus()
+                step == Step.ACCESS && !activeActions.enabled -> accessFocus.requestFocus()
+                step == Step.ACCESS || step == Step.WELCOME || step == Step.FINISH || step == Step.COOLING && powerOnPanel != null -> primary.requestFocus()
                 else -> content.requestFocus()
             }
         }
+        if (!hasFocus) runCatching { primary.requestFocus() }
     }
 
     // A rerun can be left at any step: the open step's changes are put back, earlier steps keep theirs.
@@ -434,190 +473,255 @@ internal fun SetupWizard(
     if (pageOpen) {
         val panel = remember(ctx) { PanelSettings(ctx) }
         val snap = panel.snapshot()
+        val page = remember { FocusRequester() }
         Box(
             Modifier
+                .holdsFocus { page.requestFocus() }
                 .fillMaxSize()
                 .background(Voima.Surface)
                 .displayCutoutPadding()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .focusRequester(page)
+                .focusGroup(),
         ) {
             if (step == Step.BOTH_SCREENS) {
                 StayingAppsPage(panel, snap, undo) { pageOpen = false }
             } else {
-                PanelEditorPage(
-                    panel = panel,
-                    s = snap,
-                    bothScreens = dualScreenOverride,
-                    onClose = { pageOpen = false },
-                )
+                Box(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)) {
+                    PanelEditorPage(
+                        panel = panel,
+                        s = snap,
+                        bothScreens = dualScreenOverride,
+                        onClose = { pageOpen = false },
+                    )
+                }
             }
         }
         return
     }
 
+    // Android leaves touch mode for the D-pad but not for A, and in touch mode no control takes the focus.
+    val input = LocalInputModeManager.current
+    // The key setup itself answered when it went down. The step it opened has the focus by the time the player lets go, and
+    // would take that for a press.
+    var taken by remember { mutableStateOf<Key?>(null) }
+    fun useButtons() { runCatching { input.requestInputMode(InputMode.Keyboard) } }
+
     // B / Back goes one step back; on the first step a rerun exits, a first run leaves the app as usual.
     BackHandler(enabled = index > 0 || exit != null) { if (index > 0) back() else leave() }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Voima.Surface)
-            .displayCutoutPadding()
-            .onPreviewKeyEvent { e ->
-                val pressed = e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0
-                when (e.key) {
-                    Key.ButtonA, Key.DirectionCenter, Key.Enter ->
-                        if (wholeFocused) { if (pressed) next(); true } else false
-                    Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight ->
-                        if (wholeFocused) { if (pressed) land(); true } else false
-                    Key.ButtonB -> when {
-                        index > 0 -> { if (e.type == KeyEventType.KeyDown) back(); true }
-                        exit != null -> { if (e.type == KeyEventType.KeyDown) leave(); true }
-                        else -> false
+    val dark = Voima.Dark
+    val change = rememberSceneChange(step.scene, index)
+    // Voima sits on the bottom screen unless the panel is there. On the first step it comes down when the opening is over.
+    val flights = remember { arrayOfNulls<SealFlight>(1) }
+    val flight = remember(change) {
+        val below = dualScreenLive && companionKindFor(step) != SetupCompanionKind.LIVE_PANEL
+        SealFlight(change, flights[0], lands = below).also { flights[0] = it }
+    }
+    DisposableEffect(flight) {
+        SealStage.flight = flight
+        onDispose { if (SealStage.flight === flight) SealStage.flight = null }
+    }
+    LaunchedEffect(flight) {
+        if (change.from == null) {
+            if (!opening.playing) return@LaunchedEffect flight.finish()
+            snapshotFlow { opening.landed }.first { it }
+        }
+        flight.run()
+    }
+    LaunchedEffect(opening) {
+        opening.run()
+        introPlayed = true
+    }
+    fun endIntro(): Boolean {
+        if (!opening.playing) return false
+        introPlayed = true
+        accessScope.launch { opening.end() }
+        return true
+    }
+    Box(Modifier.fillMaxSize()) {
+        SetupScenery(change, dark, Modifier.fillMaxSize())
+        val night by remember(change) { derivedStateOf { change.night } }
+        VoimaTheme(dark || night) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = opening.step
+                        translationY = (1f - opening.step) * 36.dp.toPx()
                     }
-                    Key.ButtonY -> { if (e.type == KeyEventType.KeyDown) skip(); true }
-                    else -> false
-                }
-            }
-            .focusRequester(whole)
-            .onFocusChanged { wholeFocused = it.isFocused; hasFocus = it.hasFocus }
-            .focusTarget(),
-    ) {
-        // Calm header: seal mark, animated pill progress bar, step counter.
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 28.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Image(painterResource(R.drawable.ic_mark), contentDescription = null, modifier = Modifier.size(26.dp))
-            Spacer(Modifier.width(10.dp))
-            Txt("Voimathor", style = VoimaType.Heading)
-            Spacer(Modifier.weight(1f))
-            // Smoothly animated progress pills.
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .displayCutoutPadding()
+                    .onPreviewKeyEvent { e ->
+                        if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0 && endIntro()) {
+                            taken = e.key
+                            return@onPreviewKeyEvent true
+                        }
+                        val pressed = e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0
+                        if (e.key == taken && !pressed) {
+                            if (e.type == KeyEventType.KeyUp) taken = null
+                            return@onPreviewKeyEvent true
+                        }
+                        if (pressed) taken = e.key.takeIf { wholeFocused && it != Key.ButtonB }
+                        when (e.key) {
+                            Key.ButtonA, Key.DirectionCenter, Key.Enter ->
+                                if (wholeFocused) { if (pressed) { useButtons(); if (activeActions.enabled) next() else land() }; true } else false
+                            Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight ->
+                                if (wholeFocused) { if (pressed) { useButtons(); land() }; true } else false
+                            Key.ButtonB -> when {
+                                index > 0 -> { if (e.type == KeyEventType.KeyDown) back(); true }
+                                exit != null -> { if (e.type == KeyEventType.KeyDown) leave(); true }
+                                else -> false
+                            }
+                            Key.ButtonY -> { if (e.type == KeyEventType.KeyDown) skip(); true }
+                            Key.ButtonStart -> { if (pressed) { useButtons(); next() }; true }
+                            else -> false
+                        }
+                    }
+                    .focusRequester(whole)
+                    .onFocusChanged { wholeFocused = it.isFocused; hasFocus = it.hasFocus }
+                    .focusTarget(),
             ) {
-                steps.forEachIndexed { i, _ ->
-                    val pillWidth by animateDpAsState(
-                        targetValue = if (i == index) 26.dp else 8.dp,
-                        animationSpec = tween(280, easing = FastOutSlowInEasing),
-                        label = "pill_w_$i",
-                    )
-                    val pillColor by animateColorAsState(
-                        targetValue = when {
-                            i < index -> Voima.Accent.copy(alpha = 0.72f)
-                            i == index -> Voima.Accent
-                            else -> Voima.Border
+                // Calm header: seal mark, animated pill progress bar, step counter.
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .padding(horizontal = 28.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(painterResource(R.drawable.ic_mark), contentDescription = null, modifier = Modifier.size(26.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Txt("Voimathor", style = VoimaType.Heading)
+                    Spacer(Modifier.weight(1f))
+                    // Smoothly animated progress pills.
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        steps.forEachIndexed { i, _ ->
+                            val pillWidth by animateDpAsState(
+                                targetValue = if (i == index) 26.dp else 8.dp,
+                                animationSpec = tween(280, easing = FastOutSlowInEasing),
+                                label = "pill_w_$i",
+                            )
+                            val pillColor by animateColorAsState(
+                                targetValue = when {
+                                    i < index -> Voima.Accent.copy(alpha = 0.72f)
+                                    i == index -> Voima.Accent
+                                    else -> Voima.Border
+                                },
+                                animationSpec = tween(260),
+                                label = "pill_c_$i",
+                            )
+                            Box(
+                                Modifier
+                                    .width(pillWidth)
+                                    .height(7.dp)
+                                    .background(pillColor, CircleShape),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Txt(str(R.string.x_of_x, index + 1, steps.size), style = VoimaType.Label)
+                    if (exit != null) {
+                        Spacer(Modifier.width(14.dp))
+                        fi.voima.thor.ui.components.SmallButton(str(R.string.exit_setup)) { leave() }
+                    }
+                }
+
+                // Smooth directional slide + fade between steps.
+                Box(
+                    Modifier.weight(1f).fillMaxWidth()
+                        // Down from the last row goes on to A, also where Skip is nearer: Skip would undo what was just picked.
+                        .focusProperties {
+                            this.exit = { if (it == FocusDirection.Down && activeActions.enabled) primary else FocusRequester.Default }
+                        }
+                        .focusGroup(),
+                ) {
+                    AnimatedContent(
+                        targetState = step,
+                        transitionSpec = {
+                            arrivalTransform(targetState.scene.arrival, steps.indexOf(targetState) >= steps.indexOf(initialState))
                         },
-                        animationSpec = tween(260),
-                        label = "pill_c_$i",
-                    )
-                    Box(
-                        Modifier
-                            .width(pillWidth)
-                            .height(7.dp)
-                            .background(pillColor, CircleShape),
-                    )
+                        label = "setup_step",
+                    ) { target ->
+                        val isCurrent = target == step
+                        // The step that slides away keeps its controls for a moment, and must not get the focus.
+                        Box(if (isCurrent) Modifier.focusRequester(content).focusGroup() else Modifier) { VoimaTheme(dark || target.scene.night) {
+                            val computed = when (target) {
+                                Step.LANGUAGE -> LanguageStep(undo, dualScreenLive, languageFocus)
+                                Step.WELCOME -> {
+                                    WelcomeStep(core.settings, undo, dualScreenLive)
+                                    StepActions(str(R.string.lets_go), enabled = true, skippable = false)
+                                }
+                                Step.ACCESS -> {
+                                    AccessStep(status, dualScreenLive, firstFocus = accessFocus) { status = it }
+                                    StepActions(str(R.string.t_continue), enabled = accessReady, skippable = false)
+                                }
+                                Step.MEET_PANEL -> MeetPanelStep(undo, dualScreenLive, replaceStock) { replaceStock = it }
+                                Step.PICK_LOOK -> PickLookStep(undo, dualScreenLive)
+                                Step.CUSTOMIZE_TILES -> CustomizeTilesStep(undo, dualScreenLive) { pageOpen = true }
+                                Step.BOTH_SCREENS -> BothScreensStep(undo, replaceStock) { pageOpen = true }
+                                Step.COOLING -> if (power) CoolingStep(undo, firstRun = exit == null, panelPage = powerOnPanel, isCurrent = isCurrent) else StepActions()
+                                Step.LIGHTS -> LightsStep(undo, dualScreenLive && isCurrent, index, steps.size)
+                                Step.REPLAY -> ReplayStep(undo, suggestReplay, dualScreenLive && isCurrent, index, steps.size)
+                                Step.SLEEP -> SleepStep(exit == null, dualScreenLive && isCurrent, index, steps.size, primary)
+                                Step.FINISH -> {
+                                    FinishStep(replaceStock, dualScreenLive && isCurrent, index, steps.size)
+                                    StepActions(str(R.string.start_using_voimathor), enabled = true, skippable = false)
+                                }
+                            }
+                            // In here, so a change inside the step also reaches the footer.
+                            if (isCurrent) activeActions = computed
+                        } }
+                    }
                 }
-            }
-            Spacer(Modifier.width(14.dp))
-            Txt(str(R.string.x_of_x, index + 1, steps.size), style = VoimaType.Label)
-            if (exit != null) {
-                Spacer(Modifier.width(14.dp))
-                fi.voima.thor.ui.components.SmallButton(str(R.string.exit_setup)) { leave() }
-            }
-        }
 
-        // Smooth directional slide + fade between steps.
-        Box(
-            Modifier.weight(1f).fillMaxWidth().focusRequester(content)
-                // Down from the last row goes on to A, also where Skip is nearer: Skip would undo what was just picked.
-                .focusProperties {
-                    this.exit = { if (it == FocusDirection.Down && activeActions.enabled) primary else FocusRequester.Default }
-                }
-                .focusGroup(),
-        ) {
-            AnimatedContent(
-                targetState = step,
-                transitionSpec = {
-                    val targetIdx = steps.indexOf(targetState).coerceAtLeast(0)
-                    val initialIdx = steps.indexOf(initialState).coerceAtLeast(0)
-                    val forward = targetIdx >= initialIdx
-                    val enter = slideInHorizontally(
-                        animationSpec = tween(300, easing = FastOutSlowInEasing),
-                        initialOffsetX = { if (forward) it / 4 else -it / 4 },
-                    ) + fadeIn(tween(240))
-                    val exitAnim = slideOutHorizontally(
-                        animationSpec = tween(220, easing = FastOutSlowInEasing),
-                        targetOffsetX = { if (forward) -it / 5 else it / 5 },
-                    ) + fadeOut(tween(180))
-                    (enter togetherWith exitAnim).using(SizeTransform(clip = false))
-                },
-                label = "setup_step",
-            ) { target ->
-                val isCurrent = target == step
-                val computed = when (target) {
-                    Step.LANGUAGE -> LanguageStep(undo, dualScreenLive, languageFocus)
-                    Step.WELCOME -> {
-                        WelcomeStep(core.settings, undo, dualScreenLive)
-                        StepActions(str(R.string.lets_go), enabled = true, skippable = false)
+                val compact = compactWidth()
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = if (compact) 12.dp else 28.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val face = faceButtons()
+                    if (index > 0) FooterButton(face.name(FaceButtons.B), str(R.string.back), primary = false) { back() }
+                    Spacer(Modifier.weight(1f))
+                    if (step == Step.ACCESS && !accessReady) {
+                        Txt(
+                            if (compact) str(R.string.permissions_required) else str(R.string.allow_the_required_permissions_to_continue),
+                            style = VoimaType.Muted,
+                        )
                     }
-                    Step.ACCESS -> {
-                        AccessStep(status, firstFocus = accessFocus) { status = it }
-                        StepActions(str(R.string.t_continue), enabled = accessReady, skippable = false)
-                    }
-                    Step.MEET_PANEL -> MeetPanelStep(undo, dualScreenLive, replaceStock) { replaceStock = it }
-                    Step.PICK_LOOK -> PickLookStep(undo, dualScreenLive)
-                    Step.CUSTOMIZE_TILES -> CustomizeTilesStep(undo, dualScreenLive) { pageOpen = true }
-                    Step.BOTH_SCREENS -> BothScreensStep(undo, replaceStock) { pageOpen = true }
-                    Step.COOLING -> if (power) CoolingStep(undo, firstRun = exit == null) else StepActions()
-                    Step.LIGHTS -> LightsStep(undo, dualScreenLive && isCurrent, index, steps.size)
-                    Step.REPLAY -> ReplayStep(undo, suggestReplay, dualScreenLive && isCurrent, index, steps.size)
-                    Step.SLEEP -> SleepStep(exit == null, dualScreenLive && isCurrent, index, steps.size, primary)
-                    Step.FINISH -> {
-                        FinishStep(replaceStock, dualScreenLive && isCurrent, index, steps.size)
-                        StepActions(str(R.string.start_using_voimathor), enabled = true, skippable = false)
-                    }
-                }
-                if (isCurrent) {
-                    activeActions = computed
+                    if (activeActions.skippable) FooterButton(face.name(FaceButtons.Y), str(R.string.skip), primary = false) { skip() }
+                    FooterButton(
+                        glyph = "START",
+                        text = activeActions.primary,
+                        primary = true,
+                        enabled = activeActions.enabled,
+                        modifier = Modifier.focusRequester(primary),
+                    ) { next() }
                 }
             }
         }
-
-        val compact = compactWidth()
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(Voima.Sunken)
-                .padding(horizontal = if (compact) 12.dp else 28.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (index > 0) FooterButton("B", str(R.string.back), primary = false) { back() }
-            Spacer(Modifier.weight(1f))
-            if (step == Step.ACCESS && !accessReady) {
-                Txt(
-                    if (compact) str(R.string.permissions_required) else str(R.string.allow_the_required_permissions_to_continue),
-                    style = VoimaType.Muted,
-                )
-            }
-            if (activeActions.skippable) FooterButton("Y", str(R.string.skip), primary = false) { skip() }
-            FooterButton(
-                glyph = "A",
-                text = activeActions.primary,
-                primary = true,
-                enabled = activeActions.enabled,
-                modifier = Modifier.focusRequester(primary),
-            ) { next() }
+        SetupTraveller(flight, Modifier.fillMaxSize())
+        val playing by remember { derivedStateOf { opening.playing } }
+        if (playing) {
+            SetupIntroScene(
+                opening,
+                Modifier.fillMaxSize().pointerInput(Unit) { awaitEachGesture { awaitFirstDown().consume(); endIntro() } },
+            )
         }
     }
 
     LaunchedEffect(step, activeActions.enabled, pageOpen) { if (!pageOpen) land() }
-    LaunchedEffect(hasFocus, pageOpen) { if (!pageOpen && !hasFocus) runCatching { whole.requestFocus() } }
+    LaunchedEffect(hasFocus, pageOpen) {
+        if (pageOpen || hasFocus) return@LaunchedEffect
+        // Continue turning off takes the focus with it, so the step's own control gets it first. After a touch it can't.
+        land()
+        if (!hasFocus) runCatching { whole.requestFocus() }
+    }
 }
 
 @Composable
@@ -648,8 +752,11 @@ private fun FooterButton(
             .padding(start = 8.dp, end = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(26.dp).border(2.dp, fg, CircleShape), contentAlignment = Alignment.Center) {
-            Txt(glyph, style = VoimaType.BodyStrong.copy(color = fg, fontSize = 13.sp))
+        Box(
+            Modifier.height(26.dp).widthIn(min = 26.dp).border(2.dp, fg, CircleShape).padding(horizontal = if (glyph.length > 1) 9.dp else 0.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Txt(glyph, style = VoimaType.BodyStrong.copy(color = fg, fontSize = if (glyph.length > 1) 11.sp else 13.sp))
         }
         Spacer(Modifier.width(9.dp))
         Txt(text, style = VoimaType.BodyStrong.copy(color = fg, fontSize = 16.sp))
@@ -657,7 +764,7 @@ private fun FooterButton(
 }
 
 /**
- * The access list, shared by the wizard and System > Permissions and setup. Every row keeps its place and stays a focus
+ * The access list, shared by the wizard and System > Permissions. Every row keeps its place and stays a focus
  * target as its grant changes, so D-pad focus never jumps: a missing grant shows an Allow button (opens its system page), root
  * shows Check again while it is not answering, and an allowed grant shows a green dot. Grant all heads the list
  * while root answers ([summary]). [grants] picks the rows and their order.

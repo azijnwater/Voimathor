@@ -23,8 +23,10 @@ import fi.voima.thor.core.Words
 import fi.voima.thor.core.str
 import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.model.DisplayMode
+import fi.voima.thor.panel.overlay.DisplaySizeWatch
 import fi.voima.thor.panel.overlay.PanelOverlayHost
 import fi.voima.thor.panel.overlay.attachPreferringPrivilegedType
+import fi.voima.thor.panel.overlay.realSize
 import fi.voima.thor.panel.overlay.trimHwuiMemory
 import fi.voima.thor.panel.root.KeyboardRecord
 import fi.voima.thor.panel.service.DirectBootOnboarding
@@ -66,6 +68,13 @@ class KeyboardHost(
     private var view: KeyboardView? = null
     private var windowManager: WindowManager? = null
     private var leaving: KeyboardView? = null
+    private val sizeWatch: DisplaySizeWatch = DisplaySizeWatch(context.getSystemService(DisplayManager::class.java), Thor.BOTTOM_DISPLAY, THOR_SIZE) { w, h ->
+        val v = view ?: return@DisplaySizeWatch
+        val lp = v.layoutParams as? WindowManager.LayoutParams ?: return@DisplaySizeWatch
+        lp.width = w
+        lp.height = h
+        runCatching { windowManager?.updateViewLayout(v, lp) }
+    }
 
     /** What the link hasn't got yet, because it is still being made. */
     private var waiting = ArrayList<IntArray>()
@@ -91,6 +100,7 @@ class KeyboardHost(
     @Volatile private var expectOurs = false
 
     private var cursor = 0
+    private var selecting = false
     private val expectedCursors = ArrayDeque<Int>()
     private var textRequest = 0
 
@@ -102,7 +112,7 @@ class KeyboardHost(
     /** Back closes only what the text field opened: in a game or with the touchpad it belongs to the app. */
     val takesBack: Boolean get() = isOpen && !byPlayer
 
-    private val sink = object : TypingSink {
+    private val sink: TypingSink = object : TypingSink {
         private val connection get() = KeyboardIme.current?.currentInputConnection
 
         override fun commit(text: String) {
@@ -115,20 +125,52 @@ class KeyboardHost(
             expectCursor(-count)
         }
 
-        override fun backspace() {
-            KeyboardIme.current?.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
-            expectCursor(-1)
+        // Android handles a key event after text that was sent later, so an app that stutters would see the next letter
+        // first. The key is only for where text can't do it: an app that doesn't tell where the cursor is, or one that
+        // listens for Backspace in an empty field.
+        override fun backspace(count: Int) {
+            val c = connection
+            when {
+                c == null || cursor < 0 || cursor == 0 && !selecting -> KeyboardIme.current?.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                selecting -> {
+                    // The text is gone and the cursor is at its start, which the app reports.
+                    selecting = false
+                    c.commitText("", 1)
+                }
+                count > 0 -> {
+                    c.deleteSurroundingText(count, 0)
+                    expectCursor(-count)
+                }
+                else -> {
+                    c.deleteSurroundingTextInCodePoints(1, 0)
+                    expectCursor(-1)
+                }
+            }
         }
 
         override fun enter(action: EnterAction) {
             val ime = KeyboardIme.current ?: return
-            if (action == EnterAction.NEW_LINE || !ime.sendDefaultEditorAction(true)) ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+            if (action != EnterAction.NEW_LINE && ime.sendDefaultEditorAction(true)) return
+            if (action == EnterAction.NEW_LINE && typist.field.lines) {
+                commit("\n")
+            } else {
+                ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+            }
+        }
+
+        override fun textBefore(then: (String?) -> Unit) {
+            val c = connection ?: return then(null)
+            // The app answers this one after everything typed before it, and it may take its time.
+            io.execute {
+                val text = runCatching { c.getTextBeforeCursor(TEXT_BEFORE, 0)?.toString() }.getOrNull()
+                main.post { if (isOpen) then(text) }
+            }
         }
 
         override fun key(scan: Int, down: Boolean) = send(KeyboardRecord.KEY, scan, if (down) 1 else 0)
     }
 
-    private val typist = Typist(sink) {
+    private val typist: Typist = Typist(sink) {
         view?.refresh()
         askForWords()
     }
@@ -208,7 +250,8 @@ class KeyboardHost(
         val v = KeyboardView(on, lookOf(on, runtime.uiState.value), typist, { touches }, pad)
         runtime.bridge.installWindowSessionProxy()
         liftTouchLock()
-        val lp = PanelOverlayHost.buildOverlayLayoutParams().apply { title = "VoimathorKeyboard" }
+        val size = realSize(display, THOR_SIZE)
+        val lp = PanelOverlayHost.buildOverlayLayoutParams(size.first, size.second).apply { title = "VoimathorKeyboard" }
         view = v
         windowManager = wm
         if (!attachPreferringPrivilegedType(wm, v, lp, TAG, "Keyboard")) {
@@ -217,6 +260,7 @@ class KeyboardHost(
             restoreTouchLock()
             return false
         }
+        sizeWatch.start(size)
         opening++
         byPlayer = player
         choosing = player
@@ -278,6 +322,7 @@ class KeyboardHost(
         PanelEvents.record("Keyboard", why)
         v.release()
         view = null
+        sizeWatch.stop()
         themeJob?.cancel()
         themeJob = null
         main.removeCallbacks(closeSoon)
@@ -377,6 +422,7 @@ class KeyboardHost(
         }
         val field = TextFields.of(info)
         cursor = info.initialSelEnd
+        selecting = info.initialSelStart != info.initialSelEnd
         expectedCursors.clear()
         textRequest++
         val before = if (field.secret) "" else info.getInitialTextBeforeCursor(TEXT_BEFORE, 0)?.toString().orEmpty()
@@ -387,7 +433,12 @@ class KeyboardHost(
     private val fieldGone = Runnable { typist.start(TextFieldInfo(), "") }
 
     internal fun onCursorMoved(start: Int, end: Int) {
-        if (!isOpen || typist.field.secret) return
+        if (!isOpen) return
+        selecting = start != end
+        if (typist.field.secret) {
+            cursor = end
+            return
+        }
         if (start == end && end in expectedCursors) {
             while (expectedCursors.removeFirst() != end) Unit
             return
@@ -405,6 +456,9 @@ class KeyboardHost(
     }
 
     private fun expectCursor(by: Int) {
+        // Typing over selected text ends the selection.
+        selecting = false
+        if (cursor < 0) return
         cursor = maxOf(0, cursor + by)
         expectedCursors.addLast(cursor)
         if (expectedCursors.size > EXPECTED_LIMIT) expectedCursors.removeFirst()
@@ -594,6 +648,7 @@ class KeyboardHost(
 
     companion object {
         private const val TAG = "KeyboardHost"
+        private val THOR_SIZE = ThorMetrics.THOR_BOTTOM_WIDTH_PX to ThorMetrics.THOR_BOTTOM_HEIGHT_PX
         private const val IDLE_THREAD_S = 5L
         private const val WAITING_LIMIT = 200
         private const val CHOOSE_MS = 500L

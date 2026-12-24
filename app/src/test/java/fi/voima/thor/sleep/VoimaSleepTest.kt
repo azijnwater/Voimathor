@@ -65,10 +65,14 @@ class VoimaSleepTest {
         VoimaSleep.onSleepStarted = { calls += "sleep" to it }
         VoimaSleep.onRealWake = { calls += "wake" to it }
 
-        // Location is on by default; with no root here its switch would wait out its confirm and outlast settle().
+        // With no root here a switch would wait out its confirm and outlast settle().
         VoimaSleep.setLocationOff(ctx, false)
+        VoimaSleep.setWifiOff(ctx, false)
+        VoimaSleep.setBluetoothOff(ctx, false)
+        VoimaSleep.setBatterySaverOn(ctx, false)
+        VoimaSleep.setDeepDoze(ctx, false)
         // Before setup the switch only stores the choice: a screen-off does nothing.
-        assertEquals(null, VoimaSleep.setEnabled(ctx, true))
+        VoimaSleep.setEnabled(ctx, true)
         VoimaSleep.start(ctx)
         screen(on = false)
         screen(on = true)

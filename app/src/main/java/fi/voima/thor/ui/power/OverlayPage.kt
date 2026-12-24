@@ -1,5 +1,13 @@
 package fi.voima.thor.ui.power
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Opacity
+import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.ViewAgenda
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import androidx.compose.foundation.layout.Arrangement
@@ -63,17 +71,18 @@ internal fun OverlayPage(core: PowerCore, st: PowerState) {
     val size = rememberDebounced(s.overlaySize) { core.setOverlaySize(it) }
     val opacity = rememberDebounced(s.overlayOpacity) { core.setOverlayOpacity(it) }
     Section("") {
-        ToggleRow(str(R.string.in_game_overlay), s.overlay) { ctx.openGrant(core.setOverlay(it)) }
+        ToggleRow(str(R.string.in_game_overlay), s.overlay, icon = Icons.Rounded.Layers) { ctx.openGrant(core.setOverlay(it)) }
         SettingRow(
             str(R.string.position),
             if (positioning) str(R.string.drag_the_overlay_into_place_then_choose_done) else str(R.string.shows_the_overlay_here_so_you_can_drag_it),
+            icon = Icons.Rounded.OpenWith,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!positioning && s.overlayPosition != null) SmallButton(str(R.string.reset)) { core.setOverlayPosition(null) }
                 SmallButton(if (positioning) str(R.string.done) else str(R.string.position_preview)) { positioning = !positioning }
             }
         }
-        ChoiceRow(str(R.string.layout), null, OverlayLayout.entries, s.overlayLayout, { if (it == OverlayLayout.ONE_LINE) str(R.string.one_line) else str(R.string.block) }) {
+        ChoiceRow(str(R.string.layout), null, OverlayLayout.entries, s.overlayLayout, { if (it == OverlayLayout.ONE_LINE) str(R.string.one_line) else str(R.string.block) }, icon = Icons.Rounded.ViewAgenda) {
             core.setOverlayLayout(it)
         }
         Stepper(
@@ -81,20 +90,17 @@ internal fun OverlayPage(core: PowerCore, st: PowerState) {
             percent(size.value),
             onDec = { size.value = (size.value - 10).coerceIn(80, 150) },
             onInc = { size.value = (size.value + 10).coerceIn(80, 150) },
+            icon = Icons.Rounded.FormatSize,
         )
         Stepper(
             str(R.string.opacity),
             percent(opacity.value),
             onDec = { opacity.value = (opacity.value - 5).coerceIn(40, 100) },
             onInc = { opacity.value = (opacity.value + 5).coerceIn(40, 100) },
+            icon = Icons.Rounded.Opacity,
         )
     }
-    QuickMenuSection(
-        core, st,
-        capturingFlow = remember(ctx) { VoimaPower.capturing(ctx) },
-        onCapture = { VoimaPower.captureShortcut(ctx) },
-        onCancelCapture = { VoimaPower.cancelShortcutCapture(ctx) },
-    )
+    QuickMenuSection(core, st)
     Section(str(R.string.shown)) {
         overlayGroups.forEach { (title, items) ->
             Txt(title, style = VoimaType.Label)
@@ -109,41 +115,18 @@ internal fun OverlayPage(core: PowerCore, st: PowerState) {
 }
 
 @Composable
-internal fun QuickMenuSection(
-    core: PowerCore,
-    st: PowerState,
-    capturingFlow: StateFlow<Boolean>,
-    onCapture: () -> Boolean,
-    onCancelCapture: () -> Unit,
-) {
-    val ctx = LocalContext.current
+internal fun QuickMenuSection(core: PowerCore, st: PowerState) {
     val s = st.settings
-    Section(str(R.string.quick_menu_controller_shortcut)) {
-        ToggleRow(str(R.string.in_game_quick_menu), s.quickMenu) { core.setQuickMenu(it) }
+    Section(str(R.string.quick_menu)) {
+        ToggleRow(str(R.string.in_game_quick_menu), s.quickMenu, icon = Icons.Rounded.Menu) { core.setQuickMenu(it) }
         if (s.quickMenu) {
-            val capturing by capturingFlow.collectAsStateWithLifecycle()
-            LifecycleStartEffect(Unit) {
-                onStopOrDispose { onCancelCapture() }
-            }
-            SettingRow(
-                str(R.string.button_shortcut),
-                if (capturing) str(R.string.hold_the_buttons_together_select_start) else ShortcutButtons.label(s.shortcut),
-            ) {
-                if (!capturing) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SmallButton(str(R.string.set)) {
-                            if (!onCapture()) ctx.toast(str(R.string.the_root_helper_is_not_running))
-                        }
-                        SmallButton(str(R.string.clear)) { core.setShortcut(emptyList()) }
-                    }
-                }
-            }
             ChoiceRow(
                 str(R.string.changes_apply_to),
                 null,
                 QuickMenuScope.entries,
                 s.quickMenuScope,
                 { if (it == QuickMenuScope.THIS_GAME) str(R.string.this_game) else str(R.string.all_games) },
+                icon = Icons.Rounded.SportsEsports,
             ) { core.setQuickMenuScope(it) }
         }
     }

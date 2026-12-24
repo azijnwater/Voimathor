@@ -22,6 +22,7 @@ object Assistant {
         }
         // The panel's Mute, Night light, Performance overlay, Close game, FPS target, Wireless debugging, and Sleep tiles need their host before it draws.
         HostPanelTiles.install(app)
+        ShortcutActions.install(app)
         // The Lights tile and dialog, and the Mode page's stick-light slider, go through lights.
         fi.voima.thor.lights.LightsPanel.install(app)
         startPanelService(app, ThorPanelService.ACTION_START)

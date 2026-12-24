@@ -242,6 +242,7 @@ object PanelWorkerMain {
     private val taskConfigurationField = CachedField("configuration")
     private val cfgWindowConfigurationField = CachedField("windowConfiguration")
     private val winCfgGetActivityType = CachedMethod("getActivityType")
+    private val winCfgGetWindowingMode = CachedMethod("getWindowingMode")
     private val taskTopActivityField = CachedField("topActivity")
     private val componentGetPackageName = CachedMethod("getPackageName")
     private val taskIdField = CachedField("taskId")
@@ -1160,12 +1161,13 @@ object PanelWorkerMain {
             val c = info.javaClass
             val visible = runCatching { taskVisibleField.require(c).getBoolean(info) }.getOrDefault(false)
             if (!visible) continue
-            val activityType = runCatching {
-                val cfg = taskConfigurationField.require(c).get(info) ?: return@runCatching 1
-                val winCfg = cfgWindowConfigurationField.require(cfg.javaClass).get(cfg) ?: return@runCatching 1
-                winCfgGetActivityType.require(winCfg.javaClass).invoke(winCfg) as Int
-            }.getOrDefault(1)
-            if (activityType != 1) continue // ACTIVITY_TYPE_STANDARD == 1
+            val winCfg = runCatching {
+                taskConfigurationField.require(c).get(info)?.let { cfgWindowConfigurationField.require(it.javaClass).get(it) }
+            }.getOrNull()
+            fun read(getter: CachedMethod) = winCfg?.let { runCatching { getter.require(it.javaClass).invoke(it) as Int }.getOrNull() }
+            if ((read(winCfgGetActivityType) ?: ACTIVITY_TYPE_STANDARD) != ACTIVITY_TYPE_STANDARD) continue
+            // A picture-in-picture window floats over the app that is really in front.
+            if (read(winCfgGetWindowingMode) == WINDOWING_MODE_PINNED) continue
             val topActivity = runCatching { taskTopActivityField.resolve(c)?.get(info) }.getOrNull()
             val pkg = when (topActivity) {
                 is ComponentName -> topActivity.packageName
@@ -1771,6 +1773,10 @@ object PanelWorkerMain {
             data.recycle()
         }
     }
+
+    // android.app.WindowConfiguration
+    private const val ACTIVITY_TYPE_STANDARD = 1
+    private const val WINDOWING_MODE_PINNED = 2
 
     private val EXCLUDED_TASK_PACKAGES = setOf(
         APP_PACKAGE,

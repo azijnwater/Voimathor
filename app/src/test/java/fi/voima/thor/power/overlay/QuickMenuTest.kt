@@ -49,7 +49,7 @@ class QuickMenuTest {
 
     @Test fun modeInThisGameWritesTheGamesEntryAndTurnsPerGameOn() {
         val r = row(thisGame, QuickRowId.MODE)
-        assertEquals(listOf("Auto", "Max", "Balanced", "Battery saver", "Custom", "Stock"), r.choices.map { it.label })
+        assertEquals(listOf("Auto", "Battery saver", "Balanced", "Max", "Custom", "Stock"), r.choices.map { it.label })
         assertEquals("Auto", r.value)
         assertEquals(
             listOf(PowerWrite.Game(GameSettings(GAME, mode = GameMode.Stock)), PowerWrite.PerGameOn),
@@ -72,13 +72,13 @@ class QuickMenuTest {
 
     @Test fun modeInAllGamesWritesTheGlobalMode() {
         val r = row(allGames, QuickRowId.MODE)
-        assertEquals(listOf("Auto", "Max", "Balanced", "Battery saver", "Custom"), r.choices.map { it.label })
+        assertEquals(listOf("Auto", "Battery saver", "Balanced", "Max", "Custom"), r.choices.map { it.label })
         assertEquals(listOf(PowerWrite.Mode(PowerMode.BATTERY_SAVER)), writes(allGames, QuickRowId.MODE, "Battery saver"))
     }
 
     @Test fun targetFps() {
         val r = row(thisGame, QuickRowId.TARGET)
-        assertEquals(listOf("120 fps", "60 fps", "40 fps", "30 fps"), r.choices.map { it.label })
+        assertEquals(listOf("30 fps", "40 fps", "60 fps", "120 fps"), r.choices.map { it.label })
         assertEquals(
             listOf(PowerWrite.Game(GameSettings(GAME, share = FrameShare.HALF)), PowerWrite.PerGameOn),
             writes(thisGame, QuickRowId.TARGET, "60 fps"),
@@ -89,7 +89,7 @@ class QuickMenuTest {
 
     @Test fun targetShowsTheRunningShareAtSixtyHertz() {
         val r = QuickMenu.rows(allGames.copy(frameShare = FrameShare.QUARTER), GAME, 60).single { it.id == QuickRowId.TARGET }
-        assertEquals(listOf("60 fps", "30 fps"), r.choices.map { it.label })
+        assertEquals(listOf("30 fps", "60 fps"), r.choices.map { it.label })
         assertEquals("30 fps", r.value)
     }
 
@@ -115,7 +115,7 @@ class QuickMenuTest {
         assertEquals("Thor's own", row(thisGame, QuickRowId.FAN).value)
         assertEquals(listOf(PowerWrite.Fan(FanMode.PERFORMANCE)), writes(thisGame, QuickRowId.FAN, "Performance"))
         assertEquals(listOf(PowerWrite.Fan(FanMode.QUIET)), writes(allGames, QuickRowId.FAN, "Quiet"))
-        assertEquals(listOf("Auto", "Performance", "Balanced", "Quiet", "Custom"), row(allGames, QuickRowId.FAN).choices.map { it.label })
+        assertEquals(listOf("Auto", "Quiet", "Balanced", "Performance", "Custom"), row(allGames, QuickRowId.FAN).choices.map { it.label })
     }
 
     @Test fun overlay() {

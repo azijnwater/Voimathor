@@ -7,6 +7,8 @@ import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.provider.Settings
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import fi.voima.thor.core.Thor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
@@ -46,6 +48,9 @@ object VoimaPower {
      */
     fun start(context: Context): Boolean = host(context).start()
 
+    /** Runs power before setup is finished, for the wizard's Power and fan step. */
+    fun startForSetup(context: Context): Boolean = host(context).startForSetup()
+
     fun standaloneInstalled(context: Context): Boolean = PowerHost.standaloneInstalled(context)
 
     /** Whether power can ever run here: setup and the Sleep page offer its choices only then. */
@@ -72,15 +77,21 @@ object VoimaPower {
     /** The in-game overlay, banner and quick-menu windows: [PowerOverlays.start] on the main thread once power starts. */
     fun overlays(context: Context): fi.voima.thor.power.overlay.PowerOverlays = host(context).overlays
 
-    /** Asks the helper for the next button chord, saved as the quick-menu shortcut. False while the helper is down. */
-    fun captureShortcut(context: Context): Boolean = host(context).captureShortcut()
-
-    /** Cancels an active quick-menu shortcut capture and notifies the helper to stop capturing. */
-    fun cancelShortcutCapture(context: Context) {
-        instance?.takeIf { instanceApp === context.applicationContext }?.cancelCapture(notifyHelper = true)
+    /** Opens or closes the in-game quick menu, for a shortcut. [onRefused] gets what to tell the player when it can't open. */
+    fun toggleQuickMenu(context: Context, onRefused: (String) -> Unit) {
+        val host = host(context)
+        host.onMain {
+            if (host.overlays.toggleMenu()) return@onMain
+            val st = host.core.state.value
+            onRefused(
+                when {
+                    !st.settings.quickMenu -> str(R.string.turn_on_the_quick_menu_in_power_overlay)
+                    !st.grants.overlay -> str(R.string.turn_the_overlay_on_once_in_voimathor_power)
+                    else -> str(R.string.the_quick_menu_opens_in_a_game)
+                },
+            )
+        }
     }
-
-    fun capturing(context: Context): StateFlow<Boolean> = host(context).capturing
 
     /** Whether the Quick Settings tile is in the owner's tile set. */
     fun tileAdded(context: Context): Boolean = of(context).store.tileAdded

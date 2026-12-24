@@ -294,6 +294,12 @@ enum class PanelTile(
         defaultOn = false,
         category = TileCategory.CONTROLS,
     ),
+    ULTRA_BLACK(
+        key = "ultra_black",
+        defaultLabelRes = R.string.ultra_black,
+        defaultOn = false,
+        category = TileCategory.DISPLAY,
+    ),
     ;
 
     val defaultLabel: String get() = str(defaultLabelRes)

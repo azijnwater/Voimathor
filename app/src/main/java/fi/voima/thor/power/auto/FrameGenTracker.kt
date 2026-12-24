@@ -1,9 +1,12 @@
 package fi.voima.thor.power.auto
 
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import fi.voima.thor.power.device.FrameGenEvidence
 import fi.voima.thor.power.device.FrameGenMath
 import fi.voima.thor.power.device.FrameGenSource
 import fi.voima.thor.power.device.FrameRead
+import fi.voima.thor.ui.percent
 import kotlin.math.roundToInt
 
 /** Frame generation in the game in front. */
@@ -206,7 +209,7 @@ class FrameGenTracker(private val enabled: Boolean = true) {
 /** Frame generation in plain words. */
 object FrameGenText {
     /** Under the frame target while frame generation keeps Voimathor's cap off. */
-    const val PACES = "Frame generation is on: the game's own cap sets the pace."
+    val PACES: String get() = str(R.string.frame_generation_is_on_the_games_own_cap)
 
     /** Drop share from which readouts note discarded generated frames. */
     const val DROP_NOTE_PERCENT = 15
@@ -216,8 +219,8 @@ object FrameGenText {
 
     /** "30 rendered · FG 2x", or "40 rendered · FG 3x · 33% dropped" when many generated frames are discarded. */
     fun detail(g: FrameGen): String = buildString {
-        if (g.realFps.isFinite()) append(g.realFps.roundToInt()).append(" rendered · ")
+        if (g.realFps.isFinite()) append(str(R.string.x_rendered, g.realFps.roundToInt())).append(" · ")
         append(badge(g))
-        if (g.droppedPercent >= DROP_NOTE_PERCENT) append(" · ").append(g.droppedPercent).append("% dropped")
+        if (g.droppedPercent >= DROP_NOTE_PERCENT) append(" · ").append(str(R.string.x_dropped, percent(g.droppedPercent)))
     }
 }

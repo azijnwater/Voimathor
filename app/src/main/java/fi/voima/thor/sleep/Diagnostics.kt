@@ -29,6 +29,8 @@ data class SwitchStates(
     val batterySaver: Boolean?,
     val chargingSeparation: Boolean?,
     val location: Boolean? = null,
+    val wifiScan: Boolean? = null,
+    val bluetoothScan: Boolean? = null,
 )
 
 /** Everything the Sleep page polls. */
@@ -84,12 +86,14 @@ object Diagnostics {
         line("Turn on Battery Saver", onOff(s.batterySaverOn))
         line("Deep Doze", onOff(s.deepDoze))
         line("Pause the game", onOff(s.pauseGame))
+        line("Pause other apps", s.pausedApps.sorted().joinToString().ifEmpty { "none" })
+        line("Turn off at", if (s.powerOffAt > 0) percent(s.powerOffAt) else "never")
         line("Sleep after (ms)", s.delayMs)
         line("Only below a battery level", "${onOff(s.batteryCondition)}, below ${percent(s.batteryBelow)}")
         line("Only when not charging", onOff(s.notChargingOnly))
         line("Only at certain times", "${onOff(s.timeCondition)}, ${clock(s.fromMinute)} to ${clock(s.untilMinute)}")
-        line("Stay asleep with the lid closed", onOff(s.lidStayAsleep))
-        line("Charge with the lid closed", onOff(s.lidCharge))
+        line("Go back to sleep if it wakes while closed", onOff(s.lidStayAsleep))
+        line("Pause Direct Power Supply while closed", onOff(s.lidCharge))
         line("Syncthing-Fork", "${onOff(s.syncthing)}, pick ${s.syncthingPackage ?: "none"}")
         line("BasicSync", onOff(s.basicSync))
         line("Sync before sleep and after wake", onOff(s.syncAroundSleep))
@@ -104,14 +108,16 @@ object Diagnostics {
         line("Power button", c.powerButton?.path ?: "not found")
         line("External display now", yesNo(c.docked))
         line("Battery Saver control", yesNo(c.batterySaverControl))
-        line("Charging separation control", yesNo(c.chargingSeparationControl))
+        line("Direct Power Supply control", yesNo(c.chargingSeparationControl))
 
         section("Now")
         line("Wi-Fi", d.switches.wifi?.let(::onOff))
         line("Bluetooth", d.switches.bluetooth?.let(::onOff))
         line("Location", d.switches.location?.let(::onOff))
+        line("Wi-Fi scanning", d.switches.wifiScan?.let(::onOff))
+        line("Bluetooth scanning", d.switches.bluetoothScan?.let(::onOff))
         line("Battery Saver", d.switches.batterySaver?.let(::onOff))
-        line("Charging separation", d.switches.chargingSeparation?.let(::onOff))
+        line("Direct Power Supply", d.switches.chargingSeparation?.let(::onOff))
         line("Doze", d.doze)
         line("Game in front", d.game)
 
@@ -166,6 +172,7 @@ object Diagnostics {
         s.deepSleepPercent?.let { append(", deep sleep ${percent(it)}") }
         s.drainMah?.let { append(", %.0f mAh".format(Locale.US, it)) }
         s.preciseDrainPercent?.let { append(", precise drain ${percent(it, 2)}") }
+        s.wokenBy?.let { append(", ended by ").append(it) }
         append(if (s.counts) ", counts" else ", not counted")
     }
 

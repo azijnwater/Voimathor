@@ -182,27 +182,12 @@ class PanelPrefsTest {
     }
 
     @Test
-    fun `panel style seeds once, AYN Style for upgrades and Voima Style for fresh installs`() {
-        fun prefs(): PanelPrefs {
-            val ce = InMemorySharedPreferences()
-            val de = InMemorySharedPreferences()
-            return PanelPrefs(ceProvider = { ce }, deProvider = { de }, isUserUnlocked = { true })
-        }
-
-        val upgrade = prefs()
-        upgrade.seedPanelStyle(onboardingDone = true)
-        assertEquals(PanelStyle.AYN, upgrade.panelStyle)
-
-        val fresh = prefs()
-        fresh.seedPanelStyle(onboardingDone = false)
-        assertEquals(PanelStyle.VOIMA, fresh.panelStyle)
-
-        // Later starts never overwrite a stored or chosen style.
-        fresh.panelStyle = PanelStyle.AYN
-        fresh.seedPanelStyle(onboardingDone = false)
-        assertEquals(PanelStyle.AYN, fresh.panelStyle)
-        upgrade.seedPanelStyle(onboardingDone = false)
-        assertEquals(PanelStyle.AYN, upgrade.panelStyle)
+    fun `a new panel is in AYN Style, and a chosen style stays`() {
+        val ce = InMemorySharedPreferences()
+        fun prefs() = PanelPrefs(ceProvider = { ce }, deProvider = { InMemorySharedPreferences() }, isUserUnlocked = { true })
+        assertEquals(PanelStyle.AYN, prefs().panelStyle)
+        prefs().panelStyle = PanelStyle.VOIMA
+        assertEquals(PanelStyle.VOIMA, prefs().panelStyle)
     }
 
     @Test

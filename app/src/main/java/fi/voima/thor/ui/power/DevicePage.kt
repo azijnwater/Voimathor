@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.power
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import fi.voima.thor.ui.percent
@@ -7,13 +9,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -35,7 +34,6 @@ import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -67,28 +65,13 @@ private fun DeviceReadings(r: DeviceReport) {
     Section(str(R.string.storage)) {
         val s = r.storage
         val ctx = LocalContext.current
-        val scope = rememberCoroutineScope()
         val settings = remember(ctx) { VoimaSettings.get(ctx) }
         val appSettings by settings.state.collectAsState()
-        var diagStatus by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(appSettings.stopWifiDebugLog) {
-            diagStatus = withContext(Dispatchers.IO) { WifiDebugLog.status() }
-        }
-        val diagDetail = when (diagStatus) {
-            "stopped" -> str(R.string.stopped_saves_1_gb_h_of_flash_writes)
-            "running" -> str(R.string.running_1_gb_h_of_firmware_flash_writes)
-            else -> str(R.string.saves_1_gb_h_of_firmware_flash_writes)
-        }
         SettingRow(s.wearText) { s.wear?.let { StatusDot(if (it <= 3) Status.OK else if (it <= 7) Status.WARN else Status.ERROR) } }
         ValueRow(str(R.string.written_since_setup), s.writtenText)
-        ToggleRow(str(R.string.stop_wi_fi_debug_logging), appSettings.stopWifiDebugLog, diagDetail) { stop ->
+        ToggleRow(str(R.string.stop_wi_fi_debug_logging), appSettings.stopWifiDebugLog, str(R.string.saves_1_gb_h_of_firmware_flash_writes)) { stop ->
             settings.update { it.copy(stopWifiDebugLog = stop) }
-            WifiDebugLog.applySetting(ctx) {
-                scope.launch {
-                    delay(150)
-                    diagStatus = withContext(Dispatchers.IO) { WifiDebugLog.status() }
-                }
-            }
+            WifiDebugLog.applySetting(ctx)
         }
     }
     Section(str(R.string.charging_2)) {
@@ -142,5 +125,5 @@ internal fun PowerDiagnosticsRow() {
             ctx.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Voimathor power", text))
             ctx.toast(str(R.string.diagnostics_copied_2))
         }
-    }) { ActionPill(str(R.string.copy)) }
+    }, icon = Icons.Rounded.ContentCopy) { ActionPill(str(R.string.copy)) }
 }

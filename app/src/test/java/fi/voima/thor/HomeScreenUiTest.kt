@@ -82,7 +82,7 @@ class HomeScreenUiTest {
     fun missingReadingsShowAnEnDashAndFanSummaryReadsProfileFirst() {
         val empty = PowerSample()
         assertEquals(listOf("–", "–", "–", "–"), homeStats(empty).map { it.second })
-        assertEquals("Auto, 38%", homeFanSummary(empty.copy(fanPercent = 38), FanMode.AUTO))
+        assertEquals("Auto, 38%", homeFanSummary(empty.copy(fanPercent = 38), "Auto"))
         assertEquals(null, homeFanSummary(empty, null))
     }
 }

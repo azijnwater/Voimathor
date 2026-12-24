@@ -40,10 +40,7 @@ class SetupStarterTilesTest {
         listOf(TileOrder.KEY_ORDER, TileOrder.KEY_DISABLED, TileOrder.KEY_KNOWN).forEach(runtime.prefs::remove)
         Assistant.clearMigrationFlags(app)
         // What the service does as soon as setup shows the panel.
-        runtime.onRequestShowForSetupPreview = {
-            Assistant.placeReplayTile(app)
-            true
-        }
+        runtime.onRequestShowForApp = { Assistant.placeReplayTile(app) }
 
         rule.mainClock.autoAdvance = false
         rule.setContent {
@@ -56,13 +53,14 @@ class SetupStarterTilesTest {
         try {
             assertTrue("the panel was asked to show", runtime.setupPreviewActive.value)
             assertEquals("the order too", STARTER_TILE_KEYS, runtime.getTileOrderState().enabledKeys())
-            assertFalse(runtime.showNetworkSpeed || runtime.showFrameTimeGraph)
+            assertFalse(runtime.showNetworkSpeed || runtime.showLedBrightnessSlider)
+            assertTrue(runtime.showFrameTimeGraph)
             assertTrue("new players can find Edit", runtime.showEditButton)
         } finally {
-            runtime.onRequestShowForSetupPreview = null
+            runtime.onRequestShowForApp = null
             runtime.resetTileOrder()
             runtime.showNetworkSpeed = true
-            runtime.showFrameTimeGraph = true
+            runtime.showLedBrightnessSlider = true
         }
     }
 
@@ -87,6 +85,6 @@ class SetupStarterTilesTest {
         assertFalse("a rerun without a saved order", seedStarterPanelIfFresh(app, core, runtime))
         core.settings.update { it.copy(onboardingDone = false) }
         assertEquals(tiles, runtime.getTileOrderState())
-        assertTrue(runtime.showNetworkSpeed && runtime.showFrameTimeGraph)
+        assertTrue(runtime.showNetworkSpeed && runtime.showLedBrightnessSlider)
     }
 }

@@ -37,13 +37,13 @@ private class FakeRuntime : SleepRuntime {
 @RunWith(RobolectricTestRunner::class)
 class SleepControlTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
-    private val store = SleepSettingsStore.open(context)
+    private val store = SleepSettingsStore.open(context).apply { update { SleepSettings() } }
     private val checks = FakeChecks()
     private val runtime = FakeRuntime()
     private val control = SleepControl(store, checks, runtime)
 
     @Test fun aSetterStoresAndHandsTheChangeToTheRuntime() {
-        assertNull(control.setEnabled(true))
+        control.setEnabled(true)
         control.setWifiOff(true)
         assertEquals(SleepSettings(enabled = true, wifiOff = true), store.value)
         assertEquals(
@@ -59,14 +59,10 @@ class SleepControlTest {
         val pick = SleepSettings(enabled = true, deepDoze = true, batterySaverOn = true, wifiOff = true)
         val before = SleepSettings(delayMs = 5_000, lidStayAsleep = true)
         store.update { before }
-        checks.lidSensor = false
-        assertEquals(SleepControl.LID_SENSOR_MISSING, control.applySetup(pick))
-        assertEquals(before, store.value)
-        checks.lidSensor = true
-        assertNull(control.applySetup(pick))
+        control.applySetup(pick)
         val after = pick.copy(delayMs = 5_000, lidStayAsleep = true)
         assertEquals(listOf(before to after), runtime.changes)
-        assertNull(control.applySetup(SleepSettings()))
+        control.applySetup(SleepSettings())
         assertEquals(after.copy(enabled = false), store.value)
     }
 
@@ -87,15 +83,11 @@ class SleepControlTest {
         assertTrue(runtime.changes.isEmpty())
     }
 
-    @Test fun manageSleepWithLidProtectionAndNoSensorIsRefused() {
+    @Test fun aMissingLidSensorDoesNotHoldBackSleep() {
         store.update { it.copy(lidStayAsleep = true) }
         checks.lidSensor = false
-        assertEquals("Lid sensor not found. Turn off the lid option or Force SELinux.", control.setEnabled(true))
-        assertFalse(store.value.enabled)
-        assertTrue(runtime.changes.isEmpty())
-        // Turning it off is always allowed, and without the lid option the sensor doesn't matter.
-        store.update { it.copy(lidStayAsleep = false) }
-        assertNull(control.setEnabled(true))
+        control.setEnabled(true)
+        assertTrue(store.value.enabled)
     }
 
     @Test fun lidProtectionNeedsTheSensor() {
@@ -154,7 +146,7 @@ class SleepControlTest {
         control.setEnabled(true)
         assertEquals("On", control.summary())
         runtime.pending = listOf(Item.WIFI)
-        assertEquals("On, restore pending", control.summary())
+        assertEquals("On, some things not put back", control.summary())
         checks.standalone = true
         assertEquals("Off: another sleep app is installed", control.summary())
     }

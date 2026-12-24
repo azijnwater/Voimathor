@@ -166,7 +166,7 @@ class MediaIslandTest {
         player.release()
     }
 
-    /** "Show playback controls" is stored before Android asks for access, with the panel open on the other screen. */
+    /** "Show music controls" is stored before Android asks for access, with the panel open on the other screen. */
     @Test fun anOpenPanelStartsListeningOnceAccessIsAllowed() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val player = MediaSession(context, "Test player")
@@ -358,7 +358,7 @@ class MediaIslandTest {
         rule.onNodeWithTag("media_island").performClick()
         settle()
         rule.onNodeWithText("Playing on Kitchen").assertIsDisplayed()
-        key(Key.ButtonA)
+        rule.onNodeWithContentDescription("Pause").performClick()
         assertEquals(listOf(MediaCommand.PLAY_PAUSE), commands)
         rule.onNodeWithContentDescription("Audio output").performClick()
         settle()

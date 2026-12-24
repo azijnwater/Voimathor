@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.keyboard
 
+import java.text.BreakIterator
+
 /** What the Enter key says and does. */
 enum class EnterAction { NEW_LINE, GO, SEARCH, SEND, NEXT, DONE, PREVIOUS }
 
@@ -12,6 +14,8 @@ data class TextFieldInfo(
     /** The field takes suggestions: never a password, an address or one that asked for none. */
     val suggest: Boolean = false,
     val enter: EnterAction = EnterAction.NEW_LINE,
+    /** The field holds several lines, so a new line is text and not a key. */
+    val lines: Boolean = false,
 ) {
     /** Letters go into the field as text. Without a field they are keys of the virtual keyboard. */
     val takesText: Boolean get() = kind != FieldKind.NONE
@@ -24,8 +28,13 @@ interface TypingSink {
 
     /** Removes [count] characters before the cursor. */
     fun deleteBefore(count: Int)
-    fun backspace()
+
+    /** Removes what is selected, or the last character, which takes [count] chars; 0 when what is there isn't known. */
+    fun backspace(count: Int)
     fun enter(action: EnterAction)
+
+    /** Hands over the text before the cursor as the app has it now, or null when it doesn't say. */
+    fun textBefore(then: (String?) -> Unit) = then(null)
 
     /** A key of the virtual keyboard. */
     fun key(scan: Int, down: Boolean)
@@ -174,8 +183,9 @@ class Typist(private val sink: TypingSink, private val onChange: () -> Unit = {}
             before = before.dropLast(taken.second.length)
             remember(taken.first)
         } else if (field.takesText) {
-            sink.backspace()
-            before = before.dropLast(if (before.length > 1 && before.last().isLowSurrogate()) 2 else 1)
+            val last = lastCharacter()
+            sink.backspace(last)
+            before = before.dropLast(last)
         } else {
             sink.key(Scan.BACKSPACE, true)
             sink.key(Scan.BACKSPACE, false)
@@ -243,6 +253,14 @@ class Typist(private val sink: TypingSink, private val onChange: () -> Unit = {}
 
     fun pick(index: Int) {
         val picked = suggestions.getOrNull(index) ?: return
+        val asTyped = before
+        val on = field
+        // A field with a limit drops letters without a word, so only what is really in it may go.
+        sink.textBefore { text -> if (before == asTyped && field == on) replaceWord(picked, text) }
+    }
+
+    private fun replaceWord(picked: String, inField: String?) {
+        if (inField != null) before = inField.takeLast(KEEP)
         val typed = word
         sink.deleteBefore(typed.length)
         sink.commit("$picked ")
@@ -252,6 +270,15 @@ class Typist(private val sink: TypingSink, private val onChange: () -> Unit = {}
         clearSuggestions()
         autoShift()
         onChange()
+    }
+
+    /** How many chars the last character takes: an emoji can be made of many. */
+    private fun lastCharacter(): Int {
+        if (before.isEmpty()) return 0
+        val breaks = BreakIterator.getCharacterInstance()
+        breaks.setText(before)
+        breaks.last()
+        return before.length - breaks.previous()
     }
 
     private fun combine(text: String) {

@@ -64,10 +64,9 @@ class LightsStepUiTest {
 
     private val ember = Presets.BUILT_INS.first { it.name == "Ember" }.look
 
-    @Test fun thorsOwnIsSelectedWhileManageLightsIsOffAndNothingRunsUntilAChange() {
+    @Test fun noPresetIsSelectedWhileManageLightsIsOffAndNothingRunsUntilAChange() {
         val lights = fresh()
         show()
-        rule.onNodeWithText("Thor's own").assertIsSelected()
         rule.onNodeWithText(Presets.MY_COLOURS).assertIsNotSelected()
         rule.onNodeWithText("Ember").assertIsNotSelected()
         rule.onNodeWithText("Your sticks change as you pick.").assertExists()
@@ -84,28 +83,11 @@ class LightsStepUiTest {
         show()
         tap("Ember")
         rule.onNodeWithText("Ember").assertIsSelected()
-        rule.onNodeWithText("Thor's own").assertIsNotSelected()
         rule.runOnIdle {
             assertTrue(lights.settings.manage)
             assertTrue(lights.settings.look.shows(ember))
             assertTrue(lights.sys.log.toString(), lights.sys.log.any { it.startsWith("look STATIC #ffFF5A00,#ffFF1E00") })
             assertEquals("Ember", lightsChoice(lights.core.state.value))
-        }
-    }
-
-    @Test fun thorsOwnHandsBack() {
-        val lights = fresh()
-        show()
-        tap("Ember")
-        // The player's frames, as the helper writes them.
-        lights.sys.keys[LightSettings.KEY_COLOR] = "#ffFF5A00,#ffFF1E00"
-        tap("Thor's own")
-        rule.onNodeWithText("Thor's own").assertIsSelected()
-        rule.runOnIdle {
-            assertFalse(lights.settings.manage)
-            assertEquals(FakeLightsSystem.OWNER, lights.sys.keys[LightSettings.KEY_COLOR])
-            assertTrue(lights.core.store.ledger.isEmpty)
-            assertEquals("Thor's own", lightsChoice(lights.core.state.value))
         }
     }
 

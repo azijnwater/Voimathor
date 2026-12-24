@@ -19,7 +19,10 @@ enum class FanMode(val value: Int) {
 
     companion object {
         /** The owner's profile order, everywhere a fan profile is picked. */
-        val PROFILES: List<FanMode> = listOf(AUTO, PERFORMANCE, BALANCED, QUIET, CUSTOM)
+        val PROFILES: List<FanMode> = listOf(AUTO, QUIET, BALANCED, PERFORMANCE, CUSTOM)
+
+        /** Everything the panel's Fan menu can offer, in its order. It starts with [PROFILES]. */
+        val PANEL_MENU: List<FanMode> = PROFILES + STOCK + OFF
 
         fun of(value: Int): FanMode? = entries.firstOrNull { it.value == value }
 

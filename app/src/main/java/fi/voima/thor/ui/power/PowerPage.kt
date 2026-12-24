@@ -143,10 +143,16 @@ internal fun <T> rememberDebounced(source: T, delayMs: Long = 600, commit: (T) -
     val backing = remember { mutableStateOf(source) }
     val syncedSource = remember { mutableStateOf(source) }
     val dirty = remember { mutableStateOf(false) }
+    // What this page saved last and hasn't seen come back yet: its return must not undo an edit made meanwhile.
+    val saved = remember { mutableStateOf<Saved<T>?>(null) }
     if (source != syncedSource.value) {
         syncedSource.value = source
-        backing.value = source
-        dirty.value = false
+        val own = saved.value?.let { it.value == source } == true
+        saved.value = null
+        if (!own) {
+            backing.value = source
+            dirty.value = false
+        }
     }
     val state = remember {
         object : MutableState<T> {
@@ -167,6 +173,7 @@ internal fun <T> rememberDebounced(source: T, delayMs: Long = 600, commit: (T) -
             delay(delayMs)
             if (dirty.value && backing.value != latestSource) {
                 dirty.value = false
+                saved.value = Saved(backing.value)
                 onCommit(backing.value)
             }
         }
@@ -181,6 +188,8 @@ internal fun <T> rememberDebounced(source: T, delayMs: Long = 600, commit: (T) -
     }
     return state
 }
+
+private class Saved<T>(val value: T)
 
 /** The hotter of the CPU and GPU temperatures, the one the fan follows. */
 internal fun hotter(cpuC: Int?, gpuC: Int?): Int? = listOfNotNull(cpuC, gpuC).maxOrNull()

@@ -90,6 +90,7 @@ data class SleepSession(
     val preciseDrainPercent: Double? = null,
     val startChargeUah: Long? = null,
     val endChargeUah: Long? = null,
+    val wokenBy: WokenBy? = null,
 ) {
     /** Didn't charge and lasted at least 3 hours. */
     val counts: Boolean get() = !charged && durationMs >= MIN_COUNTED_MS
@@ -223,17 +224,25 @@ interface SessionStore {
 }
 
 /**
- * Battery sessions: one from each real screen-off to the next real wake. Called from the lid thread and the
+ * Battery sessions: one from each real screen-off to the next real wake, split where the charger goes in or out. Called from the lid thread and the
  * facade, so every entry point is synchronized.
  */
 class BatterySessions(private val store: SessionStore, private val source: BatterySource) {
     private var falseWakeThisScreenOn = false
+
+    private companion object {
+        const val SPLIT_MS = 10_000L
+    }
 
     /** A real screen-off. Starts a session unless one is open (a false wake doesn't end it). */
     @Synchronized fun screenOff() {
         falseWakeThisScreenOn = false
         if (store.loadOpen() != null) return
         val now = source.read()
+        begin(now)
+    }
+
+    private fun begin(now: BatteryNow) {
         val percent = now.percent ?: return
         store.saveOpen(
             OpenSession(
@@ -259,18 +268,43 @@ class BatterySessions(private val store: SessionStore, private val source: Batte
         return true
     }
 
+    /** Charger in: a part that already counts is saved as a sleep of its own, so the charging doesn't throw it away. */
     @Synchronized fun powerConnected() {
-        store.loadOpen()?.takeIf { !it.charged }?.let { store.saveOpen(it.copy(charged = true)) }
+        val open = store.loadOpen()?.takeIf { !it.charged } ?: return
+        val now = source.read()
+        val done = BatteryMath.finish(open, now.copy(charging = false), source.wall(), source.elapsed(), source.uptime())
+        if (done?.counts == true) {
+            save(done)
+            begin(now.copy(charging = true))
+        } else {
+            store.saveOpen(open.copy(charged = true))
+        }
     }
 
-    /** A real wake: finish and save the open session. */
-    @Synchronized fun realWake() {
-        falseWakeThisScreenOn = false
-        val open = store.loadOpen() ?: return
-        val done = BatteryMath.finish(open, source.read(), source.wall(), source.elapsed(), source.uptime())
-        if (done != null) store.saveHistory(BatteryMath.keep(listOf(done) + store.loadHistory(), source.wall()))
-        store.saveOpen(null)
+    /** Charger out: the sleep on battery is measured from here. */
+    @Synchronized fun powerDisconnected() {
+        if (store.loadOpen()?.charged == true) begin(source.read().copy(charging = false))
     }
+
+    /** A real wake: finish and save the open session. Returns when the sleep it ended was over, for [wokenBy]. */
+    @Synchronized fun realWake(): Long? {
+        falseWakeThisScreenOn = false
+        val open = store.loadOpen() ?: return null
+        val done = BatteryMath.finish(open, source.read(), source.wall(), source.elapsed(), source.uptime())
+        store.saveOpen(null)
+        // The charger that woke the Thor split the session a moment before: what it ended is the part before it.
+        val split = store.loadHistory().maxByOrNull { it.endedAt }?.takeIf { open.startedAt - it.endedAt in 0..SPLIT_MS }
+        if (split != null && (done == null || done.durationMs < SPLIT_MS)) return split.endedAt
+        if (done != null) save(done)
+        return done?.endedAt
+    }
+
+    /** Adds what ended the sleep that was over at [endedAt]. */
+    @Synchronized fun wokenBy(endedAt: Long, by: WokenBy) =
+        store.saveHistory(store.loadHistory().map { if (it.endedAt == endedAt) it.copy(wokenBy = by) else it })
+
+    private fun save(done: SleepSession) =
+        store.saveHistory(BatteryMath.keep(listOf(done) + store.loadHistory(), source.wall()))
 
     /** Manage sleep stopped: a session it can't finish is dropped rather than closed days later. */
     @Synchronized fun abandon() {

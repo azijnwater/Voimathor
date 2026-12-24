@@ -8,7 +8,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.replay.SaveFolderRows
-import fi.voima.thor.replay.ShortcutsSection
 import fi.voima.thor.replay.Replay
 import fi.voima.thor.replay.ReplaySettingsRows
 import fi.voima.thor.ui.AppRoute
@@ -45,7 +44,6 @@ fun CaptureScreen() {
         update = replay.settings::update,
     )
     ScreenshotSection(panel, snap, layout, locate)
-    ShortcutsSection(prefs, replay.settings::update)
     SaveFolderRows(prefs, replay.settings::update)
 }
 

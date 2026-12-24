@@ -33,6 +33,9 @@ interface SleepSteps {
     /** Step 3: why sleep must not run now. Empty means go. */
     fun conditionFailures(): List<String> = emptyList()
 
+    /** After a failed check: how long until time or the battery level could let sleep run, or null when only an event can. */
+    fun recheckInMs(): Long? = null
+
     /** Step 5, Wi-Fi still on. False means the Thor woke during it: the cycle is abandoned. */
     fun beforeSleepSync(log: MutableList<String>): Boolean = true
 
@@ -65,6 +68,7 @@ class CoreSteps(
     private val apps: SleepSteps = SleepSteps.None,
 ) : SleepSteps by apps {
     override fun conditionFailures() = conditions.failures()
+    override fun recheckInMs() = conditions.recheckInMs()
     override fun isFalseWake() = lid.isFalseWake()
     override fun onFalseWake() = lid.onFalseWake()
     override fun giveBack(record: CycleRecord, log: MutableList<String>) {
@@ -88,6 +92,8 @@ class SleepCycle(
     private val steps: SleepSteps = SleepSteps.None,
     private val doze: DeepDoze? = null,
     private val game: GameFreeze? = null,
+    private val apps: AppsFreeze? = null,
+    private val emptyBattery: EmptyBattery? = null,
 ) {
     /** Called once a cycle passes its conditions, never for a skipped or cancelled one. */
     @Volatile var onSleepStarted: (() -> Unit)? = null
@@ -96,8 +102,10 @@ class SleepCycle(
 
     private var running = false
     private var delayPending = false
-    /** A false wake thawed the paused game: the screen-off that ends it pauses the game again. */
-    private var refreezeGame = false
+    /** The conditions held this sleep back. They are checked again on unplugging and after [SleepSteps.recheckInMs]. */
+    private var skipped = false
+    /** A false wake thawed what was paused: the screen-off that ends it pauses it again. */
+    private var refreeze = false
 
     val state: CycleState get() = record.state
 
@@ -117,7 +125,8 @@ class SleepCycle(
                 giveBackAll(lines)
                 log.write(LogKind.RECOVERY, lines)
             }
-            device.screenOn() || s.active -> Unit
+            device.screenOn() -> Unit
+            s.active -> emptyBattery?.plan()
             else -> beginDelay()
         }
     }
@@ -125,8 +134,10 @@ class SleepCycle(
     /** Manage sleep turned off: cancel a pending delay and give back everything recorded. An active cycle ends here. */
     @Synchronized fun stop() {
         running = false
-        refreezeGame = false
+        refreeze = false
+        skipped = false
         cancelDelay()
+        emptyBattery?.cancel()
         if (record.state.active) fire(onRealWake)
         if (!record.state.exists) return
         if (record.changes.isEmpty()) {
@@ -140,7 +151,7 @@ class SleepCycle(
 
     @Synchronized fun screenOff() {
         if (!running || device.screenOn()) return
-        if (record.state.active) return pauseGameAgain()
+        if (record.state.active) return freezeAgain()
         if (delayPending) return
         beginDelay()
     }
@@ -154,20 +165,22 @@ class SleepCycle(
 
     @Synchronized fun screenOn() {
         if (!running || !device.screenOn()) return
-        // A frozen game that gets a touch stops answering, so it is thawed before anything else, false wakes included.
+        // A frozen app that gets a touch stops answering, so it is thawed before anything else, false wakes included.
         val lines = mutableListOf<String>()
-        val thawTried = Item.GAME in record.changes
-        if (thawTried) game?.giveBack(record, lines)
+        val thawTried = Item.GAME in record.changes || Item.APPS in record.changes
+        if (thawTried) thaw(lines)
         if (steps.isFalseWake()) {
             if (lines.isNotEmpty()) {
-                refreezeGame = record.state.active
+                refreeze = record.state.active
                 log.write(LogKind.LID, listOf("Screen on with the lid closed") + lines)
             }
             return steps.onFalseWake()
         }
-        refreezeGame = false
+        refreeze = false
         fire(onRealWake)
-        val wokeInDelay = delayPending
+        emptyBattery?.cancel()
+        val wokeInDelay = delayPending && !skipped
+        skipped = false
         cancelDelay()
         if (!record.state.exists) {
             if (lines.isNotEmpty()) log.write(LogKind.WAKE, lines)
@@ -185,6 +198,25 @@ class SleepCycle(
         if (!device.screenOn()) screenOff()
     }
 
+    /** The alarm of [EmptyBattery] fired. */
+    @Synchronized fun batteryCheckDue() {
+        if (!running || !record.state.active) return
+        // A false wake: the Thor goes back to sleep.
+        if (device.screenOn()) {
+            emptyBattery?.plan()
+            return
+        }
+        val off = emptyBattery?.look { percent ->
+            // Thawed first, so a game or an app gets Android's warning that it is about to stop.
+            val lines = mutableListOf("Battery at $percent%, turning the Thor off")
+            refreeze = Item.GAME in record.changes || Item.APPS in record.changes
+            thaw(lines)
+            log.write(LogKind.SLEEP, lines)
+        }
+        // The charger came, or the Thor could not be turned off.
+        if (off != true) freezeAgain()
+    }
+
     /** Android drops Battery Saver while plugged in, so sleep gives its own back at once. */
     @Synchronized fun powerConnected() {
         if (!running || !record.state.active) return
@@ -195,9 +227,16 @@ class SleepCycle(
     }
 
     @Synchronized fun powerDisconnected() {
-        if (!running || !record.state.active || device.screenOn() || !settings().batterySaverOn) return
+        if (!running || device.screenOn()) return
+        if (skipped) {
+            cancelDelay()
+            return beginDelay()
+        }
+        if (record.state.active) emptyBattery?.plan()
+        if (!record.state.active || !settings().batterySaverOn) return
         if (Item.BATTERY_SAVER in record.changes) return
         val lines = mutableListOf("Unplugged")
+        apply(Item.SAVER_THEME, false, lines)
         apply(Item.BATTERY_SAVER, true, lines)
         log.write(LogKind.SLEEP, lines)
     }
@@ -216,6 +255,14 @@ class SleepCycle(
         if (record.state.active || game == null || Item.GAME !in record.changes) return
         val lines = mutableListOf("Pause the game switched off")
         game.giveBack(record, lines)
+        log.write(LogKind.RECOVERY, lines)
+    }
+
+    /** An app taken off the list while awake: apps left paused by a failed thaw are thawed now. */
+    @Synchronized fun pausedAppsChanged() {
+        if (record.state.active || apps == null || Item.APPS !in record.changes) return
+        val lines = mutableListOf("Paused apps changed")
+        apps.giveBack(record, lines)
         log.write(LogKind.RECOVERY, lines)
     }
 
@@ -243,7 +290,16 @@ class SleepCycle(
     /** Steps 3 to 10. Entries left from a pending restore stay in the record and are given back at the next wake. */
     private fun goToSleep() {
         val failures = steps.conditionFailures()
-        if (failures.isNotEmpty()) return log.write(LogKind.SLEEP, listOf("Sleep skipped") + failures)
+        if (failures.isNotEmpty()) {
+            if (!skipped) log.write(LogKind.SLEEP, listOf("Sleep skipped") + failures)
+            skipped = true
+            steps.recheckInMs()?.let {
+                delayPending = true
+                timer.schedule(it, DelayKind.ALARM)
+            }
+            return
+        }
+        skipped = false
 
         record.setActive(true)
         fire(onSleepStarted)
@@ -261,9 +317,19 @@ class SleepCycle(
         if (wifiWillChange || saverWillChange) steps.waitForAppsToStop()
 
         val wanted = buildList {
-            if (s.batterySaverOn) add(Item.BATTERY_SAVER to true)
-            if (s.wifiOff) add(Item.WIFI to false)
-            if (s.bluetoothOff) add(Item.BLUETOOTH to false)
+            if (s.batterySaverOn) {
+                add(Item.SAVER_THEME to false)
+                add(Item.BATTERY_SAVER to true)
+            }
+            // Before the radios: a radio that goes off with its scanning on stays half awake for it.
+            if (s.wifiOff) {
+                add(Item.WIFI_SCAN to false)
+                add(Item.WIFI to false)
+            }
+            if (s.bluetoothOff) {
+                add(Item.BLUETOOTH_SCAN to false)
+                add(Item.BLUETOOTH to false)
+            }
             if (s.locationOff) add(Item.LOCATION to false)
         }
         var woke = false
@@ -272,36 +338,56 @@ class SleepCycle(
                 woke = true
                 break
             }
+            if (item == Item.SAVER_THEME && (device.pluggedIn() || switches.batterySaver.read() != false)) continue
             if (item == Item.BATTERY_SAVER && device.pluggedIn()) lines += "Battery Saver not turned on: charging"
             else apply(item, on, lines)
         }
         if (!woke && s.deepDoze && doze != null) {
             if (device.screenOn()) woke = true else doze.apply(record, lines)
         }
-        if (!woke && s.pauseGame && game != null) {
-            if (device.screenOn()) woke = true else game.apply(record, lines)
+        if (!woke && (s.pauseGame || s.pausedApps.isNotEmpty())) {
+            // Android tells apps one by one that the screen went off, and waits up to 10 s for a frozen one to answer.
+            pause.ms(SCREEN_OFF_TOLD_MS)
+            if (device.screenOn()) woke = true else freeze(s, lines)
         }
         if (woke) lines += "Woke before everything was changed"
         log.write(LogKind.SLEEP, lines.ifEmpty { listOf("Asleep, nothing to change") })
+        if (!woke) emptyBattery?.plan()
     }
 
-    /** The false wake is over and the cycle goes on: the game it thawed is paused again. */
-    private fun pauseGameAgain() {
-        if (!refreezeGame) return
-        refreezeGame = false
-        if (!settings().pauseGame || game == null) return
+    /** The false wake is over and the cycle goes on: what it thawed is paused again. */
+    private fun freezeAgain() {
+        if (!refreeze) return
+        refreeze = false
+        val s = settings()
+        if (!s.pauseGame && s.pausedApps.isEmpty()) return
+        pause.ms(SCREEN_OFF_TOLD_MS)
+        if (device.screenOn()) {
+            refreeze = true
+            return
+        }
         val lines = mutableListOf("Back to sleep")
-        game.apply(record, lines)
+        freeze(s, lines)
         log.write(LogKind.SLEEP, lines)
     }
 
+    private fun freeze(s: SleepSettings, lines: MutableList<String>) {
+        if (s.pauseGame) game?.apply(record, lines)
+        if (s.pausedApps.isNotEmpty()) apps?.apply(record, s.pausedApps, lines)
+    }
+
+    private fun thaw(lines: MutableList<String>) {
+        game?.giveBack(record, lines)
+        apps?.giveBack(record, lines)
+    }
+
     private fun apply(item: Item, on: Boolean, lines: MutableList<String>) {
-        switches[item]?.let { record.change(item, it, on, lines) }
+        switches[item]?.let { record.change(item, it, on, if (item in Item.PART_OF_A_RADIO) mutableListOf() else lines) }
     }
 
     /** Ends the cycle and gives back every entry. What can't be given back stays as a pending restore. */
     private fun giveBackAll(lines: MutableList<String>, thawTried: Boolean = false) {
-        if (!thawTried) game?.giveBack(record, lines)
+        if (!thawTried) thaw(lines)
         for (item in Item.SWITCHES) record.changes[item]?.let { restoreSwitch(item, it, lines) }
         doze?.giveBack(record, lines)
         steps.giveBack(record, lines)
@@ -311,7 +397,7 @@ class SleepCycle(
     }
 
     private fun restoreSwitch(item: Item, change: Change, lines: MutableList<String>) {
-        switches[item]?.let { record.restore(item, change, it, pause, lines) }
+        switches[item]?.let { record.restore(item, change, it, pause, if (item in Item.PART_OF_A_RADIO) mutableListOf() else lines) }
     }
 
     private fun fire(hook: (() -> Unit)?) {
@@ -321,6 +407,7 @@ class SleepCycle(
     companion object {
         const val ALARM_FROM_MS = 60_000L
         const val RESTORE_TRIES = 3
+        const val SCREEN_OFF_TOLD_MS = 1_000L
         const val RESTORE_GAP_MS = 1_000L
     }
 }

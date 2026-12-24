@@ -81,7 +81,7 @@ class ReplaySettingsUiTest {
         rule.waitForIdle()
         assertTrue("Down reaches Quality, got ${focusedText()}", focusedText() in ReplayQuality.entries.map { it.label })
         rule.onNodeWithText("720p60").requestFocus()
-        rule.onNodeWithText("720p60").performKeyInput { pressKey(Key.DirectionLeft); pressKey(Key.DirectionCenter) }
+        rule.onNodeWithText("720p60").performKeyInput { pressKey(Key.DirectionRight); pressKey(Key.DirectionCenter) }
         rule.runOnIdle { assertEquals(ReplayQuality.P1080_60, prefs.quality) }
 
         rule.onNodeWithText("1080p60").performKeyInput { pressKey(Key.DirectionDown) }
@@ -133,7 +133,7 @@ class ReplaySettingsUiTest {
     @Test fun aFailureSaysHowToFixIt() {
         show(ReplayState.Failed(ReplayProblem.NoRoot))
         rule.onNodeWithText(ReplayProblem.NoRoot.message).assertExists()
-        assertTrue(ReplayProblem.NoRoot.message.contains("Permissions and setup"))
+        assertTrue(ReplayProblem.NoRoot.message.contains("Permissions"))
         assertEquals(1, rule.onAllNodes(hasText("Instant replay")).fetchSemanticsNodes().size)
     }
 
@@ -153,14 +153,18 @@ class ReplaySettingsUiTest {
         rule.onAllNodesWithText("Open Permissions").assertCountEquals(0)
     }
 
+    /** With replay off there is nothing to clear. */
+    @Test fun audioSaysNothingAboutClearingWhileReplayIsOff() {
+        show(ReplayState.Off)
+        rule.onAllNodesWithText("Turn Instant replay off", substring = true).assertCountEquals(0)
+    }
+
     /** Audio says in words whether the microphone is in the clip and how to clear earlier buffered audio. */
-    @Test fun audioSaysWhetherTheMicIsRecorded() {
-        show()
-        rule.onNodeWithText("Game sound only for new footage. Turn Instant replay off to clear earlier mic audio.").assertExists()
+    @Test fun audioPicksWhetherTheMicIsRecorded() {
+        show(ReplayState.Recording)
         rule.onNodeWithText("Game + mic").performClick()
-        rule.onNodeWithText("Game sound and your microphone.").assertExists()
         rule.runOnIdle { assertEquals(ReplayAudio.GAME_AND_MIC, prefs.audio) }
         rule.onNodeWithText("Off").performClick()
-        rule.onNodeWithText("No sound for new footage. Turn Instant replay off to clear buffered clips.").assertExists()
+        rule.runOnIdle { assertEquals(ReplayAudio.OFF, prefs.audio) }
     }
 }

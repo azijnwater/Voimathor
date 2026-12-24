@@ -51,14 +51,12 @@ import fi.voima.thor.power.games.ShellTopScreen
 import fi.voima.thor.power.games.UsageStatsEvents
 import fi.voima.thor.core.helper.HelperClient
 import fi.voima.thor.core.helper.HelperOwner
-import fi.voima.thor.core.helper.HelperPush
 import fi.voima.thor.core.helper.HelperStatus
 import fi.voima.thor.power.overlay.PowerOverlays
 import fi.voima.thor.power.store.PowerStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -201,16 +199,14 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     val sample = sampler.sample
     val sampleWithRpm = sampler.sampleWithRpm
 
-    private val _capturing = MutableStateFlow(false)
-
-    /** True while the helper waits for the next button chord for the quick-menu shortcut. */
-    val capturing: StateFlow<Boolean> = _capturing.asStateFlow()
+    /** Setup is at its power step: what the player picks there runs at once, not only when setup is finished. */
+    @Volatile private var forSetup = false
 
     private val env = object : PowerEnv {
         override fun blocked() = PowerGate.check(
             model = Thor.model(),
             standalone = standaloneInstalled(app),
-            setupDone = VoimaSettings.get(app).value.onboardingDone,
+            setupDone = forSetup || VoimaSettings.get(app).value.onboardingDone,
         )
         override fun grants() = Grants(UsageStatsEvents.usageAccess(app), Settings.canDrawOverlays(app))
         override fun screenHz() = this@PowerHost.screenHz()
@@ -229,11 +225,6 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
             store, EngineControlOf(engine), env, helperStatus, auto.status, game, tables, sampler.live, scope, ::firstStart,
             reads = deviceFacts,
         )
-        scope.launch {
-            client.pushes.filter { it is HelperPush.Chord }.collect {
-                onChordPush((it as HelperPush.Chord).codes)
-            }
-        }
         scope.launch {
             systemIntFlow(FanPlans.KEY_MODE).collect {
                 vendorFanModeFlow.value = it
@@ -280,9 +271,14 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         return ok
     }
 
+    fun startForSetup(): Boolean {
+        forSetup = true
+        return start()
+    }
+
     /** Resets power settings, learned Auto memory, and stops active overlays / engine management. */
     fun reset() {
-        cancelCapture(notifyHelper = true)
+        forSetup = false
         autoMemory.clear()
         core.reset()
         main.post { surfaces(false) }
@@ -332,60 +328,17 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         runCatching { pm.setComponentEnabledSetting(component, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP) }
     }
 
-    /** One request for a chord. A failure or timeout ends only its own, so a late one leaves a newer request waiting. */
-    private class CaptureAttempt { var timeout: Job? = null }
-
-    private val captureLock = Any()
-    private var attempt: CaptureAttempt? = null
-
-    /** Ends [only], or whichever attempt waits when null. False when that one no longer waits. */
-    private fun endCapture(only: CaptureAttempt? = null, tellHelper: Boolean): Boolean = synchronized(captureLock) {
-        val waiting = attempt ?: return false
-        if (only != null && only !== waiting) return false
-        attempt = null
-        waiting.timeout?.cancel()
-        _capturing.value = false
-        // Posted under the lock, so it can't overtake the start of a newer attempt.
-        if (tellHelper) loop.post { client.capture(false) }
-        true
-    }
-
-    internal fun cancelCapture(notifyHelper: Boolean) {
-        endCapture(tellHelper = notifyHelper && helperStatus.value is HelperStatus.Up)
-    }
-
-    internal fun onChordPush(codes: List<Int>) {
-        if (endCapture(tellHelper = false)) core.setShortcut(codes)
-    }
-
-    /** Asks the helper for the next chord, saved as the shortcut when it comes. False when the helper isn't running. */
-    fun captureShortcut(): Boolean {
-        if (helperStatus.value !is HelperStatus.Up) return false
-        synchronized(captureLock) {
-            attempt?.timeout?.cancel()
-            val mine = CaptureAttempt()
-            attempt = mine
-            _capturing.value = true
-            loop.post { if (client.capture(true).isFailure) endCapture(mine, tellHelper = false) }
-            mine.timeout = scope.launch {
-                delay(CAPTURE_WAIT_MS)
-                endCapture(mine, tellHelper = true)
-            }
-        }
-        return true
-    }
+    fun onMain(block: () -> Unit) { main.post(block) }
 
     /** The overlay, banner and quick-menu windows; [start] starts them on the main thread while power may run. */
     val overlays: PowerOverlays by lazy {
         PowerOverlays.create(
             app, core, sample, banners,
-            combos = client.pushes.filter { it is HelperPush.Combo }.map { },
-            watchShortcut = { codes -> loop.post { client.shortcut(codes) } },
             gameName = facts::label,
         )
     }
 
-    fun panelDelegate(): PanelDelegate = PanelDelegate(core, vendorFanModeFlow, scope)
+    fun panelDelegate(): PanelDelegate = PanelDelegate(core, vendorFanModeFlow, scope, detector::screensSwapped)
 
     /** The Device health readings: read once on collection, the live rows again every 2 s. */
     fun device(): Flow<DeviceReport> = combine(
@@ -411,8 +364,6 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
                         readTables()
                         saveWritesBaseline()
                     }
-                } else {
-                    cancelCapture(notifyHelper = false)
                 }
             }
         }
@@ -624,8 +575,6 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         private const val SCREEN_HZ_CACHE_MS = 3_000L
         private const val DEVICE_LIVE_MS = 2_000L
         private const val ROOT_COMMAND_MAX = 250
-        /** The helper's own capture window is 3 s from the first press; give up waiting well after it. */
-        private const val CAPTURE_WAIT_MS = 10_000L
 
         private fun rootOnly(path: String) = path.startsWith(FanNodes.DIR) || "/kgsl" in path
 

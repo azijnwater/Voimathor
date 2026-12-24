@@ -10,6 +10,7 @@ import android.graphics.fonts.FontFamily as PlatformFamily
 import androidx.annotation.FontRes
 import androidx.compose.ui.text.font.FontFamily
 import fi.voima.thor.R
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The bottom panel's font, on top of its [PanelStyle]. Bundled fonts are variable and SIL OFL 1.1 (NOTICE.md); nothing
@@ -39,17 +40,26 @@ enum class PanelFont(val id: Int, @StringRes private val titleRes: Int, @FontRes
         }
     }
 
-    /** A platform typeface at [bold], for text drawn on a canvas; the system sans-serif when not bundled or unreadable. */
+    private val typefaces = ConcurrentHashMap<Int, Typeface>()
+
+    /**
+     * A platform typeface at [bold], for text drawn on a canvas; the system sans-serif when not bundled or unreadable.
+     * Made once and kept: Android never frees a font's copy of its file.
+     */
     fun typeface(context: Context, bold: Int): Typeface {
-        val drawn = res?.let { r ->
-            runCatching {
-                // A variable font takes its weight from the axis: Typeface.create would leave it at its lightest.
-                val font = PlatformFont.Builder(context.resources, r).setWeight(bold).setFontVariationSettings("'wght' ${weight(bold)}").build()
-                Typeface.CustomFallbackBuilder(PlatformFamily.Builder(font).build()).setStyle(font.style).build()
-            }.getOrNull()
+        val r = res ?: return Typeface.create(Typeface.SANS_SERIF, bold, false)
+        val drawn = typefaces[bold] ?: synchronized(typefaces) {
+            typefaces[bold] ?: load(context, r, bold)?.also { typefaces[bold] = it }
         }
         return drawn ?: Typeface.create(Typeface.SANS_SERIF, bold, false)
     }
+
+    private fun load(context: Context, @FontRes r: Int, bold: Int): Typeface? =
+        runCatching {
+            // A variable font takes its weight from the axis: Typeface.create would leave it at its lightest.
+            val font = PlatformFont.Builder(context.resources, r).setWeight(bold).setFontVariationSettings("'wght' ${weight(bold)}").build()
+            Typeface.CustomFallbackBuilder(PlatformFamily.Builder(font).build()).setStyle(font.style).build()
+        }.getOrNull()
 
     companion object {
         val DEFAULT = STYLE

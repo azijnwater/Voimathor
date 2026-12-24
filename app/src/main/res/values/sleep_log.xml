@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The lines of the sleep log, in the order they are tried: exact ones before those that fit any name. Every language has the same order. -->
+    <string-array name="sleep_log">
+        <item>Restored after a restart</item>
+        <item>Manage sleep turned off</item>
+        <item>Screen on with the lid closed</item>
+        <item>Woke during the delay, nothing changed</item>
+        <item>Nothing to give back</item>
+        <item>Plugged in</item>
+        <item>Deep Doze switched off</item>
+        <item>Pause the game switched off</item>
+        <item>Paused apps changed</item>
+        <item>Pending restore dismissed: %1$s</item>
+        <item>Sleep skipped</item>
+        <item>Woke during the sync, sleep abandoned</item>
+        <item>Battery Saver not turned on: charging</item>
+        <item>Woke before everything was changed</item>
+        <item>Asleep, nothing to change</item>
+        <item>Back to sleep</item>
+        <item>Battery at %1$s, turning the Thor off</item>
+        <item>Not given back: %1$s</item>
+        <item>Power button: %1$s</item>
+        <item>Sleep step failed: %1$s</item>
+        <item>Lid features stopped until the next start</item>
+        <item>Undocked with the lid closed, put to sleep</item>
+        <item>Power button with the lid closed, put to sleep</item>
+        <item>Woke with the lid closed, sent back to sleep</item>
+        <item>Lid closed, put to sleep</item>
+        <item>Still awake with the lid closed, sleep key sent again</item>
+        <item>Still awake with the lid closed after %1$s sleep keys, giving up</item>
+        <item>Synced before sleep</item>
+        <item>Synced after wake</item>
+        <item>Screen went off, sync cancelled</item>
+        <item>No network, sync skipped</item>
+        <item>Sync timed out</item>
+        <item>Sync before sleep and after wake ended</item>
+        <item>Doze windows unknown, left as they were</item>
+        <item>Doze windows already held off</item>
+        <item>Doze windows not held off, could not save recovery record</item>
+        <item>Doze windows held off</item>
+        <item>Doze windows could not be held off</item>
+        <item>Doze windows unknown, not given back</item>
+        <item>Doze windows could not be given back</item>
+        <item>Doze windows back</item>
+        <item>Doze windows already changed, left as they were</item>
+        <item>App in front unknown, no game paused</item>
+        <item>No game in front</item>
+        <item>Game in front unknown, not paused</item>
+        <item>Game processes unknown, not paused</item>
+        <item>Game not running, not paused</item>
+        <item>Game not paused, could not save recovery record</item>
+        <item>Game not paused</item>
+        <item>Game could not be paused fully (%1$s)</item>
+        <item>Game could not be paused</item>
+        <item>Game paused (%1$s)</item>
+        <item>Paused game entry unreadable, dropped</item>
+        <item>Paused game has closed</item>
+        <item>Game resumed</item>
+        <item>Game could not be resumed</item>
+        <item>Apps not paused, could not save recovery record</item>
+        <item>Apps not paused</item>
+        <item>Apps could not be paused (%1$s)</item>
+        <item>Apps paused (%1$s)</item>
+        <item>Apps resumed</item>
+        <item>Apps could not be resumed</item>
+        <item>BasicSync changed since, left as it was</item>
+        <item>BasicSync switched to Auto</item>
+        <item>Syncthing-Fork back to its run conditions</item>
+        <item>Tailscale did not confirm it reconnected</item>
+        <item>Tailscale not connected</item>
+        <item>Tailscale disconnected</item>
+        <item>Tailscale reconnected</item>
+        <item>Tailscale already connected</item>
+        <item>Tailscale could not be disconnected</item>
+        <item>Tailscale could not be reconnected</item>
+        <item>Key Mapper already paused</item>
+        <item>Key Mapper too old, skipped</item>
+        <item>%1$s not installed, skipped</item>
+        <item>%1$s not installed, dropped</item>
+        <item>%1$s entry unreadable, dropped</item>
+        <item>%1$s state unknown, left as it was</item>
+        <item>%1$s state unknown, not given back</item>
+        <item>%1$s not changed, could not save recovery record</item>
+        <item>%1$s not turned on, could not save recovery record</item>
+        <item>%1$s could not be turned on</item>
+        <item>%1$s could not be turned off</item>
+        <item>%1$s turned on</item>
+        <item>%1$s turned off</item>
+        <item>%1$s already on</item>
+        <item>%1$s already off</item>
+        <item>%1$s already stopped</item>
+        <item>%1$s already %2$s</item>
+        <item>%1$s back on</item>
+        <item>%1$s back off</item>
+        <item>%1$s back to %2$s</item>
+        <item>%1$s did not confirm %2$s</item>
+        <item>%1$s did not start</item>
+        <item>%1$s could not be stopped</item>
+        <item>%1$s could not be paused</item>
+        <item>%1$s could not be resumed</item>
+        <item>%1$s could not be given back</item>
+        <item>%1$s switched off</item>
+        <item>%1$s stopped</item>
+        <item>%1$s paused</item>
+        <item>%1$s resumed</item>
+        <item>%1$s on</item>
+        <item>%1$s off</item>
+        <item>Paused game</item>
+        <item>Paused apps</item>
+        <item>Battery Saver</item>
+        <item>Dark theme with Battery Saver</item>
+        <item>Bluetooth</item>
+        <item>Location</item>
+        <item>Wi-Fi scanning</item>
+        <item>Bluetooth scanning</item>
+        <item>Deep Doze</item>
+        <item>Direct Power Supply</item>
+    </string-array>
+</resources>

@@ -109,6 +109,8 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.maxHeapSize = "1536m"
+                // scripts/build.sh sets this on the desktop, which has the memory for it.
+                it.maxParallelForks = (findProperty("voimathor.testForks") as String?)?.toInt() ?: 1
                 // The screenshot tests read these, so a run with them never counts as up to date.
                 if (System.getenv("VOIMA_SHOTS") != null) it.outputs.upToDateWhen { false }
                 it.inputs.property("voimaTheme", System.getenv("VOIMA_THEME") ?: "")

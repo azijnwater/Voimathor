@@ -18,6 +18,7 @@ import fi.voima.thor.power.store.FrameShare
 import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.GameSettings
 import fi.voima.thor.power.store.PowerSettings
+import fi.voima.thor.power.store.Priority
 import fi.voima.thor.power.store.ShortcutButtons
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,8 +68,12 @@ class PowerPagesLogicTest {
         assertEquals("Max", gameSummary(GameSettings("p", mode = GameMode.Of(PowerMode.MAX)), s, 120))
         assertEquals("Stock", gameSummary(GameSettings("p", mode = GameMode.Stock), s, 120))
         assertEquals("Overlay hidden", gameSummary(GameSettings("p", overlay = false), s, 120))
+        assertEquals("30 fps", gameSummary(GameSettings("p", share = FrameShare.QUARTER), s, 120))
+        assertEquals(
+            "Auto favours Smooth · Rest the fastest core Off", gameSummary(GameSettings("p", priority = Priority.SMOOTH, park = false), s, 120),
+        )
         assertEquals("Default", gameModeName(null, s))
-        assertEquals("Stock (don't tune)", gameModeName(GameMode.Stock, s))
+        assertEquals("Thor's own", gameModeName(GameMode.Stock, s))
         assertEquals("Saved profile", gameModeName(GameMode.Setup("gone"), s))
     }
 

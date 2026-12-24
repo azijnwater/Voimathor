@@ -26,6 +26,7 @@ class PanelRuntimeLongPressTest {
         PanelTile.PREVENT_ACCIDENTAL_HOME,
         PanelTile.CLEAR_ALL_TASKS,
         PanelTile.DISPLAYS_OFF,
+        PanelTile.ULTRA_BLACK,
     )
 
     @Test

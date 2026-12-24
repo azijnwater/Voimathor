@@ -59,7 +59,7 @@ data class QuickRow(val id: QuickRowId, val label: String, val choices: List<Qui
  * follow the same rule through [scopedMode], [scopedShare], [modeWrites] and [shareWrites].
  */
 object QuickMenu {
-    private val MODES = listOf(PowerMode.AUTO, PowerMode.MAX, PowerMode.BALANCED, PowerMode.BATTERY_SAVER, PowerMode.CUSTOM)
+    private val MODES = PowerMode.entries
     private val FANS = FanMode.PROFILES
 
     /** Whether changes go to [game]'s own entry: This game scope with a game in front. */
@@ -127,16 +127,16 @@ object QuickMenu {
         val overlayOn = if (thisGame) entry.overlay ?: s.overlay else s.overlay
         val overlay = QuickRow(
             QuickRowId.OVERLAY, str(R.string.overlay),
-            listOf(true, false).map { on ->
+            listOf(false, true).map { on ->
                 QuickChoice(if (on) str(R.string.show) else str(R.string.hide), if (thisGame) forGame(entry.copy(overlay = on)) else listOf(PowerWrite.Overlay(on)))
             },
-            if (overlayOn) 0 else 1,
+            if (overlayOn) 1 else 0,
         )
 
         if (mode != GameMode.Of(PowerMode.AUTO)) return listOf(scope, modeRow, fan, overlay)
 
         val share = scopedShare(s, game)
-        val offers = FrameTarget.offered(screenHz ?: FrameTarget.FALLBACK_FPS)
+        val offers = FrameTarget.offered(screenHz ?: FrameTarget.FALLBACK_FPS).reversed()
         val running = FrameTarget.resolve(share, screenHz).running
         val target = QuickRow(
             QuickRowId.TARGET, str(R.string.target_fps),

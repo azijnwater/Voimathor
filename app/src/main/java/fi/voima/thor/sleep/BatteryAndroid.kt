@@ -93,6 +93,7 @@ object SessionJson {
         preciseDrainPercent = o.doubleOrNull("preciseDrainPercent"),
         startChargeUah = o.longOrNull("startChargeUah"),
         endChargeUah = o.longOrNull("endChargeUah"),
+        wokenBy = WokenBy.of(o.optString("wokenBy")),
     )
 
     fun session(s: SleepSession): JSONObject = JSONObject()
@@ -108,6 +109,7 @@ object SessionJson {
         .putOpt("preciseDrainPercent", s.preciseDrainPercent)
         .putOpt("startChargeUah", s.startChargeUah)
         .putOpt("endChargeUah", s.endChargeUah)
+        .putOpt("wokenBy", s.wokenBy?.toString())
 
     fun open(o: JSONObject): OpenSession = OpenSession(
         startedAt = o.getLong("startedAt"),

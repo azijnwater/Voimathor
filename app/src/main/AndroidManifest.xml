@@ -54,7 +54,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:localeConfig="@xml/locales_config"
-        android:supportsRtl="true"
+        android:supportsRtl="false"
         android:theme="@style/Theme.Voima">
 
         <!-- The stored settings' format (app/build.gradle.kts). The updater reads it from a downloaded APK. -->
@@ -131,7 +131,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@drawable/panel_ic_qs_performance"
-            android:label="@string/power"
+            android:label="@string/power_2"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
@@ -166,7 +166,7 @@
             android:name=".update.UpdateNoticeReceiver"
             android:exported="false" />
 
-        <!-- Sleep's delay alarm. Only the app's own PendingIntent reaches it. -->
+        <!-- Sleep's delay and battery alarms. Only the app's own PendingIntent reaches it. -->
         <receiver
             android:name=".sleep.SleepAlarmReceiver"
             android:exported="false" />

@@ -84,13 +84,13 @@ class UpdatesSectionUiTest {
         // Focus stays on the row as its text changes.
         rule.onNodeWithText("Version 0.2.0 available").assertIsFocused()
         press("Version 0.2.0 available", Key.DirectionCenter)
-        // Update asks first, with what happens and the notes; Install has focus, Cancel is to its right.
+        // Update asks first, with what happens and the notes; Install has focus, Cancel is to its left.
         rule.onNodeWithText("Install Voimathor 0.2.0?").assertIsDisplayed()
         rule.onNodeWithText("Voimathor closes and opens again in a few seconds. Your settings stay.").assertIsDisplayed()
         rule.onNodeWithText("- Calmer updates").assertIsDisplayed()
         assertEquals(emptyList<Release>(), installs)
         rule.onNodeWithText("Install").assertIsFocused()
-        press("Install", Key.DirectionRight)
+        press("Install", Key.DirectionLeft)
         rule.onNodeWithText("Cancel").assertIsFocused()
         press("Cancel", Key.DirectionCenter)
         rule.onAllNodesWithText("Install Voimathor 0.2.0?").assertCountEquals(0)
@@ -153,7 +153,7 @@ class UpdatesSectionUiTest {
         // The next open asks again; Install installs.
         open = 2
         rule.waitForIdle()
-        press("Later", Key.DirectionLeft)
+        press("Later", Key.DirectionRight)
         rule.onNodeWithText("Install").assertIsFocused()
         press("Install", Key.DirectionCenter)
         assertEquals(listOf(release.copy(version = Version(0, 3, 0))), installs)

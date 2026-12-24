@@ -12,12 +12,15 @@ enum class SettingsNamespace(val cliName: String) {
     SECURE("secure"),
 }
 
+/** [known] is false when Android has no valid brightness, as for a screen that isn't there: it answers NaN then. */
 data class DisplayBrightnessInfo(
     val brightness: Float,
     val min: Float = 0f,
     val max: Float = 1f,
     val adjustedBrightness: Float = brightness,
-)
+) {
+    val known: Boolean get() = brightness.isFinite() && min.isFinite() && max.isFinite()
+}
 
 data class ScreenCastInfo(
     val active: Boolean,

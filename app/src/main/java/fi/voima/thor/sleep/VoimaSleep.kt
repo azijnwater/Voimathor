@@ -65,14 +65,19 @@ object VoimaSleep {
     internal fun hasSavedSettings(context: Context) = host(context).store.hasSavedSettings
     fun settings(context: Context): StateFlow<SleepSettings> = host(context).store.state
 
-    /** Null, or why Manage sleep can't be turned on. */
-    fun setEnabled(context: Context, on: Boolean): String? = control(context).setEnabled(on)
+    fun setEnabled(context: Context, on: Boolean) = control(context).setEnabled(on)
     fun setWifiOff(context: Context, on: Boolean) = control(context).setWifiOff(on)
     fun setBluetoothOff(context: Context, on: Boolean) = control(context).setBluetoothOff(on)
     fun setBatterySaverOn(context: Context, on: Boolean) = control(context).setBatterySaverOn(on)
     fun setLocationOff(context: Context, on: Boolean) = control(context).setLocationOff(on)
     fun setDeepDoze(context: Context, on: Boolean) = control(context).setDeepDoze(on)
     fun setPauseGame(context: Context, on: Boolean) = control(context).setPauseGame(on)
+    /** Whether sleep may pause this app: not a launcher, Settings, Voimathor or part of Google Play services. */
+    fun canPause(context: Context, packageName: String): Boolean = host(context).canPause(packageName)
+    /** An app to pause while asleep, or no longer. */
+    fun setPaused(context: Context, packageName: String, on: Boolean) = control(context).setPaused(packageName, on)
+
+    fun setPowerOffAt(context: Context, percent: Int) = control(context).setPowerOffAt(percent)
 
     /** False when the delay needs the exact-alarm permission and it is missing; nothing is stored then. */
     fun setDelay(context: Context, ms: Long): Boolean = control(context).setDelay(ms)
@@ -116,11 +121,14 @@ object VoimaSleep {
     /** Blocks. The "Copy diagnostics" text. */
     fun diagnostics(context: Context, logLimit: Int = Int.MAX_VALUE): String = host(context).diagnostics(logLimit)
 
+    /** The closed lid turned Direct Power Supply off, and it is still to be given back. */
+    fun holdsDirectPowerOff(context: Context): Boolean = Item.CHARGING_SEPARATION in host(context).record.state.changes
+
     /** Home: "On", "Off", "On, restore pending" or "Off: another sleep app is installed". */
     fun summary(context: Context): String = control(context).summary()
 
-    /** From [SleepAlarmReceiver]; returns before the delay step runs. */
-    internal fun alarmFired(context: Context) = host(context).alarmFired()
+    /** From [SleepAlarmReceiver]; returns before its step runs. */
+    internal fun alarmFired(context: Context, action: String?) = host(context).alarmFired(action)
 
     /** Replaces all sleep settings at once (e.g. config import). */
     fun replaceSettings(context: Context, next: SleepSettings) = host(context).replaceSettings(next)

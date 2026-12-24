@@ -20,6 +20,8 @@ class SleepSettingsTest {
         assertFalse(d.batteryCondition || d.notChargingOnly || d.timeCondition)
         assertFalse(d.lidStayAsleep || d.lidCharge || d.syncthing || d.basicSync || d.syncAroundSleep)
         assertEquals(d, d.normalized())
+        assertEquals(SleepSettings.SUGGESTED, SleepSettings.SUGGESTED.normalized())
+        assertFalse(SleepSettings.SUGGESTED.enabled)
     }
 
     @Test fun valuesAreKeptInsideTheirSets() {
@@ -43,7 +45,8 @@ class SleepSettingsStoreTest {
 
     @Test fun updatesPersistNormalized() {
         val store = SleepSettingsStore(prefs())
+        assertEquals(SleepSettings.SUGGESTED, store.value)
         store.update { it.copy(delayMs = 60_000, batteryBelow = 97) }
-        assertEquals(SleepSettings(delayMs = 60_000, batteryBelow = 95), SleepSettingsStore(prefs()).value)
+        assertEquals(SleepSettings.SUGGESTED.copy(delayMs = 60_000, batteryBelow = 95), SleepSettingsStore(prefs()).value)
     }
 }

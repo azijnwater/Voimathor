@@ -13,8 +13,7 @@ import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.dual.ControllerShortcuts
 import fi.voima.thor.dual.ShortcutsStatus
 import fi.voima.thor.power.facade.VoimaPower
-import fi.voima.thor.replay.ReplayPrefs
-import fi.voima.thor.replay.ShortcutsSection
+import fi.voima.thor.ui.screens.ShortcutsScreen
 import fi.voima.thor.ui.power.OverlayPage
 import fi.voima.thor.ui.theme.VoimaTheme
 import java.time.Duration
@@ -53,17 +52,17 @@ class LeaveWithHomeTest {
     @Test fun recordingAShortcutStopsWithTheWindow() {
         ControllerShortcuts.installForTest(ctx)
         val shortcuts = ControllerShortcuts.get(ctx)
-        rule.setContent { VoimaTheme { ShortcutsSection(ReplayPrefs()) {} } }
+        rule.setContent { VoimaTheme { ShortcutsScreen() } }
         assertEquals(ShortcutsStatus.Idle, shortcuts.status.value)
 
-        rule.onNodeWithText("Add a shortcut").performClick()
+        rule.onNodeWithText("A button or a combination").performClick()
         rule.waitForIdle()
         until("the recording") { shortcuts.status.value != ShortcutsStatus.Idle }
 
         home()
         until("the button reader to stop") { shortcuts.status.value == ShortcutsStatus.Idle }
         comeBack()
-        rule.onNodeWithText("New shortcut").assertExists()
+        rule.onNodeWithText("Press a button, or several together").assertExists()
     }
 
     @Test fun theOverlaysPositionPreviewLeavesWithTheWindow() {
@@ -73,7 +72,7 @@ class LeaveWithHomeTest {
             val st by core.state.collectAsState()
             VoimaTheme { OverlayPage(core, st) }
         }
-        rule.onNodeWithText("Position preview").performClick()
+        rule.onNodeWithText("Move").performClick()
         rule.waitForIdle()
         assertTrue(overlays.previewing.value)
 

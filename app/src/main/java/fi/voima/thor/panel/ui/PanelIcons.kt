@@ -4,6 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DoNotDisturbOn
 import androidx.compose.material.icons.filled.Flight
 import androidx.compose.material.icons.filled.Keyboard
@@ -233,5 +234,6 @@ object PanelIcons {
         PanelTile.DISPLAYS_OFF -> PanelIcon.Vector(Icons.Filled.VisibilityOff)
         PanelTile.MIC_MUTE -> micOff
         PanelTile.KEYBOARD -> PanelIcon.Vector(Icons.Filled.Keyboard)
+        PanelTile.ULTRA_BLACK -> PanelIcon.Vector(Icons.Filled.Contrast)
     }
 }

@@ -37,13 +37,6 @@ class OverlayRulesTest {
         assertFalse(visible(PowerSettings(overlay = true), game = null, grant = false, preview = true))
     }
 
-    @Test fun shortcutIsWatchedWhileQuickMenuIsOnAndAGameIsInFront() {
-        val s = PowerSettings(quickMenu = true, shortcut = listOf(314, 315))
-        assertEquals(setOf(314, 315), OverlayRules.shortcutToWatch(powerState(s)))
-        assertEquals(emptySet<Int>(), OverlayRules.shortcutToWatch(powerState(s, game = null)))
-        assertEquals(emptySet<Int>(), OverlayRules.shortcutToWatch(powerState(s.copy(quickMenu = false))))
-    }
-
     @Test fun quickMenuNeedsTheSwitchAGameAndTheGrant() {
         val s = PowerSettings(quickMenu = true)
         assertTrue(OverlayRules.quickMenuAllowed(powerState(s)))
@@ -57,13 +50,6 @@ class OverlayRulesTest {
         assertEquals(OverlayPosition(0, 1020), OverlayRules.keepOnScreen(OverlayPosition(-5, 2000), 200, 60, 1920, 1080))
         assertEquals(OverlayPosition(300, 400), OverlayRules.keepOnScreen(OverlayPosition(300, 400), 200, 60, 1920, 1080))
         assertEquals(OverlayPosition(0, 0), OverlayRules.keepOnScreen(OverlayPosition(50, 50), 3000, 2000, 1920, 1080))
-    }
-
-    @Test fun comboGateIgnoresASecondFireWithin500Ms() {
-        val g = ComboGate()
-        assertTrue(g.accept(1000))
-        assertFalse(g.accept(1499))
-        assertTrue(g.accept(1500))
     }
 
     @Test fun windowFlags() {

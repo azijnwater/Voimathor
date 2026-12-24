@@ -1,7 +1,9 @@
 package fi.voima.thor.core.helper
 
+import fi.voima.thor.core.ButtonPress
 import fi.voima.thor.power.device.InputDeviceList
 import fi.voima.thor.power.device.Step
+import fi.voima.thor.power.helper.HoldCombo
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -146,13 +148,13 @@ class HelperClientTest {
         assertTrue(c.ping().isSuccess)
         assertEquals(listOf("0-7", ""), c.read(listOf("/sys/devices/system/cpu/possible", "/missing")).getOrThrow())
         assertEquals(listOf(StepOutcome(true), StepOutcome(true, "1")), c.apply(listOf(Step.Write("/sys/x", "1"), Step.ExpectFile("/sys/x", "1"))).getOrThrow())
-        assertTrue(c.shortcut(setOf(314, 315)).isSuccess)
+        assertTrue(c.start(HelperOwner.INPUT).let { c.holds(listOf(HoldCombo(1, setOf(314, 315), 0, ButtonPress.CLICK))) }.isSuccess)
 
         runBlocking {
             val combo = async(start = CoroutineStart.UNDISPATCHED) { c.pushes.first() }
             pad.write(records(key(314, 1), key(315, 1)))
             pad.flush()
-            assertEquals(HelperPush.Combo, withTimeout(5_000) { combo.await() })
+            assertEquals(HelperPush.Held(1), withTimeout(5_000) { combo.await() })
         }
         assertTrue(c.frames("com.example.game", 60, 120).getOrThrow() == null)
 

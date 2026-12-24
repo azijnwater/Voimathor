@@ -44,6 +44,9 @@ interface PowerPanelDelegate {
     fun setPerformanceMode(mode: Int)
     fun setFanMode(mode: Int)
     fun setCustomFanSpeed(speed: Int)
+
+    /** Swap Screens moved the apps: another game may be in front now. */
+    fun onScreensSwapped() {}
 }
 
 /**

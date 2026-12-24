@@ -56,13 +56,13 @@ class MainActivityRecreateTest {
             rule.onNodeWithText("Manage sleep").assertIsDisplayed()
             // The wizard animates all the time, so from here the clock is stepped by hand.
             rule.mainClock.autoAdvance = false
-            for (label in listOf("System", "Permissions and setup", "Run setup again", "Exit setup")) {
+            for (label in listOf("System", "Run setup again", "Exit setup")) {
                 rule.onAllNodesWithText(label).onFirst().performSemanticsAction(SemanticsActions.OnClick)
                 rule.waitForIdle()
                 rule.mainClock.advanceTimeBy(1_000)
                 rule.waitForIdle()
             }
-            rule.onAllNodesWithText("Permissions and setup").onFirst().assertExists()
+            rule.onAllNodesWithText("Run setup again").onFirst().assertExists()
             assertTrue(rule.onAllNodesWithText("Manage sleep").fetchSemanticsNodes().isEmpty())
         }
     }

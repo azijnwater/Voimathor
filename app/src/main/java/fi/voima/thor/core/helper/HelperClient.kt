@@ -146,10 +146,13 @@ class HelperClient(
     /** A duty to hold, or null to hand the fan back to the vendor. */
     fun fan(duty: Int?): Result<Unit> = call(Request.Fan(duty)).map { }
     fun ledger(state: HandBackState): Result<Unit> = call(Request.Ledger(state)).map { }
-    fun shortcut(codes: Set<Int>): Result<Unit> = call(Request.Shortcut(codes)).map { }
+    fun heard(codes: Set<Int>): Result<Unit> = call(Request.Heard(codes)).map { }
+    fun pass(code: Int, down: Boolean): Result<Unit> = call(Request.Pass(code, down)).map { }
+    fun key(keyCode: Int): Result<Unit> = call(Request.Key(keyCode)).map { }
+    fun press(code: Int, down: Boolean): Result<Unit> = call(Request.Press(code, down)).map { }
     fun holds(combos: List<HoldCombo>): Result<Unit> = call(Request.Holds(combos)).map { }
     fun live(on: Boolean): Result<Unit> = call(Request.Live(on)).map { }
-    fun capture(on: Boolean): Result<Unit> = call(Request.Capture(on)).map { }
+    fun homeLock(on: Boolean?): Result<Unit> = call(Request.HomeLock(on)).map { }
     fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean = false, overlay: String? = null, gpuSweep: Boolean = false): Result<FrameRead?> =
         call(Request.Frames(pkg, targetFps, refreshHz, probe, overlay, gpuSweep)).mapCatching(FrameCodec::parse)
     fun framesStop(): Result<Unit> = call(Request.FramesStop).map { }

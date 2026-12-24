@@ -31,11 +31,14 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import fi.voima.thor.BuildConfig
+import fi.voima.thor.ui.components.holdsFocus
 import fi.voima.thor.ui.AppRoute
 import fi.voima.thor.ui.Dest
 import fi.voima.thor.ui.LocalNav
@@ -58,7 +61,8 @@ import fi.voima.thor.update.Changelog
 
 internal fun changeRoute(key: String): AppRoute = when (key) {
     "appearance", "wallpaper" -> AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.APPEARANCE.name, key)
-    "media", "panel-extras" -> AppRoute(Dest.BOTTOM_SCREEN, key = key)
+    "media", "panel-extras", "ayn-button" -> AppRoute(Dest.BOTTOM_SCREEN, key = key)
+    "shortcuts" -> AppRoute(Dest.SHORTCUTS)
     "capture" -> AppRoute(Dest.CAPTURE)
     "power", "charging" -> AppRoute(Dest.POWER, PowerTab.TUNE.name)
     "fan" -> AppRoute(Dest.POWER, PowerTab.FAN.name)
@@ -101,7 +105,9 @@ internal fun ChangelogScreen() {
             }
         }
     }
-    LaunchedEffect(Unit) { runCatching { start.requestFocus() } }
+    // After a touch there is no focus to place, and the page keeps its own scroll position.
+    val input = LocalInputModeManager.current
+    LaunchedEffect(Unit) { if (input.inputMode == InputMode.Keyboard) runCatching { start.requestFocus() } }
 }
 
 @Composable
@@ -138,7 +144,7 @@ internal fun WhatsNewCard(changes: List<Change>, dismiss: () -> Unit, navigate: 
                 if (it.key != Key.ButtonB && it.key != Key.Escape) return@onPreviewKeyEvent false
                 if (it.type == KeyEventType.KeyUp) dismiss()
                 true
-            },
+            }.holdsFocus { first.requestFocus() },
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Txt(str(R.string.whats_new_in_x, BuildConfig.VERSION_NAME), style = VoimaType.Heading)

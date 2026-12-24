@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,6 +27,12 @@ class PanelFontTest {
         val px = IntArray(300 * 120)
         bmp.getPixels(px, 0, 300, 0, 0, 300, 120)
         return px.sumOf { it ushr 24 } / 255
+    }
+
+    @Test fun aFontIsLoadedOncePerWeight() {
+        for (font in PanelFont.entries) for (weight in listOf(400, 700)) {
+            assertSame("${font.title} $weight", font.typeface(ctx, weight), font.typeface(ctx, weight))
+        }
     }
 
     /** The bundled fonts are variable: asked for the wrong way, a bold number comes out hair-thin. */

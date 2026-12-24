@@ -1,6 +1,7 @@
 package fi.voima.thor.sleep
 
 import android.content.Context
+import android.os.Process
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.root.RootExec
 import fi.voima.thor.power.games.AndroidAppFacts
@@ -108,6 +109,49 @@ class GameFreeze(private val freezer: Freezer, private val pause: Pause) {
     }
 }
 
+/** What [Item.APPS] records: each app's [FrozenGame] entry, joined with `;`. */
+internal fun List<FrozenGame>.change() =
+    Change(joinToString(";") { it.change().earlier }, joinToString(";") { it.change().setTo })
+
+internal fun frozenApps(change: Change): List<FrozenGame> =
+    change.earlier.split(';').zip(change.setTo.split(';')).mapNotNull { (app, pids) -> FrozenGame.of(Change(app, pids)) }
+
+/** Pauses the apps picked on the Sleep page the way [GameFreeze] pauses the game, with the same rule at every screen-on. */
+class AppsFreeze(private val freezer: Freezer, private val pause: Pause) {
+
+    fun apply(record: CycleRecord, picked: Set<String>, lines: MutableList<String>) {
+        giveBack(record, lines)
+        if (Item.APPS in record.changes) return run { lines += "Apps not paused" }
+        val game = record.changes[Item.GAME]?.let(FrozenGame::of)?.pkg
+        val apps = picked.sorted().filter { it != game && freezer.isRealApp(it) }.mapNotNull { pkg ->
+            val uid = freezer.uid(pkg) ?: return@mapNotNull null
+            val pids = freezer.pids(uid).orEmpty()
+            if (pids.isEmpty()) null else FrozenGame(pkg, uid, pids)
+        }
+        if (apps.isEmpty()) return
+        if (!record.put(Item.APPS, apps.change())) return run { lines += "Apps not paused, could not save recovery record" }
+        val (paused, failed) = apps.partition { freezer.write(it.uid, it.pids, true) }
+        if (paused.isNotEmpty()) lines += "Apps paused (${paused.joinToString { it.pkg }})"
+        if (failed.isNotEmpty()) lines += "Apps could not be paused (${failed.joinToString { it.pkg }})"
+    }
+
+    /** Idempotent, like [GameFreeze.giveBack]. */
+    fun giveBack(record: CycleRecord, lines: MutableList<String>) {
+        val apps = frozenApps(record.changes[Item.APPS] ?: return)
+        repeat(SleepCycle.RESTORE_TRIES) { attempt ->
+            // Every app gets its thaw before any of them is checked.
+            apps.forEach { freezer.write(it.uid, it.pids, false) }
+            if (apps.all { app -> freezer.frozen(app.uid, app.pids)?.values?.none { it } == true }) {
+                record.remove(Item.APPS)
+                lines += "Apps resumed"
+                return
+            }
+            if (attempt < SleepCycle.RESTORE_TRIES - 1) pause.ms(SleepCycle.RESTORE_GAP_MS)
+        }
+        lines += "Apps could not be resumed"
+    }
+}
+
 /** [Freezer] through root. Every command is short and prints one line, so it fits the root service. */
 class RootFreezer(context: Context, private val shell: RootExec) : Freezer {
     private val app = context.applicationContext
@@ -117,7 +161,10 @@ class RootFreezer(context: Context, private val shell: RootExec) : Freezer {
 
     override fun isRealApp(pkg: String) = !Neutral.isNeutral(pkg, facts)
 
-    override fun uid(pkg: String): Int? = runCatching { app.packageManager.getApplicationInfo(pkg, 0).uid }.getOrNull()
+    /** Null for an app that shares its processes' uid with Android or with Google Play services: those must keep running. */
+    override fun uid(pkg: String): Int? = runCatching { app.packageManager.getApplicationInfo(pkg, 0).uid }.getOrNull()?.takeIf {
+        it >= Process.FIRST_APPLICATION_UID && PLAY_SERVICES !in app.packageManager.getPackagesForUid(it).orEmpty()
+    }
 
     override fun pids(uid: Int) = discoverPids(shell, "$ROOT/uid_$uid")
 
@@ -131,6 +178,7 @@ class RootFreezer(context: Context, private val shell: RootExec) : Freezer {
 
     companion object {
         const val ROOT = "/sys/fs/cgroup"
+        private const val PLAY_SERVICES = "com.google.android.gms"
         /** Pids per command, so each stays well under the root service's 256 characters. */
         const val CHUNK = 6
 

@@ -196,9 +196,10 @@ playing. You can also update by hand from System > Updates.
 
 **Do I need to root my Thor?** No. The Thor already comes with the access Voimathor needs.
 
-**I already use another app for power, sleep or the bottom screen.** That's fine. While a known app for the same job is
-installed, the matching part of Voimathor stays off and says why, so the two never fight over the Thor. To use
-Voimathor's version instead, disable or uninstall the other app.
+**I already use another app for power, sleep or the bottom screen.** That's fine. While a known power or sleep app is
+installed, that part of Voimathor stays off and says why, so the two never fight over the Thor. To use Voimathor's
+version instead, disable or uninstall the other app. Another bottom-screen app can stay too, but let only one of them use
+the AYN button: Voimathor's switch is in Bottom screen.
 
 **Does Voimathor use battery itself?** Very little. In a game, all of Voimathor together used about 2.5 % of one CPU
 core in our tests, with replay off. With the Thor asleep, about 0.1 %.

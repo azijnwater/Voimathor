@@ -554,6 +554,7 @@ private fun PanelScreen(
                         onSelectTab = callbacks.onSelectTab,
                         onTasksClick = callbacks.onTasksClick,
                         onEditClick = callbacks.onEditClick,
+                        pointAtEdit = SETUP_POINTS_AT_EDIT in state.setupCompanion.pointAt,
                     )
                 }
 
@@ -604,7 +605,7 @@ private fun PartCard(
         )
         PanelPart.TILES -> if (state.edit.active) EditedTilesCard(state, size) else QuickTogglesCard(
             island, state.tilePagesShown, state.layout, pagerState, canFocus, size,
-            callbacks.onQuickTileClick, callbacks.onQuickTileLongClick,
+            callbacks.onQuickTileClick, callbacks.onQuickTileLongClick, state.setupCompanion.pointAt,
         )
         PanelPart.TEMP -> TemperatureCard(readings, state.tempFahrenheit, canFocus, size, callbacks.onToggleTempUnit, hold)
         PanelPart.FAN -> FanCard(readings, size, hold)
@@ -642,6 +643,7 @@ private fun PanelNavBar(
     onSelectTab: (Int) -> Unit,
     onTasksClick: () -> Unit,
     onEditClick: () -> Unit,
+    pointAtEdit: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
@@ -654,11 +656,11 @@ private fun PanelNavBar(
             add(NavItem(str(R.string.mode), PanelIcons.navMode, activeTab == 0) { onSelectTab(0) })
         }
         if (showTasksButton) {
-            add(NavItem(style.pick(str(R.string.tasks), str(R.string.recent_apps)), PanelIcons.navTasks, false, onTasksClick))
+            add(NavItem(style.pick(str(R.string.tasks), str(R.string.recent_apps)), PanelIcons.navTasks, false, onClick = onTasksClick))
         }
         add(NavItem(str(R.string.settings), PanelIcons.navSettings, activeTab == 1) { onSelectTab(1) })
         if (showEditButton) {
-            add(NavItem(style.pick(str(R.string.edit), str(R.string.edit_panel)), PanelIcons.navEdit, false, onEditClick))
+            add(NavItem(style.pick(str(R.string.edit), str(R.string.edit_panel)), PanelIcons.navEdit, false, pointAtEdit, onEditClick))
         }
     }
 
@@ -697,7 +699,7 @@ private fun PanelNavBar(
                     labelMaxWidth = maxLabelWidth,
                     canFocus = canFocus,
                     onClick = item.onClick,
-                    modifier = Modifier.padding(horizontal = 8.tdp),
+                    modifier = Modifier.padding(horizontal = 8.tdp).setupPointer(item.pointAt),
                 )
             }
         }
@@ -708,6 +710,7 @@ private data class NavItem(
     val label: String,
     val icon: PanelIcon,
     val selected: Boolean,
+    val pointAt: Boolean = false,
     val onClick: () -> Unit,
 )
 

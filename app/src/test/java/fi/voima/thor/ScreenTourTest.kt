@@ -76,11 +76,28 @@ open class ScreenTourTest {
         fi.voima.thor.replay.ReplaySettings.get(androidx.test.core.app.ApplicationProvider.getApplicationContext()).update {
             it.copy(
                 shortcuts = listOf(
-                    fi.voima.thor.replay.ControllerShortcut(1, fi.voima.thor.replay.ShortcutAction.SAVE_CLIP, setOf(314, 315)),
-                    fi.voima.thor.replay.ControllerShortcut(2, fi.voima.thor.replay.ShortcutAction.SCREENSHOT, setOf(310, 318), 1_000),
+                    fi.voima.thor.replay.ControllerShortcut(1, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.SAVE_CLIP), setOf(314, 315)),
+                    fi.voima.thor.replay.ControllerShortcut(2, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.SCREENSHOT), setOf(310, 318), holdMs = 1_000),
+                    fi.voima.thor.replay.ControllerShortcut(3, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.RECENT_APPS), setOf(158), fi.voima.thor.core.ButtonPress.TWICE),
+                    fi.voima.thor.replay.ControllerShortcut(5, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.CLOSE_BOTTOM_APP), setOf(158)),
+                    fi.voima.thor.replay.ControllerShortcut(4, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.MUTE), setOf(304, 307, 310)),
+                    fi.voima.thor.replay.ControllerShortcut(4, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.SETTINGS), setOf(102)),
                 ),
             )
         }
+    }
+
+    private fun seedSleep() {
+        val woke = System.currentTimeMillis() - 45 * 60_000
+        val hour = fi.voima.thor.sleep.SleepSession.HOUR_MS
+        fi.voima.thor.sleep.PrefsSessionStore.open(androidx.test.core.app.ApplicationProvider.getApplicationContext()).saveHistory(
+            listOf(
+                fi.voima.thor.sleep.SleepSession(
+                    woke - 7 * hour, woke, 82, 79, 7 * hour, false, 0, 6 * hour,
+                    wokenBy = fi.voima.thor.sleep.WokenBy(fi.voima.thor.sleep.WakeCause.POWER_BUTTON),
+                ),
+            ),
+        )
     }
 
     private fun out(): File {
@@ -164,8 +181,19 @@ open class ScreenTourTest {
         snap("power_fan_advanced", dir)
     }
 
-    @Test fun sleep() = tour(Dest.SLEEP)
-    @Test fun sleepBattery() = tour(Dest.SLEEP, "battery" to listOf("Battery drain"))
+    @Test fun bottomScreenNextToAnotherPanel() {
+        val pkg = fi.voima.thor.core.Conflict.PANEL.pkg
+        val info = android.content.pm.ApplicationInfo().apply { packageName = pkg; enabled = true }
+        org.robolectric.Shadows.shadowOf(rule.activity.packageManager)
+            .installPackage(android.content.pm.PackageInfo().apply { packageName = pkg; applicationInfo = info })
+        val dir = out()
+        shell(Dest.BOTTOM_SCREEN)
+        snap("bottom_screen_other_panel", dir)
+    }
+
+    @Test fun sleep() { seedSleep(); tour(Dest.SLEEP) }
+    @Test fun sleepPausedApps() = tour(Dest.SLEEP, "paused_apps" to listOf("Pause other apps"))
+    @Test fun sleepBattery() { seedSleep(); tour(Dest.SLEEP, "battery" to listOf("Battery drain")) }
     @Test fun sleepActivity() = tour(Dest.SLEEP, "activity" to listOf("Activity"))
 
     @Test fun lights() = tour(Dest.LIGHTS)
@@ -229,7 +257,7 @@ open class ScreenTourTest {
     @Test fun mediaSettings() {
         val dir = out()
         shell(Dest.BOTTOM_SCREEN)
-        tap("Show playback controls")
+        tap("Show music controls")
         val intent = org.robolectric.Shadows.shadowOf(rule.activity).nextStartedActivity
         org.junit.Assert.assertTrue(intent.action in setOf(
             android.provider.Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS,
@@ -256,43 +284,59 @@ open class ScreenTourTest {
         settle()
         snap("games_only", dir)
     }
-    @Test fun captureShortcuts() {
+    @Test fun shortcuts() {
         seedShortcuts()
         val dir = out()
-        shell(Dest.CAPTURE)
+        shell(Dest.SHORTCUTS)
+        snap("shortcuts", dir)
         rule.mainClock.autoAdvance = true
-        rule.onAllNodesWithText(shown("Vibrate")).onFirst().performScrollTo()
+        rule.onAllNodesWithText(shown("Vibrate when a shortcut works")).onFirst().performScrollTo()
         settle()
-        snap("capture_shortcuts", dir)
+        snap("shortcuts_end", dir)
+        fi.voima.thor.core.settings.VoimaSettings.get(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+            .update { it.copy(buttonLook = fi.voima.thor.core.settings.ButtonLook.PLAYSTATION) }
+        settle()
+        snap("shortcuts_playstation", dir)
     }
 
-    /** The shortcut editor: editing (with a quick-menu warning), and recording with Select + Start held. */
-    @Test fun shortcutEditor() {
+    /** The picker for Home twice, a combination and a button the game gets too, and the recorder with two buttons held. */
+    @Test fun shortcutPicker() {
+        seedShortcuts()
         val dir = out()
-        val list = listOf(fi.voima.thor.replay.ControllerShortcut(1, fi.voima.thor.replay.ShortcutAction.SAVE_CLIP, setOf(314, 315)))
-        val editing = fi.voima.thor.replay.ShortcutDraft(list[0], recording = false)
-        val recording = fi.voima.thor.replay.ShortcutDraft(fi.voima.thor.replay.newShortcut(list), recording = false).apply { startRecording() }
-        val pressed = kotlinx.coroutines.flow.MutableStateFlow(listOf(310, 318))
-        var draft by androidx.compose.runtime.mutableStateOf(editing)
+        var page by androidx.compose.runtime.mutableStateOf<@androidx.compose.runtime.Composable () -> Unit>({})
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val book = fi.voima.thor.ui.screens.ShortcutBook(
+            fi.voima.thor.ui.assistant.PanelSettings(ctx).readSnapshot(), fi.voima.thor.replay.ReplaySettings.get(ctx).value.shortcuts, homeNeedsTwo = true,
+            writePanel = { _, _ -> }, writeShortcuts = {},
+        )
+        fun picker(vararg buttons: Int, press: fi.voima.thor.core.ButtonPress, fixed: Boolean) {
+            page = { androidx.compose.runtime.key(buttons.toList()) { fi.voima.thor.ui.screens.PickerCard(book, fi.voima.thor.ui.screens.Picking(buttons.toSet(), press, fixed), {}, {}) } }
+        }
         rule.mainClock.autoAdvance = false
         rule.setContent {
             VoimaTheme {
-                Box(Modifier.fillMaxSize().background(if (Voima.Dark) Voima.Surface else Voima.Muted), contentAlignment = Alignment.Center) {
-                    fi.voima.thor.replay.ShortcutEditorCard(
-                        draft, isNew = draft === recording, list = list, quickMenu = listOf(314, 315),
-                        status = fi.voima.thor.dual.ShortcutsStatus.Ready, pressed = pressed, onSave = {}, onDelete = {}, onDismiss = {},
-                    )
-                }
+                Box(Modifier.fillMaxSize().background(if (Voima.Dark) Voima.Surface else Voima.Muted), contentAlignment = Alignment.Center) { page() }
             }
         }
+        picker(102, press = fi.voima.thor.core.ButtonPress.TWICE, fixed = true)
         settle()
-        snap("shortcut_editor", dir)
-        draft = recording
+        snap("shortcut_home_twice", dir)
+        picker(314, 315, press = fi.voima.thor.core.ButtonPress.HOLD, fixed = false)
+        settle()
+        snap("shortcut_combination", dir)
+        picker(312, press = fi.voima.thor.core.ButtonPress.HOLD, fixed = false)
+        settle()
+        snap("shortcut_new_button", dir)
+        page = { fi.voima.thor.ui.screens.RecordCard(fi.voima.thor.dual.ShortcutsStatus.Ready, setOf(310, 318), null, {}, {}) }
         settle()
         snap("shortcut_recording", dir)
+        fi.voima.thor.core.settings.VoimaSettings.get(ctx).update { it.copy(buttonLook = fi.voima.thor.core.settings.ButtonLook.PLAYSTATION) }
+        page = { fi.voima.thor.ui.screens.RecordCard(fi.voima.thor.dual.ShortcutsStatus.Ready, setOf(304, 305, 307, 308), null, {}, {}) }
+        settle()
+        snap("shortcut_recording_playstation", dir)
     }
     @Test fun system() = tour(Dest.SYSTEM)
-    @Test fun systemAccess() = tour(Dest.SYSTEM, "access" to listOf("Permissions and setup"))
+    @Test fun systemAccess() = tour(Dest.SYSTEM, "access" to listOf("Permissions"))
     @Test fun systemHealth() = tour(Dest.SYSTEM, "health" to listOf("Device health"))
     @Test fun systemDiagnostics() {
         advancedOn()

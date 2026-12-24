@@ -18,6 +18,7 @@ class ChargeLimiterTest {
     private val queue = ArrayDeque<() -> Unit>()
     private val writes = mutableListOf<Boolean>()
     private var directPower = false
+    private var lidHolds = false
     private var stickyBattery: Intent? = null
 
     @Before fun resetPrefs() {
@@ -25,6 +26,7 @@ class ChargeLimiterTest {
         queue.clear()
         writes.clear()
         directPower = false
+        lidHolds = false
         stickyBattery = null
     }
 
@@ -40,6 +42,7 @@ class ChargeLimiterTest {
         readDirectPower = { directPower },
         isSeparationOn = { directPower },
         readBatterySticky = { stickyBattery },
+        lidHoldsOff = { lidHolds },
         supported = true,
     )
 
@@ -77,6 +80,90 @@ class ChargeLimiterTest {
         drainWrites()
         assertFalse("Queued ENGAGE must be skipped once raising the cap disengages the limiter", directPower)
         assertEquals(emptyList<Boolean>(), writes)
+    }
+
+    @Test fun aHigherLimitChargesOnAtOnceAndStopsAgainAtTheNewOne() {
+        val limiter = newLimiter()
+        limiter.setCap(ChargeCap.P80)
+        limiter.onBattery(batteryIntent(level = 82, plugged = true))
+        drainWrites()
+        assertTrue(directPower)
+
+        limiter.setCap(ChargeCap.P85)
+        drainWrites()
+        assertFalse("82 % is below the new limit", directPower)
+        limiter.onBattery(batteryIntent(level = 84, plugged = true))
+        drainWrites()
+        assertFalse(directPower)
+        limiter.onBattery(batteryIntent(level = 85, plugged = true))
+        drainWrites()
+        assertTrue(directPower)
+        assertEquals(listOf(true, false, true), writes)
+    }
+
+    @Test fun aHigherLimitThatIsAlreadyReachedKeepsDirectPowerOn() {
+        val limiter = newLimiter()
+        limiter.setCap(ChargeCap.P70)
+        limiter.onBattery(batteryIntent(level = 82, plugged = true))
+        limiter.setCap(ChargeCap.P80)
+        drainWrites()
+        assertTrue(directPower)
+        assertEquals(listOf(true), writes)
+    }
+
+    @Test fun directPowerTurnedOnByHandSurvivesTheLid() {
+        val limiter = newLimiter()
+        limiter.setCap(ChargeCap.P80)
+        limiter.onBattery(batteryIntent(level = 80, plugged = true))
+        drainWrites()
+        // Off by hand, unplugged, plugged in below the limit and on by hand.
+        directPower = false
+        limiter.onBattery(batteryIntent(level = 80, plugged = false))
+        limiter.onBattery(batteryIntent(level = 60, plugged = true))
+        directPower = true
+
+        lidHolds = true
+        directPower = false
+        limiter.onBattery(batteryIntent(level = 61, plugged = true))
+        lidHolds = false
+        directPower = true
+        limiter.onLidSeparationRestored()
+        drainWrites()
+        assertTrue("the player turned it on", directPower)
+        assertEquals(listOf(true), writes)
+    }
+
+    @Test fun whatTheLimitTurnedOnIsReleasedWhenTheLidGivesItBackAfterUnplugging() {
+        val limiter = newLimiter()
+        limiter.setCap(ChargeCap.P80)
+        limiter.onBattery(batteryIntent(level = 80, plugged = true))
+        drainWrites()
+        lidHolds = true
+        directPower = false
+        limiter.onBattery(batteryIntent(level = 81, plugged = false))
+        lidHolds = false
+        directPower = true
+        limiter.onLidSeparationRestored()
+        drainWrites()
+        assertFalse(directPower)
+        assertEquals(listOf(true, false), writes)
+    }
+
+    @Test fun turningTheLimitOffForgetsTheLid() {
+        val limiter = newLimiter()
+        limiter.setCap(ChargeCap.P80)
+        limiter.onBattery(batteryIntent(level = 80, plugged = true))
+        drainWrites()
+        lidHolds = true
+        directPower = false
+        limiter.onBattery(batteryIntent(level = 80, plugged = false))
+        lidHolds = false
+        limiter.setCap(ChargeCap.OFF)
+        directPower = true
+        limiter.onLidSeparationRestored()
+        drainWrites()
+        assertTrue(directPower)
+        assertEquals(listOf(true), writes)
     }
 
     @Test fun queuedEngageIsSkippedWhenUnpluggedBeforeWriterExecutes() {

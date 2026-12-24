@@ -1,7 +1,6 @@
 package fi.voima.thor.panel.root
 
 import android.content.Context
-import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -18,13 +17,11 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.os.Handler
 import android.os.HandlerThread
-import android.os.IBinder
 import android.os.Process
 import android.os.StatFs
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
-import android.view.SurfaceControl
 import fi.voima.thor.core.Thor
 import fi.voima.thor.replay.capture.AndroidAudioPlatform
 import fi.voima.thor.replay.capture.AudioFeed
@@ -32,6 +29,7 @@ import fi.voima.thor.replay.capture.CHANNELS
 import fi.voima.thor.replay.capture.CodecEncoder
 import fi.voima.thor.replay.capture.PcmSource
 import fi.voima.thor.replay.capture.SAMPLE_RATE
+import fi.voima.thor.replay.capture.ScreenMirror
 import fi.voima.thor.replay.capture.TICK_SAMPLES
 import fi.voima.thor.replay.capture.TickPacer
 import fi.voima.thor.replay.capture.sleepNanos
@@ -71,7 +69,7 @@ internal class ManualScreenRecorder(
     private val muxerGate = MuxerStartGate()
     private val muxerStarted: Boolean get() = muxerGate.started
 
-    private val displayTokens = mutableListOf<IBinder>()
+    private val mirrors = mutableListOf<ScreenMirror>()
     private var videoThread: Thread? = null
     private var dualGlThread: Thread? = null
     private var audioFeedThread: Thread? = null
@@ -183,9 +181,8 @@ internal class ManualScreenRecorder(
                     } else {
                         Thor.TOP_DISPLAY
                     }
-                    val token = attachSingleMirror(displayId, inputSurface, width, height)
+                    mirrors += attachSingleMirror(displayId, inputSurface, width, height)
                         ?: throw IllegalStateException("Failed to create virtual display for $displayId")
-                    displayTokens += token
                 }
 
                 // Start video drain thread.
@@ -227,10 +224,8 @@ internal class ManualScreenRecorder(
         activeMicAudio = false
 
         // Stop virtual displays first so SurfaceFlinger stops drawing into codec surface.
-        for (token in displayTokens) {
-            destroyDisplayToken(token)
-        }
-        displayTokens.clear()
+        mirrors.forEach { it.destroy() }
+        mirrors.clear()
 
         // Join worker threads cleanly.
         joinQuietly(dualGlThread, 800)
@@ -455,62 +450,8 @@ internal class ManualScreenRecorder(
         }
     }
 
-    private data class DisplayInfoLite(val layerStack: Int, val width: Int, val height: Int)
-
-    private fun queryDisplayInfo(displayId: Int): DisplayInfoLite = runCatching {
-        val binder = Class.forName("android.os.ServiceManager")
-            .getMethod("getService", String::class.java).invoke(null, "display") as IBinder
-        val dm = Class.forName("android.hardware.display.IDisplayManager\$Stub")
-            .getMethod("asInterface", IBinder::class.java).invoke(null, binder)
-        val info = Class.forName("android.hardware.display.IDisplayManager")
-            .getMethod("getDisplayInfo", Int::class.javaPrimitiveType).invoke(dm, displayId)!!
-        val c = info.javaClass
-        DisplayInfoLite(
-            layerStack = c.getField("layerStack").getInt(info),
-            width = c.getField("logicalWidth").getInt(info),
-            height = c.getField("logicalHeight").getInt(info),
-        )
-    }.getOrElse {
-        if (displayId == Thor.BOTTOM_DISPLAY) DisplayInfoLite(4, 1240, 1080) else DisplayInfoLite(0, 1920, 1080)
-    }
-
-    private fun attachSingleMirror(displayId: Int, surface: Surface, outWidth: Int, outHeight: Int): IBinder? {
-        val info = queryDisplayInfo(displayId)
-        val sc = SurfaceControl::class.java
-        val token = runCatching {
-            sc.getMethod("createDisplay", String::class.java, Boolean::class.javaPrimitiveType)
-                .invoke(null, "voima-rec-$displayId", false) as IBinder
-        }.getOrNull() ?: return null
-        try {
-            val tx = SurfaceControl.Transaction()
-            try {
-                val t = tx.javaClass
-                t.getMethod("setDisplaySurface", IBinder::class.java, Surface::class.java).invoke(tx, token, surface)
-                t.getMethod(
-                    "setDisplayProjection",
-                    IBinder::class.java,
-                    Int::class.javaPrimitiveType,
-                    Rect::class.java,
-                    Rect::class.java,
-                ).invoke(tx, token, 0, Rect(0, 0, info.width, info.height), Rect(0, 0, outWidth, outHeight))
-                t.getMethod("setDisplayLayerStack", IBinder::class.java, Int::class.javaPrimitiveType)
-                    .invoke(tx, token, info.layerStack)
-                tx.apply()
-            } finally {
-                tx.close()
-            }
-            return token
-        } catch (t: Throwable) {
-            destroyDisplayToken(token)
-            return null
-        }
-    }
-
-    private fun destroyDisplayToken(token: IBinder) {
-        runCatching {
-            SurfaceControl::class.java.getMethod("destroyDisplay", IBinder::class.java).invoke(null, token)
-        }
-    }
+    private fun attachSingleMirror(displayId: Int, surface: Surface, outWidth: Int, outHeight: Int): ScreenMirror? =
+        ScreenMirror.open("voima-rec-$displayId", displayId, surface, outWidth, outHeight)
 
     /**
      * Composites Display 0 (top half: 1280×720) and Display 4 (bottom half: centered 826×720)
@@ -534,8 +475,8 @@ internal class ManualScreenRecorder(
         var botSt: SurfaceTexture? = null
         var topSurf: Surface? = null
         var botSurf: Surface? = null
-        var topToken: IBinder? = null
-        var botToken: IBinder? = null
+        var topMirror: ScreenMirror? = null
+        var botMirror: ScreenMirror? = null
         var cbThread: HandlerThread? = null
         val frameGate = DualFrameGate()
 
@@ -589,9 +530,9 @@ internal class ManualScreenRecorder(
             }
             topSurf = Surface(topSt)
             botSurf = Surface(botSt)
-            topToken = attachSingleMirror(Thor.TOP_DISPLAY, topSurf, topW, topH)
+            topMirror = attachSingleMirror(Thor.TOP_DISPLAY, topSurf, topW, topH)
                 ?: throw IllegalStateException("Failed to create virtual display for ${Thor.TOP_DISPLAY}")
-            botToken = attachSingleMirror(Thor.BOTTOM_DISPLAY, botSurf, botW, botH)
+            botMirror = attachSingleMirror(Thor.BOTTOM_DISPLAY, botSurf, botW, botH)
                 ?: throw IllegalStateException("Failed to create virtual display for ${Thor.BOTTOM_DISPLAY}")
 
             val program = buildOesProgram()
@@ -670,8 +611,8 @@ internal class ManualScreenRecorder(
             }
         } finally {
             startupLatch.countDown()
-            topToken?.let(::destroyDisplayToken)
-            botToken?.let(::destroyDisplayToken)
+            topMirror?.destroy()
+            botMirror?.destroy()
             runCatching { topSurf?.release() }
             runCatching { botSurf?.release() }
             runCatching { topSt?.release() }

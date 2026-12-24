@@ -20,9 +20,9 @@ enum class ClipLength(val seconds: Int) {
 
 /** Encoder presets. Lower ones cost less SurfaceFlinger composition, encoder time and disk. */
 enum class ReplayQuality(val label: String, val width: Int, val height: Int, val fps: Int, val bitRate: Int) {
-    P1080_60("1080p60", 1920, 1080, 60, 12_000_000),
-    P720_60("720p60", 1280, 720, 60, 7_000_000),
     P720_30("720p30", 1280, 720, 30, 4_000_000),
+    P720_60("720p60", 1280, 720, 60, 7_000_000),
+    P1080_60("1080p60", 1920, 1080, 60, 12_000_000),
 }
 
 enum class ReplayAudio(@StringRes private val labelRes: Int) {

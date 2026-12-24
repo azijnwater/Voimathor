@@ -73,6 +73,8 @@ fun BottomScreenPage() {
         onPauseOrDispose { job.cancel() }
     }
 
+    if (open != AssistantTab.EDIT_PANEL) ShowPanelAlong(panel.runtime)
+
     if (open != null) {
         if (open != AssistantTab.EDIT_PANEL) SubPageHeader(str(R.string.bottom_screen), open.label) { child = null }
         when (open) {

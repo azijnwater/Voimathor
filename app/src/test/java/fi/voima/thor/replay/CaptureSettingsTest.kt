@@ -1,11 +1,13 @@
 package fi.voima.thor.replay
 
+import fi.voima.thor.core.ButtonPress
+import fi.voima.thor.core.ShortcutAction
+import fi.voima.thor.core.ShortcutPick
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.power.helper.HoldCombo
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
@@ -37,10 +39,20 @@ class CaptureFoldersTest {
 @RunWith(RobolectricTestRunner::class)
 class CaptureShortcutsTest {
     private fun s(id: Int, action: ShortcutAction, vararg buttons: Int, holdMs: Int = 600) =
-        ControllerShortcut(id, action, buttons.toSet(), holdMs)
+        ControllerShortcut(id, ShortcutPick(action), buttons.toSet(), holdMs = holdMs)
 
     @Test fun storageRoundTrips() {
         val list = listOf(s(1, ShortcutAction.SAVE_CLIP, 314, 315), s(3, ShortcutAction.SCREENSHOT, 318, holdMs = 1_500))
+        assertEquals(list, CaptureShortcuts.decode(CaptureShortcuts.encode(list)))
+    }
+
+    @Test fun homeBackAndPressTwiceAreKept() {
+        val list = listOf(
+            ControllerShortcut(1, ShortcutPick(ShortcutAction.SETTINGS), setOf(102)),
+            ControllerShortcut(2, ShortcutPick(ShortcutAction.RECENT_APPS), setOf(158), ButtonPress.TWICE),
+            ControllerShortcut(3, ShortcutPick(ShortcutAction.SCREENSHOT), setOf(158)),
+            ControllerShortcut(4, ShortcutPick(ShortcutAction.SAVE_CLIP), setOf(194, 310)),
+        )
         assertEquals(list, CaptureShortcuts.decode(CaptureShortcuts.encode(list)))
     }
 
@@ -67,21 +79,40 @@ class CaptureShortcutsTest {
         )
     }
 
-    @Test fun aDuplicateComboIsRefusedButEditingItselfIsNot() {
-        val list = listOf(s(1, ShortcutAction.SAVE_CLIP, 314, 315))
-        assertEquals("Select + Start is already set to save a replay clip.", CaptureShortcuts.problem(list, s(2, ShortcutAction.SCREENSHOT, 315, 314)))
-        assertNull(CaptureShortcuts.problem(list, s(1, ShortcutAction.SCREENSHOT, 314, 315)))
-        assertNull(CaptureShortcuts.problem(list, s(2, ShortcutAction.SCREENSHOT, 314)))
-        assertNotNull(CaptureShortcuts.problem(list, s(2, ShortcutAction.SCREENSHOT)))
+    @Test fun aPickTakesThePlaceOfWhatTheButtonsDid() {
+        val clip = ShortcutPick(ShortcutAction.SAVE_CLIP)
+        val shot = ShortcutPick(ShortcutAction.SCREENSHOT)
+        val one = CaptureShortcuts.with(emptyList(), setOf(314, 315), ButtonPress.HOLD, clip, 800)
+        assertEquals(listOf(ControllerShortcut(1, clip, setOf(314, 315), holdMs = 800)), one)
+        val both = CaptureShortcuts.with(one, setOf(314), ButtonPress.CLICK, shot, 600)
+        assertEquals(listOf(1, 2), both.map { it.id })
+        val changed = CaptureShortcuts.with(both, setOf(315, 314), ButtonPress.HOLD, shot, 800)
+        assertEquals(listOf(shot, shot), changed.map { it.action })
+        assertEquals(both.drop(1), CaptureShortcuts.with(both, setOf(314, 315), ButtonPress.HOLD, null, 0))
     }
 
-    @Test fun overlapsWithTheQuickMenuShortcutWarn() {
-        val menu = listOf(314, 315)
-        assertNotNull(CaptureShortcuts.quickMenuClash(setOf(314, 315), menu))
-        assertNotNull(CaptureShortcuts.quickMenuClash(setOf(314, 315, 304), menu))
-        assertNotNull(CaptureShortcuts.quickMenuClash(setOf(314), menu))
-        assertNull(CaptureShortcuts.quickMenuClash(setOf(317, 318), menu))
-        assertNull(CaptureShortcuts.quickMenuClash(setOf(314), emptyList()))
+    @Test fun anAppAndTheOlderFormatAreRead() {
+        val app = ControllerShortcut(1, ShortcutPick(ShortcutAction.OPEN_APP, "com.example.music"), setOf(317), ButtonPress.CLICK)
+        assertEquals(listOf(app), CaptureShortcuts.decode(CaptureShortcuts.encode(listOf(app))))
+        val old = """[{"id":1,"action":"SETTINGS","buttons":[158],"holdMs":600,"twice":true},{"id":2,"action":"SAVE_CLIP","buttons":[158],"holdMs":600,"twice":false}]"""
+        assertEquals(listOf(ButtonPress.TWICE, ButtonPress.HOLD), CaptureShortcuts.decode(old).map { it.press })
+        assertEquals("an app is needed", emptyList<ControllerShortcut>(), CaptureShortcuts.decode("""[{"id":1,"action":"OPEN_APP","buttons":[158]}]"""))
+    }
+
+    @Test fun homeTwiceMayBeSlowerWhereTheThorAsksForTwo() {
+        val list = listOf(ControllerShortcut(1, ShortcutPick(ShortcutAction.SCREENSHOT), setOf(102), ButtonPress.TWICE))
+        assertEquals(CaptureShortcuts.TWICE_MS, CaptureShortcuts.combos(list).single().ms)
+        assertEquals(CaptureShortcuts.HOME_TWICE_MS, CaptureShortcuts.combos(list, homeNeedsTwo = true).single().ms)
+        val withPress = list + ControllerShortcut(2, ShortcutPick(ShortcutAction.HOME), setOf(102), ButtonPress.CLICK)
+        assertEquals("one press waits for it", CaptureShortcuts.TWICE_MS, CaptureShortcuts.combos(withPress, homeNeedsTwo = true).first().ms)
+    }
+
+    @Test fun nothingOnTwoPressesDoesNotHoldUpOnePress() {
+        val twice = ControllerShortcut(1, ShortcutPick(ShortcutAction.NOTHING), setOf(102), ButtonPress.TWICE)
+        val once = ControllerShortcut(2, ShortcutPick(ShortcutAction.HOME), setOf(102), ButtonPress.CLICK)
+        assertEquals(listOf(2), CaptureShortcuts.combos(listOf(twice, once), homeNeedsTwo = true).map { it.id })
+        assertEquals(listOf(ButtonPress.CLICK), CaptureShortcuts.gated(listOf(twice, once), homeNeedsTwo = true).map { it.press })
+        assertEquals("alone it keeps the Thor from going home", listOf(1), CaptureShortcuts.combos(listOf(twice), homeNeedsTwo = true).map { it.id })
     }
 
     @Test fun holdTimesSnapToTenthsWithinTheRange() {
@@ -94,13 +125,6 @@ class CaptureShortcutsTest {
     @Test fun labelsFollowChipOrder() {
         assertEquals("Select + Start", CaptureShortcuts.label(setOf(315, 314)))
         assertEquals("A + L1 + R1", CaptureShortcuts.label(setOf(311, 310, 304)))
-    }
-
-    @Test fun newShortcutsTakeTheNextUnusedAction() {
-        assertEquals(ShortcutAction.SAVE_CLIP, newShortcut(emptyList()).action)
-        val next = newShortcut(listOf(s(4, ShortcutAction.SAVE_CLIP, 314)))
-        assertEquals(ShortcutAction.SCREENSHOT, next.action)
-        assertEquals(5, next.id)
     }
 }
 
@@ -120,19 +144,19 @@ class ShortcutMigrationTest {
     @Test fun oldHoldsBecomeShortcutsAndHomeIsDropped() {
         prefs.edit().putInt("replayHold", 314).putInt("shotHold", 316).putString("clipFolder", "Mine").commit()
         val settings = ReplaySettings.get(ctx)
-        assertEquals(listOf(ControllerShortcut(1, ShortcutAction.SAVE_CLIP, setOf(314), 800)), settings.value.shortcuts)
+        assertEquals(listOf(ControllerShortcut(1, ShortcutPick(ShortcutAction.SAVE_CLIP), setOf(314), holdMs = 800)), settings.value.shortcuts)
 
         settings.update { it.copy(enabled = true) }
         assertEquals(false, prefs.contains("replayHold"))
         assertEquals(false, prefs.contains("clipFolder"))
         ReplaySettings.resetForTest()
-        assertEquals(listOf(ControllerShortcut(1, ShortcutAction.SAVE_CLIP, setOf(314), 800)), ReplaySettings.get(ctx).value.shortcuts)
+        assertEquals(listOf(ControllerShortcut(1, ShortcutPick(ShortcutAction.SAVE_CLIP), setOf(314), holdMs = 800)), ReplaySettings.get(ctx).value.shortcuts)
     }
 
     @Test fun bothOldHoldsMove() {
         prefs.edit().putInt("replayHold", 317).putInt("shotHold", 318).commit()
         assertEquals(
-            listOf(ControllerShortcut(1, ShortcutAction.SAVE_CLIP, setOf(317), 800), ControllerShortcut(2, ShortcutAction.SCREENSHOT, setOf(318), 800)),
+            listOf(ControllerShortcut(1, ShortcutPick(ShortcutAction.SAVE_CLIP), setOf(317), holdMs = 800), ControllerShortcut(2, ShortcutPick(ShortcutAction.SCREENSHOT), setOf(318), holdMs = 800)),
             ReplaySettings.get(ctx).value.shortcuts,
         )
     }

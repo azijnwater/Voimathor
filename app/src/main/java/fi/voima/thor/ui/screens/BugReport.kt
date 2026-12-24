@@ -16,6 +16,7 @@ import android.os.StatFs
 import android.os.SystemClock
 import android.provider.Settings
 import fi.voima.thor.BuildConfig
+import fi.voima.thor.core.ShortcutAction
 import fi.voima.thor.core.Crash
 import fi.voima.thor.core.CrashStore
 import fi.voima.thor.core.OwnLog
@@ -157,7 +158,7 @@ internal object BugReport {
         val keyboard: String?,
         /** [ReportedApps.installed]. */
         val reportedApps: List<String>,
-        /** Each access the app asks for, by the name Permissions and setup shows, and whether it is allowed. */
+        /** Each access the app asks for, by the name Permissions shows, and whether it is allowed. */
         val access: List<Pair<String, Boolean>>,
     )
 
@@ -242,8 +243,9 @@ internal object BugReport {
 
     data class PanelSettingsReport(
         val replaceStock: Boolean,
-        val pressOpensPanel: Boolean,
-        val holdTurnsBottomOff: Boolean,
+        val press: ShortcutAction?,
+        val pressTwice: ShortcutAction?,
+        val hold: ShortcutAction?,
         val keyboardForTextFields: Boolean,
         val panelStyle: String,
         val font: String,
@@ -258,8 +260,9 @@ internal object BugReport {
 
     fun panelSettingsText(s: PanelSettingsReport): String = rows(
         "Use this panel for the AYN button" to onOff(s.replaceStock),
-        "Press opens or closes the panel" to onOff(s.pressOpensPanel),
-        "Hold turns off the bottom screen" to onOff(s.holdTurnsBottomOff),
+        "Press" to (s.press?.name ?: "nothing"),
+        "Press twice" to (s.pressTwice?.name ?: "nothing"),
+        "Hold" to (s.hold?.name ?: "nothing"),
         "Keyboard for every text field" to onOff(s.keyboardForTextFields),
         "Panel style" to s.panelStyle,
         "Font" to s.font,
@@ -357,7 +360,7 @@ internal object BugReport {
         "Clip folder" to folder(r.prefs.clipTree),
         "Screenshot folder" to folder(r.prefs.shotTree),
         "Controller shortcuts" to r.prefs.shortcuts.joinToString("; ") {
-            "${it.action.name} ${fi.voima.thor.replay.CaptureShortcuts.label(it.buttons)} ${it.holdMs} ms"
+            "${it.action.action.name} ${fi.voima.thor.replay.CaptureShortcuts.label(it.buttons)} ${it.press.name.lowercase()}${if (it.press == fi.voima.thor.core.ButtonPress.HOLD) " ${it.holdMs} ms" else ""}"
         }.ifEmpty { "none" },
     )
 
@@ -366,8 +369,9 @@ internal object BugReport {
 
     private fun readPanelSettings(runtime: PanelRuntime) = PanelSettingsReport(
         replaceStock = runtime.replaceStockPreferred,
-        pressOpensPanel = runtime.hwShortPressEnabled,
-        holdTurnsBottomOff = runtime.hwLongPressEnabled,
+        press = runtime.hwPressAction?.action,
+        pressTwice = runtime.hwDoublePressAction?.action,
+        hold = runtime.hwHoldAction?.action,
         keyboardForTextFields = runtime.keyboardForTextFields,
         panelStyle = runtime.panelStyle.title,
         font = runtime.panelFont.title,

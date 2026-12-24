@@ -1,6 +1,37 @@
 package fi.voima.thor.ui.sleep
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.BluetoothDisabled
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.HourglassBottom
+import androidx.compose.material.icons.rounded.HourglassTop
+import androidx.compose.material.icons.rounded.Laptop
+import androidx.compose.material.icons.rounded.LocationOff
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PauseCircle
+import androidx.compose.material.icons.rounded.Percent
+import androidx.compose.material.icons.rounded.PowerOff
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SensorsOff
+import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.ui.Alignment
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import fi.voima.thor.core.ReportScrub
@@ -16,6 +47,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.focus.FocusRequester
@@ -25,12 +57,14 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -50,6 +84,14 @@ import fi.voima.thor.sleep.SleepSession
 import fi.voima.thor.sleep.SleepSettings
 import fi.voima.thor.sleep.SleepStatus
 import fi.voima.thor.sleep.VoimaSleep
+import fi.voima.thor.sleep.WakeCause
+import fi.voima.thor.sleep.WokenBy
+import fi.voima.thor.ui.components.holdsFocus
+import fi.voima.thor.ui.components.DropPill
+import fi.voima.thor.ui.components.showAll
+import fi.voima.thor.ui.power.AppToggles
+import fi.voima.thor.ui.power.InstalledApp
+import fi.voima.thor.ui.power.rememberInstalledApps
 import fi.voima.thor.ui.NO_SETTINGS_PAGE
 import fi.voima.thor.ui.duration
 import fi.voima.thor.ui.fmt1
@@ -139,18 +181,16 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
 
     if (standalone) {
         Section("") {
-            SettingRow(str(R.string.another_sleep_app_is_installed), str(R.string.uninstall_it_to_let_voimathor_manage_sleep)) { StatusDot(Status.WARN) }
+            SettingRow(str(R.string.another_sleep_app_is_installed), str(R.string.uninstall_it_to_let_voimathor_manage_sleep), icon = Icons.Rounded.Warning) { StatusDot(Status.WARN) }
         }
     }
     Section("") {
-        ToggleRow(str(R.string.manage_sleep), s.enabled, null) { v ->
-            VoimaSleep.setEnabled(ctx, v)?.let { toast(ctx, it) }
-        }
+        ToggleRow(str(R.string.manage_sleep), s.enabled, null, icon = Icons.Rounded.Bedtime) { v -> VoimaSleep.setEnabled(ctx, v) }
         status?.pendingRestore?.let { pending ->
-            SettingRow(str(R.string.some_settings_were_not_restored_after_wake), pending) { StatusDot(Status.WARN) }
-            SettingRow(str(R.string.forget_pending_changes), str(R.string.stops_retrying_automatic_restore_for_these), onClick = {
+            SettingRow(str(R.string.some_settings_were_not_restored_after_wake), pending, icon = Icons.Rounded.Warning) { StatusDot(Status.WARN) }
+            SettingRow(str(R.string.forget_pending_changes), onClick = {
                 confirmForget = true
-            })
+            }, icon = Icons.Rounded.DeleteSweep)
         }
     }
     if (confirmForget) {
@@ -161,6 +201,7 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
         ) {
             Column(
                 Modifier
+                    .holdsFocus { cancelFocus.requestFocus() }
                     .padding(horizontal = 24.dp)
                     .background(fi.voima.thor.ui.theme.Voima.Raised, RowShape)
                     .padding(24.dp)
@@ -172,7 +213,7 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
                     str(R.string.voimathor_will_stop_trying_to_restore_these),
                     style = fi.voima.thor.ui.theme.VoimaType.Body,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                     SecondaryButton(str(R.string.cancel), Modifier.focusRequester(cancelFocus)) {
                         confirmForget = false
                     }
@@ -194,6 +235,7 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
             SleepSettings.DELAYS_MS,
             s.delayMs.takeIf { it in SleepSettings.DELAYS_MS },
             ::delayLabel,
+            icon = Icons.Rounded.Timer,
         ) { ms ->
             if (!VoimaSleep.setDelay(ctx, ms)) {
                 toast(ctx, str(R.string.allow_alarms_for_voimathor_then_pick_it))
@@ -206,30 +248,42 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
     Section(str(R.string.during_sleep)) {
         val root = status?.capabilities?.root != false
         val needsRoot = if (root) null else str(R.string.needs_system_access_see_system_permissions)
-        ToggleRow(str(R.string.turn_off_wi_fi), s.wifiOff, needsRoot, enabled = root) { v -> VoimaSleep.setWifiOff(ctx, v) }
-        ToggleRow(str(R.string.turn_off_bluetooth), s.bluetoothOff, needsRoot, enabled = root) { v -> VoimaSleep.setBluetoothOff(ctx, v) }
-        ToggleRow(str(R.string.turn_off_location), s.locationOff, needsRoot, enabled = root) { v -> VoimaSleep.setLocationOff(ctx, v) }
+        ToggleRow(str(R.string.turn_off_wi_fi), s.wifiOff, needsRoot, enabled = root, icon = Icons.Rounded.WifiOff) { v -> VoimaSleep.setWifiOff(ctx, v) }
+        ToggleRow(str(R.string.turn_off_bluetooth), s.bluetoothOff, needsRoot, enabled = root, icon = Icons.Rounded.BluetoothDisabled) { v -> VoimaSleep.setBluetoothOff(ctx, v) }
+        ToggleRow(str(R.string.turn_off_location), s.locationOff, needsRoot, enabled = root, icon = Icons.Rounded.LocationOff) { v -> VoimaSleep.setLocationOff(ctx, v) }
         if (status?.capabilities?.batterySaverControl == true) {
-            ToggleRow(str(R.string.enable_battery_saver), s.batterySaverOn, null) { v -> VoimaSleep.setBatterySaverOn(ctx, v) }
+            ToggleRow(str(R.string.enable_battery_saver), s.batterySaverOn, null, icon = Icons.Rounded.BatterySaver) { v -> VoimaSleep.setBatterySaverOn(ctx, v) }
         }
         ToggleRow(
-            str(R.string.deep_doze),
+            str(R.string.keep_apps_from_waking_it),
             s.deepDoze,
-            needsRoot ?: str(R.string.apps_cant_wake_the_thor_while_it_sleeps),
+            needsRoot ?: str(R.string.messages_and_downloads_wait_until_you_wake_it),
             enabled = root,
+            icon = Icons.Rounded.NightsStay,
         ) { v -> VoimaSleep.setDeepDoze(ctx, v) }
         ToggleRow(
             str(R.string.pause_the_game),
             s.pauseGame,
             needsRoot ?: str(R.string.freezes_the_game_in_front_so_it_cant_keep),
             enabled = root,
+            icon = Icons.Rounded.PauseCircle,
         ) { v -> VoimaSleep.setPauseGame(ctx, v) }
+        PauseApps(s.pausedApps, needsRoot)
         if (!Thor.isLite()) ToggleRow(
             str(R.string.slow_down_the_processor),
             saveOn,
             if (otherPowerApp) str(R.string.not_available_while_another_power_app_is) else null,
             enabled = !otherPowerApp,
+            icon = Icons.Rounded.Memory,
         ) { v -> power.setLowerClocksAsleep(v) }
+        ChoiceRow(
+            str(R.string.turn_the_thor_off_at),
+            needsRoot,
+            SleepSettings.POWER_OFF_AT,
+            s.powerOffAt,
+            { if (it == 0) str(R.string.never) else percent(it) },
+            icon = Icons.Rounded.PowerSettingsNew,
+        ) { VoimaSleep.setPowerOffAt(ctx, it) }
     }
 
     LidSection(s, status)
@@ -237,6 +291,11 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
     AppsAndSync(s, status)
 
     Section(str(R.string.sleep_history)) {
+        status?.battery?.last?.let { last ->
+            SettingRow(str(R.string.last_sleep), last.wokenBy?.let { endedBy(ctx, it) }, icon = Icons.Rounded.Bedtime) {
+                Txt(sleepSummary(last), style = VoimaType.Muted)
+            }
+        }
         NavRow(
             SubPage.BATTERY.title,
             status?.battery?.averages?.let { str(R.string.average_over_the_last_7_days) },
@@ -254,9 +313,45 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
     }
 }
 
+/** The apps to pause besides the game in front, as a list that opens under its row. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun PauseApps(paused: Set<String>, needsRoot: String?) {
+    val ctx = LocalContext.current
+    var open by rememberSaveable { mutableStateOf(false) }
+    val whole = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    BackHandler(enabled = open) { open = false }
+    Column(Modifier.bringIntoViewRequester(whole)) {
+        SettingRow(str(R.string.pause_other_apps), needsRoot, onClick = {
+            open = !open
+            if (open) scope.launch { whole.showAll() }
+        }, icon = Icons.Rounded.Apps) {
+            DropPill(
+                when (paused.size) {
+                    0 -> str(R.string.none)
+                    1 -> str(R.string.one_app)
+                    else -> str(R.string.x_apps, paused.size)
+                },
+                open,
+            )
+        }
+        if (open) {
+            val installed = rememberInstalledApps()
+            val apps by produceState<List<InstalledApp>?>(null, installed) {
+                value = withContext(Dispatchers.IO) { installed?.filter { it.packageName in paused || VoimaSleep.canPause(ctx, it.packageName) } }
+            }
+            Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                apps?.let { AppToggles(it, paused) { pkg, on -> VoimaSleep.setPaused(ctx, pkg, on) } }
+                    ?: Txt(str(R.string.loading_apps), style = VoimaType.Muted)
+            }
+        }
+    }
+}
+
 /**
- * Shown only when the lid sensor is found. "Stay asleep with the lid closed" now covers the undocked and
- * power-button cases too, so those switches are gone.
+ * Shown only when the lid sensor is found. Direct Power Supply keeps the battery from charging, so pausing it only means
+ * something while it is on.
  */
 @Composable
 private fun LidSection(s: SleepSettings, status: SleepStatus?) {
@@ -265,17 +360,17 @@ private fun LidSection(s: SleepSettings, status: SleepStatus?) {
     if (!caps.lidFound) {
         if (caps.isThor) {
             Section(str(R.string.lid)) {
-                SettingRow(str(R.string.lid_sensor_not_found), str(R.string.turn_off_force_selinux_in_the_thors_settings)) { StatusDot(Status.WARN) }
+                SettingRow(str(R.string.lid_sensor_not_found), str(R.string.turn_off_force_selinux_in_the_thors_settings), icon = Icons.Rounded.SensorsOff) { StatusDot(Status.WARN) }
             }
         }
         return
     }
     Section(str(R.string.lid)) {
-        ToggleRow(str(R.string.stay_asleep_with_the_lid_closed), s.lidStayAsleep, null) { v ->
+        ToggleRow(str(R.string.stay_asleep_with_the_lid_closed), s.lidStayAsleep, null, icon = Icons.Rounded.Laptop) { v ->
             if (VoimaSleep.setLidProtection(ctx, v) == LidChange.NO_SENSOR) toast(ctx, str(R.string.lid_sensor_not_found_2))
         }
-        if (caps.chargingSeparationControl) {
-            ToggleRow(str(R.string.charge_with_the_lid_closed), s.lidCharge, null) { v -> VoimaSleep.setLidCharge(ctx, v) }
+        if (caps.chargingSeparationControl && (s.lidCharge || status.switches.chargingSeparation == true)) {
+            ToggleRow(str(R.string.charge_with_the_lid_closed), s.lidCharge, null, icon = Icons.Rounded.BatteryChargingFull) { v -> VoimaSleep.setLidCharge(ctx, v) }
         }
     }
 }
@@ -286,29 +381,32 @@ private fun LidSection(s: SleepSettings, status: SleepStatus?) {
 @Composable
 private fun Conditions(s: SleepSettings) {
     val ctx = LocalContext.current
-    ToggleRow(str(R.string.only_below_a_battery_level), s.batteryCondition) { v -> VoimaSleep.setBatteryCondition(ctx, v) }
+    ToggleRow(str(R.string.only_below_a_battery_level), s.batteryCondition, icon = Icons.Rounded.BatteryStd) { v -> VoimaSleep.setBatteryCondition(ctx, v) }
     if (s.batteryCondition) {
         Stepper(
             str(R.string.battery_below),
             percent(s.batteryBelow),
             onDec = { VoimaSleep.setBatteryBelow(ctx, s.batteryBelow - 5) },
             onInc = { VoimaSleep.setBatteryBelow(ctx, s.batteryBelow + 5) },
+            icon = Icons.Rounded.Percent,
         )
     }
-    ToggleRow(str(R.string.only_when_not_charging), s.notChargingOnly) { v -> VoimaSleep.setNotChargingOnly(ctx, v) }
-    ToggleRow(str(R.string.only_at_certain_times), s.timeCondition) { v -> VoimaSleep.setTimeCondition(ctx, v) }
+    ToggleRow(str(R.string.only_when_not_charging), s.notChargingOnly, icon = Icons.Rounded.PowerOff) { v -> VoimaSleep.setNotChargingOnly(ctx, v) }
+    ToggleRow(str(R.string.only_at_certain_times), s.timeCondition, icon = Icons.Rounded.Schedule) { v -> VoimaSleep.setTimeCondition(ctx, v) }
     if (s.timeCondition) {
         Stepper(
             str(R.string.from),
             clock(s.fromMinute),
             onDec = { VoimaSleep.setFrom(ctx, stepMinutes(s.fromMinute, -1)) },
             onInc = { VoimaSleep.setFrom(ctx, stepMinutes(s.fromMinute, +1)) },
+            icon = Icons.Rounded.HourglassTop,
         )
         Stepper(
             str(R.string.until),
             clock(s.untilMinute),
             onDec = { VoimaSleep.setUntil(ctx, stepMinutes(s.untilMinute, -1)) },
             onInc = { VoimaSleep.setUntil(ctx, stepMinutes(s.untilMinute, +1)) },
+            icon = Icons.Rounded.HourglassBottom,
         )
     }
 }
@@ -334,7 +432,8 @@ private fun AppsAndSync(s: SleepSettings, status: SleepStatus?) {
         Triple(SleepAppRow.TAILSCALE, apps.tailscale, s.tailscale),
         Triple(SleepAppRow.KEYMAPPER, apps.keyMapper, s.keyMapper),
     )
-    val installed = rows.filter { it.second.installed }
+    // With Wi-Fi off in sleep, Tailscale is always paused: there is nothing to choose.
+    val installed = rows.filter { (row, app) -> app.installed && !(row == SleepAppRow.TAILSCALE && s.wifiOff) }
     if (installed.isEmpty() && !s.syncAroundSleep) return
     Section(str(R.string.apps_and_sync)) {
         installed.forEach { (row, a, on) ->
@@ -362,6 +461,7 @@ private fun AppsAndSync(s: SleepSettings, status: SleepStatus?) {
                     choices,
                     choices.firstOrNull { it.packageName == apps.syncthingPick },
                     { it.label },
+                    icon = Icons.Rounded.Sync,
                 ) { c -> VoimaSleep.setSyncthingPackage(ctx, c.packageName) }
             }
         }
@@ -369,7 +469,7 @@ private fun AppsAndSync(s: SleepSettings, status: SleepStatus?) {
         // 3.19 or newer, on.
         if (apps.syncthing.installed || apps.basicSync.installed || s.syncAroundSleep) {
             val syncReady = apps.syncReady
-            ToggleRow(str(R.string.sync_before_sleep_and_after_wake), s.syncAroundSleep, null, enabled = syncReady || s.syncAroundSleep) { v ->
+            ToggleRow(str(R.string.sync_before_sleep_and_after_wake), s.syncAroundSleep, null, enabled = syncReady || s.syncAroundSleep, icon = Icons.Rounded.Sync) { v ->
                 scope.launch {
                     withContext(Dispatchers.IO) { VoimaSleep.setSyncAroundSleep(ctx, v) }?.let { toast(ctx, it) }
                 }
@@ -395,6 +495,7 @@ private fun AppToggle(title: String, a: AppStatus, on: Boolean, onChange: (Boole
         listOfNotNull(str(R.string.paused_while_asleep), a.state).joinToString(" · "),
         enabled = a.usable || on,
         onChange = onChange,
+        icon = Icons.Rounded.Pause,
     )
 }
 
@@ -419,16 +520,18 @@ private fun Battery(status: SleepStatus?, back: () -> Unit) {
             SettingRow(
                 str(R.string.average_drain),
                 listOfNotNull(str(R.string.x_an_hour, percent(a.drainPerHour, 2)), a.mahPerHour?.let { str(R.string.x_mah_an_hour, fmt1(it)) }).joinToString(" · "),
+                icon = Icons.AutoMirrored.Rounded.TrendingDown,
             )
-            a.deepSleepPercent?.let { SettingRow(str(R.string.deep_sleep), str(R.string.x_of_the_time, percent(it))) }
-            SettingRow(str(R.string.best_and_worst), str(R.string.x_to_x_an_hour, percent(a.bestPerHour, 2), percent(a.worstPerHour, 2)))
-            SettingRow(str(R.string.measured_sleep), duration(a.measuredMs))
+            a.deepSleepPercent?.let { SettingRow(str(R.string.deep_sleep), str(R.string.x_of_the_time, percent(it)), icon = Icons.Rounded.NightsStay) }
+            SettingRow(str(R.string.best_and_worst), str(R.string.x_to_x_an_hour, percent(a.bestPerHour, 2), percent(a.worstPerHour, 2)), icon = Icons.Rounded.SwapVert)
+            SettingRow(str(R.string.measured_sleep), duration(a.measuredMs), icon = Icons.Rounded.Straighten)
             SettingRow(
                 str(R.string.standby_time),
                 listOfNotNull(
                     a.hoursFromNow?.let { str(R.string.x_from_now, hours(it)) },
                     a.hoursFromFull?.let { str(R.string.x_from_full, hours(it)) },
                 ).joinToString(" · ").ifEmpty { str(R.string.not_enough_data_yet) },
+                icon = Icons.Rounded.HourglassBottom,
             )
             Txt(
                 str(R.string.from_x_x_of_3_hours_or_more_without, a.sessions, if (a.sessions == 1) "sleep" else "sleeps"),
@@ -443,8 +546,9 @@ private fun Battery(status: SleepStatus?, back: () -> Unit) {
                 b.precisePercent?.let { percent(it) } ?: b.percent?.let(::percent),
                 b.chargeMah?.let { mah -> b.capacityMah?.let { str(R.string.x_of_about_x_mah, mah, it) } ?: "$mah mAh" },
             ).joinToString(" · ").ifEmpty { str(R.string.unknown) },
+            icon = Icons.Rounded.BatteryStd,
         )
-        SettingRow(str(R.string.battery_health), b.healthPercent?.let { str(R.string.x_of_its_design_capacity, percent(it)) } ?: str(R.string.not_reported))
+        SettingRow(str(R.string.battery_health), b.healthPercent?.let { str(R.string.x_of_its_design_capacity, percent(it)) } ?: str(R.string.not_reported), icon = Icons.Rounded.Favorite)
     }
     b.last?.let { last -> LastSleep(last) }
     Section("") {
@@ -452,11 +556,11 @@ private fun Battery(status: SleepStatus?, back: () -> Unit) {
             if (cleared) {
                 Txt(str(R.string.battery_history_cleared), style = VoimaType.Muted)
             } else if (confirmClear) {
+                SecondaryButton(str(R.string.keep_it)) { confirmClear = false }
                 PrimaryButton(str(R.string.clear_it)) {
                     VoimaSleep.clearBatteryHistory(ctx)
                     cleared = true
                 }
-                SecondaryButton(str(R.string.keep_it)) { confirmClear = false }
             } else {
                 SecondaryButton(str(R.string.clear_battery_history)) { confirmClear = true }
             }
@@ -464,10 +568,27 @@ private fun Battery(status: SleepStatus?, back: () -> Unit) {
     }
 }
 
+/** "7 h 40 min · 3% used". Without the battery part when it charged. */
+internal fun sleepSummary(s: SleepSession): String =
+    listOfNotNull(duration(s.durationMs), str(R.string.x_used, percent(s.drainPercent)).takeIf { !s.charged }).joinToString(" · ")
+
+/** "Woken by the power button", or by an app, with its name while it is installed. */
+internal fun endedBy(ctx: Context, by: WokenBy): String = when (by.cause) {
+    WakeCause.TURNED_OFF -> str(R.string.turned_off_with_the_battery_nearly_empty)
+    WakeCause.POWER_BUTTON -> str(R.string.woken_by_the_power_button)
+    WakeCause.LID -> str(R.string.woken_by_opening_the_lid)
+    WakeCause.CHARGER -> str(R.string.woken_by_the_charger)
+    WakeCause.BUTTON -> str(R.string.woken_by_a_button)
+    WakeCause.APP -> str(
+        R.string.woken_by_x,
+        runCatching { ctx.packageManager.getApplicationInfo(by.pkg!!, 0).loadLabel(ctx.packageManager).toString() }.getOrDefault(by.pkg!!),
+    )
+}
+
 @Composable
 private fun LastSleep(last: SleepSession) {
     Section(str(R.string.last_sleep)) {
-        SettingRow(str(R.string.t_when), str(R.string.x_for_x, dateTime(last.startedAt), duration(last.durationMs)))
+        SettingRow(str(R.string.t_when), str(R.string.x_for_x, dateTime(last.startedAt), duration(last.durationMs)), icon = Icons.Rounded.Schedule)
         SettingRow(
             str(R.string.battery_2),
             buildString {
@@ -477,12 +598,14 @@ private fun LastSleep(last: SleepSession) {
                     last.drainMah?.let { append(str(R.string.x_mah, it.toInt())) }
                 }
             },
+            icon = Icons.Rounded.BatteryStd,
         )
         last.drainPerHour?.let {
-            SettingRow(str(R.string.drain), str(R.string.x_an_hour, percent(it, 2)) + if (last.notCountedReason != null) str(R.string.not_in_the_7_day_average) else "")
+            SettingRow(str(R.string.drain), str(R.string.x_an_hour, percent(it, 2)) + if (last.notCountedReason != null) str(R.string.not_in_the_7_day_average) else "", icon = Icons.AutoMirrored.Rounded.TrendingDown)
         }
-        last.deepSleepPercent?.let { SettingRow(str(R.string.deep_sleep), str(R.string.x_of_the_time, percent(it))) }
-        if (last.falseWakes > 0) SettingRow(str(R.string.woke_with_the_lid_closed), str(R.string.x_times_sent_back_to_sleep, last.falseWakes))
+        last.deepSleepPercent?.let { SettingRow(str(R.string.deep_sleep), str(R.string.x_of_the_time, percent(it)), icon = Icons.Rounded.NightsStay) }
+        last.wokenBy?.let { SettingRow(str(R.string.end), endedBy(LocalContext.current, it), icon = Icons.Rounded.WbSunny) }
+        if (last.falseWakes > 0) SettingRow(str(R.string.woke_with_the_lid_closed), str(R.string.x_times_sent_back_to_sleep, last.falseWakes), icon = Icons.Rounded.Laptop)
         last.notCountedReason?.let { Txt(it, style = VoimaType.Muted) }
     }
 }
@@ -495,6 +618,7 @@ private fun Activity(status: SleepStatus?, back: () -> Unit) {
     val scope = rememberCoroutineScope()
     var copying by remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(setOf<Long>()) }
+    val text = remember { SleepLogText() }
     SubPageHeader(str(R.string.sleep), SubPage.ACTIVITY.title, back)
     Section(str(R.string.recent)) {
         val groups = status?.log.orEmpty()
@@ -502,13 +626,14 @@ private fun Activity(status: SleepStatus?, back: () -> Unit) {
         else if (groups.isEmpty()) Txt(str(R.string.nothing_yet_turn_the_screen_off_once_and), style = VoimaType.Muted)
         groups.forEach { g ->
             val open = g.startedAt in expanded
+            val steps = remember(g) { g.steps.map(text::of) }
             // Focusable so the D-pad walks the list; pressing shows every step in full, or folds them again.
             SettingRow(
                 "${kindLabel(g.kind)} · ${dateTime(g.startedAt)}",
-                if (open) null else activityPreview(g.steps),
+                if (open) null else activityPreview(steps),
                 onClick = { expanded = if (open) expanded - g.startedAt else expanded + g.startedAt },
             )
-            if (open) Txt(g.steps.joinToString("\n"), Modifier.padding(bottom = 8.dp), style = VoimaType.Muted)
+            if (open) Txt(steps.joinToString("\n"), Modifier.padding(bottom = 8.dp), style = VoimaType.Muted)
         }
     }
     if (fi.voima.thor.ui.components.advanced()) Section(str(R.string.diagnostics)) {
@@ -516,13 +641,13 @@ private fun Activity(status: SleepStatus?, back: () -> Unit) {
             if (!copying) {
                 copying = true
                 scope.launch {
-                    val text = withContext(Dispatchers.IO) { ReportScrub.diagnostics { VoimaSleep.diagnostics(ctx) } }
-                    ctx.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Voimathor sleep diagnostics", text))
+                    val report = withContext(Dispatchers.IO) { ReportScrub.diagnostics { VoimaSleep.diagnostics(ctx) } }
+                    ctx.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Voimathor sleep diagnostics", report))
                     toast(ctx, str(R.string.diagnostics_copied))
                     copying = false
                 }
             }
-        }) { ActionPill(if (copying) str(R.string.copying) else str(R.string.copy)) }
+        }, icon = Icons.Rounded.ContentCopy) { ActionPill(if (copying) str(R.string.copying) else str(R.string.copy)) }
     }
 }
 

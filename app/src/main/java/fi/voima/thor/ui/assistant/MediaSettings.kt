@@ -1,5 +1,8 @@
 package fi.voima.thor.ui.assistant
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Notifications
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import android.content.ComponentName
@@ -53,16 +56,17 @@ internal fun MediaSettings(panel: PanelSettings, revision: Long) {
         ToggleRow(
             str(R.string.show_playback_controls), enabled,
             when {
-                !enabled -> str(R.string.off_turn_on_to_control_music_from_the)
+                !enabled -> null
                 granted -> str(R.string.on_shows_while_music_plays_only_spotifys)
                 else -> str(R.string.waiting_for_notification_access_only)
             },
+            icon = Icons.Rounded.MusicNote,
         ) { checked ->
             prefs.putBoolean(MediaAccess.ENABLED, checked)
             if (checked && !MediaAccess.granted(context)) openAccess()
         }
         if (enabled) {
-            SettingRow(str(R.string.notification_access), onClick = ::openAccess) { ActionPill(if (granted) str(R.string.granted) else str(R.string.grant_access)) }
+            SettingRow(str(R.string.notification_access), onClick = ::openAccess, icon = Icons.Rounded.Notifications) { ActionPill(if (granted) str(R.string.granted) else str(R.string.grant_access)) }
         }
     }
 }

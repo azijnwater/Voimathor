@@ -101,34 +101,34 @@ class OverlayUiTest {
         row("Mode").assertIsFocused()
 
         row("Mode").press(listOf(Key.DirectionRight))
-        rule.runOnIdle { assertEquals(PowerMode.MAX, settings.mode) }
+        rule.runOnIdle { assertEquals(PowerMode.BATTERY_SAVER, settings.mode) }
         row("Mode").press(listOf(Key.DirectionLeft))
         rule.runOnIdle { assertEquals(PowerMode.AUTO, settings.mode) }
         row("Mode").press(listOf(Key.DirectionLeft))
         rule.runOnIdle { assertEquals("stops at the first choice", PowerMode.AUTO, settings.mode) }
 
         row("Mode").press(listOf(Key.DirectionDown, Key.DirectionDown))
-        row("Priority").assertIsFocused()
-        row("Priority").press(listOf(Key.DirectionRight))
+        row("Auto favours").assertIsFocused()
+        row("Auto favours").press(listOf(Key.DirectionRight))
         rule.runOnIdle { assertEquals(Priority.BALANCED, settings.priority) }
 
-        row("Priority").press(listOf(Key.DirectionDown, Key.DirectionDown))
+        row("Auto favours").press(listOf(Key.DirectionDown, Key.DirectionDown))
         row("Fan").assertIsFocused()
         row("Fan").press(listOf(Key.DirectionRight))
         rule.runOnIdle { assertEquals("from the vendor's own fan, Right picks the first", FanMode.AUTO, settings.fanMode) }
 
         row("Fan").press(listOf(Key.DirectionUp))
-        row("Park big cores").assertIsFocused()
+        row("Rest the fastest core").assertIsFocused()
         assertEquals(0, closed)
     }
 
     @Test fun aCyclesTheValue() {
         menu()
         row("Changes apply to").press(listOf(Key.DirectionDown, Key.DirectionDown, Key.DirectionDown, Key.DirectionDown))
-        row("Park big cores").assertIsFocused()
-        row("Park big cores").press(listOf(Key.DirectionCenter))
+        row("Rest the fastest core").assertIsFocused()
+        row("Rest the fastest core").press(listOf(Key.DirectionCenter))
         rule.runOnIdle { assertEquals(false, settings.park) }
-        row("Park big cores").press(listOf(Key.DirectionCenter))
+        row("Rest the fastest core").press(listOf(Key.DirectionCenter))
         rule.runOnIdle { assertEquals(true, settings.park) }
     }
 
@@ -150,7 +150,7 @@ class OverlayUiTest {
         rule.runOnIdle {
             assertEquals(PowerMode.AUTO, settings.mode)
             assertEquals(true, settings.perGame)
-            assertEquals(PowerMode.MAX, (settings.games.getValue(GAME).mode as fi.voima.thor.power.store.GameMode.Of).mode)
+            assertEquals(PowerMode.BATTERY_SAVER, (settings.games.getValue(GAME).mode as fi.voima.thor.power.store.GameMode.Of).mode)
         }
     }
 

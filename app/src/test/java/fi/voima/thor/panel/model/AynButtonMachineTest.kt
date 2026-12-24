@@ -1,151 +1,94 @@
 package fi.voima.thor.panel.model
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AynButtonMachineTest {
-    @Test
-    fun shortPressTogglesPanelWith200MsDebounce() {
-        var state = AynButtonState()
+    private var state = AynButtonState()
 
-        // Press down (not long press) -> no-op
-        val down = AynButtonMachine.onKeyEvent(state, keyActionDown = true, isLongPress = false, nowElapsedMs = 1000L)
-        assertEquals(AynButtonAction.NO_OP, down.action)
-        state = down.nextState
+    private fun down(at: Long, setup: AynButtonSetup = AynButtonSetup(), longPress: Boolean = false) =
+        step(AynButtonMachine.onKeyEvent(state, down = true, longPress = longPress, nowMs = at, setup = setup))
 
-        // Release -> toggle panel
-        val up1 = AynButtonMachine.onKeyEvent(state, keyActionDown = false, isLongPress = false, nowElapsedMs = 1050L)
-        assertEquals(AynButtonAction.TOGGLE_PANEL, up1.action)
-        state = up1.nextState
+    private fun up(at: Long, setup: AynButtonSetup = AynButtonSetup()) =
+        step(AynButtonMachine.onKeyEvent(state, down = false, longPress = false, nowMs = at, setup = setup))
 
-        // Second release 199 ms later -> debounced
-        val upBounce = AynButtonMachine.onKeyEvent(state, keyActionDown = false, isLongPress = false, nowElapsedMs = 1249L)
-        assertEquals(AynButtonAction.NO_OP, upBounce.action)
-        state = upBounce.nextState
+    private fun waitOver(at: Long, setup: AynButtonSetup) = step(AynButtonMachine.onWaitOver(state, at, setup))
 
-        // Release at exact 200 ms boundary -> toggles again
-        val up2 = AynButtonMachine.onKeyEvent(state, keyActionDown = false, isLongPress = false, nowElapsedMs = 1250L)
-        assertEquals(AynButtonAction.TOGGLE_PANEL, up2.action)
+    private fun step(r: AynButtonResult): AynButtonAction {
+        state = r.nextState
+        return r.action
     }
 
-    @Test
-    fun longPressLatchesConsumedSoReleaseNeverLeaksIntoShortPress() {
-        var state = AynButtonState()
-
-        // Long press blanks bottom screen and sets longPressConsumed
-        val longDown = AynButtonMachine.onKeyEvent(state, keyActionDown = true, isLongPress = true, nowElapsedMs = 2000L)
-        assertEquals(AynButtonAction.BLANK_BOTTOM_SCREEN, longDown.action)
-        assertTrue(longDown.nextState.longPressConsumed)
-        state = longDown.nextState
-
-        // Subsequent key-up is swallowed (does NOT wake or toggle)
-        val upAfterLong = AynButtonMachine.onKeyEvent(
-            state,
-            keyActionDown = false,
-            isLongPress = false,
-            nowElapsedMs = 2100L,
-            bottomScreenBlanked = true,
-        )
-        assertEquals(AynButtonAction.NO_OP, upAfterLong.action)
-        assertFalse(upAfterLong.nextState.longPressConsumed)
-        state = upAfterLong.nextState
-
-        // Next short press wakes blanked bottom screen
-        val wake = AynButtonMachine.onKeyEvent(
-            state,
-            keyActionDown = false,
-            isLongPress = false,
-            nowElapsedMs = 2500L,
-            bottomScreenBlanked = true,
-        )
-        assertEquals(AynButtonAction.WAKE_BOTTOM_SCREEN, wake.action)
+    @Test fun aPressTogglesThePanelAtOnceAndAtMostEvery200Ms() {
+        assertEquals(AynButtonAction.NO_OP, down(1000))
+        assertEquals(AynButtonAction.PRESS, up(1050))
+        assertEquals(AynButtonAction.NO_OP, up(1249))
+        assertEquals(AynButtonAction.PRESS, up(1250))
     }
 
-    @Test
-    fun longPressDisabledStillConsumesRelease() {
-        val longDown = AynButtonMachine.onKeyEvent(
-            AynButtonState(),
-            keyActionDown = true,
-            isLongPress = true,
-            nowElapsedMs = 3000L,
-            longPressEnabled = false,
-        )
-        assertEquals(AynButtonAction.NO_OP, longDown.action)
-        assertTrue(longDown.nextState.longPressConsumed)
-
-        val release = AynButtonMachine.onKeyEvent(
-            longDown.nextState,
-            keyActionDown = false,
-            isLongPress = false,
-            nowElapsedMs = 3100L,
-            shortPressEnabled = true,
-            longPressEnabled = false,
-        )
-        assertEquals(AynButtonAction.NO_OP, release.action)
-        assertFalse(release.nextState.longPressConsumed)
+    @Test fun aHoldRunsOnceAndItsReleaseIsNoPress() {
+        down(2000)
+        assertEquals(AynButtonAction.HOLD, down(2500, longPress = true))
+        assertEquals(AynButtonAction.NO_OP, down(2550, longPress = true))
+        assertEquals(AynButtonAction.NO_OP, up(2600, AynButtonSetup(bottomScreenBlanked = true)))
+        assertEquals(AynButtonAction.WAKE_BOTTOM_SCREEN, up(3000, AynButtonSetup(bottomScreenBlanked = true)))
     }
 
-    @Test
-    fun longPressWhenAlreadyBlankedIsNoOpAndDoesNotWake() {
-        val res = AynButtonMachine.onKeyEvent(
-            AynButtonState(),
-            keyActionDown = true,
-            isLongPress = true,
-            nowElapsedMs = 4000L,
-            bottomScreenBlanked = true,
-        )
-        assertEquals(AynButtonAction.NO_OP, res.action)
-        assertTrue(res.nextState.longPressConsumed)
+    @Test fun aHoldThatDoesNothingStillIsNoPress() {
+        val setup = AynButtonSetup(hold = false)
+        assertEquals(AynButtonAction.NO_OP, down(3000, setup, longPress = true))
+        assertEquals(AynButtonAction.NO_OP, up(3100, setup))
     }
 
-    @Test
-    fun ignoresCompletelyWhenStockTakeoverDisabledAndStockActive() {
-        val initial = AynButtonState()
-        val res = AynButtonMachine.onKeyEvent(
-            initial,
-            keyActionDown = false,
-            isLongPress = false,
-            nowElapsedMs = 5000L,
-            stockTakeoverDisabledAndStockActive = true,
-        )
-        assertEquals(AynButtonAction.IGNORE, res.action)
-        assertEquals(initial, res.nextState)
+    @Test fun aPressWakesTheBottomScreenEvenWhenItDoesNotOpenThePanel() {
+        assertEquals(AynButtonAction.WAKE_BOTTOM_SCREEN, up(6000, AynButtonSetup(press = false, bottomScreenBlanked = true)))
+        assertEquals(AynButtonAction.NO_OP, up(7000, AynButtonSetup(press = false)))
     }
 
-    @Test
-    fun wakeBottomScreenStillWorksWhenShortPressDisabled() {
-        val wake = AynButtonMachine.onKeyEvent(
-            AynButtonState(),
-            keyActionDown = false,
-            isLongPress = false,
-            nowElapsedMs = 6000L,
-            shortPressEnabled = false,
-            bottomScreenBlanked = true,
-        )
-        assertEquals(AynButtonAction.WAKE_BOTTOM_SCREEN, wake.action)
+    @Test fun nothingWhileTheStockPanelHasTheButton() {
+        assertEquals(AynButtonAction.IGNORE, up(5000, AynButtonSetup(stockHasButton = true)))
+        assertEquals(AynButtonState(), state)
     }
 
-    @Test
-    fun repeatedLongPressDownIgnoredUntilRelease() {
-        val first = AynButtonMachine.onKeyEvent(
-            AynButtonState(),
-            keyActionDown = true,
-            isLongPress = true,
-            nowElapsedMs = 7000L,
-        )
-        assertEquals(AynButtonAction.BLANK_BOTTOM_SCREEN, first.action)
-        assertTrue(first.nextState.longPressConsumed)
+    @Test fun twoQuickPressesRunTheDoublePressInsteadOfThePanel() {
+        val setup = AynButtonSetup(doublePress = true)
+        down(1000, setup)
+        assertEquals(AynButtonAction.WAIT, up(1080, setup))
+        assertEquals(AynButtonAction.DOUBLE_PRESS, down(1200, setup))
+        // The timer of the first press, and the release of the second.
+        assertEquals(AynButtonAction.NO_OP, waitOver(1330, setup))
+        assertEquals(AynButtonAction.NO_OP, up(1340, setup))
+        // The next press starts over.
+        down(1500, setup)
+        assertEquals(AynButtonAction.WAIT, up(1560, setup))
+    }
 
-        val repeat = AynButtonMachine.onKeyEvent(
-            first.nextState,
-            keyActionDown = true,
-            isLongPress = true,
-            nowElapsedMs = 7500L,
-            bottomScreenBlanked = false,
-        )
-        assertEquals(AynButtonAction.NO_OP, repeat.action)
-        assertTrue(repeat.nextState.longPressConsumed)
+    @Test fun onePressStillOpensThePanelWithADoublePressSet() {
+        val setup = AynButtonSetup(doublePress = true)
+        down(1000, setup)
+        assertEquals(AynButtonAction.WAIT, up(1080, setup))
+        assertEquals("the same release, reported twice", AynButtonAction.NO_OP, up(1085, setup))
+        assertEquals(AynButtonAction.PRESS, waitOver(1330, setup))
+        assertEquals(AynButtonAction.NO_OP, down(1331, setup))
+        assertEquals(AynButtonAction.WAIT, up(1400, setup))
+    }
+
+    @Test fun onePressWithADoublePressSetWakesTheBottomScreen() {
+        val setup = AynButtonSetup(doublePress = true, bottomScreenBlanked = true)
+        up(1000, setup)
+        assertEquals(AynButtonAction.WAKE_BOTTOM_SCREEN, waitOver(1250, setup))
+    }
+
+    @Test fun aPressAControllerShortcutUsesDoesNothingElse() {
+        val setup = AynButtonSetup(doublePress = true)
+        down(1000, setup)
+        state = AynButtonMachine.claim(state)
+        assertEquals(AynButtonAction.NO_OP, up(1700, setup))
+        // The shortcut can be known before the press is reported.
+        state = AynButtonMachine.claim(state)
+        assertEquals(AynButtonAction.NO_OP, down(3000, setup))
+        assertEquals(AynButtonAction.NO_OP, up(3080, setup))
+        down(4000, setup)
+        assertEquals(AynButtonAction.WAIT, up(4080, setup))
     }
 }

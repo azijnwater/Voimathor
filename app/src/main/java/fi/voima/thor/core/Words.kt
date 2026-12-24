@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.LocaleList
+import androidx.annotation.ArrayRes
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -74,6 +75,9 @@ object Words {
         val from = forced.get() ?: resources
         return if (args.isEmpty()) from.getString(id) else from.getString(id, *args)
     }
+
+    /** The list [id] in English and in the player's language, line by line. */
+    internal fun pairs(@ArrayRes id: Int): List<Pair<String, String>> = english.getStringArray(id).zip(resources.getStringArray(id))
 
     /** Runs [block] with English text on this thread: a bug report has to be readable whatever the player's language. */
     fun <T> inEnglish(block: () -> T): T {

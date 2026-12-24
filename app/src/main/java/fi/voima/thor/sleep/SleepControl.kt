@@ -42,15 +42,10 @@ class SleepControl(
     /** Whether sleep may run, apart from Manage sleep itself. */
     fun mayRun(): Boolean = checks.onboardingDone() && !checks.standaloneInstalled()
 
-    fun setEnabled(on: Boolean): String? {
-        if (on && settings.lidStayAsleep && !checks.lidSensorFound()) return LID_SENSOR_MISSING
-        change { it.copy(enabled = on) }
-        return null
-    }
+    fun setEnabled(on: Boolean) = change { it.copy(enabled = on) }
 
-    internal fun applySetup(pick: SleepSettings): String? {
+    internal fun applySetup(pick: SleepSettings) {
         if (!pick.enabled) return setEnabled(false)
-        if (!settings.enabled && settings.lidStayAsleep && !checks.lidSensorFound()) return LID_SENSOR_MISSING
         change {
             it.copy(
                 enabled = true, wifiOff = pick.wifiOff, bluetoothOff = pick.bluetoothOff,
@@ -58,7 +53,6 @@ class SleepControl(
                 deepDoze = pick.deepDoze, pauseGame = pick.pauseGame,
             )
         }
-        return null
     }
 
     fun setWifiOff(on: Boolean) = change { it.copy(wifiOff = on) }
@@ -67,6 +61,10 @@ class SleepControl(
     fun setLocationOff(on: Boolean) = change { it.copy(locationOff = on) }
     fun setDeepDoze(on: Boolean) = change { it.copy(deepDoze = on) }
     fun setPauseGame(on: Boolean) = change { it.copy(pauseGame = on) }
+    fun setPaused(packageName: String, on: Boolean) =
+        change { it.copy(pausedApps = if (on) it.pausedApps + packageName else it.pausedApps - packageName) }
+
+    fun setPowerOffAt(percent: Int) = change { it.copy(powerOffAt = percent) }
 
     /** False, and nothing stored, for a delay of a minute or more without the exact-alarm permission. */
     fun setDelay(ms: Long): Boolean {
@@ -136,9 +134,5 @@ class SleepControl(
         store.update(transform)
         val after = store.value
         if (after != before && mayRun()) runtime.settingsChanged(before, after)
-    }
-
-    companion object {
-        val LID_SENSOR_MISSING: String get() = str(R.string.lid_sensor_not_found_turn_off_the_lid)
     }
 }

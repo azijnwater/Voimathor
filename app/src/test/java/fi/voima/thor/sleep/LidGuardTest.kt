@@ -302,12 +302,12 @@ class ChargingSeparationTest {
         assertEquals(CycleState(changes = mapOf(sep to Change(Change.ON, Change.OFF)), separationHeld = true), r.store.state)
         assertTrue("held: not a restore problem", r.store.state.pending.isEmpty())
         assertFalse("held: nothing for the cycle to do", r.store.state.exists)
-        assertEquals(listOf("Charging separation turned off"), r.lidLines)
+        assertEquals(listOf("Direct Power Supply turned off"), r.lidLines)
 
         r.guard.lidChanged(false)
         assertEquals(true, r.separation.on)
         assertEquals(CycleState(), r.store.state)
-        assertEquals("Charging separation back on", r.lidLines.last())
+        assertEquals("Direct Power Supply back on", r.lidLines.last())
         assertTrue("no screen rules without the protection", r.keys.isEmpty())
     }
 
@@ -354,7 +354,7 @@ class ChargingSeparationTest {
         r.guard.lidChanged(false)
         assertEquals(listOf(false), r.separation.sets)
         assertEquals(CycleState(), r.store.state)
-        assertEquals("Charging separation already on", r.lidLines.last())
+        assertEquals("Direct Power Supply already on", r.lidLines.last())
     }
 
     @Test fun alreadyOffOrUnreadableIsNotRecorded() {
@@ -363,7 +363,7 @@ class ChargingSeparationTest {
         off.guard.lidChanged(false)
         val unknown = LidRig(CHARGE, separationOn = null)
         unknown.guard.start(closed = true, docked = false, awake = true)
-        assertEquals(listOf("Charging separation state unknown, left as it was"), unknown.lidLines)
+        assertEquals(listOf("Direct Power Supply state unknown, left as it was"), unknown.lidLines)
         for (r in listOf(off, unknown)) {
             assertTrue(r.separation.sets.isEmpty())
             assertEquals(CycleState(), r.store.state)
@@ -376,7 +376,7 @@ class ChargingSeparationTest {
         r.guard.start(closed = true, docked = false, awake = true)
         assertEquals(true, r.separation.on)
         assertEquals(CycleState(changes = mapOf(Item.CHARGING_SEPARATION to Change(Change.ON, Change.OFF)), separationHeld = true), r.store.state)
-        assertEquals(listOf("Charging separation could not be turned off"), r.lidLines)
+        assertEquals(listOf("Direct Power Supply could not be turned off"), r.lidLines)
 
         r.guard.lidChanged(closed = false)
         assertEquals("still on: nothing to give back", listOf(false), r.separation.sets)
@@ -393,7 +393,7 @@ class ChargingSeparationTest {
         val failures = r.log.filter { "Can't read /dev/input/event3" in it.second }
         assertEquals(1, failures.size)
         assertEquals(
-            listOf("Can't read /dev/input/event3", "Charging separation back on", "Lid features stopped until the next start"),
+            listOf("Can't read /dev/input/event3", "Direct Power Supply back on", "Lid features stopped until the next start"),
             failures.single().second,
         )
     }
@@ -511,7 +511,7 @@ class LidInTheCycleTest {
         r.wake()
         assertEquals(true, r.lid.separation.on)
         assertEquals(CycleState(), r.lid.store.state)
-        assertTrue("Charging separation back on" in r.lid.log.last().second)
+        assertTrue("Direct Power Supply back on" in r.lid.log.last().second)
         assertNull(r.lid.store.state.changes[Item.CHARGING_SEPARATION])
     }
 }

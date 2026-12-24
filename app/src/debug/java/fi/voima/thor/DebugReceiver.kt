@@ -48,7 +48,7 @@ class DebugReceiver : BroadcastReceiver() {
                         "${r.status.value} ${r.bufferSummary()} ${r.settings.value}"
                     }
                     "shortcut" -> {
-                        fi.voima.thor.dual.ControllerShortcuts.get(context).run(fi.voima.thor.replay.ShortcutAction.valueOf(arg!!))
+                        fi.voima.thor.dual.ControllerShortcuts.get(context).run(fi.voima.thor.core.ShortcutPick.decode(arg)!!)
                         "ran $arg"
                     }
                     "toast" -> { fi.voima.thor.panel.overlay.Toasts.show(context, arg ?: "Test"); "ok" }

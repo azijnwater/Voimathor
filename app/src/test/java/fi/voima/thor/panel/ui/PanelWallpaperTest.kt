@@ -46,6 +46,30 @@ class PanelWallpaperTest {
         assertEquals(0L, prefs.getLong(PanelWallpaper.VERSION, -1))
     }
 
+    /** One of Voimathor's own is drawn from its name alone, and a photo after it starts softened again. */
+    @Test fun aPresetNeedsNoFile() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = PanelPrefs(context)
+        val photo = File(context.cacheDir, "photo.png")
+        Bitmap.createBitmap(1240, 1080, Bitmap.Config.ARGB_8888).also { b -> photo.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        PanelWallpaper.replace(context, prefs, Uri.fromFile(photo))
+        WallpaperPreset.entries.forEach { preset ->
+            PanelWallpaper.pick(context, prefs, preset)
+            val version = prefs.getLong(PanelWallpaper.VERSION, 0)
+            assertEquals(preset, WallpaperPreset.of(version))
+            val drawn = PanelWallpaper.load(context, version)!!
+            assertEquals(1240 to 1080, drawn.width to drawn.height)
+            assertEquals("no hole in ${preset.name}", 255, Color.alpha(drawn.getPixel(620, 1070)))
+        }
+        assertFalse(File(context.noBackupFilesDir, "panel-wallpaper.jpg").exists())
+        assertFalse(prefs.getBoolean(PanelWallpaper.SOFTEN, true))
+        PanelWallpaper.replace(context, prefs, Uri.fromFile(photo))
+        assertEquals(null, WallpaperPreset.of(prefs.getLong(PanelWallpaper.VERSION, 0)))
+        assertTrue(prefs.getLong(PanelWallpaper.VERSION, 0) > 0)
+        assertTrue(prefs.getBoolean(PanelWallpaper.SOFTEN, false))
+        PanelWallpaper.replace(context, prefs, null)
+    }
+
     /** Opening the panel again soon shows the photo at once, and a new photo is never mistaken for a removed one. */
     @Test fun aPhotoIsDecodedOnceWhileItIsInMemory() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()

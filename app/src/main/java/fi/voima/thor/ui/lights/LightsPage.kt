@@ -1,5 +1,19 @@
 package fi.voima.thor.ui.lights
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.Colorize
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.Gamepad
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SportsEsports
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import fi.voima.thor.core.ReportScrub
@@ -127,15 +141,15 @@ private fun PreviewCard(lights: LightsCore, s: LightsState, manage: FocusRequest
     val rows = buildList<@Composable () -> Unit> {
         add {
             Box(Modifier.focusRequester(manage)) {
-                ToggleRow(str(R.string.manage_lights), s.manage, if (s.manage) null else InEffect.ThorsOwn.line) { v -> lights.setManage(v) }
+                ToggleRow(str(R.string.manage_lights), s.manage, if (s.manage) null else InEffect.ThorsOwn.line, icon = Icons.Rounded.Lightbulb) { v -> lights.setManage(v) }
             }
         }
-        add { ToggleRow(str(R.string.sticks), s.sticksOn) { lights.setSticks(it) } }
+        add { ToggleRow(str(R.string.sticks), s.sticksOn, icon = Icons.Rounded.Gamepad) { lights.setSticks(it) } }
         add { BrightnessSlider(s.brightness) { lights.setBrightness(it) } }
         // Effect and colours sit beside the preview, so it stays in view while they change.
-        add { ChoiceRow(str(R.string.effect), null, Effect.entries, s.look.effect, { it.label }) { e -> lights.setEffect(e) } }
+        add { ChoiceRow(str(R.string.effect), null, Effect.entries, s.look.effect, { it.label }, icon = Icons.Rounded.AutoAwesome) { e -> lights.setEffect(e) } }
         if (s.look.effect.usesColours) add {
-            ChoiceRow(str(R.string.colours), null, listOf(true, false), s.look.same, { if (it) str(R.string.same_for_both) else str(R.string.each_stick) }) { same ->
+            ChoiceRow(str(R.string.colours), null, listOf(true, false), s.look.same, { if (it) str(R.string.same_for_both) else str(R.string.each_stick) }, icon = Icons.Rounded.Palette) { same ->
                 lights.setColours(same)
             }
         }
@@ -167,7 +181,7 @@ private fun PreviewCard(lights: LightsCore, s: LightsState, manage: FocusRequest
 /** Stick brightness: 1 to 100 %, D-pad steps of 5; the sticks follow as it moves. */
 @Composable
 internal fun BrightnessSlider(percent: Int, onChange: (Int) -> Unit) =
-    SliderRow(str(R.string.brightness), percent, 1..100, step = 5, valueText = { percent(it) }, onChange = onChange)
+    SliderRow(str(R.string.brightness), percent, 0..100, step = 5, valueText = { percent(it) }, onChange = onChange, icon = Icons.Rounded.Brightness6)
 
 /**
  * The preset in use with All presets beside it, the presets as chips (wrapping, so none is cut off), and Save as new
@@ -183,6 +197,7 @@ private fun PresetsSection(lights: LightsCore, s: LightsState, openPresets: () -
         SettingRow(
             str(R.string.in_use_x, selected?.name ?: str(R.string.a_custom_look)),
             if (selected == null) str(R.string.not_saved_as_a_preset) else null,
+            icon = Icons.Rounded.Bookmark,
         ) { SmallButton(str(R.string.all_presets), onClick = openPresets) }
         ChipFlow {
             if (selected == null) PresetChip(str(R.string.custom), s.look, selected = true) {}
@@ -193,7 +208,7 @@ private fun PresetsSection(lights: LightsCore, s: LightsState, openPresets: () -
         if (selected == null) {
             SettingRow(str(R.string.save_as_new), if (full) str(R.string.you_have_x_of_your_own_delete_one_under_all, Presets.MAX_OWN) else str(R.string.keeps_this_look_as_one_of_your_presets), onClick = {
                 if (!full) lights.saveAsPreset()?.let { toast(ctx, str(R.string.saved_as_x, it.name)) }
-            }) { Box(if (full) Modifier.alpha(0.4f) else Modifier) { ActionPill(str(R.string.save)) } }
+            }, icon = Icons.Rounded.Add) { Box(if (full) Modifier.alpha(0.4f) else Modifier) { ActionPill(str(R.string.save)) } }
         }
     }
 }
@@ -213,11 +228,11 @@ private fun LookSection(lights: LightsCore, s: LightsState) {
             }
         }
         if (look.effect.usesSpeed) {
-            ChoiceRow(str(R.string.speed), null, Speed.entries, look.speed, { it.label }) { v -> lights.setSpeed(v) }
+            ChoiceRow(str(R.string.speed), null, Speed.entries, look.speed, { it.label }, icon = Icons.Rounded.Speed) { v -> lights.setSpeed(v) }
         }
-        ChoiceRow(str(R.string.while_charging), null, ChargingRule.entries, look.whileCharging, { it.label }) { v -> lights.setWhileCharging(v) }
-        ChoiceRow(str(R.string.while_gaming), null, InGameLights.entries, s.settings.inGame, { it.label }) { v -> lights.setInGame(v) }
-        ToggleRow(str(R.string.flash_on_replay_save), s.settings.flashOnReplaySave) { v -> lights.setFlashOnReplaySave(v) }
+        ChoiceRow(str(R.string.while_charging), null, ChargingRule.entries, look.whileCharging, { it.label }, icon = Icons.Rounded.BatteryChargingFull) { v -> lights.setWhileCharging(v) }
+        ChoiceRow(str(R.string.while_gaming), null, InGameLights.entries, s.settings.inGame, { it.label }, icon = Icons.Rounded.SportsEsports) { v -> lights.setInGame(v) }
+        ToggleRow(str(R.string.flash_on_replay_save), s.settings.flashOnReplaySave, icon = Icons.Rounded.FlashOn) { v -> lights.setFlashOnReplaySave(v) }
     }
 }
 
@@ -235,7 +250,7 @@ private fun ColourRow(
     val row = remember { FocusRequester() }
     Column {
         Box(Modifier.focusRequester(row)) {
-            SettingRow(label, onClick = onOpen) {
+            SettingRow(label, onClick = onOpen, icon = Icons.Rounded.Colorize) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Txt(colourName(colour), style = VoimaType.BodyStrong.copy(color = Voima.Muted), maxLines = 1)
                     Spacer(Modifier.width(10.dp))
@@ -270,7 +285,7 @@ internal fun LightsDiagnosticsRow() {
                 copying = false
             }
         }
-    }) { ActionPill(if (copying) str(R.string.copying) else str(R.string.copy)) }
+    }, icon = Icons.Rounded.ContentCopy) { ActionPill(if (copying) str(R.string.copying) else str(R.string.copy)) }
 }
 
 /**

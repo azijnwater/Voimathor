@@ -33,6 +33,7 @@ import fi.voima.thor.update.UpdaterDevice
 import fi.voima.thor.update.newestRelease
 import fi.voima.thor.update.offer
 import fi.voima.thor.update.parseRelease
+import fi.voima.thor.update.releaseNotes
 import fi.voima.thor.update.row
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -123,10 +124,12 @@ class UpdaterTest {
         assertFalse(UpdateChannel.STABLE.takes(release("1.0.1", prerelease = true)))
         assertTrue(UpdateChannel.NIGHTLY.takes(release("1.0.1", prerelease = true)))
         assertTrue(UpdateChannel.NIGHTLY.takes(release("1.0.0")))
-        // Stored keys; anything unknown or missing is Stable.
+        // Stored keys; anything unknown or missing is no choice, and the installed version's own kind decides.
         assertEquals(UpdateChannel.NIGHTLY, UpdateChannel.of("nightly"))
-        assertEquals(UpdateChannel.STABLE, UpdateChannel.of(null))
-        assertEquals(UpdateChannel.STABLE, UpdateChannel.of("beta"))
+        assertNull(UpdateChannel.of(null))
+        assertNull(UpdateChannel.of("beta"))
+        assertEquals(UpdateChannel.STABLE, UpdateChannel.default(Version(1, 2, 0)))
+        assertEquals(UpdateChannel.NIGHTLY, UpdateChannel.default(Version(1, 3, 5)))
         assertTrue(parseRelease(entry("v1.0.1", prerelease = true)).prerelease)
         assertFalse(parseRelease(entry("v1.0.0")).prerelease)
     }
@@ -161,7 +164,7 @@ class UpdaterTest {
             override fun release(version: Version): Release? = null
             override fun download(apk: ReleaseApk, to: File, onProgress: (Long) -> Unit) = error("not downloading")
         }
-        val updater = Updater(app, source, enabled = true, device = FakeDevice(null))
+        val updater = Updater(app, source, enabled = true, device = FakeDevice(null), installed = Version(1, 2, 0))
         assertEquals(UpdateChannel.STABLE, updater.channel.value)
 
         updater.setChannel(UpdateChannel.NIGHTLY)
@@ -245,6 +248,16 @@ class UpdaterTest {
         assertNull(askFor(UpdateState.Available(back), UpdateChannel.STABLE, Snooze("1.0.1-stable", 200), nowMs = 100))
     }
 
+    @Test fun releaseNotesShowWithoutFormattingMarks() {
+        assertEquals("New\n- A tile\n\nFixes\n- See the guide", releaseNotes("**New**\r\n- A `tile`\r\n\r\n## Fixes\r\n- See [the guide](https://example.com/x)"))
+    }
+
+    @Test fun aFailedCheckSaysWhatToDoFirst() {
+        val row = UpdateState.Failed(UpdateProblem.entries.first(), "Unable to resolve host").row()
+        assertEquals("${UpdateProblem.entries.first().fix} Unable to resolve host.", row.detail)
+        assertTrue(UpdateState.Failed(UpdateProblem.entries.first(), "无法连接。").row().detail!!.endsWith("无法连接。"))
+    }
+
     @Test fun releaseNotesAndTheStableRebuildParse() {
         val json = """{"tag_name":"v1.0.2","prerelease":true,"body":"- Faster fan\r\n- Calmer updates\r\n\r\n\r\n\r\nThanks","assets":[""" +
             """{"name":"Voimathor-1.0.1-stable.apk","size":20,"state":"uploaded","digest":"sha256:AB","url":"https://api.github.com/r"},""" +
@@ -284,11 +297,11 @@ class UpdaterTest {
         assertNull(UpdateState.UpToDate.row().detail)
         val failed = UpdateState.Failed(UpdateProblem.OFFLINE, "GitHub answered 500.").row()
         assertEquals("Can't reach GitHub", failed.title)
-        assertEquals("GitHub answered 500. ${UpdateProblem.OFFLINE.fix}", failed.detail)
+        assertEquals("${UpdateProblem.OFFLINE.fix} GitHub answered 500.", failed.detail)
         assertEquals(UpdateAction.CHECK, failed.action)
-        // A system message without a full stop still reads as its own sentence before the fix.
+        // A system message without a full stop still reads as its own sentence after the fix.
         assertEquals(
-            "No address associated with hostname. ${UpdateProblem.OFFLINE.fix}",
+            "${UpdateProblem.OFFLINE.fix} No address associated with hostname.",
             UpdateState.Failed(UpdateProblem.OFFLINE, "No address associated with hostname").row().detail,
         )
         // A debug build offers no step at all.
@@ -332,7 +345,9 @@ class UpdaterTest {
 
     private val app get() = ApplicationProvider.getApplicationContext<android.content.Context>()
 
-    private fun freshPrefs() = app.getSharedPreferences("voima_update", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+    /** The player picked [channel], or nothing yet. */
+    private fun freshPrefs(channel: UpdateChannel? = UpdateChannel.STABLE) =
+        app.getSharedPreferences("voima_update", android.content.Context.MODE_PRIVATE).edit().clear().putString("channel", channel?.key).commit()
 
     private fun facts(name: String, code: Long = BuildConfig.VERSION_CODE.toLong(), format: Int? = BuildConfig.SETTINGS_FORMAT) =
         ApkFacts("fi.voima.thor", code, name, format, sameKey = true)
@@ -354,6 +369,32 @@ class UpdaterTest {
     private val next = here.copy(patch = here.patch + 1).toString()
     private val stable090 = release("0.9.0").copy(notes = "Stable 0.9.0.")
     private val ownNightly = nightly("$here", rebuildOf = "0.9.0")
+
+    @Test fun aNightlyInstalledByHandFollowsNightlyAndNeverAsksToGoBack() {
+        freshPrefs(null)
+        val device = FakeDevice(null)
+        val source = FakeSource(stable090, nightly = release(here.toString(), true), own = ownNightly)
+        val nightly = here.copy(minor = here.minor or 1)
+        // The same whether 1.2.0 or nothing was there before: neither saved a choice.
+        assertEquals(UpdateChannel.STABLE, Updater(app, source, enabled = false, installed = Version(1, 2, 0)).channel.value)
+        val updater = Updater(app, source, enabled = true, device = device, installed = nightly)
+        assertEquals(UpdateChannel.NIGHTLY, updater.channel.value)
+        updater.checkNow()
+        assertEquals(UpdateState.UpToDate, updater.awaitState { it != UpdateState.Idle && it != UpdateState.Checking })
+        assertNull(updater.waiting.value)
+        assertEquals(emptyList<String>(), source.downloads)
+
+        // Picking Stable offers the way back; Reset forgets that choice again.
+        updater.setChannel(UpdateChannel.STABLE)
+        updater.awaitState { it is UpdateState.Available }
+        assertEquals(UpdateChannel.STABLE, updater.pickedChannel)
+        updater.resetToDefaults()
+        assertNull(updater.pickedChannel)
+        assertEquals(UpdateChannel.NIGHTLY, updater.channel.value)
+        updater.awaitState { it == UpdateState.UpToDate }
+        awaitTrue("nothing asked") { updater.waiting.value == null }
+        assertEquals(UpdateChannel.NIGHTLY, Updater(app, source, enabled = false, installed = nightly).channel.value)
+    }
 
     @Test fun backToStableSavesASettingsCopyBeforeItInstalls() {
         freshPrefs()

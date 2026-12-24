@@ -69,7 +69,7 @@ class OverlayContentTest {
     @Test fun autoTexts() {
         assertEquals("60 · GPU 492 MHz", OverlayMath.autoText(autoStatus()))
         assertEquals("Cooling", OverlayMath.autoText(autoStatus(cooling = true, notRendering = true)))
-        assertEquals("Not rendering", OverlayMath.autoText(autoStatus(notRendering = true)))
+        assertEquals("No new frames", OverlayMath.autoText(autoStatus(notRendering = true)))
         assertEquals("--", OverlayMath.autoText(null))
     }
 

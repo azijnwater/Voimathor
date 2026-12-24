@@ -78,10 +78,59 @@ class ForegroundDetectorTest {
         assertEquals("com.game.a", tick(5))
     }
 
+    @Test fun aGameIsSeenWhenAnAppOpensOnTheBottomScreenRightAfterIt() {
+        resume("com.game.a")
+        now += 100
+        resume("com.discord", onTop = false)
+        assertEquals("com.game.a", tick(5))
+        // The other order, with another game.
+        resume("com.slack", onTop = false)
+        now += 100
+        resume("com.game.b")
+        assertEquals("com.game.b", tick(5))
+    }
+
+    @Test fun aGameWhoseEventWasMissedIsSeenWithTheNextOneBelow() {
+        top = Result.success("com.game.a")
+        detector.tick()
+        detector.screenOff()
+        tick()
+        assertEquals("com.game.a", detector.game)
+        resume("com.discord", onTop = false)
+        assertEquals("com.game.a", tick(5))
+    }
+
     @Test fun theTopScreenIsCheckedOnlyWhenTheCandidateChanges() {
         resume("com.game.a")
         tick(5)
         assertEquals(1, topReads)
+    }
+
+    @Test fun afterASwapTheGameNowOnTopIsTheGame() {
+        resume("com.game.a")
+        tick()
+        top = Result.success("com.game.b")
+        assertEquals("com.game.a", tick())
+        detector.screensSwapped()
+        assertEquals("com.game.b", tick())
+        assertEquals("com.game.b", tick(10))
+    }
+
+    @Test fun aGameThatMovedUpIsSeenWithTheNextEvent() {
+        resume("com.game.a")
+        tick()
+        top = Result.success("com.game.b")
+        resume("com.discord", onTop = false)
+        assertEquals("com.game.b", tick())
+    }
+
+    @Test fun afterASwapWithTheLauncherTheGameBelowStaysTheGame() {
+        resume("com.game.a")
+        tick()
+        top = Result.success("com.android.launcher3")
+        detector.screensSwapped()
+        assertEquals("com.game.a", tick())
+        assertEquals("com.game.a", tick(10))
     }
 
     @Test fun anUnknownTopScreenTrustsTheEvent() {

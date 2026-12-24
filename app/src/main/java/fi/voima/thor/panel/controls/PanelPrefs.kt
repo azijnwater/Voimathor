@@ -222,11 +222,6 @@ class PanelPrefs(
             putInt(KEY_CUSTOM_TEXT_ARGB, value.text)
         }
 
-    /** Stores [PanelStyle.initial] once, on the first start after install or upgrade. */
-    fun seedPanelStyle(onboardingDone: Boolean) {
-        if (!contains(KEY_PANEL_STYLE)) panelStyle = PanelStyle.initial(onboardingDone)
-    }
-
     var screenshotCombineBoth: Boolean
         get() = getBoolean(KEY_SCREENSHOT_COMBINE_BOTH, false)
         set(value) = putBoolean(KEY_SCREENSHOT_COMBINE_BOTH, value)
@@ -368,6 +363,9 @@ class PanelPrefs(
         const val KEY_QUICK_TILE_PAGE_STARTS = "quick_tile_page_starts"
         const val KEY_HW_SHORT_PRESS_ENABLED = "hw_short_press_enabled"
         const val KEY_HW_LONG_PRESS_ENABLED = "hw_long_press_enabled"
+        const val KEY_HW_PRESS_ACTION = "hw_press_action"
+        const val KEY_HW_HOLD_ACTION = "hw_hold_action"
+        const val KEY_HW_DOUBLE_PRESS_ACTION = "hw_double_press_action"
         const val KEY_REMEMBER_LAST_TAB = "remember_last_tab"
         const val KEY_REMEMBER_LAST_QUICK_TOGGLE_PAGE = "remember_last_quick_toggle_page"
         const val KEY_NO_MORE_CLOSE_TIP = "no_more_close_tip"
@@ -378,6 +376,7 @@ class PanelPrefs(
         const val KEY_SHOW_EDIT_BUTTON = "show_edit_button"
         const val KEY_SHOW_TASKS_BUTTON = "show_tasks_button"
         const val KEY_SHOW_NETWORK_SPEED = "show_network_speed"
+        const val KEY_FAN_MENU = "fan_menu"
         const val KEY_SHOW_BATTERY_TIME_LEFT = "show_battery_time_left"
         const val KEY_SHOW_FRAME_TIME_GRAPH = "show_frame_time_graph"
         const val KEY_SHOW_CONNECTION_ICONS = "show_connection_icons"

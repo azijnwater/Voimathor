@@ -29,7 +29,7 @@ private fun exactly(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.Mea
 private class Still : TypingSink, KeyActions, KeyTimer, PointerSink {
     override fun commit(text: String) = Unit
     override fun deleteBefore(count: Int) = Unit
-    override fun backspace() = Unit
+    override fun backspace(count: Int) = Unit
     override fun enter(action: EnterAction) = Unit
     override fun key(scan: Int, down: Boolean) = Unit
     override fun mode(mode: KeyboardMode) = Unit

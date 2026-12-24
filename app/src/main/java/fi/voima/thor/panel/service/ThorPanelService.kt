@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.service
 
+import fi.voima.thor.core.ShortcutAction
+import fi.voima.thor.core.ShortcutPick
 import fi.voima.thor.core.str
 import fi.voima.thor.core.Words
 import android.Manifest
@@ -40,6 +42,8 @@ import fi.voima.thor.panel.host.LightsPanelContract
 import fi.voima.thor.panel.host.ReplayPanelContract
 import fi.voima.thor.panel.model.AynButtonAction
 import fi.voima.thor.panel.model.AynButtonMachine
+import fi.voima.thor.panel.model.ButtonGate
+import fi.voima.thor.panel.model.AynButtonSetup
 import fi.voima.thor.panel.model.AynButtonState
 import fi.voima.thor.panel.model.WakePress
 import fi.voima.thor.panel.model.DisplayMode
@@ -65,6 +69,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -367,37 +372,19 @@ class ThorPanelService : Service() {
                 }
             }
         }
-        runtime.onRequestShowForTileEdit = {
-            val wasHidden = !overlayHost.isShowing
-            showOverlay(forcedTab = 1)
-            wasHidden
-        }
-        runtime.onRequestHideAfterTileEdit = {
-            hideOverlay(immediate = false)
-        }
-        runtime.onRequestShowForLook = {
-            val wasHidden = !overlayHost.isShowing
-            if (wasHidden) showOverlay(forcedTab = 1)
-            wasHidden
-        }
-        runtime.onRequestShowForSetupPreview = {
-            val wasHidden = !overlayHost.isShowing
-            showOverlay(forcedTab = 1)
-            wasHidden
-        }
-        runtime.onRequestHideAfterSetupPreview = {
-            hideOverlay(immediate = false)
-        }
+        runtime.onRequestShowForApp = { always -> if (always || !overlayHost.isShowing) showOverlay(forcedTab = 1) }
         runtime.onServiceAttachedForSetupPreview()
 
-        mappingBinder = MappingServiceBinder(applicationContext) {
-            if (overlayHost.isShowing && !blankingHost.isBottomBlanked) {
-                hideOverlay(immediate = false)
-                true
-            } else {
-                false
-            }
-        }
+        runtime.onRequestTogglePanel = { mainHandler.post(::pressPanel) }
+        runtime.onAynButtonClaimed = { mainHandler.post(::claimAynButton) }
+        mappingBinder = MappingServiceBinder(
+            applicationContext,
+            onListening = { names ->
+                if (names.isEmpty()) runtime.buttonGate.reset()
+                runtime.heardButtons.value = names.mapNotNullTo(mutableSetOf()) { ButtonGate.NAMES[it] }
+            },
+            onButton = ::onButton,
+        )
         mappingBinder?.connect()
         runtime.overviewProxyBinder.bind()
 
@@ -461,6 +448,7 @@ class ThorPanelService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        mainHandler.removeCallbacks(buttonWait)
         unregisterDynamicReceivers()
         recordingPollJob?.cancel()
         postWakeStockCheckJob?.cancel()
@@ -474,11 +462,9 @@ class ThorPanelService : Service() {
             runtime.onRequestStopScreenRecord = null
             runtime.onRequestDisplaysOff = null
             runtime.onRequestKeyboard = null
-            runtime.onRequestShowForTileEdit = null
-            runtime.onRequestHideAfterTileEdit = null
-            runtime.onRequestShowForLook = null
-            runtime.onRequestShowForSetupPreview = null
-            runtime.onRequestHideAfterSetupPreview = null
+            runtime.onAynButtonClaimed = null
+            runtime.onRequestTogglePanel = null
+            runtime.onRequestShowForApp = null
             runtime.setEditing(false)
             runtime.setSetupPreviewMode(false)
             runtime.telemetry.stop()
@@ -580,6 +566,15 @@ class ThorPanelService : Service() {
         }
     }
 
+    /** From AYN's mapping service, on a binder thread. True keeps the event from the system. */
+    private fun onButton(name: String, down: Boolean): Boolean {
+        val code = ButtonGate.NAMES[name] ?: return false
+        if (!down) return runtime.buttonGate.up(code)
+        val closesPanel = code == ButtonGate.HOME && overlayHost.isShowing && !blankingHost.isBottomBlanked
+        if (closesPanel) mainHandler.post { hideOverlay(immediate = false) }
+        return runtime.buttonGate.down(code, closesPanel)
+    }
+
     private fun dispatchHardwareKeyEvent(
         keyActionDown: Boolean,
         isLongPress: Boolean,
@@ -594,32 +589,78 @@ class ThorPanelService : Service() {
             }
             return
         }
-        val bottomBlanked = runtime.controls.state.value.displayMode == DisplayMode.TOP_ONLY
-
-        val result = AynButtonMachine.onKeyEvent(
-            state = buttonState,
-            keyActionDown = keyActionDown,
-            isLongPress = isLongPress,
-            nowElapsedMs = nowElapsedMs,
-            shortPressEnabled = runtime.hwShortPressEnabled,
-            longPressEnabled = runtime.hwLongPressEnabled,
-            bottomScreenBlanked = bottomBlanked,
-            stockTakeoverDisabledAndStockActive = stockDisabledAndActive,
-        )
+        // A press after a wait that is due but late is a press of its own.
+        val since = buttonState.waitingSinceMs
+        if (keyActionDown && since != null && nowElapsedMs - since > AynButtonMachine.DOUBLE_PRESS_MS) endButtonWait()
+        val result = AynButtonMachine.onKeyEvent(buttonState, keyActionDown, isLongPress, nowElapsedMs, buttonSetup(stockDisabledAndActive))
         buttonState = result.nextState
-        val gesture = if (isLongPress) "hold" else "press"
+        if (buttonState.waitingSinceMs == null) mainHandler.removeCallbacks(buttonWait)
+        act(result.action, if (isLongPress) "hold" else "press")
+    }
 
-        when (result.action) {
+    /** The press that is down belongs to a controller shortcut: its hold and its release do nothing. */
+    private fun claimAynButton() {
+        if (!runtime.takesOverStock) return
+        mainHandler.removeCallbacks(buttonWait)
+        buttonState = AynButtonMachine.claim(buttonState)
+    }
+
+    private val buttonWait = Runnable { endButtonWait() }
+
+    private fun endButtonWait() {
+        mainHandler.removeCallbacks(buttonWait)
+        val result = AynButtonMachine.onWaitOver(buttonState, SystemClock.elapsedRealtime(), buttonSetup(stockHasButton = false))
+        buttonState = result.nextState
+        act(result.action, "press")
+    }
+
+    private fun buttonSetup(stockHasButton: Boolean) = AynButtonSetup(
+        press = runtime.hwPressAction != null,
+        hold = runtime.hwHoldAction != null,
+        doublePress = runtime.hwDoublePressAction != null,
+        bottomScreenBlanked = runtime.controls.state.value.displayMode == DisplayMode.TOP_ONLY,
+        stockHasButton = stockHasButton,
+    )
+
+    private fun turnBottomScreenOff(gesture: String) {
+        PanelEvents.record("AYN button", "$gesture: turn the bottom screen off")
+        keyboard?.close("closed: the bottom screen went off", animate = false)
+        hideOverlay(immediate = true)
+        runtime.prefs.writeAsync {
+            if (!runtime.controls.setDisplayMode(DisplayMode.TOP_ONLY)) {
+                runtime.emitToast(str(R.string.couldnt_turn_off_bottom_screen))
+            }
+        }
+    }
+
+    private fun runPicked(gesture: String, pick: ShortcutPick?) {
+        if (pick == null) return
+        PanelEvents.record("AYN button", "$gesture: ${pick.action.name.lowercase()}")
+        runtime.onShortcutAction?.invoke(pick)
+    }
+
+    /** What a press of the AYN button does by itself: it opens or closes the panel, and closes the keyboard first. */
+    private fun pressPanel() {
+        if (keyboard?.isOpen == true) {
+            keyboard?.close("closed with the AYN button")
+            return
+        }
+        toggleOverlay()
+        runtime.prefs.writeAsync {
+            runtime.controls.restoreImePinOnUnlock()
+        }
+    }
+
+    private fun act(action: AynButtonAction, gesture: String) {
+        when (action) {
             AynButtonAction.IGNORE, AynButtonAction.NO_OP -> Unit
-            AynButtonAction.BLANK_BOTTOM_SCREEN -> {
-                PanelEvents.record("AYN button", "$gesture: turn the bottom screen off")
-                keyboard?.close("closed: the bottom screen went off", animate = false)
-                hideOverlay(immediate = true)
-                runtime.prefs.writeAsync {
-                    if (!runtime.controls.setDisplayMode(DisplayMode.TOP_ONLY)) {
-                        runtime.emitToast(str(R.string.couldnt_turn_off_bottom_screen))
-                    }
-                }
+            AynButtonAction.WAIT -> mainHandler.postDelayed(buttonWait, AynButtonMachine.DOUBLE_PRESS_MS)
+            AynButtonAction.DOUBLE_PRESS -> runPicked("double press", runtime.hwDoublePressAction)
+            AynButtonAction.HOLD -> {
+                val picked = runtime.hwHoldAction
+                // A hold only turns the bottom screen off: the press that follows is the way back.
+                val alreadyOff = runtime.controls.state.value.displayMode == DisplayMode.TOP_ONLY
+                if (picked?.action != ShortcutAction.BOTTOM_SCREEN) runPicked(gesture, picked) else if (!alreadyOff) turnBottomScreenOff(gesture)
             }
             AynButtonAction.WAKE_BOTTOM_SCREEN -> {
                 PanelEvents.record("AYN button", "$gesture: turn the bottom screen on")
@@ -629,15 +670,11 @@ class ThorPanelService : Service() {
                     }
                 }
             }
-            AynButtonAction.TOGGLE_PANEL -> if (keyboard?.isOpen == true) {
-                PanelEvents.record("AYN button", "$gesture: close the keyboard")
-                keyboard?.close("closed with the AYN button")
+            AynButtonAction.PRESS -> if (keyboard?.isOpen == true || runtime.hwPressAction?.action == ShortcutAction.PANEL) {
+                PanelEvents.record("AYN button", "$gesture: ${if (keyboard?.isOpen == true) "close the keyboard" else if (overlayHost.isShowing) "close the panel" else "open the panel"}")
+                pressPanel()
             } else {
-                PanelEvents.record("AYN button", "$gesture: ${if (overlayHost.isShowing) "close" else "open"} the panel")
-                toggleOverlay()
-                runtime.prefs.writeAsync {
-                    runtime.controls.restoreImePinOnUnlock()
-                }
+                runPicked(gesture, runtime.hwPressAction)
             }
         }
     }
@@ -759,6 +796,13 @@ class ThorPanelService : Service() {
     private fun notice(text: String) = Notices.show(applicationContext, text)
 
     private fun startCollectors() {
+        serviceScope.launch {
+            // A binder call, which AYN's service answers while it may be asking about a press.
+            runtime.wantedButtons.collect { codes ->
+                withContext(Dispatchers.IO) { mappingBinder?.listen(ButtonGate.NAMES.filterValues { it in codes }.keys) }
+            }
+        }
+
         // Display mode -> apply top/bottom blanking overlays and detach overlay on Top only.
         serviceScope.launch {
             runtime.controls.state
@@ -851,7 +895,8 @@ class ThorPanelService : Service() {
             val action = intent?.action ?: return
             val replaceStock = runtime.takesOverStock
             if (replaceStock) {
-                runtime.bridge.setStockFrozenForBroadcast(frozen = false)
+                // The unlock goes to everyone at once, so no receiver is the last to get it.
+                runtime.bridge.thawStock(ordered = action != Intent.ACTION_USER_PRESENT)
             }
             when (action) {
                 Intent.ACTION_SCREEN_OFF -> {
@@ -872,7 +917,7 @@ class ThorPanelService : Service() {
     private val lowPriorityScreenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (runtime.takesOverStock) {
-                runtime.bridge.setStockFrozenForBroadcast(frozen = true)
+                runtime.bridge.refreezeStock()
             }
         }
     }
@@ -908,7 +953,6 @@ class ThorPanelService : Service() {
                 Intent.ACTION_CLOSE_SYSTEM_DIALOGS -> {
                     val reason = intent.getStringExtra(EXTRA_CLOSE_SYSTEM_DIALOGS_REASON)
                     if (reason == REASON_HOME_KEY && overlayHost.isShowing) {
-                        runtime.onHomePressed()
                         hideOverlay(immediate = false)
                     }
                 }

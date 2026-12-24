@@ -58,7 +58,6 @@ interface LightsPanelDelegate {
 object LightsPanelContract {
     const val MAX_CHIPS = 8
     const val CUSTOM_ID = "custom"
-    const val MIN_BRIGHTNESS = 1
     const val MAX_BRIGHTNESS = 100
 
     private val _delegate = MutableStateFlow<LightsPanelDelegate?>(null)

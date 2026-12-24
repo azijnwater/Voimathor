@@ -1,6 +1,10 @@
 package fi.voima.thor.core
 
+import android.app.Activity
+import android.app.Application
 import android.content.Context
+import android.os.Bundle
+import android.os.Process
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -35,6 +39,9 @@ class CrashStore(private val file: File, private val now: () -> Long = System::c
         }.take(KEEP)
     }
 
+    /** Whether the crash just recorded may pass without a word. False when it couldn't be saved: then nothing counts them. */
+    fun endsQuietly(): Boolean = all().count { now() - it.atMs in 0..REPEAT_MS } in 1..QUIET
+
     private fun trace(error: Throwable): String {
         val lines = mutableListOf<String>()
         var e: Throwable? = error
@@ -63,14 +70,42 @@ class CrashStore(private val file: File, private val now: () -> Long = System::c
 
         fun of(context: Context) = CrashStore(File(context.filesDir, FILE_NAME))
 
-        /** Saves each uncaught exception in the app process, then hands it on to the handler that was there before. */
-        fun install(context: Context) {
-            val store = of(context.applicationContext)
+        /** From the third crash in this time on, Android tells the player. */
+        private const val REPEAT_MS = 60_000L
+        private const val QUIET = 2
+
+        /**
+         * Saves each uncaught exception in the app process. With no window of ours open the process then ends at once,
+         * and Android starts the panel service again. Android's own handler keeps a process that crashes twice around
+         * until someone answers its "keeps stopping" window, and the AYN button does nothing meanwhile. With a window
+         * open, or when it keeps crashing, that handler gets it, so the player knows.
+         */
+        fun install(app: Application) {
+            val store = of(app)
+            val windows = OpenWindows().also(app::registerActivityLifecycleCallbacks)
             val previous = Thread.getDefaultUncaughtExceptionHandler()
             Thread.setDefaultUncaughtExceptionHandler { thread, error ->
                 runCatching { store.record(thread.name, error) }
-                previous?.uncaughtException(thread, error)
+                if (windows.none && runCatching { store.endsQuietly() }.getOrDefault(false)) {
+                    Process.killProcess(Process.myPid())
+                }
+                // Android always has a handler. The unit tests have none, and would otherwise say nothing.
+                previous?.uncaughtException(thread, error) ?: error.printStackTrace()
             }
         }
     }
+}
+
+/** Whether an activity of ours is on a screen. */
+private class OpenWindows : Application.ActivityLifecycleCallbacks {
+    @Volatile private var started = 0
+    val none: Boolean get() = started == 0
+
+    override fun onActivityStarted(activity: Activity) { started++ }
+    override fun onActivityStopped(activity: Activity) { started-- }
+    override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+    override fun onActivityResumed(activity: Activity) = Unit
+    override fun onActivityPaused(activity: Activity) = Unit
+    override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+    override fun onActivityDestroyed(activity: Activity) = Unit
 }

@@ -5,7 +5,6 @@ import fi.voima.thor.core.Words
 import fi.voima.thor.core.str
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.ThorModel
-import fi.voima.thor.panel.overlay.Toasts
 import fi.voima.thor.R
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.ui.res.painterResource
@@ -35,7 +34,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,7 +70,6 @@ import fi.voima.thor.core.Conflict
 import fi.voima.thor.core.priv.Grant
 import fi.voima.thor.core.settings.AppTheme
 import fi.voima.thor.core.settings.VoimaSettings
-import fi.voima.thor.lights.InEffect
 import fi.voima.thor.lights.LightsState
 import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.Preset
@@ -82,11 +83,15 @@ import fi.voima.thor.panel.model.PanelPart
 import fi.voima.thor.panel.model.PanelPreset
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.ui.components.FaceButtons
+import fi.voima.thor.ui.components.faceButtons
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.ui.SetupCompanionKind
 import fi.voima.thor.panel.ui.SetupCompanionState
 import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.facade.PanelDelegate
 import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.games.Banner
 import fi.voima.thor.replay.ReplaySettings
 import fi.voima.thor.sleep.VoimaSleep
@@ -121,6 +126,7 @@ import fi.voima.thor.ui.lights.BrightnessSlider
 import fi.voima.thor.ui.lights.PresetChip
 import fi.voima.thor.ui.power.rememberInstalledApps
 import fi.voima.thor.ui.screens.shownModes
+import fi.voima.thor.ui.screens.pickLabel
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlin.coroutines.resume
@@ -292,7 +298,7 @@ internal fun WelcomeStep(settings: VoimaSettings, undo: StepUndo, dualScreenLive
             }
         }
         Txt(
-            str(R.string.use_the_d_pad_to_move_and_a_to_choose_or),
+            str(R.string.use_the_d_pad_to_move_and_a_to_choose_or, faceButtons().name(FaceButtons.A)),
             style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
         )
     }
@@ -337,11 +343,12 @@ internal val NOT_THOR_BODY: String get() = str(R.string.this_device_isnt_support
 internal val NOT_LITE_TITLE: String get() = str(R.string.this_is_the_test_version_for_the_thor_lite)
 internal val NOT_LITE_BODY: String get() = str(R.string.this_device_isnt_a_thor_lite_so_nothing_has)
 
-// ---- Access (Display 4 stays clear/unobstructed) -------------------------------------------------------
+// ---- Access (Voima waits on Display 4) -------------------------------------------------------
 
 @Composable
 internal fun AccessStep(
     status: Map<Grant, Boolean>,
+    dualScreenLive: Boolean,
     firstFocus: FocusRequester? = null,
     onStatus: (Map<Grant, Boolean>) -> Unit,
 ) {
@@ -350,17 +357,15 @@ internal fun AccessStep(
     val allRequiredReady = remaining == 0
     val intro: @Composable () -> Unit = {
         Txt(str(R.string.permissions), style = VoimaType.Title.copy(fontSize = 24.sp, lineHeight = 30.sp))
-        SealSpeech(
-            if (allRequiredReady) SealMood.CHEERING else SealMood.PATIENT,
-            when {
-                allRequiredReady -> str(R.string.all_good_ready_when_you_are)
-                !rootReady -> str(R.string.im_waiting_for_root_if_its_stuck_restart)
-                remaining == 1 -> str(R.string.almost_there_grant_all_includes_usage)
-                remaining < REQUIRED.size - 1 -> str(R.string.thanks_grant_all_includes_usage_access_and)
-                else -> str(R.string.need_a_hand_grant_all_includes_usage_access)
-            },
-            size = 52.dp,
-        )
+        val line = when {
+            allRequiredReady -> str(R.string.all_good_ready_when_you_are)
+            !rootReady -> str(R.string.im_waiting_for_root_if_its_stuck_restart)
+            remaining == 1 -> str(R.string.almost_there_grant_all_includes_usage)
+            remaining < REQUIRED.size - 1 -> str(R.string.thanks_grant_all_includes_usage_access_and)
+            else -> str(R.string.need_a_hand_grant_all_includes_usage_access)
+        }
+        if (dualScreenLive) Txt(line, style = VoimaType.Body)
+        else SealSpeech(if (allRequiredReady) SealMood.CHEERING else SealMood.PATIENT, line, size = 52.dp)
     }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 4.dp),
@@ -406,6 +411,7 @@ internal fun MeetPanelStep(
     val ctx = LocalContext.current
     val prefs = remember(ctx) { PanelRuntime.get(ctx).prefs }
     var island by remember { mutableStateOf(prefs.getBoolean(MediaAccess.ENABLED, false)) }
+    val otherPanel = remember { Conflict.PANEL.installed(ctx) }
 
     // The media island is off until asked for and needs notification access, so setup offers it once, here.
     fun setIsland(v: Boolean) {
@@ -435,8 +441,11 @@ internal fun MeetPanelStep(
                 ToggleRow(
                     str(R.string.use_voimathor_for_the_ayn_button),
                     replaceStock,
-                    if (replaceStock) str(R.string.change_tap_and_hold_actions_later_in_bottom)
-                    else str(R.string.the_ayn_button_opens_the_stock_panel),
+                    when {
+                        !replaceStock -> str(R.string.the_ayn_button_opens_the_stock_panel)
+                        otherPanel -> str(R.string.another_bottom_screen_app_is_installed_let)
+                        else -> str(R.string.pick_what_hold_and_press_twice_do_later)
+                    },
                     onChange = onReplaceStock,
                 )
                 ToggleRow(
@@ -557,12 +566,20 @@ internal fun CustomizeTilesStep(
         }
     }
 
+    // The panel's own Edit button leads to the same editor.
+    val edit by rememberUpdatedState { captureUndo(); pick = null; onOpenTileEditor() }
+    if (dualScreenLive) DisposableEffect(runtime) {
+        runtime.onEditInSetup = { edit() }
+        onDispose { runtime.onEditInSetup = null }
+    }
+
     AiryStep(maxWidthDp = 640, gap = 10) {
         PanelStepHeading(
             str(R.string.your_panel),
             if (undo.changed) SealMood.PROUD else SealMood.PEEKING,
             pick?.let { str(R.string.x_how_do_i_look, PanelPreset.valueOf(it).title) }
-                ?: if (undo.changed) str(R.string.back_from_the_editor_love_the_layout) else str(R.string.what_do_you_reach_for_first),
+                ?: if (undo.changed) str(R.string.back_from_the_editor_love_the_layout)
+                else if (dualScreenLive && runtime.showEditButton) str(R.string.tap_edit_below_and_drag_things_around) else str(R.string.what_do_you_reach_for_first),
         )
         Row(Modifier.widthIn(max = 540.dp).fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
             PanelPreset.entries.forEach { preset ->
@@ -578,11 +595,8 @@ internal fun CustomizeTilesStep(
                 str(R.string.edit_panel),
                 str(R.string.drag_its_parts_and_tiles_where_you_want_them),
                 value = str(R.string.x_on, tiles.size),
-            ) {
-                captureUndo()
-                pick = null
-                onOpenTileEditor()
-            }
+                onClick = edit,
+            )
         }
         if (PanelTile.entries.any { it.key in tiles && it.supportsLongPress }) {
             Txt(str(R.string.hold_a_tile_to_open_its_settings_if_it_has), style = VoimaType.Muted.copy(textAlign = TextAlign.Center))
@@ -701,13 +715,13 @@ private data class CoolingOption(
 
 private val COOLING_OPTIONS get() = listOf(
     CoolingOption(FanMode.AUTO, str(R.string.auto), str(R.string.follows_what_you_play_cool_without_the_noise)),
-    CoolingOption(FanMode.BALANCED, str(R.string.balanced), str(R.string.steady_airflow_for_everyday_games)),
     CoolingOption(FanMode.QUIET, str(R.string.quiet), str(R.string.low_noise_for_indies_retro_games_and_menus)),
+    CoolingOption(FanMode.BALANCED, str(R.string.balanced), str(R.string.steady_airflow_for_everyday_games)),
     CoolingOption(FanMode.PERFORMANCE, str(R.string.performance), str(R.string.the_most_cooling_for_heavy_games)),
 )
 
 @Composable
-internal fun CoolingStep(undo: StepUndo, firstRun: Boolean): StepActions {
+internal fun CoolingStep(undo: StepUndo, firstRun: Boolean, panelPage: Int? = null, isCurrent: Boolean = true): StepActions {
     val ctx = LocalContext.current
     val core = remember { VoimaPower.of(ctx) }
     val st by core.state.collectAsStateWithLifecycle()
@@ -717,31 +731,40 @@ internal fun CoolingStep(undo: StepUndo, firstRun: Boolean): StepActions {
             val was = core.state.value.settings
             {
                 core.setMode(was.mode)
-                core.setFanMode(was.fanMode)
+                // The panel's own speed is a mode and a number. Setting the number picks it, so the mode comes last.
+                core.setFanSlider(was.fanSlider)
+                if (was.fanMode != FanMode.CUSTOM || !was.fanSliderOn) core.setFanMode(was.fanMode)
             }
         }
         apply()
     }
 
-    // Default fresh installs to Auto fan so smart cooling is ready out of the box; Skip restores null.
+    // A first setup starts on Auto; Skip restores null. Later on, null is the player's own pick: Thor's own.
     LaunchedEffect(Unit) {
-        if (core.state.value.settings.fanMode == null) {
+        VoimaPower.startForSetup(ctx)
+        if (firstRun && core.state.value.settings.fanMode == null) {
             change { core.setFanMode(FanMode.AUTO) }
         }
     }
 
-    val activeFan = st.settings.fanMode ?: FanMode.AUTO
+    val activeFan = st.settings.fanMode ?: FanMode.AUTO.takeIf { firstRun }
+    if (panelPage != null) {
+        val runtime = remember(ctx) { PanelRuntime.get(ctx) }
+        // The panel changes the settings itself, so what Skip puts back is noted before the player gets there.
+        LaunchedEffect(Unit) { change {} }
+        DisposableEffect(isCurrent, panelPage) {
+            if (isCurrent) runtime.showForSetupStep(panelPage)
+            onDispose { if (isCurrent) runtime.showForSetupStep(null) }
+        }
+        val found = remember { st.settings.mode to activeFan }
+        PowerOnPanel(st.settings, activeFan, firstRun, touched = found != st.settings.mode to activeFan)
+        return StepActions()
+    }
     AiryStep(maxWidthDp = 700, gap = 6) {
         PanelStepHeading(
             str(R.string.power_and_fan),
             SealMood.BREEZY,
-            when (activeFan) {
-                FanMode.QUIET -> str(R.string.shh_i_can_hear_my_whiskers)
-                FanMode.PERFORMANCE -> str(R.string.whoosh_there_go_my_whiskers)
-                FanMode.BALANCED -> str(R.string.a_steady_breeze_just_right)
-                FanMode.AUTO -> str(R.string.ill_take_a_breeze_when_it_gets_warm)
-                else -> str(R.string.how_does_the_breeze_feel)
-            },
+            breezeLine(activeFan),
         )
         // With Manage power off the Thor's own modes apply, and a pick here would do nothing.
         if (st.settings.manage) {
@@ -771,6 +794,37 @@ internal fun CoolingStep(undo: StepUndo, firstRun: Boolean): StepActions {
         }
     }
     return StepActions()
+}
+
+private fun breezeLine(fan: FanMode?): String = when (fan) {
+    FanMode.QUIET -> str(R.string.shh_i_can_hear_my_whiskers)
+    FanMode.PERFORMANCE -> str(R.string.whoosh_there_go_my_whiskers)
+    FanMode.BALANCED -> str(R.string.a_steady_breeze_just_right)
+    FanMode.AUTO -> str(R.string.ill_take_a_breeze_when_it_gets_warm)
+    else -> str(R.string.how_does_the_breeze_feel)
+}
+
+/** Power and fan with both screens on: the player picks on the panel, where the two lit tiles are, and this shows the result. */
+@Composable
+private fun PowerOnPanel(s: PowerSettings, fan: FanMode?, firstRun: Boolean, touched: Boolean) {
+    AiryStep(maxWidthDp = 520) {
+        PanelStepHeading(str(R.string.power_and_fan), SealMood.BREEZY, if (touched) breezeLine(fan) else str(R.string.tap_the_two_lit_tiles_below))
+        Card(Modifier.fillMaxWidth()) {
+            SettingRow(str(R.string.power_mode), if (firstRun && !touched) str(R.string.auto_is_on_unless_you_pick_another) else null) {
+                PickedOnPanel(Banner.modeName(s.mode))
+            }
+            SettingRow(str(R.string.fan), COOLING_OPTIONS.firstOrNull { it.mode == fan }?.blurb) {
+                PickedOnPanel(fan?.let(PanelDelegate::fanName) ?: THORS_OWN)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PickedOnPanel(name: String) {
+    Box(Modifier.background(Voima.Accent.copy(alpha = 0.14f), ChipShape).padding(horizontal = 16.dp, vertical = 6.dp)) {
+        AnimatedContent(name, label = "picked_on_panel") { Txt(it, style = VoimaType.BodyStrong.copy(color = Voima.Accent)) }
+    }
 }
 
 /** A fan profile as a picker card, the same as Pick a look's: an accent border marks the pick. */
@@ -871,7 +925,7 @@ internal fun LightsStep(
                     stepCount = stepCount,
                     stickLeftArgb = leftArgb,
                     stickRightArgb = rightArgb,
-                    stickBrightness = (s.brightness / 100f).coerceIn(0.15f, 1f),
+                    stickBrightness = s.brightness / 100f,
                     stickLabel = lightsChoice(s),
                 ),
             )
@@ -886,7 +940,6 @@ internal fun LightsStep(
                 style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp, textAlign = TextAlign.Center),
             )
             Txt(str(R.string.your_sticks_change_as_you_pick), style = VoimaType.Muted.copy(textAlign = TextAlign.Center))
-            s.inEffect.line?.takeIf { s.inEffect != InEffect.ThorsOwn }?.let { Txt(it, style = VoimaType.Muted) }
             s.problem?.let { Txt(it, style = VoimaType.Muted.copy(color = Voima.Error), maxLines = 1) }
         }
 
@@ -896,9 +949,6 @@ internal fun LightsStep(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (lead != null) PresetChip(lead, s.look, selected = true) {}
-            PresetChip(THORS_OWN, own?.let(Look::staticOf) ?: Look(), selected = !s.manage) {
-                change { lights.setManage(false) }
-            }
             presets.forEach { p ->
                 key(p.id) {
                     PresetChip(p.name, p.look, selected = p.id == selected?.id && s.manage) {
@@ -963,16 +1013,10 @@ internal fun ReplayStep(
     AiryStep(maxWidthDp = 620) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (!dualScreenLive) SealCompanion(mood = SealMood.PLAYFUL, size = 60.dp)
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Txt(
-                    str(R.string.replay_screenshots),
-                    style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp, textAlign = TextAlign.Center),
-                )
-                Txt(
-                    str(R.string.choose_what_to_save_while_you_play),
-                    style = VoimaType.Body.copy(fontSize = 16.sp, color = Voima.Muted, textAlign = TextAlign.Center),
-                )
-            }
+            Txt(
+                str(R.string.replay_screenshots),
+                style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp, textAlign = TextAlign.Center),
+            )
         }
         Card(modifier = Modifier.fillMaxWidth()) {
             ToggleRow(
@@ -982,8 +1026,7 @@ internal fun ReplayStep(
             ) { enabled = it }
             ChoiceRow(
                 str(R.string.screenshot_captures),
-                if (shotTarget == ScreenshotTarget.ASK) str(R.string.the_controller_shortcut_captures_the_top)
-                else str(R.string.which_screen_to_save_with_the_screenshot),
+                null,
                 ScreenshotTarget.entries,
                 shotTarget,
                 ::screenshotTargetLabel,
@@ -999,7 +1042,7 @@ internal fun ReplayStep(
     }
 }
 
-// ---- Sleep & lid ---------------------------------------------------------------------------------------------
+// ---- While your Thor sleeps ---------------------------------------------------------------------------------------------
 
 @Composable
 internal fun SleepStep(
@@ -1016,8 +1059,7 @@ internal fun SleepStep(
     var sleep by rememberSaveable {
         val fresh = firstRun && !VoimaSleep.hasSavedSettings(ctx)
         mutableStateOf(
-            if (fresh) original.copy(enabled = true, wifiOff = true, bluetoothOff = true, batterySaverOn = true, deepDoze = true)
-            else original,
+            if (fresh) original.copy(enabled = true) else original,
         )
     }
 
@@ -1048,7 +1090,7 @@ internal fun SleepStep(
         Card(modifier = Modifier.fillMaxWidth()) {
             ToggleRow(str(R.string.enable_battery_saver), sleep.batterySaverOn, enabled = sleep.enabled) { sleep = sleep.copy(batterySaverOn = it) }
             ToggleRow(
-                str(R.string.deep_doze), sleep.deepDoze, str(R.string.messages_and_downloads_may_be_delayed), enabled = sleep.enabled,
+                str(R.string.keep_apps_from_waking_it), sleep.deepDoze, str(R.string.messages_and_downloads_wait_until_you_wake_it), enabled = sleep.enabled,
             ) { sleep = sleep.copy(deepDoze = it) }
             // The left column extends lower. Down from the last switch should reach the footer.
             Box(Modifier.focusProperties { down = primary }) {
@@ -1058,7 +1100,7 @@ internal fun SleepStep(
             }
         }
         Txt(
-            str(R.string.lid_guard_and_schedules_are_in_sleep),
+            str(R.string.lid_guard_schedules_apps_to_pause_and),
             style = VoimaType.Muted.copy(textAlign = TextAlign.Center),
         )
     }
@@ -1083,7 +1125,7 @@ internal fun SleepStep(
         }
     }
     return StepActions(if (sleep.enabled && !original.enabled) str(R.string.turn_on_sleep) else str(R.string.t_continue)) {
-        VoimaSleep.applySetup(ctx, sleep)?.let { Toasts.show(ctx, it) }
+        VoimaSleep.applySetup(ctx, sleep)
     }
 }
 
@@ -1100,12 +1142,14 @@ internal fun FinishStep(
 ) {
     val ctx = LocalContext.current
     val runtime = remember(ctx) { PanelRuntime.get(ctx) }
-    val conflicts = remember { Conflict.installed(ctx) }
+    // Another bottom-screen app may stay: the AYN button step says so at its switch.
+    val conflicts = remember { Conflict.installed(ctx) - Conflict.PANEL }
     val shortcuts = remember(replaceStock) {
         buildList {
             if (!replaceStock) add(ShortcutHint(str(R.string.tap_ayn), str(R.string.open_the_stock_panel)))
-            if (replaceStock && runtime.hwShortPressEnabled) add(ShortcutHint(str(R.string.tap_ayn), str(R.string.open_or_close_the_bottom_panel)))
-            if (replaceStock && runtime.hwLongPressEnabled) add(ShortcutHint(str(R.string.hold_ayn), str(R.string.turn_the_bottom_screen_off)))
+            if (replaceStock) runtime.hwPressAction?.let { add(ShortcutHint(str(R.string.tap_ayn), pickLabel(ctx, it))) }
+            if (replaceStock) runtime.hwDoublePressAction?.let { add(ShortcutHint(str(R.string.press_ayn_twice), pickLabel(ctx, it))) }
+            if (replaceStock) runtime.hwHoldAction?.let { add(ShortcutHint(str(R.string.hold_ayn), pickLabel(ctx, it))) }
             if (PanelTile.KEYBOARD.key in runtime.getTileOrderState().enabledKeys()) {
                 add(ShortcutHint(str(R.string.keyboard_tile), str(R.string.keyboard_and_touchpad)))
             } else if (replaceStock && runtime.keyboardForTextFields) {
@@ -1188,9 +1232,9 @@ internal fun FinishStep(
     }
 }
 
-/** "Also installed: another power app and another sleep app. Uninstall them: both would drive the same hardware." */
+/** "Also installed: another power app and another sleep app. Uninstall first, or both change the same settings." */
 internal fun conflictLine(conflicts: List<Conflict>): String {
     val names = conflicts.map { it.label }
-    val list = if (names.size < 2) names.joinToString() else names.dropLast(1).joinToString() + str(R.string.and) + names.last()
-    return str(R.string.also_installed_x_uninstall_x_both_would, list, if (names.size == 1) "it" else "them")
+    val list = if (names.size < 2) names.joinToString() else names.dropLast(1).joinToString(str(R.string.list_separator)) + str(R.string.and) + names.last()
+    return str(R.string.also_installed_x_uninstall_x_both_would, list)
 }

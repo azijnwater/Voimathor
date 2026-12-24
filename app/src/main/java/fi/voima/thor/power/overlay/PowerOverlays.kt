@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Drives the in-game overlay and quick menu from the facade's state, sample and the helper's shortcut pushes,
+ * Drives the in-game overlay and quick menu from the facade's state and sample,
  * and hands the game banner's texts to [notice] (the shared [Notices] banner). Each window is added once and then shown
  * and hidden. Run it on the main thread: [start] with a main-thread scope, [stop] to remove the windows.
  */
@@ -36,8 +36,6 @@ class PowerOverlays(
     private val state: StateFlow<PowerState>,
     private val sample: StateFlow<PowerSample>,
     private val banners: Flow<String>,
-    private val combos: Flow<Unit>,
-    private val watchShortcut: (Set<Int>) -> Unit,
     private val writes: PowerWrites,
     private val windows: WindowFactory,
     /** Shows a banner text; [Notices] outside tests. */
@@ -49,7 +47,6 @@ class PowerOverlays(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val tracker = OverlayTracker()
-    private val gate = ComboGate()
     private val preview = MutableStateFlow(false)
     private val _cells = MutableStateFlow<List<OverlayCell>>(emptyList())
     private val _style = MutableStateFlow(OverlayStyle())
@@ -107,13 +104,6 @@ class PowerOverlays(
                     }
                 }
             },
-            scope.launch {
-                // A restarted helper watches nothing until told again.
-                state.map { OverlayRules.shortcutToWatch(it) to (it.helper as? HelperStatus.Up)?.connection }
-                    .distinctUntilChanged()
-                    .collect { watchShortcut(it.first) }
-            },
-            scope.launch { combos.collect { onCombo() } },
             scope.launch { banners.collect(::showBanner) },
         )
     }
@@ -121,7 +111,6 @@ class PowerOverlays(
     fun stop() {
         jobs.forEach { it.cancel() }
         jobs = emptyList()
-        watchShortcut(emptySet())
         listOfNotNull(overlay, menu).forEach { it.remove() }
         overlay = null; menu = null
         overlayShown = false
@@ -239,9 +228,11 @@ class PowerOverlays(
 
     // ---- Quick menu -----------------------------------------------------------------------------------------------
 
-    private fun onCombo() {
-        if (!gate.accept(clock())) return
-        if (_menuOpen.value) closeMenu() else if (OverlayRules.quickMenuAllowed(state.value)) openMenu()
+    /** Opens the menu, or closes it. False when it can't open now: [OverlayRules.quickMenuAllowed]. */
+    fun toggleMenu(): Boolean {
+        if (!_menuOpen.value && !OverlayRules.quickMenuAllowed(state.value)) return false
+        if (_menuOpen.value) closeMenu() else openMenu()
+        return true
     }
 
     private fun openMenu() {
@@ -305,14 +296,12 @@ class PowerOverlays(
             core: PowerCore,
             sample: StateFlow<PowerSample>,
             banners: Flow<String>,
-            combos: Flow<Unit>,
-            watchShortcut: (Set<Int>) -> Unit,
             gameName: (String) -> String,
         ): PowerOverlays {
             val app = context.applicationContext
             val density = ComposeWindowHost.windowContext(app)?.resources?.displayMetrics?.density ?: app.resources.displayMetrics.density
             return PowerOverlays(
-                core.state, sample, banners, combos, watchShortcut, writesTo(core),
+                core.state, sample, banners, writesTo(core),
                 windows = { content -> ComposeWindowHost(app, content) },
                 notice = { Notices.show(app, it) },
                 screen = { topScreen(app) },

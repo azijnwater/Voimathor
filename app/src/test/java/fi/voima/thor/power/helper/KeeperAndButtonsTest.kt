@@ -1,6 +1,7 @@
 package fi.voima.thor.power.helper
 
 import fi.voima.thor.core.helper.FakeClock
+import fi.voima.thor.core.ButtonPress
 import fi.voima.thor.core.helper.HelperPush
 import fi.voima.thor.core.helper.key
 import fi.voima.thor.core.helper.records
@@ -220,83 +221,13 @@ class FanKeeperTest {
     }
 }
 
-class ChordTrackerTest {
-    private val clock = FakeClock()
-    private val tracker = ChordTracker(clock.now)
-
-    private fun feed(vararg parts: ByteArray): List<HelperPush> {
-        val out = mutableListOf<HelperPush>()
-        InputRecord.readAll(ByteArrayInputStream(records(*parts))) { r -> tracker.onRecord(r)?.let { out += it } }
-        return out
-    }
-
-    @Test fun firesOnceWhenAllAreHeldAndAgainOnlyAfterARelease() {
-        tracker.shortcut(setOf(314, 315))
-        assertTrue(tracker.active)
-        assertEquals(emptyList<HelperPush>(), feed(key(314, 1), syn()))
-        assertEquals(listOf(HelperPush.Combo), feed(key(315, 1), syn()))
-        assertEquals(emptyList<HelperPush>(), feed(key(314, 2), key(315, 2), syn(), key(304, 1)))
-        assertEquals(emptyList<HelperPush>(), feed(key(315, 0)))
-        assertEquals(listOf(HelperPush.Combo), feed(key(315, 1)))
-    }
-
-    @Test fun repeatCountsAsHeld() {
-        tracker.shortcut(setOf(314, 315))
-        assertEquals(listOf(HelperPush.Combo), feed(key(314, 2), key(315, 1)))
-    }
-
-    @Test fun otherKeysAndNoShortcutNeverFire() {
-        assertFalse(tracker.active)
-        assertEquals(emptyList<HelperPush>(), feed(key(314, 1), key(315, 1)))
-        tracker.shortcut(setOf(310))
-        assertEquals(emptyList<HelperPush>(), feed(key(30, 1), key(311, 1)))
-        tracker.shortcut(emptySet())
-        assertFalse(tracker.active)
-    }
-
-    @Test fun capturesTheChordWhenAllAreReleased() {
-        tracker.capture(true)
-        assertTrue(tracker.active)
-        assertEquals(emptyList<HelperPush>(), feed(key(314, 1), key(30, 1), key(315, 1), key(314, 0)))
-        assertEquals(listOf(HelperPush.Chord(listOf(314, 315))), feed(key(315, 0)))
-        assertFalse(tracker.active)
-    }
-
-    @Test fun captureTakesAtMostThreeAndNothingAfterThreeSeconds() {
-        tracker.capture(true)
-        feed(key(310, 1), key(311, 1), key(314, 1), key(315, 1))
-        clock.ms += 3_500
-        feed(key(316, 1))
-        assertEquals(
-            listOf(HelperPush.Chord(listOf(310, 311, 314))),
-            feed(key(310, 0), key(311, 0), key(314, 0), key(315, 0), key(316, 0)),
-        )
-    }
-
-    @Test fun captureWithNothingPressedEndsEmpty() {
-        tracker.capture(true)
-        clock.ms += 2_000
-        assertNull(tracker.tick())
-        clock.ms += 1_500
-        assertEquals(HelperPush.Chord(emptyList()), tracker.tick())
-        assertFalse(tracker.active)
-    }
-
-    @Test fun shortcutDoesNotFireWhileCapturing() {
-        tracker.shortcut(setOf(314, 315))
-        tracker.capture(true)
-        assertEquals(listOf(HelperPush.Chord(listOf(314, 315))), feed(key(314, 1), key(315, 1), key(314, 0), key(315, 0)))
-        assertEquals(listOf(HelperPush.Combo), feed(key(314, 1), key(315, 1)))
-    }
-}
-
 class ComboHoldsTest {
     private val clock = FakeClock()
     private val holds = ComboHolds(clock.now)
 
     private fun feed(vararg parts: ByteArray): List<HelperPush> {
         val out = mutableListOf<HelperPush>()
-        InputRecord.readAll(ByteArrayInputStream(records(*parts))) { r -> holds.onRecord(r)?.let { out += it } }
+        InputRecord.readAll(ByteArrayInputStream(records(*parts))) { r -> out += holds.onRecord(r) }
         return out
     }
 
@@ -370,6 +301,94 @@ class ComboHoldsTest {
         clock.ms += 500
         feed(key(314, 2))
         clock.ms += 300
+        assertEquals(HelperPush.Held(1), holds.tick())
+    }
+
+    private fun tap(code: Int, ms: Long = 80): List<HelperPush> {
+        val down = feed(key(code, 1))
+        clock.ms += ms
+        return down + feed(key(code, 0))
+    }
+
+    @Test fun twoQuickPressesFireAsTheSecondGoesDown() {
+        holds.watch(listOf(HoldCombo(5, setOf(158), 300, ButtonPress.TWICE)))
+        assertEquals(emptyList<HelperPush>(), tap(158))
+        clock.ms += 200
+        assertEquals(listOf(HelperPush.Held(5)), feed(key(158, 1)))
+        assertFalse("nothing to time", holds.pending)
+        feed(key(158, 0))
+        clock.ms += 100
+        assertEquals("a third press starts over", emptyList<HelperPush>(), tap(158))
+        clock.ms += 100
+        assertEquals(listOf(HelperPush.Held(5)), tap(158))
+    }
+
+    @Test fun slowLongOrMixedPressesAreNotTwoPresses() {
+        holds.watch(listOf(HoldCombo(5, setOf(158), 300, ButtonPress.TWICE)))
+        tap(158)
+        clock.ms += 301
+        assertEquals("too late", emptyList<HelperPush>(), tap(158, ms = 400))
+        clock.ms += 100
+        assertEquals("the first one was a hold", emptyList<HelperPush>(), tap(158))
+        clock.ms += 50
+        tap(304)
+        clock.ms += 50
+        assertEquals("another button came between", emptyList<HelperPush>(), tap(158))
+    }
+
+    @Test fun oneButtonCanHaveBothAHoldAndTwoPresses() {
+        holds.watch(listOf(HoldCombo(1, setOf(102), 600), HoldCombo(2, setOf(102), 300, ButtonPress.TWICE)))
+        feed(key(102, 1))
+        clock.ms += 600
+        assertEquals(HelperPush.Held(1), holds.tick())
+        feed(key(102, 0))
+        clock.ms += 100
+        assertEquals("the hold was not the first of two", emptyList<HelperPush>(), tap(102))
+        clock.ms += 100
+        assertEquals(listOf(HelperPush.Held(2)), tap(102))
+    }
+
+    @Test fun aCombinationWithTheAynButtonSaysThatItBegan() {
+        holds.watch(listOf(HoldCombo(1, setOf(194, 310), 600), HoldCombo(2, setOf(102), 600), HoldCombo(3, setOf(314, 315), 600)))
+        assertEquals("the app needs to know nothing yet", emptyList<HelperPush>(), feed(key(314, 1), key(315, 1)))
+        feed(key(314, 0), key(315, 0))
+        assertEquals(listOf(HelperPush.Began(1)), feed(key(310, 1), key(194, 1)))
+        feed(key(310, 0), key(194, 0))
+        assertEquals("one button can still be an ordinary press", emptyList<HelperPush>(), feed(key(102, 1)))
+    }
+
+    @Test fun aClickFiresAsTheButtonGoesDown() {
+        holds.watch(listOf(HoldCombo(1, setOf(317), 0, ButtonPress.CLICK), HoldCombo(2, setOf(314, 315), 0, ButtonPress.CLICK)))
+        assertEquals(listOf(HelperPush.Held(1)), feed(key(317, 1)))
+        assertEquals(emptyList<HelperPush>(), feed(key(317, 0)))
+        assertEquals(listOf(HelperPush.Held(2)), feed(key(314, 1), key(315, 1)))
+        assertFalse(holds.pending)
+    }
+
+    @Test fun aClickWaitsUntilItIsNoHoldAndNotTheFirstOfTwo() {
+        holds.watch(listOf(HoldCombo(1, setOf(102), 0, ButtonPress.CLICK), HoldCombo(2, setOf(102), 600), HoldCombo(3, setOf(102), 300, ButtonPress.TWICE)))
+        assertEquals(emptyList<HelperPush>(), tap(102))
+        clock.ms += 299
+        assertNull(holds.tick())
+        clock.ms += 1
+        assertEquals("no second press came", HelperPush.Held(1), holds.tick())
+
+        tap(102)
+        clock.ms += 100
+        assertEquals(listOf(HelperPush.Held(3)), tap(102))
+        clock.ms += 1_000
+        assertNull(holds.tick())
+
+        feed(key(102, 1))
+        clock.ms += 600
+        assertEquals(HelperPush.Held(2), holds.tick())
+        assertEquals(emptyList<HelperPush>(), feed(key(102, 0)))
+    }
+
+    @Test fun volumeIsNoPartOfACombination() {
+        holds.watch(listOf(HoldCombo(1, setOf(314), 600)))
+        feed(key(115, 1), key(314, 1), key(114, 1))
+        clock.ms += 600
         assertEquals(HelperPush.Held(1), holds.tick())
     }
 

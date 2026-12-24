@@ -6,6 +6,8 @@ enum class SetupCompanionKind {
     LANGUAGE,
     /** Welcome: warm greeting with waving little seal & minimal clamshell silhouette. */
     WELCOME,
+    /** Permissions: Voima waits while the player allows them above. */
+    ACCESS,
     /** The panel steps and Power and fan: the real bottom panel on Display 4. */
     LIVE_PANEL,
     /** Stick Lights: glowing dual-stick preview + seal bathed in live stick colors. */
@@ -17,6 +19,9 @@ enum class SetupCompanionKind {
     /** All Set: celebratory cheering seal! */
     FINISH,
 }
+
+/** The bottom bar's Edit in [SetupCompanionState.pointAt]. */
+const val SETUP_POINTS_AT_EDIT = "edit_button"
 
 /**
  * Immutable Display 4 companion state mirrored from Display 0's Setup Wizard via [fi.voima.thor.panel.service.PanelRuntime].
@@ -36,4 +41,6 @@ data class SetupCompanionState(
     val replayEnabled: Boolean = false,
     val replayLengthLabel: String = "30 s",
     val sleepEnabled: Boolean = false,
+    /** The tiles (by key) and buttons of the live panel that this step asks the player to tap. */
+    val pointAt: Set<String> = emptySet(),
 )

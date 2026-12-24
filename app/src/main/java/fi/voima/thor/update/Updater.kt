@@ -16,7 +16,6 @@ import fi.voima.thor.core.ThorModel
 import fi.voima.thor.core.TopScreen
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.settings.AppConfigBackup
-import fi.voima.thor.power.facade.VoimaPower
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,14 +51,13 @@ class Updater internal constructor(
     private val github: ReleaseSource = GitHubReleases(BuildConfig.UPDATE_API, BuildConfig.UPDATE_REPO, "Voimathor/${BuildConfig.VERSION_NAME}"),
     enabled: Boolean = !BuildConfig.DEBUG,
     private val device: UpdaterDevice = AndroidUpdaterDevice(app),
+    val installed: Version = Version.parse(BuildConfig.VERSION_NAME) ?: Version(0, 0, 0),
 ) {
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val dir = File(app.cacheDir, "updates")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val busy = Mutex()
     private var loop: Job? = null
-
-    val installed: Version = Version.parse(BuildConfig.VERSION_NAME) ?: Version(0, 0, 0)
 
     /** Why this build never updates, or null when it does. */
     private val off: UpdateState.Off? = when {
@@ -78,8 +76,11 @@ class Updater internal constructor(
     private val _autoUpdate = MutableStateFlow(prefs.getBoolean(KEY_AUTO, true))
     val autoUpdate: StateFlow<Boolean> = _autoUpdate.asStateFlow()
 
-    private val _channel = MutableStateFlow(UpdateChannel.of(prefs.getString(KEY_CHANNEL, null)))
+    private val _channel = MutableStateFlow(pickedChannel ?: UpdateChannel.default(installed))
     val channel: StateFlow<UpdateChannel> = _channel.asStateFlow()
+
+    /** The channel the player picked, or null while [channel] only follows the installed version. */
+    val pickedChannel: UpdateChannel? get() = UpdateChannel.of(prefs.getString(KEY_CHANNEL, null))
 
     private val _snooze = MutableStateFlow(prefs.getString(KEY_SNOOZE, null)?.let { Snooze(it, prefs.getLong(KEY_SNOOZE_UNTIL, 0)) })
 
@@ -125,17 +126,21 @@ class Updater internal constructor(
     /** Switches the channel and checks it right away, after any download or install that is running. */
     fun setChannel(channel: UpdateChannel) {
         prefs.edit().putString(KEY_CHANNEL, channel.key).apply()
+        follow(channel)
+    }
+
+    private fun follow(channel: UpdateChannel) {
         if (_channel.value == channel) return
         _channel.value = channel
         if (off == null) scope.launch { exclusive(wait = true) { check() } }
     }
 
-    /** Clears persisted updater preferences and restores the defaults (auto-update on, Stable). */
+    /** Clears persisted updater preferences and restores the defaults (auto-update on, the installed version's channel). */
     fun resetToDefaults() {
         prefs.edit().clear().commit()
         _autoUpdate.value = true
         _snooze.value = null
-        setChannel(UpdateChannel.STABLE)
+        follow(UpdateChannel.default(installed))
     }
 
     /** The Updates row's Check now. Skipped while a check, download or install runs. */
@@ -299,24 +304,19 @@ class Updater internal constructor(
         Log.i(TAG, "install ${release.key}")
         _state.value = UpdateState.Installing(release)
         // Going back to Stable keeps the settings; a copy is saved first all the same.
-        if (release.toStable) {
-            AppConfigBackup.saveCopy(app, "before-switch")
-            device.saveForStable()
-        }
+        if (release.toStable) AppConfigBackup.saveCopy(app, "before-switch")
         // The window closes with the old app; MY_PACKAGE_REPLACED opens it again when it was open (reopenIfAsked).
         prefs.edit().putLong(KEY_REOPEN, if (windowOpen) System.currentTimeMillis() else 0L).commit()
         try {
             device.commit(fileFor(release))
         } catch (t: Throwable) {
             prefs.edit().remove(KEY_REOPEN).commit()
-            if (release.toStable) device.keepSettings()
             throw t
         }
     }
 
     internal fun installFailed(message: String?) {
         prefs.edit().remove(KEY_REOPEN).apply()
-        device.keepSettings()
         _state.value = UpdateState.Failed(UpdateProblem.INSTALL_FAILED, message)
     }
 
@@ -415,20 +415,9 @@ internal interface UpdaterDevice {
     fun commit(file: File)
     fun screenOn(): Boolean
     fun top(): TopApp
-
-    /** Before going back to Stable: saves the settings the way the stable build reads them. */
-    fun saveForStable() {}
-
-    /** After an install that failed: saves the settings this build's way again. */
-    fun keepSettings() {}
 }
 
 internal class AndroidUpdaterDevice(private val app: Context) : UpdaterDevice {
-    // Stable 1.0.1 reads a frame target as a share of the screen's rate; this build saves fixed rates.
-    override fun saveForStable() = VoimaPower.of(app).let { it.store.saveAsScreenShares(it.state.value.screenHz) }
-
-    override fun keepSettings() = VoimaPower.of(app).store.keepFixedTargets()
-
     override fun readApk(file: File): ApkFacts? {
         val pm = app.packageManager
         val signing = PackageManager.GET_SIGNING_CERTIFICATES.toLong()

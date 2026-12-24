@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 /** What the Power tile in Quick Settings shows. */
 object PowerTile {
     val LABEL: String get() = str(R.string.power_2)
-    private val CYCLE = listOf(PowerMode.AUTO, PowerMode.MAX, PowerMode.BALANCED, PowerMode.BATTERY_SAVER, PowerMode.CUSTOM)
+    private val CYCLE = PowerMode.entries
 
     fun next(mode: PowerMode): PowerMode = CYCLE[(CYCLE.indexOf(mode) + 1) % CYCLE.size]
 

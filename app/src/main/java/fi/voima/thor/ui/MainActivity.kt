@@ -5,7 +5,6 @@ import fi.voima.thor.core.str
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import fi.voima.thor.ui.assistant.PanelFollows
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -41,7 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.material.icons.Icons
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -51,9 +51,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import fi.voima.thor.panel.overlay.PanelOverlayHost
@@ -71,11 +69,13 @@ import fi.voima.thor.ui.assistant.BottomScreenPage
 import fi.voima.thor.ui.components.RowIcon
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.focusClick
+import fi.voima.thor.ui.components.holdsFocus
 import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.assistant.AssistantTab
 import fi.voima.thor.ui.components.SubPageTitle
 import fi.voima.thor.ui.power.PowerTab
 import fi.voima.thor.ui.screens.CaptureScreen
+import fi.voima.thor.ui.screens.ShortcutsScreen
 import fi.voima.thor.ui.screens.HomeScreen
 import fi.voima.thor.ui.screens.PowerScreen
 import fi.voima.thor.ui.screens.SystemScreen
@@ -275,6 +275,7 @@ fun AppShell(
     androidx.activity.compose.BackHandler(enabled = nav.canGoBack) { nav.back() }
     val editingTiles = dest == Dest.BOTTOM_SCREEN && nav.route.child == AssistantTab.EDIT_PANEL.name
     val railFocus = remember { Dest.entries.associateWith { FocusRequester() } }
+    val content = remember { FocusRequester() }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // Start with focus on the selected rail item so the first D-pad press is meaningful.
     androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { railFocus.getValue(dest).requestFocus() } }
@@ -288,44 +289,32 @@ fun AppShell(
                 Key.ButtonR1 -> { nav.select(Dest.entries[(i + 1).mod(Dest.entries.size)]); true }
                 else -> false
             }
-        },
+        }.holdsFocus { (if (nav.route.child == null) railFocus.getValue(dest) else content).requestFocus() },
     ) {
         // On the bottom screen (about 468 dp wide) the full rail would leave the pages too narrow: icons only there.
         val compact = compactWidth()
+        // Wider for large text, so "Bottom screen" fits.
+        val rail = if (compact) 68.dp else 196.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.15f)
         // The app bar: the mark, the app's name (the rail names the page; on the icon-only rail the page name shows
         // here instead), and Close.
         // Edit panel takes the whole screen: it has a title and Done of its own, and needs the room.
-        if (!editingTiles) Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.background(Voima.Sunken, fi.voima.thor.ui.components.ChipShape).padding(horizontal = 8.dp, vertical = 4.dp)) {
-                Image(painterResource(R.drawable.ic_mark), contentDescription = "Voimathor", modifier = Modifier.size(20.dp))
-            }
-            Spacer(Modifier.width(10.dp))
-            Txt(if (compact) dest.label else "Voimathor", style = VoimaType.Title.copy(fontSize = 20.sp, lineHeight = 26.sp), maxLines = 1)
-            Spacer(Modifier.weight(1f))
-            // Closes the window only; the services (panel, power, sleep) keep running.
-            val activity = ctx as? android.app.Activity
-            Box(
-                Modifier.size(40.dp)
-                    .focusClick(fi.voima.thor.ui.components.ChipShape) { nav.gate.leave { activity?.finishAndRemoveTask() } }
-                    .background(Voima.Sunken, androidx.compose.foundation.shape.CircleShape)
-                    .semantics { contentDescription = CloseLabel },
-                contentAlignment = Alignment.Center,
-            ) { RowIcon(Icons.Rounded.Close, size = 22.dp) }
-        }
-        Row(Modifier.fillMaxSize()) {
+        val move = rememberSectionMove(dest)
+        PanelFollows(dest)
+        if (!editingTiles) AppBar(dest, move, compact) { nav.gate.leave { (ctx as? android.app.Activity)?.finishAndRemoveTask() } }
+        val pill = remember { GlidingPill() }
+        Row(Modifier.fillMaxSize().then(if (editingTiles) Modifier else Modifier.inTheAir(dest, move))) {
             // Category rail: entering the group focuses the selected item.
             if (!editingTiles) Column(
-                Modifier.width(if (compact) 68.dp else 196.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(start = if (compact) 8.dp else 12.dp, end = if (compact) 8.dp else 12.dp, top = 12.dp, bottom = 12.dp)
-                    .focusProperties { enter = { railFocus.getValue(dest) } }.focusGroup(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                Modifier.width(rail).fillMaxHeight().verticalScroll(rememberScrollState()).padding(start = if (compact) 8.dp else 12.dp, end = if (compact) 8.dp else 12.dp, top = 8.dp, bottom = 8.dp)
+                    .glidingPill(pill, Voima.Raised).focusProperties { enter = { railFocus.getValue(dest) } }.focusGroup(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Dest.entries.forEach { d ->
                     val selected = d == dest
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                        Modifier.fillMaxWidth().heightIn(min = 42.dp).then(if (selected) Modifier.pillStop(pill) else Modifier)
                             .focusRequester(railFocus.getValue(d))
                             .focusClick { nav.select(d) }
-                            .background(if (selected) Voima.Raised else androidx.compose.ui.graphics.Color.Transparent, fi.voima.thor.ui.components.RowShape)
                             .then(if (compact) Modifier.semantics { contentDescription = d.label } else Modifier)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -339,7 +328,7 @@ fun AppShell(
                     }
                 }
             }
-            Column(Modifier.weight(1f).fillMaxHeight().focusGroup()) {
+            Column(Modifier.weight(1f).fillMaxHeight().clipToBounds().arrives(move).focusRequester(content).focusGroup()) {
                 // A child page's title row stays put above its scrolling content.
                 nav.header?.let { h ->
                     Box(Modifier.padding(start = 12.dp, end = 16.dp, bottom = 4.dp)) { SubPageTitle(h.parent, h.title, h.onBack) }
@@ -356,6 +345,7 @@ fun AppShell(
                             Dest.HOME -> HomeScreen(core) { nav.go(it) }
                             Dest.BOTTOM_SCREEN -> BottomScreenPage()
                             Dest.POWER -> PowerScreen(core)
+                            Dest.SHORTCUTS -> ShortcutsScreen()
                             Dest.CAPTURE -> CaptureScreen()
                             Dest.SLEEP -> SleepPage(core)
                             Dest.LIGHTS -> LightsPage()

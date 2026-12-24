@@ -114,11 +114,14 @@ fun UpdateState.row(): UpdateRow = when (this) {
         if (release.toStable) UpdateRow(str(R.string.stable_x_ready, release.version), null, UpdateAction.SWITCH)
         else UpdateRow(str(R.string.version_x_ready, release.version), null, UpdateAction.INSTALL)
     is UpdateState.Installing -> UpdateRow(if (release.toStable) str(R.string.switching_to_stable_x, release.version) else str(R.string.installing_x, release.version), null, null)
-    is UpdateState.Failed -> UpdateRow(problem.title, listOfNotNull(detail?.takeIf { it.isNotBlank() }?.sentence(), problem.fix).joinToString(" "), UpdateAction.CHECK)
+    is UpdateState.Failed -> UpdateRow(
+        // What to do comes first: the row cuts off a long text at its end.
+        problem.title, listOfNotNull(problem.fix, detail?.takeIf { it.isNotBlank() }?.sentence()).joinToString(" "), UpdateAction.CHECK,
+    )
 }
 
 /** How the row names [this]: its version, or "Stable X.Y.Z" for a way back to Stable. */
 private val Release.label: String get() = if (toStable) str(R.string.stable_x, version) else "$version"
 
-/** [this] trimmed and ending in a full stop (or another sentence end), so the fix after it reads as its own sentence. */
-private fun String.sentence(): String = trim().let { if (it.endsWith('.') || it.endsWith('!') || it.endsWith('?')) it else "$it." }
+/** [this] trimmed and ending in a full stop (or another sentence end), so it reads as a sentence of its own. */
+private fun String.sentence(): String = trim().let { if (it.last() in ".!?。！？") it else "$it." }

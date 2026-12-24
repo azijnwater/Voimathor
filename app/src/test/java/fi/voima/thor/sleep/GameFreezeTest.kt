@@ -33,7 +33,10 @@ private class FakeFreezer(private val store: MemoryStore) : Freezer {
     override fun pids(uid: Int) = if (readable) procs[uid]?.keys?.toList().orEmpty() else null
 
     override fun write(uid: Int, pids: List<Int>, frozen: Boolean): Boolean {
-        if (frozen) assertTrue("frozen before it was recorded", Item.GAME in store.state.changes)
+        if (frozen) {
+            val recorded = listOfNotNull(store.state.changes[Item.GAME], store.state.changes[Item.APPS]).flatMap(::frozenApps)
+            assertTrue("frozen before it was recorded", recorded.any { it.uid == uid && it.pids.containsAll(pids) })
+        }
         val command = "${if (frozen) "freeze" else "thaw"} $uid ${pids.joinToString(",")}"
         commands += command
         if (!writes) return false
@@ -97,6 +100,7 @@ private class FreezeRig(var settings: SleepSettings = SleepSettings(enabled = tr
                 override fun cancel() {}
             },
             { kind, steps -> log += kind to steps }, {}, steps, null, GameFreeze(freezer) { pausedMs += it },
+            AppsFreeze(freezer) { pausedMs += it },
         )
         return cycle
     }
@@ -394,6 +398,72 @@ class GameFreezeTest {
         r.cycle.start()
         assertTrue(r.freezer.commands.isEmpty())
         assertEquals(listOf("Wi-Fi turned off", "Woke before everything was changed"), r.lastLog().second)
+    }
+
+    private val chat = "chat.app"
+
+    private fun chatRig(vararg picked: String) = FreezeRig(SleepSettings(enabled = true, wifiOff = true, pausedApps = picked.toSet())).apply {
+        freezer.realApps += chat
+        freezer.uids[chat] = 10400
+        freezer.procs[10400] = mutableMapOf(6000 to false, 6001 to false)
+    }
+
+    @Test fun pickedAppsArePausedAndResumedBeforeAnythingElse() {
+        val r = chatRig(chat, "other.game")
+        r.cycle.start()
+        r.sleep()
+        assertEquals(listOf("wifi false", "freeze 10400 6000,6001", "freeze 10300 5000"), r.order)
+        assertEquals(Change("$chat:10400;other.game:10300", "6000,6001;5000"), r.changes[Item.APPS])
+        assertFalse("the game in front isn't picked", r.freezer.allFrozen())
+        r.order.clear()
+        r.wake()
+        assertEquals(listOf("thaw 10400 6000,6001", "thaw 10300 5000", "wifi true", "apps"), r.order)
+        assertFalse(r.freezer.anyFrozen())
+        assertEquals(CycleState(), r.store.state)
+        assertEquals(LogKind.WAKE to listOf("Apps resumed", "Wi-Fi back on"), r.lastLog())
+    }
+
+    @Test fun aPickedGameInFrontIsPausedOnce() {
+        val r = chatRig(GAME, chat)
+        r.settings = r.settings.copy(pauseGame = true)
+        r.cycle.start()
+        r.sleep()
+        assertEquals(listOf("freeze $UID 4100,4180", "freeze 10400 6000,6001"), r.freezer.commands)
+    }
+
+    @Test fun pickedAppsThatDoNotRunOrMayNotBePausedAreLeftOut() {
+        val r = chatRig(chat, "gone.app", "a.launcher")
+        r.freezer.procs[10400]!!.clear()
+        r.cycle.start()
+        r.sleep()
+        assertTrue(r.freezer.commands.isEmpty())
+        assertFalse(Item.APPS in r.changes)
+        assertEquals(listOf("Wi-Fi turned off"), r.lastLog().second)
+    }
+
+    @Test fun aFalseWakeResumesPickedAppsUntilTheScreenGoesOffAgain() {
+        val r = chatRig(chat)
+        r.cycle.start()
+        r.sleep()
+        r.falseWake = true
+        r.wake()
+        assertFalse(r.freezer.anyFrozen())
+        r.sleep()
+        assertTrue(r.freezer.allFrozen(10400))
+        assertEquals(LogKind.SLEEP to listOf("Back to sleep", "Apps paused ($chat)"), r.lastLog())
+    }
+
+    @Test fun anAppThatCouldNotBeResumedIsAPendingRestoreUntilItIs() {
+        val r = chatRig(chat)
+        r.cycle.start()
+        r.sleep()
+        r.freezer.thawTakes = false
+        r.wake()
+        assertEquals(listOf(Item.APPS), r.store.state.pending)
+        r.freezer.thawTakes = true
+        r.cycle.pausedAppsChanged()
+        assertFalse(r.freezer.anyFrozen())
+        assertEquals(CycleState(), r.store.state)
     }
 
     @Test fun entryRoundTrips() {

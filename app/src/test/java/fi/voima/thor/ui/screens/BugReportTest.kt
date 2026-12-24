@@ -69,8 +69,9 @@ class BugReportTest {
         val text = BugReport.panelSettingsText(
             BugReport.PanelSettingsReport(
                 replaceStock = true,
-                pressOpensPanel = true,
-                holdTurnsBottomOff = false,
+                press = fi.voima.thor.core.ShortcutAction.PANEL,
+                pressTwice = fi.voima.thor.core.ShortcutAction.SCREENSHOT,
+                hold = null,
                 keyboardForTextFields = true,
                 panelStyle = "Voima Style",
                 font = "Fredoka",
@@ -86,8 +87,9 @@ class BugReportTest {
         assertEquals(
             """
             Use this panel for the AYN button: on
-            Press opens or closes the panel: on
-            Hold turns off the bottom screen: off
+            Press: PANEL
+            Press twice: SCREENSHOT
+            Hold: nothing
             Keyboard for every text field: on
             Panel style: Voima Style
             Font: Fredoka

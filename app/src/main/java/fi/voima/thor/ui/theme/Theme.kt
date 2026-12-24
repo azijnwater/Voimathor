@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import fi.voima.thor.core.variableFont
@@ -122,16 +123,19 @@ object Voima {
 val Nunito = FontFamily(variableFont(R.font.nunito, 400), variableFont(R.font.nunito, 600), variableFont(R.font.nunito, 700), variableFont(R.font.nunito, 800))
 val Mono = FontFamily(variableFont(R.font.jetbrains_mono, 500), variableFont(R.font.jetbrains_mono, 600))
 
+/** Set by hand: on a Thor in Arabic, Android's one-line layout otherwise draws "3 games" as "games 3". */
+internal val LeftToRight = TextStyle(textDirection = TextDirection.Ltr)
+
 private object Styles {
-    val Title = TextStyle(fontFamily = Nunito, fontWeight = FontWeight(800), fontSize = 26.sp, lineHeight = 32.sp)
-    val Heading = TextStyle(fontFamily = Nunito, fontWeight = FontWeight(800), fontSize = 18.sp, lineHeight = 23.sp)
-    val Body = TextStyle(fontFamily = Nunito, fontWeight = FontWeight(600), fontSize = 15.sp, lineHeight = 20.sp)
+    val Title = LeftToRight.copy(fontFamily = Nunito, fontWeight = FontWeight(800), fontSize = 26.sp, lineHeight = 32.sp)
+    val Heading = LeftToRight.copy(fontFamily = Nunito, fontWeight = FontWeight(800), fontSize = 18.sp, lineHeight = 23.sp)
+    val Body = LeftToRight.copy(fontFamily = Nunito, fontWeight = FontWeight(600), fontSize = 15.sp, lineHeight = 20.sp)
     val BodyStrong = Body.copy(fontWeight = FontWeight(800))
     val RowTitle = Body.copy(fontWeight = FontWeight(800), fontSize = 16.sp, lineHeight = 21.sp)
     val Muted = Body.copy(fontWeight = FontWeight(700), fontSize = 13.sp, lineHeight = 17.sp)
     val Caption = Body.copy(fontWeight = FontWeight(800), fontSize = 14.sp, lineHeight = 18.sp)
     val Label = Body.copy(fontWeight = FontWeight(800), fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = 0.02.em)
-    val Metric = TextStyle(fontFamily = Nunito, fontWeight = FontWeight(800), fontSize = 18.sp, lineHeight = 22.sp, fontFeatureSettings = "tnum")
+    val Metric = LeftToRight.copy(fontFamily = Nunito, fontWeight = FontWeight(800), fontSize = 18.sp, lineHeight = 22.sp, fontFeatureSettings = "tnum")
 }
 
 /** Text styles, in the current theme's text or muted colour. */

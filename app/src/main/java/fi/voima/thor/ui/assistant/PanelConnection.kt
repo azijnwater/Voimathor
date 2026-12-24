@@ -1,5 +1,10 @@
 package fi.voima.thor.ui.assistant
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Splitscreen
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import androidx.compose.foundation.layout.Row
@@ -74,14 +79,14 @@ internal fun PanelConnection(panel: PanelSettings) {
 
     if (!connected) {
         Section("") {
-            SettingRow(str(R.string.the_panel_is_not_connected), str(R.string.the_bottom_screen_panel_and_its_tiles_stay)) {
+            SettingRow(str(R.string.the_panel_is_not_connected), str(R.string.the_bottom_screen_panel_and_its_tiles_stay), icon = Icons.Rounded.LinkOff) {
                 PrimaryButton(label, enabled = !reconnect.busy) { reconnect.run() }
             }
         }
     }
 
     Section(str(R.string.bottom_screen_panel)) {
-        SettingRow(str(R.string.panel_helper), str(R.string.draws_the_panel_on_the_bottom_screen)) {
+        SettingRow(str(R.string.panel_helper), str(R.string.draws_the_panel_on_the_bottom_screen), icon = Icons.Rounded.Dashboard) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusState(if (connected) str(R.string.connected) else str(R.string.disconnected), connected)
                 if (connected) {
@@ -113,8 +118,9 @@ internal fun PanelConnection(panel: PanelSettings) {
         SettingRow(
             str(R.string.displays_ayn_thor),
             str(R.string.top_display_x_bottom_display_x_bottom_x_x_x, Thor.TOP_DISPLAY, Thor.BOTTOM_DISPLAY, ThorMetrics.THOR_BOTTOM_WIDTH_PX, ThorMetrics.THOR_BOTTOM_HEIGHT_PX, ThorMetrics.THOR_DPI.toInt()),
+            icon = Icons.Rounded.Splitscreen,
         )
-        SettingRow(str(R.string.app_version), "${BuildConfig.APPLICATION_ID} · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        SettingRow(str(R.string.app_version), "${BuildConfig.APPLICATION_ID} · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", icon = Icons.Rounded.Info)
     }
 }
 

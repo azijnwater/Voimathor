@@ -66,8 +66,7 @@ class PanelEditorPageTest {
 
     @Before @After fun fresh() {
         runtime.setEditing(false)
-        runtime.onRequestShowForTileEdit = null
-        runtime.onRequestHideAfterTileEdit = null
+        runtime.onRequestShowForApp = null
         runtime.setLayout(PanelLayout())
         runtime.resetTileOrder()
         runtime.showFrameTimeGraph = true
@@ -303,68 +302,42 @@ class PanelEditorPageTest {
         assertTrue(layout.modePageShown)
     }
 
-    @Test fun editingShowsAHiddenPanelAndHidesItAgain() {
-        var shown = 0
-        var hidden = 0
-        var wasHidden = true
-        runtime.onRequestShowForTileEdit = { shown++; wasHidden }
-        runtime.onRequestHideAfterTileEdit = { hidden++ }
-        runtime.setEditing(true)
-        assertEquals(1 to 0, shown to hidden)
-        runtime.setEditing(false)
-        assertEquals("the editor opened it", 1, hidden)
-        wasHidden = false
-        runtime.setEditing(true)
-        runtime.setEditing(false)
-        assertEquals("it was open already", 1, hidden)
+    /** What the app opens, the player closes. */
+    @Test fun editingAndLooksOpenThePanelAndLeaveItOpen() {
+        var open = false
+        runtime.onRequestShowForApp = { open = true }
         runtime.setEditing(true, onPanel = false)
-        assertEquals("one screen leaves the panel alone", 2, shown)
+        assertFalse("one screen leaves the panel alone", open)
+        runtime.setEditing(false)
+        runtime.setEditing(true)
+        runtime.setEditing(false)
+        assertTrue("still there after editing", open)
+
+        open = false
+        var page by mutableStateOf(true)
+        rule.setContent { if (page) ShowPanelAlong(runtime, bothScreens = true) }
+        rule.waitForIdle()
+        assertTrue(open)
+        page = false
+        rule.waitForIdle()
+        assertTrue("still there after the page", open)
     }
 
-    @Test fun changingTheLookShowsThePanelAndPutsItBack() {
-        var open = false
-        runtime.onRequestShowForLook = { (!open).also { open = true } }
-        runtime.onRequestHideAfterTileEdit = { open = false }
-        fun playerCloses() {
-            open = false
-            runtime.onOverlayVisibilityChanged(false)
+    @Test fun aChangeInTheAppOpensThePanelOnThePageWithItsTile() {
+        val shows = mutableListOf<Boolean>()
+        runtime.onOverlayVisibilityChanged(false)
+        runtime.onRequestShowForApp = { shows += it }
+        val fan = runtime.uiState.value.tilePagesShown.indexOfFirst { p -> p.any { it.tile == PanelTile.FAN_CONTROL } }
+        runtime.showTileForApp(PanelTile.FAN_CONTROL)
+        assertEquals(if (fan >= 0) listOf(false) else emptyList<Boolean>(), shows)
+        if (fan >= 0) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertEquals(fan, runtime.uiState.value.pageRequest?.page)
         }
-        var shown by mutableStateOf(false)
-        rule.setContent { if (shown) ShowPanelMeanwhile(runtime, bothScreens = true) }
-        fun page(on: Boolean) {
-            shown = on
-            rule.waitForIdle()
-        }
-        fun away() {
-            rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-            rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-        }
-
-        page(true)
-        assertTrue(open)
-        rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-        assertFalse("another app is in front", open)
-        rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-        assertTrue(open)
-        runtime.onHomePressed()
-        playerCloses()
-        away()
-        assertTrue("Home closes the panel first, and it is back with the page", open)
-        page(false)
-        assertFalse("the page opened it", open)
-
-        page(true)
-        playerCloses()
-        away()
-        assertFalse("the player closed it", open)
-        open = true
-        page(false)
-        assertTrue("and opened it again", open)
-
-        page(true)
-        page(false)
-        assertTrue("it was open already", open)
-        runtime.onRequestShowForLook = null
+        runtime.setTileEnabled(PanelTile.FAN_CONTROL.key, false)
+        shows.clear()
+        runtime.showTileForApp(PanelTile.FAN_CONTROL)
+        assertEquals("nothing there to see", emptyList<Boolean>(), shows)
     }
 
     @Test

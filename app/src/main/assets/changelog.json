@@ -1,5 +1,97 @@
 [
   {
+    "version": "1.3.6",
+    "nightly": true,
+    "New": [
+      {
+        "text": "Shortcuts have their own section: pick what a press, a hold or two presses of any button do, from over 30 actions.",
+        "open": "shortcuts"
+      },
+      {
+        "text": "Every section of the app has its own scene, and Voima travels along."
+      },
+      {
+        "text": "Six wallpapers for the bottom panel.",
+        "open": "wallpaper"
+      },
+      {
+        "text": "An Ultra Black tile for AYN's OLED Ultra Black Mode. Add it in Edit panel."
+      },
+      {
+        "text": "Xbox or PlayStation stickers on your buttons? Voimathor can show the same ones.",
+        "open": "shortcuts"
+      },
+      {
+        "text": "Pause apps you pick while the Thor sleeps.",
+        "open": "sleep"
+      },
+      {
+        "text": "The Thor can turn itself off at 3, 5 or 10 % while asleep.",
+        "open": "sleep"
+      },
+      {
+        "text": "Sleep shows how much battery the last sleep used and what woke the Thor.",
+        "open": "sleep"
+      },
+      {
+        "text": "Run setup again from System. Your settings stay as they are.",
+        "open": "system"
+      }
+    ],
+    "Changes": [
+      {
+        "text": "A shortcut replaces what the button did. Only L2, R2 and Back still reach the game.",
+        "open": "shortcuts"
+      },
+      {
+        "text": "Turning on Manage sleep works right away: Wi-Fi and Bluetooth off, Battery Saver on, and a closed Thor goes back to sleep.",
+        "open": "sleep"
+      },
+      {
+        "text": "In setup you pick power, fan and layout on the bottom panel itself."
+      },
+      {
+        "text": "The panel's Fan menu is shorter. Add the other modes back on the Fan page.",
+        "open": "fan"
+      },
+      {
+        "text": "Clearer names and less text in the whole app."
+      }
+    ],
+    "Fixes": [
+      {
+        "text": "Sleep starts on time, and Wi-Fi and Bluetooth come back right after waking.",
+        "open": "sleep"
+      },
+      {
+        "text": "Tailscale no longer keeps the Thor awake when sleep turns Wi-Fi off.",
+        "open": "sleep"
+      },
+      {
+        "text": "Auto and per-game settings follow the game on top after a quick switch.",
+        "open": "power"
+      },
+      {
+        "text": "Updating to a full release keeps your target fps, power profiles and other settings as they are.",
+        "open": "power"
+      },
+      {
+        "text": "Clips and recordings keep their shape when a game turns the screen upright.",
+        "open": "capture"
+      },
+      {
+        "text": "The keyboard no longer mixes up letters when a game stutters."
+      },
+      {
+        "text": "The charge limit starts charging again when you raise it.",
+        "open": "charging"
+      },
+      {
+        "text": "Many smaller fixes to the panel, shortcuts, sleep, setup and Simplified Chinese."
+      }
+    ]
+  },
+  {
     "version": "1.3.5",
     "nightly": true,
     "New": [

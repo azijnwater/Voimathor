@@ -59,7 +59,7 @@ class VendorBindersTest {
     private val binds = Binds(ApplicationProvider.getApplicationContext())
     private val shell = mutableListOf<String>()
     private val recents = OverviewProxyBinder(binds, RootShellControlBackend { shell += it; Result.success(null) })
-    private val home = MappingServiceBinder(binds) { true }
+    private val home = MappingServiceBinder(binds) { _, _ -> true }
 
     @Test fun recentsRefusedAtBootUsesTheLauncherOnceItIsThere() {
         binds.installed = false
@@ -123,6 +123,46 @@ class VendorBindersTest {
         assertEquals(1, again.calls.size)
     }
 
+    /** As the Thor sends it: a 1, the button's name, 1 for down or 0 for up, and five more numbers. */
+    private fun buttonEvent(name: String, down: Boolean, answer: Boolean): Pair<List<Pair<String, Boolean>>, Int> {
+        val asked = mutableListOf<Pair<String, Boolean>>()
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        data.writeInterfaceToken(MappingServiceBinder.DESCRIPTOR_INPUT_LISTENER)
+        data.writeInt(1)
+        data.writeString(name)
+        data.writeInt(if (down) 1 else 0)
+        repeat(5) { data.writeInt(0) }
+        data.setDataPosition(0)
+        assertTrue(MappingServiceBinder.handleInputEventParcel(data, reply) { n, d -> asked += n to d; answer })
+        reply.setDataPosition(0)
+        reply.readException()
+        return asked to reply.readInt()
+    }
+
+    @Test fun aButtonIsReadAndAnsweredAsTheMappingServiceSendsIt() {
+        assertEquals(listOf("HOME" to true) to 0, buttonEvent("HOME", down = true, answer = false))
+        assertEquals(listOf("SELECT" to false) to 1, buttonEvent("SELECT", down = false, answer = true))
+    }
+
+    @Test fun theServiceIsAskedAgainWhenTheButtonsChange() {
+        val heard = mutableListOf<Set<String>>()
+        val buttons = MappingServiceBinder(binds, onListening = { heard += it }) { _, _ -> true }
+        buttons.connect()
+        val service = Remote().also(binds::connect)
+        assertEquals(listOf(setOf("HOME")), heard)
+        buttons.listen(setOf("HOME"))
+        assertEquals("nothing new to ask", 1, service.calls.size)
+        buttons.listen(setOf("HOME", "SELECT"))
+        assertEquals(
+            listOf(MappingServiceBinder.TX_REGISTER_LISTENER, MappingServiceBinder.TX_UNREGISTER_LISTENER, MappingServiceBinder.TX_REGISTER_LISTENER),
+            service.calls,
+        )
+        assertEquals(setOf("HOME", "SELECT"), heard.last())
+        binds.held!!.onServiceDisconnected(NAME)
+        assertEquals("gone, so nothing is asked", emptySet<String>(), heard.last())
+    }
+
     @Test fun theHomeListenerFollowsAnUpdatedVendorApp() {
         binds.installed = false
         assertFalse(home.connect())
@@ -135,6 +175,10 @@ class VendorBindersTest {
         assertEquals("refused, bound, bound again", 3, binds.attempts)
         val second = Remote().also(binds::connect)
         assertEquals(listOf(MappingServiceBinder.TX_REGISTER_LISTENER), second.calls)
+
+        assertTrue("again, after AYN's panel registered its own", home.connect())
+        assertEquals(MappingServiceBinder.TX_REGISTER_LISTENER, second.calls.last())
+        assertEquals("on the same binding", 3, binds.attempts)
 
         home.disconnect()
         assertEquals(MappingServiceBinder.TX_UNREGISTER_LISTENER, second.calls.last())

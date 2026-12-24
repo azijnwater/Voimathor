@@ -69,7 +69,7 @@ class UiPolishTest {
     }
 
     @Test fun eachVoimaFanProfileHasOneLine() {
-        (FanMode.PROFILES + FanMode.STOCK).forEach {
+        (FanMode.PROFILES - FanMode.CUSTOM + FanMode.STOCK).forEach {
             assertNotNull(fanModeLine(it))
         }
     }
@@ -82,7 +82,7 @@ class UiPolishTest {
         // The panel card leads: its tile count, and the tile actions sit together.
         rule.onNodeWithText(" tiles on ", substring = true).assertExists()
         // The everyday settings are on the page itself; the Mode page's contents wait for Advanced settings.
-        listOf("Appearance", "Show playback controls", "Use this panel for the AYN button", "Temperature unit").forEach {
+        listOf("Appearance", "Show music controls", "Use this panel for the AYN button", "Temperature unit").forEach {
             rule.onNodeWithText(it).assertExists()
         }
         rule.onNodeWithText("Display modes").assertDoesNotExist()

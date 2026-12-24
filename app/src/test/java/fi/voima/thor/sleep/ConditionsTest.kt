@@ -90,4 +90,17 @@ class BatteryReadingTest {
         assertEquals(BatteryReading(null, false), BatteryReading.from(intent(-1, 100, 0, discharging)))
         assertEquals(BatteryReading(null, false), BatteryReading.from(null))
     }
+
+    @Test fun aFailedCheckSaysWhenItCouldPass() {
+        val night = SleepSettings(timeCondition = true, fromMinute = 23 * 60, untilMinute = 7 * 60)
+        fun wait(s: SleepSettings, percent: Int?, charging: Boolean, minute: Int) =
+            SleepConditions({ s }, { BatteryReading(percent, charging) }, { minute }).recheckInMs()
+        assertEquals("at 22:30, until 23:00", 30 * 60_000L, wait(night, 50, false, 22 * 60 + 30))
+        assertEquals("at 07:00, until 23:00", 16 * 3_600_000L, wait(night, 50, false, 7 * 60))
+        assertEquals(null, wait(night, 50, false, 0))
+        assertEquals("unplugging is an event", null, wait(night.copy(notChargingOnly = true), 50, true, 22 * 60))
+        val low = SleepSettings(batteryCondition = true, batteryBelow = 30)
+        assertEquals(SleepConditions.BATTERY_RECHECK_MS, wait(low, 40, false, 0))
+        assertEquals(null, wait(low, 29, false, 0))
+    }
 }

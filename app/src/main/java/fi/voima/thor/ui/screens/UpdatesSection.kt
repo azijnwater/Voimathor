@@ -1,5 +1,12 @@
 package fi.voima.thor.ui.screens
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.AltRoute
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.ui.Alignment
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import androidx.compose.foundation.background
@@ -33,6 +40,7 @@ import fi.voima.thor.update.Updater
 import fi.voima.thor.update.Version
 import fi.voima.thor.update.offered
 import fi.voima.thor.update.row
+import fi.voima.thor.ui.components.holdsFocus
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.PrimaryButton
@@ -69,9 +77,9 @@ fun UpdatesSection(
     // Update, Install and Switch ask first; the release is the one the row showed.
     var confirm by remember { mutableStateOf<Release?>(null) }
     Section(str(R.string.updates), Modifier.changeTarget("updates")) {
-        SettingRow(str(R.string.version)) { Txt(installed.toString(), style = VoimaType.BodyStrong) }
+        SettingRow(str(R.string.version), icon = Icons.Rounded.Info) { Txt(installed.toString(), style = VoimaType.BodyStrong) }
         if (state !is UpdateState.Off) {
-            ChoiceRow(str(R.string.channel), channel.detail, UpdateChannel.entries, channel, { it.label }) { onChannel(it) }
+            ChoiceRow(str(R.string.channel), channel.detail, UpdateChannel.entries, channel, { it.label }, icon = Icons.AutoMirrored.Rounded.AltRoute) { onChannel(it) }
         }
         val row = state.row()
         // Always focusable, so focus stays here while a check or download runs.
@@ -81,13 +89,13 @@ fun UpdatesSection(
                 UpdateAction.CHECK -> onCheck()
                 else -> confirm = state.offered()
             }
-        }) {
+        }, icon = Icons.Rounded.SystemUpdate) {
             when {
                 row.progress != null -> Txt(row.progress, style = VoimaType.BodyStrong.copy(color = Voima.Muted))
                 row.action != null -> ActionPill(row.action.label, accent = row.action != UpdateAction.CHECK)
             }
         }
-        if (state !is UpdateState.Off) ToggleRow(str(R.string.download_updates_automatically), autoUpdate, detail = str(R.string.asks_before_installing)) { onAutoUpdate(it) }
+        if (state !is UpdateState.Off) ToggleRow(str(R.string.download_updates_automatically), autoUpdate, detail = str(R.string.asks_before_installing), icon = Icons.Rounded.Download) { onAutoUpdate(it) }
     }
     confirm?.let { release ->
         UpdateDialog(release, dismissLabel = str(R.string.cancel), focusInstall = true, onInstall = { confirm = null; onInstall(release) }, onDismiss = { confirm = null })
@@ -137,7 +145,7 @@ internal fun UpdateCard(
     onDismiss: () -> Unit,
 ) {
     Column(
-        Modifier.padding(horizontal = 24.dp).background(Voima.Raised, RowShape).padding(24.dp).widthIn(max = 480.dp),
+        Modifier.holdsFocus { first.requestFocus() }.padding(horizontal = 24.dp).background(Voima.Raised, RowShape).padding(24.dp).widthIn(max = 480.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Txt(
@@ -154,10 +162,10 @@ internal fun UpdateCard(
                 Txt(release.notes, style = VoimaType.Muted)
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
             val install = if (release.toStable) str(R.string.t_switch) else str(R.string.install)
-            PrimaryButton(install, if (focusInstall) Modifier.focusRequester(first) else Modifier, onClick = onInstall)
             SecondaryButton(dismissLabel, if (focusInstall) Modifier else Modifier.focusRequester(first), onClick = onDismiss)
+            PrimaryButton(install, if (focusInstall) Modifier.focusRequester(first) else Modifier, onClick = onInstall)
         }
     }
 }

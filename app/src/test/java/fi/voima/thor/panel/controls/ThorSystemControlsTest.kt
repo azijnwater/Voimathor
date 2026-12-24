@@ -146,6 +146,8 @@ class ThorSystemControlsTest {
         override fun isBluetoothEnabledDirect(): Boolean? = null
         override fun setBluetoothEnabledDirect(enabled: Boolean): Boolean = btDirectSuccess
         override fun isDndEnabledDirect(): Boolean? = null
+        var ultraBlack: Boolean? = false
+        override fun isUltraBlackDirect(): Boolean? = ultraBlack
         override fun isMicrophoneMutedDirect(): Boolean? = micMutedDirect
         override fun setMicrophoneMutedDirect(muted: Boolean): Boolean {
             micMutedDirect = muted
@@ -231,7 +233,8 @@ class ThorSystemControlsTest {
         override fun disconnectScreenCast(): Boolean { castDisconnected = true; return true }
         override fun captureScreenshot(target: ScreenshotTarget, combineBoth: Boolean): Result<String> = Result.success("/tmp/shot.png")
         override fun sendInputKeyEvent(displayId: Int, keyCode: Int): Boolean = true
-        override fun runShellCommand(command: String): Result<String?> = Result.success(null)
+        var onShell: (String) -> Unit = {}
+        override fun runShellCommand(command: String): Result<String?> { onShell(command); return Result.success(null) }
     }
 
     private fun newPrefs(): PanelPrefs {
@@ -700,6 +703,27 @@ class ThorSystemControlsTest {
     }
 
     @Test
+    fun `ultra black follows the driver and only counts as changed when it reads back`() {
+        val (controls, platform, backend) = newFixture()
+        backend.onShell = { platform.ultraBlack = it == "echo 0x1 > ${ThorSystemControls.NODE_ULTRA_BLACK}" }
+        assertTrue(controls.setUltraBlack(true))
+        assertTrue(controls.state.value.ultraBlack)
+        assertTrue(controls.setUltraBlack(false))
+        assertFalse(controls.state.value.ultraBlack)
+
+        platform.ultraBlack = true
+        controls.refreshUltraBlack()
+        assertTrue(controls.state.value.ultraBlack)
+        platform.ultraBlack = false
+        controls.refreshAll()
+        assertFalse(controls.state.value.ultraBlack)
+
+        backend.onShell = {}
+        assertFalse(controls.setUltraBlack(true))
+        assertFalse(controls.state.value.ultraBlack)
+    }
+
+    @Test
     fun `host panel contracts install and uninstall cleanly`() {
         val power = object : PowerPanelDelegate {
             override val performanceOptions = listOf(PerformanceOption(1, "Auto"))
@@ -869,6 +893,27 @@ class ThorSystemControlsTest {
         assertEquals(ThorSystemControls.percentToStep(80, 0, 15), platform.currentMusicVolume)
         assertEquals(80, controls.state.value.primaryVolume)
         assertFalse(controls.state.value.isDualVolumeActive)
+    }
+
+    @Test
+    fun `a screen without a known brightness does not stop the panel`() {
+        val nan = Float.NaN
+        val platform = FakePlatform()
+        platform.brightnessInfo[Thor.BOTTOM_DISPLAY] = DisplayBrightnessInfo(nan, nan, nan, nan)
+        val controls = ThorSystemControls(
+            platform = platform,
+            backend = FakeBackend(),
+            prefs = newPrefs(),
+            clockMs = { 1_000L },
+            brightnessExecutor = Executor { it.run() },
+        )
+        controls.refreshAll()
+        controls.onExternalDisplayBrightnessChanged(Thor.BOTTOM_DISPLAY)
+        assertEquals(50, controls.state.value.bottomBrightness)
+        // Once the screen is there, its own level counts.
+        platform.brightnessInfo[Thor.BOTTOM_DISPLAY] = DisplayBrightnessInfo(0.4f, 0f, 1f, 0.4f)
+        controls.refreshAll()
+        assertEquals(40, controls.state.value.bottomBrightness)
     }
 
     @Test

@@ -1,21 +1,26 @@
 package fi.voima.thor.panel.model
 
-/** Action produced by [AynButtonMachine] for an `action.tcc.button.key.event` broadcast. */
+/** What to do for one `action.tcc.button.key.event` broadcast, as [AynButtonMachine] decides. */
 enum class AynButtonAction {
-    /** Stock takeover is disabled and the stock assistant is active: ignore completely. */
+    /** The stock panel has the button: ignore the event completely. */
     IGNORE,
 
-    /** Valid event that requires no UI or display-mode change (down without long-press, consumed up, debounced, disabled). */
     NO_OP,
 
-    /** Hide the bottom panel (if open) and blank the bottom screen (`dual_screen_display_mode = 1`). */
-    BLANK_BOTTOM_SCREEN,
+    /** Run what the player picked for a hold. */
+    HOLD,
 
-    /** Wake the blanked bottom screen back to Dual Screen (`dual_screen_display_mode = 0`). */
+    /** Run what the player picked for two quick presses. */
+    DOUBLE_PRESS,
+
+    /** A press that a second one may follow: call [AynButtonMachine.onWaitOver] after [AynButtonMachine.DOUBLE_PRESS_MS]. */
+    WAIT,
+
+    /** Turn the bottom screen back on. */
     WAKE_BOTTOM_SCREEN,
 
-    /** Toggle the bottom-screen panel visibility and sync unlocked IME pin mode. */
-    TOGGLE_PANEL,
+    /** Run what a press does: open or close the panel, unless the player picked something else. */
+    PRESS,
 }
 
 /** Result of advancing [AynButtonMachine] by one hardware key event. */
@@ -26,77 +31,69 @@ data class AynButtonResult(
 
 /** In-memory state of the physical AYN button handler. */
 data class AynButtonState(
-    val longPressConsumed: Boolean = false,
+    /** The press now down has done its work, so its release does nothing. */
+    val consumed: Boolean = false,
     val lastShortPressAtMs: Long? = null,
+    /** When the press that waits for a second one was let go. */
+    val waitingSinceMs: Long? = null,
+)
+
+/** What the player set for the button, and whether the bottom screen is off now. */
+data class AynButtonSetup(
+    val press: Boolean = true,
+    val hold: Boolean = true,
+    val doublePress: Boolean = false,
+    val bottomScreenBlanked: Boolean = false,
+    /** Taking over from the stock panel is off, and that panel runs. */
+    val stockHasButton: Boolean = false,
 )
 
 /**
- * Pure state machine for the AYN Thor physical bottom-housing button (`action.tcc.button.key.event`).
+ * Pure state machine for the Thor's AYN button (`action.tcc.button.key.event`).
  *
- * Rules:
- * 1. If stock takeover is disabled and the stock assistant is active, ignore the event completely.
- * 2. `keyActionDown && !isLongPress` -> no-op.
- * 3. `keyActionDown && isLongPress` -> always latches `longPressConsumed = true` so the subsequent
- *    key-up never leaks into short-press handling (even when long-press is disabled in settings).
- *    If long-press is enabled and the bottom screen is not already blanked, blanks the bottom screen.
- * 4. `!keyActionDown` (release):
- *    - If `longPressConsumed`, clears it and returns no-op.
- *    - If `bottomScreenBlanked`, wakes the bottom screen back to Dual Screen, even when short press is disabled.
- *    - If `!shortPressEnabled`, returns no-op.
- *    - Otherwise toggles the panel with a `200 ms` debounce.
+ * - A hold runs its action once. Its release never counts as a press, also when a hold does nothing.
+ * - A press turns a bottom screen that is off back on, whatever else is set. Otherwise it runs its action, at most once
+ *   per [SHORT_PRESS_DEBOUNCE_MS].
+ * - Only with a double press set does a press wait [DOUBLE_PRESS_MS] for a second one. The second one acts as it goes down.
  */
 object AynButtonMachine {
     const val SHORT_PRESS_DEBOUNCE_MS: Long = 200L
 
-    fun onKeyEvent(
-        state: AynButtonState,
-        keyActionDown: Boolean,
-        isLongPress: Boolean,
-        nowElapsedMs: Long,
-        shortPressEnabled: Boolean = true,
-        longPressEnabled: Boolean = true,
-        bottomScreenBlanked: Boolean = false,
-        stockTakeoverDisabledAndStockActive: Boolean = false,
-    ): AynButtonResult {
-        if (stockTakeoverDisabledAndStockActive) {
-            return AynButtonResult(state, AynButtonAction.IGNORE)
-        }
+    /** From letting go of the first press to the second. Longer is easier to hit, and the panel opens that much later. */
+    const val DOUBLE_PRESS_MS: Long = 250L
 
-        if (keyActionDown) {
-            if (!isLongPress) {
-                return AynButtonResult(state, AynButtonAction.NO_OP)
-            }
-            if (state.longPressConsumed) {
-                return AynButtonResult(state, AynButtonAction.NO_OP)
-            }
-            val nextState = state.copy(longPressConsumed = true)
-            val action = if (longPressEnabled && !bottomScreenBlanked) {
-                AynButtonAction.BLANK_BOTTOM_SCREEN
-            } else {
-                AynButtonAction.NO_OP
-            }
-            return AynButtonResult(nextState, action)
+    fun onKeyEvent(state: AynButtonState, down: Boolean, longPress: Boolean, nowMs: Long, setup: AynButtonSetup = AynButtonSetup()): AynButtonResult {
+        if (setup.stockHasButton) return AynButtonResult(state, AynButtonAction.IGNORE)
+        if (down && longPress) {
+            if (state.consumed) return AynButtonResult(state, AynButtonAction.NO_OP)
+            return AynButtonResult(state.copy(consumed = true, waitingSinceMs = null), if (setup.hold) AynButtonAction.HOLD else AynButtonAction.NO_OP)
         }
+        if (down) {
+            val since = state.waitingSinceMs
+            if (since == null || nowMs - since > DOUBLE_PRESS_MS) return AynButtonResult(state, AynButtonAction.NO_OP)
+            return AynButtonResult(state.copy(consumed = true, waitingSinceMs = null), AynButtonAction.DOUBLE_PRESS)
+        }
+        if (state.consumed) return AynButtonResult(state.copy(consumed = false), AynButtonAction.NO_OP)
+        if (!setup.doublePress) return press(state, nowMs, setup)
+        // A release without a new press before it is a repeated report.
+        if (state.waitingSinceMs != null) return AynButtonResult(state, AynButtonAction.NO_OP)
+        return AynButtonResult(state.copy(waitingSinceMs = nowMs), AynButtonAction.WAIT)
+    }
 
-        // Release (keyActionDown == false)
-        if (state.longPressConsumed) {
-            return AynButtonResult(state.copy(longPressConsumed = false), AynButtonAction.NO_OP)
-        }
-        if (bottomScreenBlanked) {
-            return AynButtonResult(state, AynButtonAction.WAKE_BOTTOM_SCREEN)
-        }
-        if (!shortPressEnabled) {
-            return AynButtonResult(state, AynButtonAction.NO_OP)
-        }
+    /** A controller shortcut uses the press that is down, or about to be reported as down. */
+    fun claim(state: AynButtonState): AynButtonState = state.copy(consumed = true, waitingSinceMs = null)
 
-        val lastMs = state.lastShortPressAtMs
-        if (lastMs != null && (nowElapsedMs - lastMs) < SHORT_PRESS_DEBOUNCE_MS) {
-            return AynButtonResult(state, AynButtonAction.NO_OP)
-        }
-        return AynButtonResult(
-            nextState = state.copy(lastShortPressAtMs = nowElapsedMs),
-            action = AynButtonAction.TOGGLE_PANEL,
-        )
+    /** No second press came. */
+    fun onWaitOver(state: AynButtonState, nowMs: Long, setup: AynButtonSetup): AynButtonResult {
+        if (state.waitingSinceMs == null) return AynButtonResult(state, AynButtonAction.NO_OP)
+        return press(state.copy(waitingSinceMs = null), nowMs, setup)
+    }
+
+    private fun press(state: AynButtonState, nowMs: Long, setup: AynButtonSetup): AynButtonResult {
+        if (setup.bottomScreenBlanked) return AynButtonResult(state, AynButtonAction.WAKE_BOTTOM_SCREEN)
+        val last = state.lastShortPressAtMs
+        if (!setup.press || last != null && nowMs - last < SHORT_PRESS_DEBOUNCE_MS) return AynButtonResult(state, AynButtonAction.NO_OP)
+        return AynButtonResult(state.copy(lastShortPressAtMs = nowMs), AynButtonAction.PRESS)
     }
 }
 

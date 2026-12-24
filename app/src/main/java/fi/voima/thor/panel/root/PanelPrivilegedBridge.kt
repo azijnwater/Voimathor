@@ -75,8 +75,9 @@ class PanelPrivilegedBridge(
     fun resumeStockAssistant(): Boolean =
         daemon.resumeStockAssistant()
 
-    fun setStockFrozenForBroadcast(frozen: Boolean): Boolean =
-        daemon.setStockFrozenForBroadcast(frozen)
+    fun thawStock(ordered: Boolean): Boolean = daemon.thawStock(ordered)
+
+    fun refreezeStock(): Boolean = daemon.refreezeStock()
 
     fun setTopScreenBlanked(blank: Boolean, showCoverWindow: Boolean = true): Boolean =
         worker.setTopScreenBlanked(blank, showCoverWindow)
@@ -169,7 +170,7 @@ class PanelPrivilegedBridge(
     override val brightnessReady: Boolean get() = worker.isConnected
 
     override fun getDisplayBrightnessInfo(displayId: Int): DisplayBrightnessInfo? =
-        worker.getBrightness(displayId) ?: shellFallback.getDisplayBrightnessInfo(displayId)
+        worker.getBrightness(displayId)?.takeIf { it.known } ?: shellFallback.getDisplayBrightnessInfo(displayId)
 
     override fun setTemporaryDisplayBrightness(displayId: Int, linear: Float): Boolean =
         worker.setBrightness(displayId, linear, temporary = true)

@@ -197,6 +197,29 @@ class ReplayStartCancelTest {
         }
     }
 
+    @Test fun switchingTheMicOffDropsWhatItRecorded() = runBlocking<Unit> {
+        val replay = Replay.get(ctx)
+        replay.start()
+        val rings = java.util.concurrent.LinkedBlockingQueue<SegmentRing>()
+        replay.sessionFactory = { _, ring, _ ->
+            rings += ring
+            object : SessionHandle {
+                override fun start(): ReplayProblem? = null
+                override fun stop() = Unit
+            }
+        }
+        replay.settings.update { it.copy(enabled = true, mode = ReplayMode.ALWAYS, audio = ReplayAudio.GAME) }
+        val game = rings.poll(5, TimeUnit.SECONDS)
+        replay.settings.update { it.copy(audio = ReplayAudio.GAME_AND_MIC) }
+        val withMic = rings.poll(5, TimeUnit.SECONDS)
+        replay.settings.update { it.copy(audio = ReplayAudio.GAME) }
+        val without = rings.poll(5, TimeUnit.SECONDS)
+        assertTrue("adding the mic keeps the footage", game != null && game === withMic)
+        assertTrue("removing it starts over", without != null && without !== withMic)
+        replay.setEnabled(false)
+        withTimeout(5_000) { replay.status.first { it.state == ReplayState.Off } }
+    }
+
     @Test fun removingTheOpenGameFromYourGamesMidStartCancelsIt() = runBlocking<Unit> {
         val replay = Replay.get(ctx)
         replay.start()

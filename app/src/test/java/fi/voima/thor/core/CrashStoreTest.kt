@@ -1,6 +1,7 @@
 package fi.voima.thor.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -42,6 +43,15 @@ class CrashStoreTest {
         assertEquals(listOf(3_100L, 2_100L, 1_100L), crashes.map { it.atMs })
         assertEquals(listOf("four", "three", "two"), crashes.map { it.trace.lines().first().substringAfter(": ") })
         assertTrue(crashes.all { it.thread == "main" && it.exception == "java.lang.IllegalStateException" })
+    }
+
+    @Test fun twoCrashesInAMinutePassQuietlyAndTheThirdDoesNot() {
+        assertFalse("nothing saved, so nothing counts them", store().endsQuietly())
+        fun crash() = store().record("main", IllegalStateException("x"))
+        crash(); assertTrue(store().endsQuietly())
+        now += 10_000; crash(); assertTrue(store().endsQuietly())
+        now += 10_000; crash(); assertFalse(store().endsQuietly())
+        now += 60_001; crash(); assertTrue(store().endsQuietly())
     }
 
     @Test fun capsTheTraceAndScrubsTheMessageAndKeepsTheCause() {

@@ -88,7 +88,7 @@ class SleepHostTest {
 
         host = SleepHost(context, shell, InputDevices(sys, dev.path) { lidNode })
         host.trace = { trace += "$it on ${Thread.currentThread().name}" }
-        host.store.update { it.copy(enabled = true, wifiOff = true, locationOff = false, lidStayAsleep = true) }
+        host.store.update { SleepSettings(enabled = true, wifiOff = true, locationOff = false, lidStayAsleep = true) }
         host.start()
         drain()
     }

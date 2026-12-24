@@ -275,6 +275,39 @@ class BatterySessionsTest {
         assertFalse(store.history.single().counts)
     }
 
+    @Test fun unpluggingDuringSleepStartsAMeasuredSession() {
+        val store = MemorySessionStore()
+        val battery = FakeBattery(BatteryNow(90, true, 4_500_000, 5_000_000, 5_000_000))
+        val s = BatterySessions(store, battery)
+        s.screenOff()
+        battery.pass(H)
+        battery.now = BatteryNow(100, false, 5_000_000, 5_000_000, 5_000_000)
+        s.powerDisconnected()
+        battery.pass(6 * H)
+        battery.now = BatteryNow(98, false, 4_900_000, 5_000_000, 5_000_000)
+        s.realWake()
+        val saved = store.history.single()
+        assertTrue(saved.counts)
+        assertEquals(6 * H, saved.durationMs)
+        assertEquals(100.0, saved.drainMah!!, 1e-9)
+    }
+
+    @Test fun pluggingInAfterThreeHoursKeepsThatPart() {
+        val store = MemorySessionStore()
+        val battery = FakeBattery()
+        val s = BatterySessions(store, battery)
+        s.screenOff()
+        battery.pass(4 * H)
+        battery.now = BatteryNow(76, true, 3_800_000, 5_000_000, 5_000_000)
+        s.powerConnected()
+        battery.pass(H)
+        s.realWake()
+        assertEquals(listOf(true, false), store.history.map { it.charged })
+        val kept = store.history.last()
+        assertTrue(kept.counts)
+        assertEquals(4 * H to 200.0, kept.durationMs to kept.drainMah!!)
+    }
+
     @Test fun chargingAtStartMarksItCharged() {
         val store = MemorySessionStore()
         val s = BatterySessions(store, FakeBattery(BatteryNow(80, true)))

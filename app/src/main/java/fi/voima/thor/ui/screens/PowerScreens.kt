@@ -1,6 +1,14 @@
 package fi.voima.thor.ui.screens
 
+import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Thermostat
 import fi.voima.thor.R
+import android.content.Context
+import android.provider.Settings as AndroidSettings
+import fi.voima.thor.panel.host.PowerPanelContract
 import fi.voima.thor.core.str
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,7 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.core.VoimaCore
-import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.device.FanPlans
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.engine.Source
 import fi.voima.thor.power.facade.Blocked
@@ -92,21 +100,27 @@ fun HomeScreen(@Suppress("UNUSED_PARAMETER") core: VoimaCore, go: (AppRoute) -> 
     Section(str(R.string.power_mode)) {
         PowerModeChips()
         val games = st.settings.games.size
-        NavRow(str(R.string.games), value = if (games == 0) str(R.string.none_set_up) else if (games == 1) str(R.string.t_1_game) else str(R.string.x_games, games)) {
+        NavRow(str(R.string.games), value = if (games == 0) str(R.string.none_set_up) else if (games == 1) str(R.string.t_1_game) else str(R.string.x_games, games), icon = Icons.Rounded.SportsEsports) {
             go(AppRoute(Dest.POWER, PowerTab.GAMES.name))
         }
     }
     Section(str(R.string.fan_and_sleep)) {
-        NavRow(str(R.string.fan), icon = Icons.Rounded.Air, value = homeFanSummary(t, st.settings.fanMode)) {
+        NavRow(str(R.string.fan), icon = Icons.Rounded.Air, value = homeFanSummary(t, if (st.settings.manage) st.settings.fanMode?.let(Banner::fanName) else thorsFan(ctx))) {
             go(AppRoute(Dest.POWER, PowerTab.FAN.name))
         }
         NavRow(str(R.string.sleep), icon = Icons.Rounded.Bedtime, value = VoimaSleep.summary(ctx)) { go(AppRoute(Dest.SLEEP)) }
     }
 }
 
-/** "Auto, 38%": the fan profile, then the live speed. */
-internal fun homeFanSummary(sample: PowerSample, fanMode: FanMode?): String? =
-    listOfNotNull(fanMode?.let(Banner::fanName), sample.fanPercent?.let(::percent)).joinToString().ifEmpty { null }
+/** The Thor's own fan mode, which runs while Manage power is off, named as on the panel. */
+private fun thorsFan(ctx: Context): String? {
+    val mode = runCatching { AndroidSettings.System.getInt(ctx.contentResolver, FanPlans.KEY_MODE) }.getOrNull()
+    return PowerPanelContract.STOCK_FAN_OPTIONS.firstOrNull { it.id == mode }?.label
+}
+
+/** "Auto, 38%": the fan mode's name, then the live speed. */
+internal fun homeFanSummary(sample: PowerSample, fan: String?): String? =
+    listOfNotNull(fan, sample.fanPercent?.let(::percent)).joinToString().ifEmpty { null }
 
 /** The four readings Home shows; Device health has the full set. */
 internal fun homeStats(sample: PowerSample): List<Pair<String, String>> = listOf(
@@ -116,19 +130,21 @@ internal fun homeStats(sample: PowerSample): List<Pair<String, String>> = listOf
     str(R.string.battery_2) to (sample.batteryPercent?.let(::percent) ?: NO_DATA),
 )
 
+private val HomeStatIcons = listOf(Icons.Rounded.Thermostat, Icons.Rounded.Bolt, Icons.Rounded.Air, Icons.Rounded.BatteryStd)
+
 @Composable
 internal fun HomeLiveStatsSection(sample: PowerSample, onOpenDeviceHealth: () -> Unit) {
     Section(str(R.string.live_stats)) {
         // Four in a row on the top screen; two by two on the narrow bottom screen.
         val perRow = if (compactWidth()) 2 else 4
         Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            homeStats(sample).chunked(perRow).forEach { row ->
+            homeStats(sample).zip(HomeStatIcons).chunked(perRow).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { (label, value) -> Metric(label, value, Modifier.weight(1f)) }
+                    row.forEach { (stat, icon) -> Metric(stat.first, stat.second, icon, Modifier.weight(1f)) }
                 }
             }
         }
-        NavRow(str(R.string.device_health), value = str(R.string.clocks_temperatures_battery)) { onOpenDeviceHealth() }
+        NavRow(str(R.string.device_health), value = str(R.string.clocks_temperatures_battery), icon = Icons.Rounded.MonitorHeart) { onOpenDeviceHealth() }
     }
 }
 

@@ -161,11 +161,11 @@ class LightsPageUiTest {
     @Test fun theBrightnessSliderFollowsTouch() {
         val lights = LightsUiFakes.install(ctx)
         show()
-        // The track's left end: the row ends with the value (58 dp) after the 200 dp track.
+        // The track's left end: the row ends with the value (58 dp) after the 160 dp track.
         rule.onNodeWithText("Brightness").performTouchInput {
-            val x = width - with(this) { (58 + 200 - 4).dp.toPx() }
+            val x = width - with(this) { (58 + 160 - 4).dp.toPx() }
             down(Offset(x, centerY))
-            moveTo(Offset(x + with(this) { 100.dp.toPx() }, centerY))
+            moveTo(Offset(x + with(this) { 80.dp.toPx() }, centerY))
             up()
         }
         rule.runOnIdle {

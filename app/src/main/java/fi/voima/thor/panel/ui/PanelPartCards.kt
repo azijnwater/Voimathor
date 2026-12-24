@@ -236,7 +236,7 @@ internal fun FpsRefreshCard(
                     FrameTime(frameTimesMs, hz)
                 } else if (!voima) Text(
                     text = str(R.string.current_fps),
-                    color = if (palette.isDark) palette.tertiary else palette.secondary,
+                    color = palette.smallLabel,
                     fontSize = 16.tsp,
                     fontWeight = FontWeight.Normal,
                     maxLines = 1,
@@ -382,6 +382,7 @@ internal fun QuickTogglesCard(
     size: DpSize,
     onTileClick: (PanelTile) -> Unit,
     onTileLongClick: (PanelTile) -> Unit,
+    pointAt: Set<String> = emptySet(),
 ) {
     val palette = LocalPanelPalette.current
     val density = LocalDensity.current
@@ -399,7 +400,7 @@ internal fun QuickTogglesCard(
                         ) {
                             QuickTile(
                                 item, board.cell, layout.namesShown, canFocus, onClick = { onTileClick(item.tile) },
-                                modifier = island?.tileModifier(i < layout.shownColumns) ?: Modifier,
+                                modifier = (island?.tileModifier(i < layout.shownColumns) ?: Modifier).setupPointer(item.tile.key in pointAt),
                                 onLongClick = if (item.tile.supportsLongPress) ({ onTileLongClick(item.tile) }) else null,
                             )
                         }
@@ -596,7 +597,7 @@ private fun TelemetryStatCard(
 
         Text(
             text = title,
-            color = palette.tertiary,
+            color = palette.smallLabel,
             fontSize = titleSp,
             maxLines = 1,
             modifier = Modifier
@@ -664,12 +665,18 @@ internal fun OneLineTelemetryCard(
     }
 }
 
+/** What a [PanelTileButton] takes: the gap above, the circle and two lines of name, in raw dp. */
+private const val TILE_HEIGHT = 87.5f
+
 /** Both screens, one of them, or swapped. */
 @Composable
 internal fun ScreenModesCard(state: ThorPanelUiState, callbacks: ThorPanelCallbacks, canFocus: Boolean, size: DpSize) {
     val count = if (state.showSwapScreensButton) 4 else 3
     val narrow = size.width / count < 90.tdp
-    val spacing = Modifier.padding(horizontal = if (narrow) 2.tdp else 15.tdp, vertical = 6.tdp)
+    // On a low card the buttons give up the room around them first, then get smaller: the names have to stay whole.
+    val spare = ((size.height - TILE_HEIGHT.tdp) / 2).coerceIn(0.dp, 6.tdp)
+    val scale = (size.height / TILE_HEIGHT.tdp).coerceAtMost(1f)
+    val spacing = Modifier.padding(horizontal = if (narrow) 2.tdp else 15.tdp, vertical = spare)
     val maxLabelWidth = if (narrow) size.width / count - 6.tdp else (size.width / count - 30.tdp).coerceAtLeast(72.dp)
     Row(
         Modifier.fillMaxSize().panelCard(),
@@ -681,6 +688,7 @@ internal fun ScreenModesCard(state: ThorPanelUiState, callbacks: ThorPanelCallba
             label = if (narrow) str(R.string.both) else LocalPanelStyle.current.pick(str(R.string.dual_screen), str(R.string.both)),
             selected = state.displayMode == DisplayMode.DUAL,
             variant = PanelTileVariant.MODE,
+            tileScale = scale,
             labelMaxWidth = maxLabelWidth,
             canFocus = canFocus,
             onClick = { callbacks.onSelectDisplayMode(DisplayMode.DUAL) },
@@ -691,6 +699,7 @@ internal fun ScreenModesCard(state: ThorPanelUiState, callbacks: ThorPanelCallba
             label = if (narrow) str(R.string.top) else LocalPanelStyle.current.label(str(R.string.top_only)),
             selected = state.displayMode == DisplayMode.TOP_ONLY,
             variant = PanelTileVariant.MODE,
+            tileScale = scale,
             labelMaxWidth = maxLabelWidth,
             canFocus = canFocus,
             onClick = { callbacks.onSelectDisplayMode(DisplayMode.TOP_ONLY) },
@@ -701,6 +710,7 @@ internal fun ScreenModesCard(state: ThorPanelUiState, callbacks: ThorPanelCallba
             label = if (narrow) str(R.string.bottom) else LocalPanelStyle.current.label(str(R.string.bottom_only)),
             selected = state.displayMode == DisplayMode.BOTTOM_ONLY,
             variant = PanelTileVariant.MODE,
+            tileScale = scale,
             labelMaxWidth = maxLabelWidth,
             canFocus = canFocus,
             onClick = { callbacks.onSelectDisplayMode(DisplayMode.BOTTOM_ONLY) },
@@ -712,6 +722,7 @@ internal fun ScreenModesCard(state: ThorPanelUiState, callbacks: ThorPanelCallba
                 label = if (narrow) str(R.string.swap) else LocalPanelStyle.current.pick(str(R.string.swap_screens), str(R.string.swap)),
                 selected = false,
                 variant = PanelTileVariant.MODE,
+            tileScale = scale,
                 labelMaxWidth = maxLabelWidth,
                 canFocus = canFocus,
                 onClick = callbacks.onSwapScreensClick,
@@ -755,12 +766,11 @@ internal fun BrightnessCard(state: ThorPanelUiState, callbacks: ThorPanelCallbac
             ),
         )
         if (state.showStickLightsSlider) {
-            val min = if (lights != null) LightsPanelContract.MIN_BRIGHTNESS else 0
             add(
                 SliderRow(
                     style.pick(str(R.string.stick_lights_2), str(R.string.sticks)), PanelIcons.stickLights, lights?.brightness ?: state.stockLightsBrightness,
-                    dimmed = lights?.let { !it.sticksOn } ?: !state.stockLightsOn, min = min,
-                ) { percent, temporary -> callbacks.onStickLightsSliderChange(percent.coerceAtLeast(min), temporary) },
+                    dimmed = lights?.let { !it.sticksOn } ?: !state.stockLightsOn,
+                ) { percent, temporary -> callbacks.onStickLightsSliderChange(percent, temporary) },
             )
         }
     }

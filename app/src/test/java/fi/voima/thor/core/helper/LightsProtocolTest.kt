@@ -153,8 +153,6 @@ class LightsConnectionTest {
         assertTrue(client.ledger(HandBackState()).isSuccess)
         client.stop(HelperOwner.POWER)
 
-        assertTrue(client.shortcut(emptySet()).isFailure)
-        assertTrue(client.capture(false).isFailure)
         assertTrue(client.fan(null).isFailure)
         assertTrue("lights still reach the helper", client.lightsStop().isSuccess)
         assertTrue(client.ping().isSuccess)

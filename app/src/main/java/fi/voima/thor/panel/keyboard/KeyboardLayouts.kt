@@ -148,7 +148,7 @@ class KeyboardLayout(val bar: List<Key>, val keys: List<Key>, val pads: List<Pad
 }
 
 /** What the field wants, as far as the layout needs it. */
-enum class FieldKind { NONE, TEXT, EMAIL, URL, NUMBER, PHONE, PASSWORD, NUMBER_PASSWORD }
+enum class FieldKind { NONE, TEXT, EMAIL, URL, NUMBER, DATE, PHONE, PASSWORD, NUMBER_PASSWORD }
 
 object KeyboardLayouts {
     const val WIDTH = 1240f
@@ -276,10 +276,13 @@ object KeyboardLayouts {
         val w = 2.5f
         fun key(s: String, col: Int, row: Int) = text(s, col * w, row, w)
         val phone = kind == FieldKind.PHONE
+        // A date or a time needs more signs than the column has rows, so there they are half as wide.
+        fun signs(s: String, row: Int) = s.mapIndexed { i, c -> text(c.toString(), 3 * w + i * w / s.length, row, w / s.length) }
+        val date = kind == FieldKind.DATE
         return control +
             key("1", 0, 0) + key("2", 1, 0) + key("3", 2, 0) + backspace(3 * w, 0, w) +
-            key("4", 0, 1) + key("5", 1, 1) + key("6", 2, 1) + key(if (phone) "+" else "-", 3, 1) +
-            key("7", 0, 2) + key("8", 1, 2) + key("9", 2, 2) + key(if (phone) "*" else ",", 3, 2) +
+            key("4", 0, 1) + key("5", 1, 1) + key("6", 2, 1) + signs(if (phone) "+" else if (date) "-/" else "-", 1) +
+            key("7", 0, 2) + key("8", 1, 2) + key("9", 2, 2) + signs(if (phone) "*" else if (date) ":," else ",", 2) +
             at(KeyAct.Page(TypePage.LETTERS), "abc", 0f, 3, w, KeyRole.FUNCTION) + key("0", 1, 3) + key(if (phone) "#" else ".", 2, 3) +
             enter(3 * w, w)
     }
@@ -357,7 +360,7 @@ object KeyboardLayouts {
 
     /** The page a field opens on. */
     fun firstPage(kind: FieldKind): TypePage = when (kind) {
-        FieldKind.NUMBER, FieldKind.PHONE, FieldKind.NUMBER_PASSWORD -> TypePage.NUMBERS
+        FieldKind.NUMBER, FieldKind.DATE, FieldKind.PHONE, FieldKind.NUMBER_PASSWORD -> TypePage.NUMBERS
         else -> TypePage.LETTERS
     }
 

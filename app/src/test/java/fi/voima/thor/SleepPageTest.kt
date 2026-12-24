@@ -25,6 +25,7 @@ import fi.voima.thor.ui.sleep.SleepPage
 import fi.voima.thor.ui.sleep.stepMinutes
 import fi.voima.thor.ui.theme.VoimaTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.After
 import org.junit.Before
@@ -69,7 +70,7 @@ class SleepPageTest {
         press("Manage sleep")
         rule.runOnIdle { assertTrue(settings.enabled) }
         press("Turn off Wi-Fi")
-        rule.runOnIdle { assertTrue(settings.wifiOff) }
+        rule.runOnIdle { assertFalse("on by default, so a press turns it off", settings.wifiOff) }
 
         // The conditions sit on the page itself, under Sleep after.
         press("Only below a battery level")
@@ -117,7 +118,7 @@ class SleepPageTest {
     @Test fun sectionsRunFromWhenToSleepToHistory() {
         show()
         frames()
-        val tops = listOf("Sleep after", "Only when not charging", "Turn off Wi-Fi", "Turn off Bluetooth", "Battery drain", "Activity").map {
+        val tops = listOf("Wait after the screen goes off", "Only when not charging", "Turn off Wi-Fi", "Turn off Bluetooth", "Battery drain", "Activity").map {
             rule.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y
         }
         assertEquals(tops.sorted(), tops)

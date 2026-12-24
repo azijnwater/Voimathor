@@ -239,6 +239,7 @@ class PowerCore(
      * Coming back without the grant drops the request.
      */
     @Synchronized fun onResume(): Grant? {
+        retryHelper()
         grants.value = env.grants()
         val p = pendingSetting ?: return null
         val missing = missing(p)
@@ -257,6 +258,11 @@ class PowerCore(
         }
         clearPending()
         return null
+    }
+
+    /** Asks for the root helper again after it gave up. Does nothing while it runs or is still being started. */
+    fun retryHelper() {
+        if (state.value.helper is HelperStatus.NotRunning) changed()
     }
 
     private fun missing(p: PendingSetting): Grant? {

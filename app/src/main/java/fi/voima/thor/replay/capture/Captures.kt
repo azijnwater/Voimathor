@@ -84,15 +84,11 @@ interface AudioPlatform {
 
     /** The microphone, stereo or else mono, or null. */
     fun openMic(): PcmSource?
-
-    /** A started AAC encoder, or null. */
-    fun openEncoder(): Encoder?
 }
 
 /**
- * Game sound, and the microphone with [withMic], either as live AAC ([rawPcm] = false) or as raw 16-bit PCM
- * ([rawPcm] = true, encoded to AAC only when saving a clip). Audio is optional: a false [start] or an error while
- * running leaves the video untouched.
+ * Game sound, and the microphone with [withMic], as raw 16-bit PCM. It becomes AAC only when a clip is saved. Audio is
+ * optional: a false [start] or an error while running leaves the video untouched.
  */
 class AudioCapture(
     private val platform: AudioPlatform,
@@ -100,16 +96,11 @@ class AudioCapture(
     private val sink: CaptureSink,
     private val nowNs: () -> Long = System::nanoTime,
     private val sleepNs: (Long) -> Unit = ::sleepNanos,
-    private val rawPcm: Boolean = false,
 ) {
     private var loopback: PcmSource? = null
     private var mic: PcmSource? = null
-    private var encoder: Encoder? = null
-    private var feed: AudioFeed? = null
-    private var rawFeed: RawAudioFeed? = null
-    private var drain: DrainLoop? = null
-    private var feedThread: Thread? = null
-    private var drainThread: Thread? = null
+    private var feed: RawAudioFeed? = null
+    private var thread: Thread? = null
     private var stopped = false
 
     /** False means no audio this session. */
@@ -121,21 +112,8 @@ class AudioCapture(
         val voice = if (withMic) platform.openMic().also { mic = it } else null
         if (withMic && voice == null) captureLog("microphone did not open; recording game audio only")
         if (game == null && voice == null) return false
-        if (rawPcm) {
-            val f = RawAudioFeed(game, voice, sink, nowNs, sleepNs).also { rawFeed = it }
-            feedThread = captureThread("replay-audio") { f.run()?.let(::failed) }
-            return true
-        }
-        val enc = platform.openEncoder() ?: run {
-            captureLog("AAC encoder did not start; recording video only")
-            closeSources()
-            return false
-        }
-        encoder = enc
-        val f = AudioFeed(game, voice, enc, nowNs, sleepNs).also { feed = it }
-        val d = DrainLoop(Track.AUDIO, enc, sink, nowNs).also { drain = it }
-        feedThread = captureThread("replay-audio-in") { f.run()?.let(::failed) }
-        drainThread = captureThread("replay-audio-out") { d.run()?.let(::failed) }
+        val f = RawAudioFeed(game, voice, sink, nowNs, sleepNs).also { feed = it }
+        thread = captureThread("replay-audio") { f.run()?.let(::failed) }
         return true
     }
 
@@ -149,17 +127,8 @@ class AudioCapture(
         if (stopped) return
         stopped = true
         feed?.stop()
-        rawFeed?.stop()
-        drain?.stop()
-        joinOther(feedThread, 400)
-        joinOther(drainThread, 400)
-        closeSources()
-        runCatching { encoder?.close() }
-        encoder = null
-    }
-
-    /** Loopback first, which unregisters the policy after its record, then the microphone. */
-    private fun closeSources() {
+        joinOther(thread, 400)
+        // Loopback first, which unregisters the policy after its record.
         runCatching { loopback?.close() }
         loopback = null
         runCatching { mic?.close() }

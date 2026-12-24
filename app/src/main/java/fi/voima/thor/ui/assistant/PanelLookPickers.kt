@@ -1,5 +1,21 @@
 package fi.voima.thor.ui.assistant
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.contentDescription
+import fi.voima.thor.panel.ui.WallpaperPreset
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import androidx.compose.foundation.background
@@ -137,6 +153,7 @@ internal fun ThemeSwatchGrid(
  * Every panel theme in one row that scrolls sideways, for setup: Left and Right on the D-pad walk through them all,
  * and the row starts at the picked one. Custom shows only once picked: its colours are set in Appearance.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun ThemeStrip(
     selected: Int,
@@ -147,8 +164,14 @@ internal fun ThemeStrip(
     val scroll = rememberScrollState()
     val density = LocalDensity.current
     val ids = PanelThemes.ALL_THEME_IDS.filter { it != PanelThemeId.CUSTOM || it == selected }
-    // The picked theme stays in view, one swatch in from the edge, whoever picks it (a tap here or the panel).
+    val first = remember { FocusRequester() }
+    var inside by remember { mutableStateOf(false) }
+    var seen by remember { mutableIntStateOf(selected) }
+    // It opens at its left end. After that a picked theme stays in view, one swatch in from the edge, whoever picks it (a tap
+    // here or the panel).
     LaunchedEffect(selected) {
+        if (selected == seen) return@LaunchedEffect
+        seen = selected
         val index = ids.indexOf(selected).coerceAtLeast(0)
         val step = with(density) { (STRIP_SWATCH + 10.dp).roundToPx() }
         val view = snapshotFlow { scroll.viewportSize }.first { it > 0 }
@@ -160,9 +183,13 @@ internal fun ThemeStrip(
         }
         scroll.scrollTo(target.coerceIn(0, scroll.maxValue))
     }
-    Row(Modifier.fillMaxWidth().horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        ids.forEach { id ->
-            ThemeSwatch(id, id == selected, customAccentArgb, customColors, STRIP_SWATCH) { onSelect(id) }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(scroll).onFocusChanged { inside = it.hasFocus }
+            .focusProperties { enter = { if (inside) FocusRequester.Default else first } }.focusGroup(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ids.forEachIndexed { i, id ->
+            ThemeSwatch(id, id == selected, customAccentArgb, customColors, STRIP_SWATCH, if (i == 0) Modifier.focusRequester(first) else Modifier) { onSelect(id) }
         }
     }
 }
@@ -176,13 +203,14 @@ private fun ThemeSwatch(
     customAccentArgb: Int,
     customColors: CustomThemeColors,
     width: Dp,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val dark = PanelThemes.resolve(themeId, systemDark = true, customAccentArgb = customAccentArgb, customColors = customColors)
     // Follow system shows its light half on the left, its dark half on the right.
     val light = if (themeId == PanelThemeId.FOLLOW_SYSTEM) PanelThemes.resolve(themeId, systemDark = false) else dark
     Column(
-        Modifier.width(width)
+        modifier.width(width)
             .semantics { this.selected = picked }
             .focusClick(PickShape, role = Role.RadioButton, onClick = onClick)
             .background(Voima.Raised, PickShape)
@@ -214,6 +242,28 @@ private fun ThemeSwatch(
             }
         }
         Txt(PanelThemes.name(themeId), style = (if (picked) VoimaType.BodyStrong else VoimaType.Body).copy(fontSize = 14.sp), maxLines = 1)
+    }
+}
+
+/** Voimathor's own wallpapers, as small pictures. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun WallpaperPresets(selected: WallpaperPreset?, onSelect: (WallpaperPreset) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+        val perRow = if (maxWidth < 420.dp) 3 else WallpaperPreset.entries.size
+        val width = cardWidth(maxWidth, perRow)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = perRow) {
+            WallpaperPreset.entries.forEach { preset ->
+                val name = str(preset.label)
+                Canvas(
+                    Modifier.width(width).aspectRatio(1240f / 1080f)
+                        .semantics { this.selected = preset == selected; contentDescription = name }
+                        .focusClick(PickShape, role = Role.RadioButton) { onSelect(preset) }
+                        .pickBorder(preset == selected)
+                        .padding(4.dp).clip(RoundedCornerShape(12.dp)),
+                ) { with(preset) { draw() } }
+            }
+        }
     }
 }
 

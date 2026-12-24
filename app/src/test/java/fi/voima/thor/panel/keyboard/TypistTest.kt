@@ -9,13 +9,15 @@ class TypistTest {
     private val out = StringBuilder()
     private val keys = mutableListOf<Int>()
     private val typist = Typist(object : TypingSink {
-        override fun commit(text: String) { out.append(text) }
+        override fun commit(text: String) { if (out.length + text.length <= limit) out.append(text) }
         override fun deleteBefore(count: Int) { out.setLength(out.length - count) }
-        override fun backspace() { if (out.isNotEmpty()) out.setLength(out.length - 1) }
+        override fun backspace(count: Int) { if (out.isNotEmpty()) out.setLength(out.length - maxOf(1, count)) }
+        override fun textBefore(then: (String?) -> Unit) = then(out.toString())
         override fun enter(action: EnterAction) { if (action == EnterAction.NEW_LINE) out.append('\n') }
         override fun key(scan: Int, down: Boolean) { if (down) keys += scan }
     })
     private var now = 10_000L
+    private var limit = Int.MAX_VALUE
     private val sentences = TextFieldInfo(FieldKind.TEXT, capSentences = true, suggest = true)
 
     private fun write(s: String, gap: Long = 1_000) = s.forEach { now += gap; if (it == ' ') typist.space(now) else typist.type(it.toString()) }
@@ -27,6 +29,27 @@ class TypistTest {
         typist.enter()
         write("next")
         assertTrue(out.endsWith("\nNext"))
+    }
+
+    @Test fun aWordPickedInAFullFieldLeavesTheTextInFrontOfIt() {
+        out.append("see you ")
+        limit = 15
+        typist.start(TextFieldInfo(FieldKind.TEXT, suggest = true), out.toString())
+        write("recievee")
+        assertEquals("the field refused the last letter", "see you recieve", out.toString())
+        limit = 16
+        typist.suggest("recievee", listOf("receive"))
+        typist.pick(0)
+        assertEquals("see you receive ", out.toString())
+    }
+
+    @Test fun backspaceTakesAWholeEmoji() {
+        typist.start(TextFieldInfo(FieldKind.TEXT), "")
+        typist.type("a"); typist.type("\uD83D\uDE00")
+        typist.backspace()
+        assertEquals("a", out.toString())
+        typist.backspace()
+        assertEquals("", out.toString())
     }
 
     @Test fun onlyFieldsThatAskGetCapitals() {

@@ -102,7 +102,6 @@ object CaptureMain {
                 platform = AndroidAudioPlatform(context),
                 withMic = args.audio == ReplayAudio.GAME_AND_MIC,
                 sink = sink,
-                rawPcm = true,
             ).takeIf { it.start() }
         }
         Log.i(TAG, "capturing ${args.width}x${args.height}@${args.fps} ${args.bitRate}bps audio=${args.audio} (${if (audio != null) "on" else "none"})")

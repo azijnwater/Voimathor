@@ -5,7 +5,6 @@ import android.animation.AnimatorListenerAdapter
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Handler
@@ -118,6 +117,16 @@ class ScreenBlankingHost(
 
     private var topEntry: BlankWindowEntry? = null
     private var bottomEntry: BlankWindowEntry? = null
+
+    // The top cover fills its screen by itself.
+    private val bottomSize = DisplaySizeWatch(displayManager, Thor.BOTTOM_DISPLAY, BOTTOM_SIZE) { w, h ->
+        bottomEntry?.let { e ->
+            val lp = e.view.layoutParams as? WindowManager.LayoutParams ?: return@let
+            lp.width = w
+            lp.height = h
+            runCatching { e.wm.updateViewLayout(e.view, lp) }
+        }
+    }
 
     @Volatile private var state: DisplayBlankingState = DisplayBlankingState()
 
@@ -260,7 +269,8 @@ class ScreenBlankingHost(
 
         bridge.installWindowSessionProxy()
 
-        val (w, h) = resolveDisplayRealSize(display, displayId)
+        val size = realSize(display, if (displayId == Thor.TOP_DISPLAY) TOP_WIDTH_PX to TOP_HEIGHT_PX else BOTTOM_SIZE)
+        val (w, h) = size
         val lp = if (displayId == Thor.TOP_DISPLAY) {
             buildTopBlankingLayoutParams(TYPE_BOOT_PROGRESS)
         } else {
@@ -280,6 +290,7 @@ class ScreenBlankingHost(
             topEntry = entry
         } else {
             bottomEntry = entry
+            bottomSize.start(size)
         }
 
         view.animate()
@@ -311,6 +322,7 @@ class ScreenBlankingHost(
             topEntry = null
         } else {
             bottomEntry = null
+            bottomSize.stop()
         }
         clearBlankedMark(displayId)
 
@@ -331,7 +343,10 @@ class ScreenBlankingHost(
         val entry = if (displayId == Thor.TOP_DISPLAY) {
             topEntry.also { topEntry = null }
         } else {
-            bottomEntry.also { bottomEntry = null }
+            bottomEntry.also {
+                bottomEntry = null
+                bottomSize.stop()
+            }
         } ?: return
 
         entry.view.animate().setListener(null).cancel()
@@ -386,20 +401,6 @@ class ScreenBlankingHost(
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun resolveDisplayRealSize(display: Display, displayId: Int): Pair<Int, Int> {
-        val pt = Point()
-        val fallback = if (displayId == Thor.TOP_DISPLAY) {
-            TOP_WIDTH_PX to TOP_HEIGHT_PX
-        } else {
-            ThorMetrics.THOR_BOTTOM_WIDTH_PX to ThorMetrics.THOR_BOTTOM_HEIGHT_PX
-        }
-        return runCatching {
-            display.getRealSize(pt)
-            if (pt.x > 0 && pt.y > 0) pt.x to pt.y else fallback
-        }.getOrDefault(fallback)
-    }
-
     private fun runOnMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             block()
@@ -415,6 +416,7 @@ class ScreenBlankingHost(
 
     companion object {
         private const val TAG = "ScreenBlankingHost"
+        private val BOTTOM_SIZE = ThorMetrics.THOR_BOTTOM_WIDTH_PX to ThorMetrics.THOR_BOTTOM_HEIGHT_PX
 
         private fun defaultIpcExecutor(): Executor =
             Executors.newSingleThreadExecutor { runnable ->

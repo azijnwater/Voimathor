@@ -53,7 +53,7 @@ class SetupsImportTest {
         core.deleteAllSetups()
         assertEquals(ImportResult.Imported(2), core.importSetups(json))
         assertEquals(before, saved())
-        assertEquals("Imported 2 setups", ImportResult.Imported(2).text)
+        assertEquals("Imported 2 profiles", ImportResult.Imported(2).text)
     }
 
     @Test fun importSnapsEveryValueToTheTables() {

@@ -57,7 +57,7 @@ class SystemScreenUiTest {
     @Test fun accessSummaryPutsRequiredBeforeOptional() {
         assertEquals("Everything allowed", accessSummary(Grant.entries.associateWith { true }))
         assertEquals("1 optional to allow", accessSummary(Grant.entries.associateWith { it != Grant.BLUETOOTH }))
-        assertEquals("2 required to allow", accessSummary(Grant.entries.associateWith { it != Grant.OVERLAY && it != Grant.PSERVER && it != Grant.USAGE }))
+        assertEquals("2 to allow", accessSummary(Grant.entries.associateWith { it != Grant.OVERLAY && it != Grant.PSERVER && it != Grant.USAGE }))
     }
 
     @Test fun accessListsMissingRequiredGrantsFirst() {
@@ -69,7 +69,7 @@ class SystemScreenUiTest {
 
     @Test fun firstScreenHoldsEverydayRowsAndAdvancedShowsDiagnostics() {
         show()
-        listOf("Appearance", "App theme", "Advanced settings", "Updates", "Permissions and setup", "Device health", "Version", "Changelog", "Copy report for a bug", "Credits")
+        listOf("Appearance", "App theme", "Advanced settings", "Updates", "Permissions", "Device health", "Version", "Changelog", "Copy report for a bug", "Credits", "Run setup again")
             .forEach { assertTrue("$it is missing", shows(it)) }
         listOf("Diagnostics", "Debug tools").forEach { assertTrue("$it shows without Advanced settings", !shows(it)) }
         click("Advanced settings")
@@ -81,26 +81,22 @@ class SystemScreenUiTest {
     /** Notifications and battery allowed; root, overlay and the optional grants missing. */
     private val partly = Grant.entries.associateWith { it == Grant.NOTIFICATIONS || it == Grant.BATTERY }
 
-    private fun showAccess(status: Map<Grant, Boolean>, rerun: () -> Unit = {}) {
+    private fun showAccess(status: Map<Grant, Boolean>) {
         rule.setContent {
-            VoimaTheme { Column(Modifier.verticalScroll(rememberScrollState())) { AccessContent(status, {}, rerun) } }
+            VoimaTheme { Column(Modifier.verticalScroll(rememberScrollState())) { AccessContent(status) {} } }
         }
         settle()
     }
 
     private fun top(text: String) = rule.onAllNodesWithText(text).fetchSemanticsNodes().first().positionInRoot.y
 
-    @Test fun accessPageShowsWhatIsMissingFirstAndRunsSetupAgain() {
-        var reruns = 0
-        showAccess(partly) { reruns++ }
+    @Test fun accessPageShowsWhatIsMissingFirst() {
+        showAccess(partly)
         assertTrue(shows("Still to allow"))
         // Missing rows are listed; allowed ones wait behind Show.
         assertTrue(shows("Root access"))
         assertTrue(!shows("Notifications"))
         assertTrue(top("Root access") < top("Nearby devices (optional)"))
-        click("Run setup again")
-        settle()
-        assertEquals(1, reruns)
     }
 
     @Test fun allowedGrantsOpenOnRequest() {

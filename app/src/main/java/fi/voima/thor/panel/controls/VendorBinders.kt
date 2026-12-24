@@ -151,6 +151,7 @@ internal class KeptBinding(
     private val context: Context,
     private val intent: () -> Intent,
     private val onConnected: (IBinder) -> Unit = {},
+    private val onLost: () -> Unit = {},
 ) {
     /** Null while the service is away. */
     @Volatile var binder: IBinder? = null
@@ -165,6 +166,7 @@ internal class KeptBinding(
 
         override fun onServiceDisconnected(name: ComponentName?) {
             binder = null
+            onLost()
         }
 
         override fun onBindingDied(name: ComponentName?) = synchronized(this@KeptBinding) {
@@ -193,8 +195,8 @@ internal class KeptBinding(
 }
 
 /**
- * Client for Android's Quickstep `IOverviewProxy` to toggle Recents on Display 4 (bottom screen),
- * falling back to `input -d 4 keyevent 187` via [PrivilegedControlBackend].
+ * Client for Android's Quickstep `IOverviewProxy` to toggle Recents on one of the screens,
+ * falling back to `input -d <display> keyevent 187` via [PrivilegedControlBackend].
  */
 class OverviewProxyBinder(
     private val context: Context,
@@ -206,18 +208,20 @@ class OverviewProxyBinder(
 
     fun unbind() = binding.unbind()
 
+    fun toggleBottomRecents(): Boolean = toggleRecents(Thor.BOTTOM_DISPLAY)
+
     /**
-     * Triggers Recents on Display 4 via oneway `IOverviewProxy` transaction `6`,
-     * falling back to `input -d 4 keyevent 187` if the proxy is unavailable.
+     * Triggers Recents on [display] via oneway `IOverviewProxy` transaction `6`,
+     * falling back to `input -d <display> keyevent 187` if the proxy is unavailable.
      */
-    fun toggleBottomRecents(): Boolean {
+    fun toggleRecents(display: Int): Boolean {
         val binder = binding.binder
         if (binder != null && binder.isBinderAlive) {
-            if (sendOverviewToggle(binder, Thor.BOTTOM_DISPLAY, context.packageName)) {
+            if (sendOverviewToggle(binder, display, context.packageName)) {
                 return true
             }
         }
-        val sent = backend.sendInputKeyEvent(Thor.BOTTOM_DISPLAY, KEYCODE_APP_SWITCH)
+        val sent = backend.sendInputKeyEvent(display, KEYCODE_APP_SWITCH)
         // Refused earlier, for example during the launcher's update: ready for the next press.
         binding.bind()
         return sent
@@ -256,33 +260,59 @@ class OverviewProxyBinder(
 }
 
 /**
- * Binder client for Thor's `com.ro.mapping.action.MAPPING_SERVICE` (`IServerApi`) to listen for
- * physical `"HOME"` button presses and dismiss the bottom-screen overlay when visible.
+ * Binder client for Thor's `com.ro.mapping.action.MAPPING_SERVICE` (`IServerApi`), which asks about each press and release
+ * of the buttons it was given by name before anything else gets them. [onButton] answers whether to keep one. It offers Home and
+ * the gamepad's buttons, but not L2, R2 and Back.
  */
 class MappingServiceBinder(
     private val context: Context,
-    private val onHomePressed: () -> Boolean,
+    /** The buttons the service asks about now, by its names; empty while it is away. */
+    private val onListening: (Set<String>) -> Unit = {},
+    private val onButton: (name: String, down: Boolean) -> Boolean,
 ) {
     private val inputListener = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (code == IBinder.FIRST_CALL_TRANSACTION) {
-                return handleInputEventParcel(data, reply, onHomePressed)
+                return handleInputEventParcel(data, reply, onButton)
             }
             return super.onTransact(code, data, reply, flags)
         }
     }
 
+    private var names: Set<String> = setOf(INPUT_ID_HOME)
+
     private val binding = KeptBinding(
         context, { Intent(ACTION_MAPPING_SERVICE).setPackage(FALLBACK_MAPPING_PACKAGE) },
-        onConnected = { registerListener(it, inputListener) },
+        onConnected = { register(it) },
+        onLost = { onListening(emptySet()) },
     )
 
-    /** Does nothing while it is connected, so it can be called whenever the listener is about to matter. */
-    fun connect(): Boolean = binding.bind()
+    /** Asks for [next] instead. The service asks about nothing else, so an untouched button stays as fast as it was. */
+    @Synchronized fun listen(next: Set<String>) {
+        if (next == names) return
+        names = next
+        connect()
+    }
 
-    fun disconnect() {
+    /**
+     * Listens, and registers again when it already did: AYN's panel has a listener too, and the service can stop asking
+     * this one.
+     */
+    @Synchronized fun connect(): Boolean {
+        binding.binder?.takeIf { it.isBinderAlive }?.let {
+            unregisterListener(it, inputListener)
+            return register(it)
+        }
+        return binding.bind()
+    }
+
+    @Synchronized private fun register(server: IBinder): Boolean =
+        registerListener(server, inputListener, names).also { onListening(if (it) names else emptySet()) }
+
+    @Synchronized fun disconnect() {
         binding.binder?.takeIf { it.isBinderAlive }?.let { unregisterListener(it, inputListener) }
         binding.unbind()
+        onListening(emptySet())
     }
 
     companion object {
@@ -294,13 +324,13 @@ class MappingServiceBinder(
         const val TX_UNREGISTER_LISTENER = 3
         const val INPUT_ID_HOME = "HOME"
 
-        fun registerListener(server: IBinder, listener: IBinder): Boolean {
+        fun registerListener(server: IBinder, listener: IBinder, names: Set<String> = setOf(INPUT_ID_HOME)): Boolean {
             val data = Parcel.obtain()
             val reply = Parcel.obtain()
             return try {
                 data.writeInterfaceToken(DESCRIPTOR_SERVER_API)
                 data.writeStrongBinder(listener)
-                data.writeStringArray(arrayOf(INPUT_ID_HOME))
+                data.writeStringArray(names.toTypedArray())
                 if (!server.transact(TX_REGISTER_LISTENER, data, reply, 0)) return false
                 reply.readException()
                 true
@@ -330,24 +360,18 @@ class MappingServiceBinder(
         }
 
         /**
-         * Handles an incoming `OnInputEventListener` (`FIRST_CALL_TRANSACTION`) parcel.
-         * When `inputId == "HOME"` and press value is non-zero, invokes [onHomePressed] and writes
-         * `1` (consumed) or `0` to [reply].
+         * Handles an incoming `OnInputEventListener` (`FIRST_CALL_TRANSACTION`) parcel: a 1 (the event is not null), the
+         * button's name, 1 for down or 0 for up, and values for sticks. Writes 1 to [reply] to keep the event from the
+         * system.
          */
         fun handleInputEventParcel(
             data: Parcel,
             reply: Parcel?,
-            onHomePressed: () -> Boolean,
+            onButton: (name: String, down: Boolean) -> Boolean,
         ): Boolean {
             return try {
                 data.enforceInterface(DESCRIPTOR_INPUT_LISTENER)
-                val inputId = data.readString()
-                val pressValue = data.readInt()
-                val consumed = if (inputId == INPUT_ID_HOME && pressValue != 0) {
-                    onHomePressed()
-                } else {
-                    false
-                }
+                val consumed = data.readInt() != 0 && data.readString()?.let { onButton(it, data.readInt() != 0) } == true
                 reply?.writeNoException()
                 reply?.writeInt(if (consumed) 1 else 0)
                 true

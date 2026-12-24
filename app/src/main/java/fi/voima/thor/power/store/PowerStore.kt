@@ -125,44 +125,20 @@ class PowerStore(private val prefs: SharedPreferences) {
         prefs.edit().putBoolean(K_FIXED_TARGETS, true).apply()
     }
 
-    /** The screen rate the saved targets are written as shares of, while a switch to an older build waits. */
-    @Volatile private var shareHz: Int? = null
-
-    /**
-     * Before installing a build that reads frame targets as shares of the screen's rate (Stable 1.0.1): from now on the
-     * saved targets are the shares that run at the same fps on a [screenHz] screen, without the fixed-targets marker,
-     * so that build runs what this one does and [migrateFrameTargets] moves them back when a newer build starts. The
-     * settings here stay fixed rates. [keepFixedTargets] undoes it when the install fails.
-     */
-    @Synchronized fun saveAsScreenShares(screenHz: Int?) {
-        shareHz = screenHz ?: FrameTarget.REFERENCE_HZ
-        write(_state.value, sync = true)
-    }
-
-    @Synchronized fun keepFixedTargets() {
-        if (shareHz == null) return
-        shareHz = null
-        write(_state.value, sync = true)
-        markTargetsFixed()
-    }
-
     /** Settings restored from a backup are already fixed rates, so [migrateFrameTargets] must not move them again. */
     @Synchronized fun markTargetsFixed() {
         prefs.edit().putBoolean(K_FIXED_TARGETS, true).apply()
     }
 
     private fun write(s: PowerSettings, sync: Boolean = false) {
-        val hz = shareHz
-        fun stored(t: FrameShare) = if (hz == null) t else FrameTarget.toScreenShare(t, hz)
         // A store's first write is in the fixed-target format; only a store an older build wrote needs moving.
-        val fresh = hz == null && !prefs.contains(K_FRAME_SHARE)
+        val fresh = !prefs.contains(K_FRAME_SHARE)
         prefs.edit()
             .apply { if (fresh) putBoolean(K_FIXED_TARGETS, true) }
-            .apply { if (hz != null) remove(K_FIXED_TARGETS) }
             .putInt(K_SCHEMA, 1)
             .putBoolean("manage", s.manage)
             .putString("mode", s.mode.name)
-            .putString(K_FRAME_SHARE, stored(s.frameShare).name)
+            .putString(K_FRAME_SHARE, s.frameShare.name)
             .putString("priority", s.priority.name)
             .putBoolean("park", s.park)
             .putString("custom_cpu", s.customLimits.cpuKhz.toSortedMap().entries.joinToString(",") { "${it.key}:${it.value}" })
@@ -190,7 +166,7 @@ class PowerStore(private val prefs: SharedPreferences) {
             .putBoolean("quick_menu", s.quickMenu)
             .putString("shortcut", s.shortcut.joinToString(","))
             .putString("quick_menu_scope", s.quickMenuScope.name)
-            .putString("games", PowerJson.games(s.games.values.map { g -> g.share?.let { g.copy(share = stored(it)) } ?: g }))
+            .putString("games", PowerJson.games(s.games.values))
             .putString("setups", PowerJson.setups(s.setups))
             .run { if (sync) commit() else apply() }
     }

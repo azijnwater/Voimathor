@@ -62,6 +62,17 @@ internal fun RootExec.readFlag(command: String): Boolean? = when (exec(command).
     else -> null
 }
 
+private const val BLUETOOTH_SCAN = "ble_scan_always_enabled"
+private const val SAVER = "battery_saver_constants"
+private const val SAVER_KEEPS_THEME = "enable_night_mode=false"
+
+/** A global on/off setting. One that was never set is off, and has to be told apart from a reply that didn't come. */
+internal fun RootExec.readSetting(name: String): Boolean? = when (exec("echo =\$(settings get global $name)").getOrNull()?.trim()) {
+    "=1" -> true
+    "=0", "=null" -> false
+    else -> null
+}
+
 /**
  * Sets [item] to [on] through [switch], recording it first. A thing already as wanted is neither changed nor recorded.
  * An entry already in the record (a pending restore riding along) keeps its earlier state.
@@ -105,17 +116,29 @@ internal fun CycleRecord.restore(item: Item, change: Change, switch: Switch, pau
     }
 }
 
-/** Wi-Fi, Bluetooth and Battery Saver on the Thor. */
-class SleepSwitches(val wifi: Switch, val bluetooth: Switch, val batterySaver: Switch, val location: Switch? = null) {
+/** Wi-Fi, Bluetooth, Battery Saver, location and background scanning on the Thor. */
+class SleepSwitches(
+    val wifi: Switch,
+    val bluetooth: Switch,
+    val batterySaver: Switch,
+    val location: Switch? = null,
+    val wifiScan: Switch? = null,
+    val bluetoothScan: Switch? = null,
+    val saverTheme: Switch? = null,
+) {
     operator fun get(item: Item): Switch? = when (item) {
         Item.WIFI -> wifi
         Item.LOCATION -> location
+        Item.WIFI_SCAN -> wifiScan
+        Item.BLUETOOTH_SCAN -> bluetoothScan
+        Item.SAVER_THEME -> saverTheme
         Item.BLUETOOTH -> bluetooth
         Item.BATTERY_SAVER -> batterySaver
         else -> null
     }
 
     companion object {
+        @Suppress("DEPRECATION")
         fun android(context: Context, shell: RootExec = RootClient.shared, pause: Pause = Pause.REAL): SleepSwitches {
             val app = context.applicationContext
             val wifiManager = app.getSystemService(WifiManager::class.java)
@@ -140,6 +163,24 @@ class SleepSwitches(val wifi: Switch, val bluetooth: Switch, val batterySaver: S
                 // `cmd location` (Android 12 on) goes through LocationManager, which tells apps; the setting is the fallback.
                 location = RootSwitch(shell, { locationManager.isLocationEnabled }, {
                     "cmd location set-location-enabled $it || settings put secure location_mode ${if (it) 3 else 0}"
+                }, pause),
+                // Android keeps the Wi-Fi one in a store of its own; the global setting of that name is only a copy.
+                wifiScan = RootSwitch(shell, { wifiManager.isScanAlwaysAvailable }, {
+                    "cmd wifi set-scan-always-available ${if (it) "enabled" else "disabled"}"
+                }, pause),
+                bluetoothScan = RootSwitch(shell, { shell.readSetting(BLUETOOTH_SCAN) }, {
+                    "settings put global $BLUETOOTH_SCAN ${if (it) 1 else 0}"
+                }, pause),
+                // Battery Saver makes Android dark, which rebuilds the apps that are open, the game included, and once
+                // more at the wake. Values of the player's own in this setting are left alone: they read as unknown.
+                saverTheme = RootSwitch(shell, {
+                    when (shell.exec("echo =\$(settings get global $SAVER)").getOrNull()?.trim()) {
+                        "=null" -> true
+                        "=$SAVER_KEEPS_THEME" -> false
+                        else -> null
+                    }
+                }, {
+                    if (it) "settings delete global $SAVER" else "settings put global $SAVER $SAVER_KEEPS_THEME"
                 }, pause),
             )
         }

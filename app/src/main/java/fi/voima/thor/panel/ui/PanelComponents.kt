@@ -1,6 +1,11 @@
 package fi.voima.thor.panel.ui
 
 import android.view.KeyEvent as AndroidKeyEvent
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.tween
@@ -73,9 +78,13 @@ import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import fi.voima.thor.panel.model.RingGaugePolicy
 import fi.voima.thor.panel.model.RingGaugeUpdate
+import fi.voima.thor.panel.theme.PanelPalette
 import fi.voima.thor.panel.theme.RingGaugeColors
 import fi.voima.thor.panel.theme.VerticalFillSpec
 import kotlin.math.roundToInt
+
+/** Small labels in gauges and cards. In a light theme the third colour is too faint to read. */
+internal val PanelPalette.smallLabel: Color get() = if (isDark) tertiary else secondary
 
 /** Visual variant for [PanelTileButton]. */
 enum class PanelTileVariant {
@@ -108,11 +117,26 @@ fun Modifier.verticalFill(spec: VerticalFillSpec, shape: Shape): Modifier =
             } else Modifier,
         )
 
+/** A ring that breathes around what setup asks the player to tap. */
+@Composable
+internal fun Modifier.setupPointer(on: Boolean): Modifier {
+    if (!on) return this
+    val accent = LocalPanelPalette.current.accent
+    val glow = rememberInfiniteTransition(label = "setup_pointer")
+        .animateFloat(0.3f, 1f, infiniteRepeatable(tween(850), RepeatMode.Reverse), label = "setup_pointer")
+    return drawWithContent {
+        drawContent()
+        val corner = CornerRadius(14.dp.toPx())
+        drawRoundRect(accent, cornerRadius = corner, alpha = 0.14f * glow.value)
+        drawRoundRect(accent, cornerRadius = corner, alpha = glow.value, style = Stroke(2.5.dp.toPx()))
+    }
+}
+
 /**
  * Reusable Thor panel tile button used on the Mode page, Settings quick-toggle grid, and nav bar.
  *
  * Exact stock Thor geometry:
- * - Circle diameter: `50.5` raw dp (`× tileScale` for `QUICK_SETTING`)
+ * - Circle diameter: `50.5` raw dp (`× tileScale`)
  * - Icon size: `26` raw dp (`51.5%` of circle)
  * - Top gap: `8` raw dp, gap between circle & label: `0`, label box height: `29` raw dp
  * - Typography: `11` / `12.5` raw sp (`× textScale`), 2 lines, centered, ellipsis
@@ -134,13 +158,12 @@ fun PanelTileButton(
     canFocus: Boolean = true,
 ) {
     val palette = LocalPanelPalette.current
-    val effectiveScale = if (variant == PanelTileVariant.QUICK_SETTING) tileScale else 1f
     val effectiveTextScale = if (variant == PanelTileVariant.QUICK_SETTING) textScale else 1f
 
-    val circleSize = 50.5f.tdp * effectiveScale
-    val iconSize = 26f.tdp * effectiveScale
-    val topGap = 8f.tdp * effectiveScale
-    val labelHeight = 29f.tdp * effectiveScale
+    val circleSize = 50.5f.tdp * tileScale
+    val iconSize = 26f.tdp * tileScale
+    val topGap = 8f.tdp * tileScale
+    val labelHeight = 29f.tdp * tileScale
     val defaultWidth = when (variant) {
         PanelTileVariant.QUICK_SETTING -> 82f.tdp
         PanelTileVariant.MODE, PanelTileVariant.NAV_BAR -> 72.5f.tdp
@@ -517,7 +540,7 @@ fun PanelRingGauge(
             ) {
                 Text(
                     text = title,
-                    color = palette.tertiary,
+                    color = palette.smallLabel,
                     fontSize = titleSp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -544,7 +567,7 @@ fun PanelRingGauge(
             ) {
                 Text(
                     text = unit,
-                    color = palette.tertiary,
+                    color = palette.smallLabel,
                     fontSize = unitSp,
                     maxLines = 1,
                     modifier = Modifier.padding(bottom = diameter * 0.14f),

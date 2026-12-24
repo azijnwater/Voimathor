@@ -293,7 +293,14 @@ class Replay private constructor(private val app: Context) {
                     ring?.setWindowUs(prefs.length.us)
                     sessionPrefs = prefs
                 }
-                else -> startSession(prefs)
+                else -> {
+                    // Sound the player just switched off must not end up in the next clip: what is buffered has it.
+                    if (prevPrefs != null && prefs.audio < prevPrefs.audio) {
+                        stopSession()
+                        closeRing()
+                    }
+                    startSession(prefs)
+                }
             }
         }
     }

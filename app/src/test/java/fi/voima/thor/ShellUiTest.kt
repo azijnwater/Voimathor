@@ -1,6 +1,15 @@
 package fi.voima.thor
 
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
+import org.junit.Assert.assertFalse
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -57,6 +66,39 @@ class ShellUiTest {
         assertTrue(rule.activity.isFinishing)
     }
 
+    /** A touch leaves every control without focus. What the shell doesn't answer then, Android gives to Close as a click. */
+    @Test fun buttonsAfterATouchNeverReachClose() {
+        val input = TouchOrKeys()
+        rule.setContent {
+            CompositionLocalProvider(LocalInputModeManager provides input) {
+                VoimaTheme { AppShell(VoimaCore.get(LocalContext.current), start = Dest.SYSTEM) {} }
+            }
+        }
+        rule.waitForIdle()
+        rule.onAllNodes(isFocused()).assertCountEquals(0)
+        assertTrue(press(KeyEvent.KEYCODE_BUTTON_Y))
+        rule.onAllNodes(isFocused()).assertCountEquals(0)
+        assertTrue(press(KeyEvent.KEYCODE_BUTTON_A))
+        rule.onNodeWithContentDescription(fi.voima.thor.ui.CloseLabel).assertIsNotFocused()
+        rule.onAllNodes(isFocused() and hasText("System")).assertCountEquals(1)
+        assertFalse(rule.activity.isFinishing)
+    }
+
+    /** Down and up, as Android delivers them; true when the app answered both. */
+    private fun press(code: Int): Boolean {
+        val answered = rule.runOnUiThread {
+            listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP).map { rule.activity.window.decorView.findFocus()?.dispatchKeyEvent(KeyEvent(it, code)) == true }
+        }
+        rule.waitForIdle()
+        return answered.all { it }
+    }
+
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    private class TouchOrKeys : InputModeManager {
+        override var inputMode by mutableStateOf(InputMode.Touch)
+        override fun requestInputMode(inputMode: InputMode): Boolean { this.inputMode = inputMode; return true }
+    }
+
     @Test fun checkChipShowsAndTogglesItsState() {
         var on by mutableStateOf(false)
         rule.setContent { VoimaTheme { CheckChip("FPS", on) { on = !on } } }
@@ -85,7 +127,7 @@ class ShellUiTest {
     }
 
     @Test fun railKeepsSevenDestinationsInOrder() {
-        assertEquals(listOf("Home", "Bottom screen", "Power", "Capture", "Sleep", "Lights", "System"), Dest.entries.map { it.label })
+        assertEquals(listOf("Home", "Bottom screen", "Power", "Shortcuts", "Capture", "Sleep", "Lights", "System"), Dest.entries.map { it.label })
     }
 
     /** A child opens with its title pinned at the top; Back returns to the parent where it was, with the row focused. */

@@ -1,6 +1,25 @@
 package fi.voima.thor.ui.screens
 
 import android.content.Intent
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.ui.Alignment
 import fi.voima.thor.core.Words
 import fi.voima.thor.core.AppLanguage
 import androidx.annotation.StringRes
@@ -34,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -47,6 +67,7 @@ import fi.voima.thor.core.settings.AppConfigResetter
 import fi.voima.thor.core.settings.AppTheme
 import fi.voima.thor.core.settings.ConfigImportResult
 import fi.voima.thor.core.settings.VoimaSettings
+import fi.voima.thor.ui.components.holdsFocus
 import fi.voima.thor.ui.NO_FILE_PICKER
 import fi.voima.thor.ui.assistant.PanelConnection
 import fi.voima.thor.ui.assistant.PanelSettings
@@ -84,12 +105,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** System's pages, each one step from its first screen. */
-enum class SystemPage(@StringRes private val labelRes: Int) {
-    ACCESS(R.string.permissions_and_setup),
-    HEALTH(R.string.device_health),
-    CHANGELOG(R.string.changelog),
-    CREDITS(R.string.credits),
-    DIAGNOSTICS(R.string.diagnostics);
+enum class SystemPage(@StringRes private val labelRes: Int, val icon: ImageVector) {
+    ACCESS(R.string.permissions, Icons.Rounded.Security),
+    HEALTH(R.string.device_health, Icons.Rounded.MonitorHeart),
+    CHANGELOG(R.string.changelog, Icons.Rounded.NewReleases),
+    CREDITS(R.string.credits, Icons.Rounded.Favorite),
+    DIAGNOSTICS(R.string.diagnostics, Icons.Rounded.BugReport);
 
     val label: String get() = str(labelRes)
 }
@@ -109,7 +130,7 @@ fun SystemScreen(
     if (page != null) {
         SubPageHeader(str(R.string.system), page.label) { child = null }
         when (page) {
-            SystemPage.ACCESS -> AccessPage(rerunSetup)
+            SystemPage.ACCESS -> AccessPage()
             SystemPage.HEALTH -> DevicePage(remember { VoimaPower.of(ctx) })
             SystemPage.CHANGELOG -> ChangelogScreen()
             SystemPage.CREDITS -> CreditsPage()
@@ -122,17 +143,17 @@ fun SystemScreen(
     val status by rememberAccess()
     @Composable
     fun Open(p: SystemPage, detail: String? = null, value: String? = null) =
-        NavRow(p.label, detail, value = value, modifier = Modifier.focusOnReturn(p.name)) { child = p.name }
+        NavRow(p.label, detail, icon = p.icon, value = value, modifier = Modifier.focusOnReturn(p.name)) { child = p.name }
 
     val app by settings.state.collectAsState()
     Section(str(R.string.appearance), Modifier.changeTarget("app-theme")) {
-        ChoiceRow(str(R.string.app_theme), options = AppTheme.entries, selected = app.appTheme, optionLabel = { it.label }) { theme ->
+        ChoiceRow(str(R.string.app_theme), options = AppTheme.entries, selected = app.appTheme, optionLabel = { it.label }, icon = Icons.Rounded.DarkMode) { theme ->
             settings.update { it.copy(appTheme = theme) }
         }
         LanguageRows()
     }
     Section("") {
-        ToggleRow(str(R.string.advanced_settings), advanced, str(R.string.show_tuning_and_diagnostic_options)) { on ->
+        ToggleRow(str(R.string.advanced_settings), advanced, str(R.string.show_tuning_and_diagnostic_options), icon = Icons.Rounded.Tune) { on ->
             settings.update { it.copy(advancedSettings = on) }
         }
     }
@@ -143,10 +164,11 @@ fun SystemScreen(
         if (advanced) Open(SystemPage.DIAGNOSTICS, str(R.string.reports_and_the_bottom_screen_panels))
     }
     BackupAndResetSection(
+        rerunSetup = rerunSetup,
         onResetAll = onResetAll ?: { AppConfigResetter.resetAll(ctx) },
     )
     Section(str(R.string.about)) {
-        if (Thor.isLite()) SettingRow(str(R.string.thor_lite_support_is_experimental), LITE_ABOUT) { StatusDot(Status.WARN) }
+        if (Thor.isLite()) SettingRow(str(R.string.thor_lite_support_is_experimental), LITE_ABOUT, icon = Icons.Rounded.Info) { StatusDot(Status.WARN) }
         // The version sits at the top of Updates.
         Open(SystemPage.CHANGELOG)
         BugReportRow()
@@ -155,6 +177,7 @@ fun SystemScreen(
             SettingRow(
                 str(R.string.debug_tools),
                 if (BuildConfig.DEBUG) str(R.string.this_is_a_debug_build_the_debug_receiver) else str(R.string.off_in_release_builds),
+                icon = Icons.Rounded.BugReport,
             ) { StatusDot(if (BuildConfig.DEBUG) Status.WARN else Status.OK) }
         }
     }
@@ -171,6 +194,7 @@ private fun LanguageRows() {
     ChoiceRow(
         str(R.string.language), options = AppLanguage.entries, selected = picked,
         optionLabel = { it.label },
+        icon = Icons.Rounded.Language,
     ) { language ->
         picked = language
         AppLanguage.pick(ctx, language)
@@ -179,7 +203,7 @@ private fun LanguageRows() {
     if (AppLanguage.of(inUse) == AppLanguage.CHINESE) {
         SettingRow(str(R.string.translation_is_experimental), str(R.string.tell_us_what_reads_wrong), onClick = {
             ctx.openOther(str(R.string.no_browser)) { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TRANSLATION_FEEDBACK))) }
-        }) { ActionPill(str(R.string.report)) }
+        }, icon = Icons.Rounded.Translate) { ActionPill(str(R.string.report)) }
     }
 }
 
@@ -191,6 +215,7 @@ internal val LITE_ABOUT: String get() = str(R.string.it_has_never_been_tested_on
 @Composable
 internal fun BackupAndResetSection(
     onResetAll: () -> Unit,
+    rerunSetup: () -> Unit = {},
     onSaveRequest: (() -> Unit)? = null,
     onLoadRequest: (() -> Unit)? = null,
     initialPendingImportJson: String? = null,
@@ -253,6 +278,7 @@ internal fun BackupAndResetSection(
                 if (onSaveRequest != null) onSaveRequest()
                 else ctx.openOther(NO_FILE_PICKER) { saveLauncher.launch(AppConfigBackup.suggestedFileName()) }
             },
+            icon = Icons.Rounded.Save,
         ) {
             ActionPill(str(R.string.save))
         }
@@ -263,13 +289,18 @@ internal fun BackupAndResetSection(
                 if (onLoadRequest != null) onLoadRequest()
                 else ctx.openOther(NO_FILE_PICKER) { loadLauncher.launch(arrayOf("application/json", "*/*")) }
             },
+            icon = Icons.Rounded.FileOpen,
         ) {
             ActionPill(str(R.string.load_2))
+        }
+        SettingRow(str(R.string.run_setup_again), str(R.string.your_settings_stay_as_they_are), onClick = rerunSetup, icon = Icons.Rounded.AutoFixHigh) {
+            ActionPill(str(R.string.start))
         }
         SettingRow(
             str(R.string.reset_start_fresh),
             str(R.string.wipe_all_voimathor_settings_and_return_to),
             onClick = { confirmReset = true },
+            icon = Icons.Rounded.RestartAlt,
         ) {
             ActionPill(str(R.string.reset))
         }
@@ -290,6 +321,7 @@ internal fun BackupAndResetSection(
         ) {
             Column(
                 Modifier
+                    .holdsFocus { cancelFocus.requestFocus() }
                     .padding(horizontal = 24.dp)
                     .background(Voima.Raised, RowShape)
                     .padding(24.dp)
@@ -301,7 +333,7 @@ internal fun BackupAndResetSection(
                     str(R.string.your_panel_layout_and_look_power_and_fan),
                     style = VoimaType.Muted,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                     SecondaryButton(str(R.string.cancel), Modifier.focusRequester(cancelFocus)) {
                         pendingImportJson = null
                     }
@@ -326,6 +358,7 @@ internal fun BackupAndResetSection(
         ) {
             Column(
                 Modifier
+                    .holdsFocus { cancelFocus.requestFocus() }
                     .padding(horizontal = 24.dp)
                     .background(Voima.Raised, RowShape)
                     .padding(24.dp)
@@ -341,7 +374,7 @@ internal fun BackupAndResetSection(
                     str(R.string.your_android_permissions_and_saved),
                     style = VoimaType.Muted,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                     SecondaryButton(str(R.string.cancel), Modifier.focusRequester(cancelFocus)) {
                         confirmReset = false
                     }
@@ -369,7 +402,7 @@ private fun rememberAccess(): MutableState<Map<Grant, Boolean>> {
     return status
 }
 
-/** The Permissions and setup row's value: what is still missing, required before optional. */
+/** The Permissions row's value: what is still missing, required before optional. */
 internal fun accessSummary(status: Map<Grant, Boolean>): String {
     val missing = Grant.entries.filter { status[it] != true }
     val required = missing.count { it in REQUIRED }
@@ -387,41 +420,34 @@ internal fun accessOrder(status: Map<Grant, Boolean>): Pair<List<Grant>, List<Gr
 }
 
 /**
- * Permissions and setup: what is missing comes first; what is allowed sits in a list that opens on request. Below, what Run
- * setup again does, then the button.
+ * Permissions: what is missing comes first; what is allowed sits in a list that opens on request.
  */
 @Composable
-private fun AccessPage(rerunSetup: () -> Unit) {
+private fun AccessPage() {
     var status by rememberAccess()
     if (status.isEmpty()) Section(str(R.string.access)) { Txt(str(R.string.checking), Modifier.padding(vertical = 8.dp), style = VoimaType.Muted) }
-    else AccessContent(status, { status = it }, rerunSetup)
+    else AccessContent(status) { status = it }
 }
 
-/** The Permissions and setup page for a given [status]; the order is fixed when it opens. */
+/** The Permissions page for a given [status]; the order is fixed when it opens. */
 @Composable
-internal fun AccessContent(status: Map<Grant, Boolean>, onStatus: (Map<Grant, Boolean>) -> Unit, rerunSetup: () -> Unit) {
+internal fun AccessContent(status: Map<Grant, Boolean>, onStatus: (Map<Grant, Boolean>) -> Unit) {
     val (missing, allowed) = remember { accessOrder(status) }
     var showAllowed by rememberSaveable { mutableStateOf(false) }
     if (missing.isEmpty()) {
-        Section(str(R.string.access)) { SettingRow(str(R.string.everything_is_allowed)) { StatusDot(Status.OK) } }
+        Section(str(R.string.access)) { SettingRow(str(R.string.everything_is_allowed), icon = Icons.Rounded.CheckCircle) { StatusDot(Status.OK) } }
     } else {
         Section(str(R.string.still_to_allow)) { AccessRows(status, missing, onStatus = onStatus) }
     }
     if (allowed.isNotEmpty()) {
         Section(str(R.string.allowed)) {
-            SettingRow(str(R.string.x_allowed, allowed.size), onClick = { showAllowed = !showAllowed }) {
+            SettingRow(str(R.string.x_allowed, allowed.size), onClick = { showAllowed = !showAllowed }, icon = Icons.Rounded.CheckCircle) {
                 ActionPill(if (showAllowed) str(R.string.hide) else str(R.string.show))
             }
             if (showAllowed) AccessRows(status, allowed, summary = false, onStatus = onStatus)
         }
     }
-    Section(str(R.string.setup)) {
-        Txt(SETUP_AGAIN, Modifier.padding(vertical = 8.dp), style = VoimaType.Muted)
-        Row(Modifier.padding(bottom = 8.dp)) { SecondaryButton(str(R.string.run_setup_again)) { rerunSetup() } }
-    }
 }
-
-internal val SETUP_AGAIN: String get() = str(R.string.go_through_the_setup_steps_again)
 
 /** System > Diagnostics (Advanced settings): the reports to copy, then the bottom screen panel's connection. */
 @Composable
@@ -451,7 +477,7 @@ private fun BugReportRow() {
                 copying = false
             }
         }
-    }) { ActionPill(if (copying) str(R.string.copying) else str(R.string.copy)) }
+    }, icon = Icons.Rounded.ContentCopy) { ActionPill(if (copying) str(R.string.copying) else str(R.string.copy)) }
 }
 
 internal val BUG_REPORT_NOTE: String get() = str(R.string.settings_this_thors_state_and_recent_events)

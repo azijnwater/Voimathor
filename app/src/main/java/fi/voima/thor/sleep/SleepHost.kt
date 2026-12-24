@@ -51,6 +51,8 @@ class SleepHost(
     private val battery = AndroidBattery(app)
     val sessions = BatterySessions(PrefsSessionStore.open(app), battery)
 
+    private val wakes = WakeReader(app, shell) { freezer.top().getOrNull() }
+
     private val device = object : SleepDevice {
         override fun screenOn() = power.isInteractive
         override fun pluggedIn() = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -78,10 +80,18 @@ class SleepHost(
         override fun onFalseWake() = falseWake()
     }
     private val timer: DelayTimer = AndroidDelayTimer(app, cycleHandler, wakeLock) { onCycle { cycle.delayDue() } }
+    private val emptyBattery = EmptyBattery(
+        settings, { BatteryReading.read(app) },
+        AndroidDelayTimer(app, cycleHandler, wakeLock, SleepAlarmReceiver.BATTERY) { onCycle { cycle.batteryCheckDue() } },
+    ) {
+        // The time it lies there turned off isn't sleep.
+        sessions.realWake()?.let { slept -> sessions.wokenBy(slept, WokenBy(WakeCause.TURNED_OFF)) }
+        shell.exec("svc power shutdown").isSuccess
+    }
     private val deepDoze = DeepDoze(RootDoze(shell))
     private val freezer = RootFreezer(app, shell)
     private val gameFreeze = GameFreeze(freezer, Pause.REAL)
-    val cycle: SleepCycle = SleepCycle(settings, device, switches, record, timer, log, Pause.REAL, steps, deepDoze, gameFreeze)
+    val cycle: SleepCycle = SleepCycle(settings, device, switches, record, timer, log, Pause.REAL, steps, deepDoze, gameFreeze, AppsFreeze(freezer, Pause.REAL), emptyBattery)
     val control = SleepControl(store, this, this)
 
     // Owned by the caller's thread, under this object's lock.
@@ -112,6 +122,7 @@ class SleepHost(
         onCycle { apps.settingsChanged(before, after, record) }
         if (before.deepDoze && !after.deepDoze) onCycle { cycle.deepDozeSwitchedOff() }
         if (before.pauseGame && !after.pauseGame) onCycle { cycle.pauseGameSwitchedOff() }
+        if (!after.pausedApps.containsAll(before.pausedApps)) onCycle { cycle.pausedAppsChanged() }
         reconcile()
     }
 
@@ -167,16 +178,16 @@ class SleepHost(
     }
 
     /**
-     * The delay's exact alarm fired. If the process was gone, [start] has settled the cycle first. Returns at once: the
+     * An exact alarm of sleep fired. If the process was gone, [start] has settled the cycle first. Returns at once: the
      * step can run for minutes (a sync), so a wake lock, not the broadcast, keeps the Thor awake until the step starts.
      */
-    fun alarmFired() {
+    fun alarmFired(action: String? = SleepAlarmReceiver.ACTION) {
         start()
         val bridge = wakeLock.hold(STEP_LOCK_MS)
         lidHandler.post {
             cycleHandler.post {
                 bridge.cancel()
-                step { cycle.delayDue() }
+                step { if (action == SleepAlarmReceiver.BATTERY) cycle.batteryCheckDue() else cycle.delayDue() }
             }
         }
     }
@@ -235,7 +246,10 @@ class SleepHost(
                     sessions.powerConnected()
                     onCycle { cycle.powerConnected() }
                 }
-                Intent.ACTION_POWER_DISCONNECTED -> onCycle { cycle.powerDisconnected() }
+                Intent.ACTION_POWER_DISCONNECTED -> {
+                    sessions.powerDisconnected()
+                    onCycle { cycle.powerDisconnected() }
+                }
             }
         }
     }
@@ -253,10 +267,12 @@ class SleepHost(
     private fun screenOn() = onLid {
         trace?.invoke("lid screenOn")
         lid.screenOn()
-        if (lid.isFalseWake()) falseWake() else sessions.realWake()
+        val slept = if (lid.isFalseWake()) null.also { falseWake() } else sessions.realWake()
         onCycle {
             trace?.invoke("cycle screenOn")
             cycle.screenOn()
+            // After giving back: this waits on root, and a paused game must not wait for it.
+            if (slept != null) wakes.read()?.let { sessions.wokenBy(slept, it) }
         }
     }
 
@@ -272,6 +288,8 @@ class SleepHost(
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
+            // Android tells apps one by one that the screen is on: a paused app must not come before the one that thaws it.
+            priority = SCREEN_PRIORITY
         }
         app.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         screenReceiverOn = true
@@ -392,8 +410,11 @@ class SleepHost(
         )
     }
 
+    fun canPause(pkg: String) = freezer.isRealApp(pkg) && freezer.uid(pkg) != null
+
     fun switchStates() = SwitchStates(
         switches.wifi.read(), switches.bluetooth.read(), switches.batterySaver.read(), separation?.read(), switches.location?.read(),
+        switches.wifiScan?.read(), switches.bluetoothScan?.read(),
     )
 
     /** Diagnostics: the app in front and whether it is frozen now. */
@@ -448,6 +469,7 @@ class SleepHost(
 
     companion object {
         const val STEP_LOCK_MS = 30_000L
+        private const val SCREEN_PRIORITY = 998
 
         internal val SLEEP_PREFS_FILES = listOf(
             SleepSettingsStore.FILE,
@@ -468,6 +490,7 @@ class AndroidDelayTimer(
     context: Context,
     private val handler: Handler,
     private val wakeLock: WakeLock,
+    private val action: String = SleepAlarmReceiver.ACTION,
     private val due: () -> Unit,
 ) : DelayTimer {
     private val app = context.applicationContext
@@ -480,7 +503,7 @@ class AndroidDelayTimer(
 
     private val alarm: PendingIntent
         get() = PendingIntent.getBroadcast(
-            app, 0, Intent(app, SleepAlarmReceiver::class.java).setAction(SleepAlarmReceiver.ACTION),
+            app, 0, Intent(app, SleepAlarmReceiver::class.java).setAction(action),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
@@ -517,14 +540,14 @@ class AndroidDelayTimer(
     }
 }
 
-/** The delay's exact alarm (not exported). */
+/** The exact alarms of the delay and of [EmptyBattery] (not exported). */
 class SleepAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION) return
-        VoimaSleep.alarmFired(context)
+        if (intent.action == ACTION || intent.action == BATTERY) VoimaSleep.alarmFired(context, intent.action)
     }
 
     companion object {
         const val ACTION = "fi.voima.thor.sleep.DELAY_DUE"
+        const val BATTERY = "fi.voima.thor.sleep.BATTERY_CHECK"
     }
 }

@@ -9,7 +9,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 
 /**
- * Game sound through a loopback AudioPolicy (a copy, the speakers keep playing), the microphone, and the AAC encoder.
+ * Game sound through a loopback AudioPolicy (a copy, the speakers keep playing), and the microphone.
  * The policy classes are @SystemApi, reached by reflection; uid 0 holds MODIFY_AUDIO_ROUTING. Without a [context]
  * there is no loopback.
  */
@@ -36,8 +36,6 @@ class AndroidAudioPlatform internal constructor(
         }
         return null
     }
-
-    override fun openEncoder(): Encoder? = openAac()
 
     private fun openLoopback(context: Context): PcmSource {
         val ruleClass = Class.forName("android.media.audiopolicy.AudioMixingRule")

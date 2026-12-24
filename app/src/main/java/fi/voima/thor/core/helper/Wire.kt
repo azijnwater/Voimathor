@@ -18,6 +18,7 @@ import fi.voima.thor.power.device.Periodicity
 import fi.voima.thor.power.device.HandBackState
 import fi.voima.thor.power.device.Step
 import fi.voima.thor.power.helper.HoldCombo
+import fi.voima.thor.core.ButtonPress
 
 /**
  * The helper's line format. A line is tab-separated fields. Inside a field, `\` `tab` `newline` and `CR` are written
@@ -29,9 +30,8 @@ import fi.voima.thor.power.helper.HoldCombo
 object Wire {
     const val OK = "ok"
     const val ERR = "err"
-    const val COMBO = "combo"
-    const val CHORD = "chord"
     const val HELD = "held"
+    const val BEGAN = "began"
     const val PRESSED = "pressed"
     private const val NULL = "\\N"
 
@@ -152,7 +152,7 @@ sealed interface Request {
         get() = when (this) {
             Ping, is Read, is Shell, is Release, LightsStats, GameIdentity -> null
             is LightsLook, is LightsInputs, LightsStop, is LightsPut, is LightsLedger -> HelperOwner.LIGHTS
-            is Holds, is Live -> HelperOwner.INPUT
+            is Holds, is Heard, is Live, is Key, is Press, is Pass, is HomeLock -> HelperOwner.INPUT
             else -> HelperOwner.POWER
         }
 
@@ -196,17 +196,30 @@ sealed interface Request {
     /** The ledger entries the helper's own hand-back restores. */
     data class Ledger(val state: HandBackState) : Request
 
-    /** The button shortcut to watch; empty for none. */
-    data class Shortcut(val codes: Set<Int>) : Request
-
-    /** The controller shortcuts' combos to time; each one held long enough comes back as a [HelperPush.Held]. */
+    /** The controller shortcuts' combos to time; each one that fires comes back as a [HelperPush.Held]. */
     data class Holds(val combos: List<HoldCombo>) : Request
+
+    /** Press and let go of an Android key, as the button would, on the display in use. */
+    data class Key(val keyCode: Int) : Request
+
+    /** The buttons the app hears of before the system does. They come as [Press], and not from the gamepad's own node. */
+    data class Heard(val codes: Set<Int>) : Request
+
+    /** A button of [Heard] went down or up, to time with the ones the helper reads. */
+    data class Press(val code: Int, val down: Boolean) : Request
+
+    /** Give the game a press or release after all that the app kept from it, on the gamepad's own node. */
+    data class Pass(val code: Int, val down: Boolean) : Request
+
+    /**
+     * Switch AYN's own Home lock off while shortcuts use Home, or back on. AYN's app says "press again" on every press while its
+     * lock is on, also for one it doesn't get to act on. The helper's hand-back switches it on again too. Null leaves the
+     * setting as it is from now on, for a player who switched it off.
+     */
+    data class HomeLock(val on: Boolean?) : Request
 
     /** Report the held buttons as [HelperPush.Pressed] on every change, while a binding is recorded. */
     data class Live(val on: Boolean) : Request
-
-    /** Start or cancel capture of the next chord; the chord comes back as a push. */
-    data class Capture(val on: Boolean) : Request
 
     /**
      * Reply: the game layer's [FrameRead] since the last read, or nothing when the layer isn't there. With [probe] it
@@ -240,10 +253,13 @@ sealed interface Request {
             GameIdentity -> listOf("identity")
             is Fan -> listOf("fan", duty?.toString() ?: VENDOR)
             is Ledger -> listOf("ledger") + LedgerCodec.fields(state)
-            is Shortcut -> listOf("keys") + codes.sorted().map { it.toString() }
-            is Holds -> listOf("holds") + combos.map { c -> "${c.id}:${c.holdMs}:" + c.codes.sorted().joinToString(",") }
+            is Key -> listOf("key", keyCode.toString())
+            is Heard -> listOf("heard") + codes.sorted().map { it.toString() }
+            is Press -> listOf("press", code.toString(), flag(down))
+            is Pass -> listOf("pass", code.toString(), flag(down))
+            is Holds -> listOf("holds") + combos.map { c -> "${c.id}:${c.press.name}:${c.ms}:" + c.codes.sorted().joinToString(",") }
             is Live -> listOf("live", flag(on))
-            is Capture -> listOf("capture", if (on) "on" else "off")
+            is HomeLock -> listOf("home-lock", on?.let(::flag))
             is Frames -> listOf("frames", pkg, "$targetFps", "$refreshHz", flag(probe), overlay, flag(gpuSweep))
             FramesStop -> listOf("frames-stop")
         },
@@ -254,14 +270,15 @@ sealed interface Request {
 
         internal fun flag(on: Boolean) = if (on) "1" else "0"
 
-        /** `id:holdMs:code,code`. */
+        /** `id:press:ms:code,code`. */
         private fun combo(field: String?): HoldCombo {
-            val parts = field?.split(':')?.takeIf { it.size == 3 } ?: throw ProtocolException("bad combo $field")
-            val codes = parts[2].split(',').map { it.toIntOrNull() ?: throw ProtocolException("bad combo $field") }.toSet()
+            val parts = field?.split(':')?.takeIf { it.size == 4 } ?: throw ProtocolException("bad combo $field")
+            val codes = parts[3].split(',').map { it.toIntOrNull() ?: throw ProtocolException("bad combo $field") }.toSet()
             val id = parts[0].toIntOrNull()
-            val ms = parts[1].toLongOrNull()
-            if (id == null || ms == null || codes.isEmpty()) throw ProtocolException("bad combo $field")
-            return HoldCombo(id, codes, ms)
+            val press = ButtonPress.entries.firstOrNull { it.name == parts[1] }
+            val ms = parts[2].toLongOrNull()
+            if (id == null || press == null || ms == null || codes.isEmpty()) throw ProtocolException("bad combo $field")
+            return HoldCombo(id, codes, ms, press)
         }
 
         fun decode(line: String): Request {
@@ -289,10 +306,13 @@ sealed interface Request {
                 "sh" -> Shell(arg(0))
                 "fan" -> Fan(if (arg(0) == VENDOR) null else int(0))
                 "ledger" -> Ledger(LedgerCodec.parse(args))
-                "keys" -> Shortcut(args.indices.map { int(it) }.toSet())
+                "heard" -> Heard(args.indices.map { int(it) }.toSet())
                 "holds" -> Holds(args.map { combo(it) })
+                "key" -> Key(int(0))
+                "press" -> Press(int(0), flag(1))
+                "pass" -> Pass(int(0), flag(1))
                 "live" -> Live(flag(0))
-                "capture" -> Capture(arg(0) == "on")
+                "home-lock" -> HomeLock(if (args.getOrNull(0) == null) null else flag(0))
                 "frames" -> Frames(arg(0), int(1), int(2), args.getOrNull(3) == "1", args.getOrNull(4), args.getOrNull(5) == "1")
                 "frames-stop" -> FramesStop
                 "identity" -> GameIdentity
@@ -304,40 +324,33 @@ sealed interface Request {
 
 /** Unsolicited lines from the helper. */
 sealed interface HelperPush {
-    data object Combo : HelperPush
-
-    /** The captured chord, in press order; empty when nothing was pressed in time. */
-    data class Chord(val codes: List<Int>) : HelperPush
-
-    /** The combo [id] of the last [Request.Holds] has been held for its time. */
+    /** The combo [id] of the last [Request.Holds] was clicked, held for its time or pressed twice. */
     data class Held(val id: Int) : HelperPush
+
+    /** The AYN button is held with others that make up combo [id], so it means the shortcut and nothing else. */
+    data class Began(val id: Int) : HelperPush
 
     /** The buttons held now, sorted; empty when all are up. Sent while [Request.Live] is on. */
     data class Pressed(val codes: List<Int>) : HelperPush
 
     fun encode(): String = when (this) {
-        Combo -> Wire.line(Wire.COMBO)
-        is Chord -> Wire.line(listOf(Wire.CHORD) + codes.map { it.toString() })
         is Held -> Wire.line(listOf(Wire.HELD, id.toString()))
+        is Began -> Wire.line(listOf(Wire.BEGAN, id.toString()))
         is Pressed -> Wire.line(listOf(Wire.PRESSED) + codes.map { it.toString() })
     }
 
     companion object {
         /** The push on [line], or null when the line is a reply. Fast-path rejects replies without parsing. */
         fun decode(line: String): HelperPush? {
-            if (line == Wire.COMBO) return Combo
-            if (line.startsWith(Wire.COMBO) && line.length > Wire.COMBO.length && line[Wire.COMBO.length] == '\t') return Combo
             if (line.startsWith(Wire.HELD) && line.length > Wire.HELD.length && line[Wire.HELD.length] == '\t') {
                 return Wire.fields(line).getOrNull(1)?.toIntOrNull()?.let { Held(it) }
             }
+            if (line.startsWith(Wire.BEGAN + "\t")) return Wire.fields(line).getOrNull(1)?.toIntOrNull()?.let { Began(it) }
             if (line == Wire.PRESSED) return Pressed(emptyList())
             if (line.startsWith(Wire.PRESSED) && line.length > Wire.PRESSED.length && line[Wire.PRESSED.length] == '\t') {
                 return Pressed(Wire.fields(line).drop(1).mapNotNull { it?.toIntOrNull() })
             }
-            if (!line.startsWith(Wire.CHORD)) return null
-            if (line.length > Wire.CHORD.length && line[Wire.CHORD.length] != '\t') return null
-            val f = Wire.fields(line)
-            return Chord(f.drop(1).mapNotNull { it?.toIntOrNull() })
+            return null
         }
     }
 }

@@ -29,9 +29,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -61,6 +64,7 @@ import fi.voima.thor.ui.components.RowIcon
 import fi.voima.thor.ui.components.Card
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.theme.LeftToRight
 import fi.voima.thor.ui.theme.Mono
 import fi.voima.thor.ui.theme.Nunito
 import fi.voima.thor.ui.theme.Voima
@@ -103,8 +107,8 @@ fun OverlayPanel(
     onDragEnd: () -> Unit = {},
 ) {
     val k = style.sizePercent / 100f
-    val label = TextStyle(fontFamily = Nunito, fontWeight = FontWeight(800), fontSize = (11 * k).sp, lineHeight = (14 * k).sp, color = Scrim.Muted)
-    val value = TextStyle(fontFamily = Mono, fontWeight = FontWeight(500), fontSize = (14 * k).sp, lineHeight = (18 * k).sp, color = Scrim.Text)
+    val label = LeftToRight.copy(fontFamily = Nunito, fontWeight = FontWeight(800), fontSize = (11 * k).sp, lineHeight = (14 * k).sp, color = Scrim.Muted)
+    val value = LeftToRight.copy(fontFamily = Mono, fontWeight = FontWeight(500), fontSize = (14 * k).sp, lineHeight = (18 * k).sp, color = Scrim.Text)
     // The window follows the finger, so moves are measured from the grab point, not from the last event.
     val drag = if (onDrag == null) Modifier else Modifier.pointerInput(Unit) {
         var grab = Offset.Zero
@@ -203,6 +207,7 @@ const val NOTICE_WIDTH = 0.6f
  * The quick menu: a dimmed screen with one card on the right third. Up/Down move between rows, Left/Right change the
  * value, A cycles it; B, Back or a tap outside the card closes it. Focus starts on the first row.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun QuickMenuPanel(title: String, rows: List<QuickRow>, onPick: (QuickRow, Int) -> Unit, onClose: () -> Unit) {
     val first = remember { FocusRequester() }
@@ -230,7 +235,12 @@ fun QuickMenuPanel(title: String, rows: List<QuickRow>, onPick: (QuickRow, Int) 
             }
         }
     }
-    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    // Android gives no row the focus while the window is in touch mode, and the keys would go nowhere.
+    val input = LocalInputModeManager.current
+    LaunchedEffect(Unit) {
+        input.requestInputMode(InputMode.Keyboard)
+        runCatching { first.requestFocus() }
+    }
 }
 
 /** Wider than a third of the top screen (277 dp): at a third the row titles and values don't fit side by side. */

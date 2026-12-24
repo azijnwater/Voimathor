@@ -10,7 +10,6 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
-import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
@@ -81,6 +80,7 @@ class PanelOverlayHost(
     private var displayWidthPx: Int = ThorMetrics.THOR_BOTTOM_WIDTH_PX
     private var displayHeightPx: Int = ThorMetrics.THOR_BOTTOM_HEIGHT_PX
     private var touchLockBypassed: Boolean = false
+    private val sizeWatch = DisplaySizeWatch(displayManager, Thor.BOTTOM_DISPLAY, THOR_SIZE, ::onDisplaySize)
     private var isHiding: Boolean = false
 
     @Volatile
@@ -108,7 +108,7 @@ class PanelOverlayHost(
                 Log.w(TAG, "Display ${Thor.BOTTOM_DISPLAY} unavailable; cannot show panel overlay")
                 return@runOnMain
             }
-            val size = resolveDisplayRealSize(display4)
+            val size = realSize(display4, THOR_SIZE)
             displayWidthPx = size.first
             displayHeightPx = size.second
 
@@ -195,6 +195,7 @@ class PanelOverlayHost(
             currentBlurPx = initialBlurPx
             isHiding = false
             isShowing = true
+            sizeWatch.start(size)
             onVisibilityChanged(true)
 
             if (immediate) {
@@ -329,6 +330,7 @@ class PanelOverlayHost(
         val wm = windowManager
         val view = rootView
         val owner = lifecycleOwner
+        sizeWatch.stop()
 
         rootView = null
         layoutParams = null
@@ -357,6 +359,15 @@ class PanelOverlayHost(
         }
     }
 
+    private fun onDisplaySize(width: Int, height: Int) {
+        displayWidthPx = width
+        displayHeightPx = height
+        val lp = layoutParams ?: return
+        lp.width = width
+        lp.height = height
+        runCatching { windowManager?.updateViewLayout(rootView, lp) }
+    }
+
     private fun restoreTouchLockIfBypassed(stillTouchLocked: Boolean) {
         if (touchLockBypassed) {
             touchLockBypassed = false
@@ -375,16 +386,6 @@ class PanelOverlayHost(
     private fun resolveBottomDisplay(): Display? {
         return displayManager?.getDisplay(Thor.BOTTOM_DISPLAY)
             ?: displayManager?.displays?.firstOrNull { it.displayId == Thor.BOTTOM_DISPLAY }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun resolveDisplayRealSize(display: Display): Pair<Int, Int> {
-        val pt = Point()
-        return runCatching {
-            display.getRealSize(pt)
-            if (pt.x > 0 && pt.y > 0) pt.x to pt.y
-            else ThorMetrics.THOR_BOTTOM_WIDTH_PX to ThorMetrics.THOR_BOTTOM_HEIGHT_PX
-        }.getOrDefault(ThorMetrics.THOR_BOTTOM_WIDTH_PX to ThorMetrics.THOR_BOTTOM_HEIGHT_PX)
     }
 
     private fun runOnMain(block: () -> Unit) {
@@ -426,6 +427,7 @@ class PanelOverlayHost(
 
     companion object {
         private const val TAG = "PanelOverlayHost"
+        private val THOR_SIZE = ThorMetrics.THOR_BOTTOM_WIDTH_PX to ThorMetrics.THOR_BOTTOM_HEIGHT_PX
 
         private fun defaultIpcExecutor(): Executor =
             Executors.newSingleThreadExecutor { runnable ->

@@ -90,4 +90,40 @@ class DebouncedSaveTest {
         rule.waitForIdle()
         assertEquals(listOf(125), committed)
     }
+
+    @Test fun anEditMadeBeforeTheSaveComesBackStaysAndIsSaved() {
+        rule.mainClock.autoAdvance = false
+        var source by mutableIntStateOf(100)
+        val committed = mutableListOf<Int>()
+        lateinit var local: MutableState<Int>
+        rule.setContent { local = rememberDebounced(source, delayMs = 600) { committed += it } }
+        // A change reaches the effects in one round, and the clock runs in the next.
+        fun pass(ms: Long) = repeat(2) {
+            rule.waitForIdle()
+            rule.mainClock.advanceTimeBy(ms / 2)
+            rule.waitForIdle()
+        }
+        pass(100)
+
+        rule.runOnUiThread { local.value = 101 }
+        pass(100)
+        pass(700)
+        assertEquals(listOf(101), committed)
+
+        // The next tap lands before the store's answer to the first save.
+        rule.runOnUiThread { local.value = 102 }
+        pass(100)
+        rule.runOnUiThread { source = 101 }
+        pass(100)
+        assertEquals(102, local.value)
+        pass(700)
+        assertEquals(listOf(101, 102), committed)
+
+        // A change from elsewhere still wins.
+        rule.runOnUiThread { source = 102 }
+        pass(100)
+        rule.runOnUiThread { source = 50 }
+        pass(100)
+        assertEquals(50, local.value)
+    }
 }

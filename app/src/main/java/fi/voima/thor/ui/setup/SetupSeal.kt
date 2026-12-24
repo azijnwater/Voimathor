@@ -55,6 +55,8 @@ enum class SealMood {
     GLOWING,
     /** Instant replay: a small recording dot. */
     PLAYFUL,
+    /** Rolling and tumbling between the steps: eyes shut with joy. */
+    PLAYING,
     /** Sleep: eyes closed, a floating "z z". */
     SLEEPY,
     /** Finish: both flippers up. */
@@ -152,37 +154,55 @@ fun SealCompanion(
     }
 
     Canvas(modifier.size(size)) {
-        val phase = greeting.value
-        val bob = 0.5f + 0.5f * sin(phase * 2 * PI).toFloat()
-        val wave = sin(phase * 4 * PI).toFloat()
-        val blinking = phase in 0.72f..0.78f
-        val unit = minOf(this.size.width, this.size.height)
-        val k = unit / SPAN
-        val bobUnits = (bob - 0.5f) * (if (mood == SealMood.SLEEPY) 0.8f else 1.8f)
-        withTransform({
-            translate(this@Canvas.size.width / 2f - CENTRE.x * k, this@Canvas.size.height / 2f - CENTRE.y * k)
-            scale(k, k, pivot = Offset.Zero)
-        }) {
-            if (mood == SealMood.GLOWING) {
-                drawGlow(Offset(38f, 58f), glowLeft)
-                drawGlow(Offset(70f, 58f), glowRight)
-            }
-            drawOval(SHADOW, topLeft = Offset(34f, 72.7f), size = Size(40f, 7.6f))
-            val tilt = when (mood) {
-                SealMood.WORLDLY -> wave * 2.5f
-                SealMood.PEEKING -> 9f + wave * 3f
-                SealMood.BREEZY -> -6f + wave * 3f
-                SealMood.SLEEPY -> -7f
-                SealMood.PROUD -> -5f
-                else -> 0f
-            }
-            withTransform({
-                translate(0f, bobUnits)
-                // The globe needs the room above the head.
-                if (mood == SealMood.WORLDLY) scale(0.84f, 0.84f, Offset(54f, 78f))
-                rotate(tilt, CENTRE)
-            }) { drawSeal(mood, wave, phase, blinking) }
+        drawVoima(mood, greeting.value, center, minOf(this.size.width, this.size.height), glowLeft = glowLeft, glowRight = glowRight, shadow = true)
+    }
+}
+
+/**
+ * Voima in a square of [span] pixels around [centre]. [phase] runs from 0 to 1 through the mood's movement, [turn] is in
+ * degrees, and [stretch] is how tall Voima is, with a body that gets wider as it gets lower.
+ */
+internal fun DrawScope.drawVoima(
+    mood: SealMood,
+    phase: Float,
+    centre: Offset,
+    span: Float,
+    turn: Float = 0f,
+    stretch: Float = 1f,
+    shadow: Boolean = false,
+    glowLeft: Color = Color.Transparent,
+    glowRight: Color = Color.Transparent,
+) {
+    val bob = 0.5f + 0.5f * sin(phase * 2 * PI).toFloat()
+    val wave = sin(phase * 4 * PI).toFloat()
+    val blinking = phase in 0.72f..0.78f
+    val k = span / SPAN
+    val bobUnits = (bob - 0.5f) * (if (mood == SealMood.SLEEPY) 0.8f else 1.8f)
+    withTransform({
+        translate(centre.x - CENTRE.x * k, centre.y - CENTRE.y * k)
+        scale(k, k, pivot = Offset.Zero)
+        if (turn != 0f) rotate(turn, CENTRE)
+        if (stretch != 1f) scale(2f - stretch, stretch, Offset(54f, 76f))
+    }) {
+        if (mood == SealMood.GLOWING) {
+            drawGlow(Offset(38f, 58f), glowLeft)
+            drawGlow(Offset(70f, 58f), glowRight)
         }
+        if (shadow) drawOval(SHADOW, topLeft = Offset(34f, 72.7f), size = Size(40f, 7.6f))
+        val tilt = when (mood) {
+            SealMood.WORLDLY -> wave * 2.5f
+            SealMood.PEEKING -> 9f + wave * 3f
+            SealMood.BREEZY -> -6f + wave * 3f
+            SealMood.SLEEPY -> -7f
+            SealMood.PROUD -> -5f
+            else -> 0f
+        }
+        withTransform({
+            translate(0f, bobUnits)
+            // The globe needs the room above the head.
+            if (mood == SealMood.WORLDLY) scale(0.84f, 0.84f, Offset(54f, 78f))
+            rotate(tilt, CENTRE)
+        }) { drawSeal(mood, wave, phase, blinking) }
     }
 }
 
@@ -203,14 +223,14 @@ private fun DrawScope.drawSeal(mood: SealMood, wave: Float, phase: Float, blinki
         SealMood.WAVING -> -18f + wave * 25f
         SealMood.WORLDLY -> -4f + wave * 10f
         SealMood.PROUD -> -24f + wave * 9f
-        SealMood.CHEERING -> -10f + wave * 8f
+        SealMood.CHEERING, SealMood.PLAYING -> -10f + wave * 8f
         SealMood.PLAYFUL -> wave * 6f
         SealMood.GLOWING -> -10f + wave * 15f
         SealMood.BREEZY -> 12f
         else -> 34f
     }
     val left = when (mood) {
-        SealMood.CHEERING -> 52f - wave * 8f
+        SealMood.CHEERING, SealMood.PLAYING -> 52f - wave * 8f
         SealMood.WORLDLY -> 58f + wave * 8f
         SealMood.GLOWING -> 34f - wave * 15f
         else -> 0f
@@ -231,8 +251,9 @@ private fun DrawScope.drawSeal(mood: SealMood, wave: Float, phase: Float, blinki
         SealMood.WORLDLY -> Offset(0f, -0.7f)
         else -> Offset.Zero
     }
-    drawEye(LEFT_EYE + look, closed, happy = mood == SealMood.CHEERING)
-    drawEye(RIGHT_EYE + look, closed, happy = mood == SealMood.CHEERING || mood == SealMood.PROUD)
+    val merry = mood == SealMood.CHEERING || mood == SealMood.PLAYING
+    drawEye(LEFT_EYE + look, closed, happy = merry)
+    drawEye(RIGHT_EYE + look, closed, happy = merry || mood == SealMood.PROUD)
 
     drawOval(CHEEK, Offset(40.4f, 50.5f), Size(5.6f, 3.4f))
     drawOval(CHEEK, Offset(62.0f, 50.5f), Size(5.6f, 3.4f))

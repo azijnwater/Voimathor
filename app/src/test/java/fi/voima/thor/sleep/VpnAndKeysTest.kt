@@ -84,6 +84,20 @@ class VpnAndKeysTest {
         assertEquals(listOf(Tailscale.DISCONNECT, Tailscale.CONNECT), r.sent)
     }
 
+    @Test fun turningWifiOffPausesTailscaleToo() {
+        val r = VpnRig(SleepSettings(enabled = true, wifiOff = true))
+        assertEquals(listOf("Tailscale disconnected"), r.sleep())
+        assertEquals(listOf("Tailscale reconnected"), r.wake())
+        assertEquals(true, r.connected)
+    }
+
+    @Test fun turningWifiOffWithoutTailscaleSaysNothingAboutIt() {
+        val r = VpnRig(SleepSettings(enabled = true, wifiOff = true))
+        r.installed.remove(Tailscale.PACKAGE)
+        assertTrue(r.sleep().isEmpty())
+        assertTrue(r.sent.isEmpty())
+    }
+
     @Test fun tailscaleThatWasNotConnectedStaysThatWay() {
         val r = VpnRig(SleepSettings(enabled = true, tailscale = true))
         r.connected = false

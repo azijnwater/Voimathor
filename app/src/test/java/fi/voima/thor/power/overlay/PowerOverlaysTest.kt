@@ -45,17 +45,14 @@ class PowerOverlaysTest {
     private val windows = mutableMapOf<String, FakeWindow>()
     private val created = mutableListOf<FakeWindow>()
     private val writes = mutableListOf<PowerWrite>()
-    private val watched = mutableListOf<Set<Int>>()
     private val state = MutableStateFlow(powerState())
     private val sample = MutableStateFlow(PowerSample())
     private val banners = MutableSharedFlow<String>(extraBufferCapacity = 4)
-    private val combos = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     private val notices = mutableListOf<String>()
 
     private fun TestScope.overlays(): PowerOverlays {
         val o = PowerOverlays(
-            state, sample, banners, combos,
-            watchShortcut = { watched += it },
+            state, sample, banners,
             writes = { writes += it },
             windows = { _: @Composable () -> Unit -> FakeWindow().also { created += it } },
             notice = { notices += it },
@@ -117,37 +114,24 @@ class PowerOverlaysTest {
         assertEquals(Tone.WARN, cells.getValue("CPU temp").tone)
     }
 
-    @Test fun comboOpensTheMenuOnlyWithAGameInFrontAndTheMenuOn() = runTest {
+    @Test fun theMenuOpensOnlyWithAGameInFrontAndTheMenuOn() = runTest {
         set(PowerSettings(quickMenu = false))
         val o = overlays()
-        combos.tryEmit(Unit)
-        assertFalse(o.menuOpen.value)
-
-        advanceTimeBy(1_000)
+        assertFalse(o.toggleMenu())
         set(PowerSettings(quickMenu = true), game = null)
-        combos.tryEmit(Unit)
-        assertFalse(o.menuOpen.value)
+        assertFalse(o.toggleMenu())
         assertTrue(created.isEmpty())
 
-        advanceTimeBy(1_000)
         set(PowerSettings(quickMenu = true))
-        combos.tryEmit(Unit)
+        assertTrue(o.toggleMenu())
         assertTrue(o.menuOpen.value)
         val w = menuWindow()
         assertTrue(w.shown)
         assertTrue(w.spec!!.focusable && w.spec!!.touchable && w.spec!!.dimBehind)
 
-        advanceTimeBy(200)
-        combos.tryEmit(Unit)
-        assertTrue("a second fire within 500 ms is ignored", o.menuOpen.value)
-
-        advanceTimeBy(600)
-        combos.tryEmit(Unit)
-        assertFalse(o.menuOpen.value)
+        assertTrue(o.toggleMenu())
         assertFalse(w.shown)
-
-        advanceTimeBy(600)
-        combos.tryEmit(Unit)
+        assertTrue(o.toggleMenu())
         assertTrue(w.shown)
         o.closeMenu()
         assertFalse(w.shown)
@@ -158,7 +142,7 @@ class PowerOverlaysTest {
     @Test fun theMenuClosesWhenTheGameLeaves() = runTest {
         set(PowerSettings(quickMenu = true))
         val o = overlays()
-        combos.tryEmit(Unit)
+        o.toggleMenu()
         assertTrue(o.menuOpen.value)
         set(PowerSettings(quickMenu = true), game = null)
         assertFalse(o.menuOpen.value)
@@ -171,21 +155,6 @@ class PowerOverlaysTest {
         val fan = QuickMenu.rows(state.value.settings, GAME, 120).single { it.id == QuickRowId.FAN }
         o.pick(fan, 2)
         assertEquals(fan.choices[2].writes, writes)
-    }
-
-    @Test fun theShortcutIsWatchedWhileTheMenuIsOnAndAGameIsInFront() = runTest {
-        set(PowerSettings(quickMenu = true, shortcut = listOf(314, 315)), game = null)
-        val o = overlays()
-        set(PowerSettings(quickMenu = true, shortcut = listOf(314, 315)))
-        set(PowerSettings(quickMenu = true, shortcut = listOf(314, 315)), game = null)
-        assertEquals(listOf(emptySet(), setOf(314, 315), emptySet()), watched)
-
-        set(PowerSettings(quickMenu = true, shortcut = listOf(314, 315)))
-        state.value = state.value.copy(helper = HelperStatus.Up(2))
-        assertEquals("a restarted helper is told again", setOf(314, 315), watched.last())
-        assertEquals(5, watched.size)
-        o.stop()
-        assertEquals(emptySet<Int>(), watched.last())
     }
 
     @Test fun previewShowsATouchableOverlayWithoutAGame() = runTest {
@@ -294,8 +263,7 @@ class PowerOverlaysTest {
         var screenQueries = 0
         set(PowerSettings(overlay = true))
         val o = PowerOverlays(
-            state, sample, banners, combos,
-            watchShortcut = { watched += it },
+            state, sample, banners,
             writes = { writes += it },
             windows = { _: @Composable () -> Unit -> FakeWindow().also { created += it } },
             notice = { notices += it },
@@ -323,8 +291,7 @@ class PowerOverlaysTest {
         var screenSize = IntSize(1920, 1080)
         set(PowerSettings(overlay = true, overlayPosition = OverlayPosition(1500, 100)))
         val o = PowerOverlays(
-            state, sample, banners, combos,
-            watchShortcut = { watched += it },
+            state, sample, banners,
             writes = { writes += it },
             windows = { _: @Composable () -> Unit -> FakeWindow().also { created += it } },
             notice = { notices += it },

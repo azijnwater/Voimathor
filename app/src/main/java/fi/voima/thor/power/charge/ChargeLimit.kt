@@ -11,6 +11,7 @@ import android.os.BatteryManager
 import android.provider.Settings
 import fi.voima.thor.core.VendorFirmware
 import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.sleep.VoimaSleep
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,6 +52,10 @@ object LimitRule {
             else -> s to LimitAction.NONE
         }
     }
+
+    /** The limit went up to [limit]: below it the battery charges on at once, as if the old limit had never been there. */
+    fun raised(limit: Int, s: LimitState, b: BatteryNow): Pair<LimitState, LimitAction> =
+        step(limit.takeIf { b.level >= it }, s, b)
 }
 
 /**
@@ -76,6 +81,8 @@ class ChargeLimiter internal constructor(
     private val readBatterySticky: () -> Intent? = {
         app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     },
+    /** Whether the closed lid holds Direct Power Supply off now, so its opening turns it back on. */
+    private val lidHoldsOff: () -> Boolean = { VoimaSleep.holdsDirectPowerOff(app) },
     /** False on a Thor Lite whose firmware doesn't show the charging switch: no limit is set or followed then. */
     val supported: Boolean = VendorFirmware.of(app).hasChargingSwitch(),
 ) {
@@ -103,12 +110,15 @@ class ChargeLimiter internal constructor(
     }
 
     @Synchronized fun setCap(next: ChargeCap) {
-        if (next == _cap.value || !supported) return
+        val before = _cap.value
+        if (next == before || !supported) return
         _cap.value = next
         prefs.edit().putInt(KEY_CAP, next.percent ?: 0).apply { if (next != ChargeCap.OFF) putInt(KEY_LAST, next.percent!!) }.apply()
         if (next != ChargeCap.OFF) clearVendor80()
+        // What the limit turned on comes back with the lid, also when the limit is gone by then.
+        if (next == ChargeCap.OFF) pendingReleaseAfterLid = (pendingReleaseAfterLid || state.engaged) && lidHoldsOff()
         showOnTile()
-        follow()
+        follow(raised = before.percent != null && next.percent != null && next.percent > before.percent)
     }
 
     /** The panel tile's tap: any limit on (this one or the Thor's own 80%) goes off, else the last limit comes back. */
@@ -163,24 +173,23 @@ class ChargeLimiter internal constructor(
     @Synchronized fun onLidSeparationRestored() {
         if (pendingReleaseAfterLid) {
             pendingReleaseAfterLid = false
-            val controls = runtime.controls
-            runtime.prefs.writeAsync { controls.setChargingSeparation(false) }
+            enqueueWrite { writeSeparation(false) }
             return
         }
         if (_cap.value != ChargeCap.OFF) {
-            readBatterySticky()?.let(::onBattery)
+            readBatterySticky()?.let { onBattery(it) }
         }
     }
 
     private fun showOnTile() = showCap(_cap.value.percent)
 
-    private fun follow() {
+    private fun follow(raised: Boolean = false) {
         val want = _cap.value != ChargeCap.OFF
         if (want && !registered) {
             registered = true
-            (app.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: readBatterySticky())?.let(::onBattery)
+            (app.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: readBatterySticky())?.let { onBattery(it) }
         } else if (want && registered) {
-            readBatterySticky()?.let(::onBattery)
+            readBatterySticky()?.let { onBattery(it, raised) }
         } else if (!want) {
             if (registered) {
                 registered = false
@@ -199,7 +208,7 @@ class ChargeLimiter internal constructor(
         }
     }
 
-    @Synchronized internal fun onBattery(intent: Intent) {
+    @Synchronized internal fun onBattery(intent: Intent, raised: Boolean = false) {
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).takeIf { it > 0 } ?: 100
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         if (level < 0) return
@@ -209,9 +218,11 @@ class ChargeLimiter internal constructor(
             directPower = readDirectPower(),
         )
         val wasEngaged = state.engaged
-        val (next, action) = LimitRule.step(_cap.value.percent, state, now)
-        if (wasEngaged && !next.engaged && action == LimitAction.NONE && !now.directPower) {
-            // Direct Power was already off (e.g. temporarily held off by LidGuard) when the limiter released ownership.
+        val limit = _cap.value.percent
+        val (next, action) = if (raised && limit != null) LimitRule.raised(limit, state, now) else LimitRule.step(limit, state, now)
+        if (wasEngaged && !next.engaged && action == LimitAction.NONE && !now.directPower && lidHoldsOff()) {
+            // The lid turns it back on when it opens, and the limiter no longer owns it then. Off for any other reason,
+            // the player turned it off, and what they turn on later is theirs.
             pendingReleaseAfterLid = true
         }
         if (next != state) {

@@ -268,7 +268,7 @@ class PowerNavigationUiTest {
                 Column(Modifier.verticalScroll(rememberScrollState())) { OverlayPage(core, st) }
             }
         }
-        rule.onNodeWithText("Quick menu & controller shortcut").assertExists()
+        rule.onNodeWithText("Quick menu").assertExists()
         click("This game")
         rule.waitUntil(3000) { settings.quickMenuScope == QuickMenuScope.THIS_GAME }
     }
@@ -284,11 +284,11 @@ class PowerNavigationUiTest {
             }
         }
         assertFalse(overlays.previewing.value)
-        click("Position preview")
+        click("Move")
         assertTrue(overlays.previewing.value)
         click("Done")
         assertFalse(overlays.previewing.value)
-        click("Position preview")
+        click("Move")
         assertTrue(overlays.previewing.value)
         shown = false
         rule.waitForIdle()

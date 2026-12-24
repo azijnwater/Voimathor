@@ -114,7 +114,7 @@ class CaptureLoopsTest {
         val clock = FakeClock()
         val encoder = FakeEncoder(clock)
         val sink = RecordingSink()
-        val loop = DrainLoop(Track.VIDEO, encoder, sink, clock.now, KeyframePacer(), StallWatch(3_000_000_000L))
+        val loop = DrainLoop(Track.VIDEO, encoder, sink, clock.now, KeyframePacer())
         for (i in 1..100) { // 10 s
             encoder.outputs += buffer(i, i * 100_000L)
             loop.step()
@@ -271,21 +271,11 @@ class CaptureLoopsTest {
     @Test fun noSourcesGivesFalse() {
         val platform = FakeAudioPlatform(loopback = null, mic = null)
         assertFalse(AudioCapture(platform, withMic = true, RecordingSink()).start())
-        assertEquals(0, platform.encodersOpened)
-    }
-
-    @Test fun encoderFailureReleasesTheSourcesAndUnregistersThePolicy() {
-        val events = mutableListOf<String>()
-        val loopback = FakeSource(events = events, name = "loopback and policy")
-        val mic = FakeSource(events = events, name = "mic")
-        val platform = FakeAudioPlatform(loopback, mic, encoder = null)
-        assertFalse(AudioCapture(platform, withMic = true, RecordingSink()).start())
-        assertEquals(listOf("loopback and policy closed", "mic closed"), events)
     }
 
     @Test fun aMicAloneIsEnoughForAudio() {
         val clock = FakeClock()
-        val capture = AudioCapture(FakeAudioPlatform(null, FakeSource(clock = clock), FakeEncoder(clock)), withMic = true, RecordingSink(), clock.now, clock.sleep)
+        val capture = AudioCapture(FakeAudioPlatform(null, FakeSource(clock = clock)), withMic = true, RecordingSink(), clock.now, clock.sleep)
         assertTrue(capture.start())
         capture.stop()
     }
@@ -298,38 +288,20 @@ class CaptureLoopsTest {
         assertEquals(0, platform.micsOpened)
     }
 
-    @Test fun aRunningSourceErrorStopsAudioAndLeavesTheSinkUntouched() {
-        val events = Collections.synchronizedList(mutableListOf<String>())
-        val loopback = FakeSource(events = events, name = "loopback and policy")
-        val encoder = FakeEncoder(events = events)
-        val sink = RecordingSink()
-        val capture = AudioCapture(FakeAudioPlatform(loopback, null, encoder), withMic = false, sink, sleepNs = { Thread.sleep(1) })
-        assertTrue(capture.start())
-        loopback.error = IllegalStateException("record died")
-        val deadline = System.currentTimeMillis() + 2_000
-        while (events.size < 2 && System.currentTimeMillis() < deadline) Thread.sleep(10)
-        assertEquals(listOf("loopback and policy closed", "encoder closed"), events)
-        assertTrue(sink.failures.isEmpty())
-        capture.stop()
-        assertEquals(1, encoder.closed)
-    }
-
     @Test fun audioStopTwiceAndAfterAFailedStartIsHarmless() {
         val failed = AudioCapture(FakeAudioPlatform(null, null), withMic = false, RecordingSink())
         failed.start()
         failed.stop()
         failed.stop()
         val loopback = FakeSource()
-        val encoder = FakeEncoder()
-        val running = AudioCapture(FakeAudioPlatform(loopback, null, encoder), withMic = false, RecordingSink(), sleepNs = { Thread.sleep(1) })
+        val running = AudioCapture(FakeAudioPlatform(loopback, null), withMic = false, RecordingSink(), sleepNs = { Thread.sleep(1) })
         assertTrue(running.start())
         running.stop()
         running.stop()
         assertEquals(1, loopback.closed)
-        assertEquals(1, encoder.closed)
     }
 
-    // Raw PCM audio feed & capture (deferred AAC encoding)
+    // Raw PCM audio feed and capture
 
     @Test fun rawAudioFeedEmitsFormatOncePacksLittleEndianAndSkipsSilentTicks() {
         val clock = FakeClock()
@@ -384,15 +356,14 @@ class CaptureLoopsTest {
         }
     }
 
-    @Test fun rawPcmAudioCaptureNeverOpensEncoderAndStopsCleanlyOnSourceError() {
+    @Test fun aRunningSourceErrorStopsAudioAndLeavesTheSinkUntouched() {
         val events = Collections.synchronizedList(mutableListOf<String>())
         val loopback = FakeSource(events = events, name = "loopback").apply { fill = 1 }
-        val platform = FakeAudioPlatform(loopback, mic = null, encoder = null)
+        val platform = FakeAudioPlatform(loopback, mic = null)
         val sink = RecordingSink()
-        val capture = AudioCapture(platform, withMic = false, sink, sleepNs = { Thread.sleep(1) }, rawPcm = true)
+        val capture = AudioCapture(platform, withMic = false, sink, sleepNs = { Thread.sleep(1) })
 
         assertTrue(capture.start())
-        assertEquals("rawPcm mode must never open an AAC encoder", 0, platform.encodersOpened)
 
         val sampleDeadline = System.currentTimeMillis() + 2_000
         while (synchronized(sink) { sink.samples.isEmpty() } && System.currentTimeMillis() < sampleDeadline) {
@@ -408,7 +379,6 @@ class CaptureLoopsTest {
         assertTrue(sink.failures.isEmpty())
         capture.stop()
         assertEquals(1, loopback.closed)
-        assertEquals(0, platform.encodersOpened)
     }
 
     @Test fun rawAudioFeedBurstAfterSilenceDoesNotStampInThePast() {
@@ -448,10 +418,9 @@ class CaptureLoopsTest {
 
         val loopback = FakeSource(channels = 2)
         val audioPlatform = FakeAudioPlatform(loopback, mic = null)
-        val audio = AudioCapture(audioPlatform, withMic = false, sink = RecordingSink(), rawPcm = false)
+        val audio = AudioCapture(audioPlatform, withMic = false, sink = RecordingSink())
         audio.stop()
         assertFalse(audio.start())
-        assertEquals(0, audioPlatform.encodersOpened)
         assertEquals(0, audioPlatform.micsOpened)
     }
 
@@ -503,15 +472,11 @@ class CaptureLoopsTest {
     private class FakeAudioPlatform(
         private val loopback: PcmSource?,
         private val mic: PcmSource?,
-        private val encoder: Encoder? = FakeEncoder(),
     ) : AudioPlatform {
-        var encodersOpened = 0
         var micsOpened = 0
 
         override fun openLoopback() = loopback
 
         override fun openMic() = mic.also { micsOpened++ }
-
-        override fun openEncoder() = encoder.also { encodersOpened++ }
     }
 }

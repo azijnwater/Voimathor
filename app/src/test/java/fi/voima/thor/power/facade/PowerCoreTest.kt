@@ -84,11 +84,12 @@ class PowerCoreTest {
     private val engine = FakeEngine()
     private val env = FakeEnv()
     private val game = MutableStateFlow<String?>(null)
+    private val helper = MutableStateFlow<HelperStatus>(HelperStatus.Stopped)
     private val auto = MutableStateFlow<AutoStatus?>(null)
     private val tables = MutableStateFlow<Tables?>(Tables.read(FakeThor.fs()))
     private var firstStarts = 0
     private val core = PowerCore(
-        store, engine, env, MutableStateFlow(HelperStatus.Stopped), auto, game, tables,
+        store, engine, env, helper, auto, game, tables,
         MutableStateFlow(PowerSample(fanPercent = 40)), CoroutineScope(Dispatchers.Unconfined), { firstStarts++ },
     )
 
@@ -229,7 +230,7 @@ class PowerCoreTest {
     @Test fun tileCyclesTheFiveModes() {
         val seen = generateSequence(PowerMode.AUTO) { PowerTile.next(it) }.take(6).toList()
         assertEquals(
-            listOf(PowerMode.AUTO, PowerMode.MAX, PowerMode.BALANCED, PowerMode.BATTERY_SAVER, PowerMode.CUSTOM, PowerMode.AUTO),
+            listOf(PowerMode.AUTO, PowerMode.BATTERY_SAVER, PowerMode.BALANCED, PowerMode.MAX, PowerMode.CUSTOM, PowerMode.AUTO),
             seen,
         )
     }
@@ -237,7 +238,7 @@ class PowerCoreTest {
     @Test fun panelDelegateMapsBothWays() {
         val vendor = MutableStateFlow<Int?>(5)
         val panel = PanelDelegate(core, vendor, CoroutineScope(Dispatchers.Unconfined))
-        assertEquals(listOf(1, 2, 0, 3, 4), panel.performanceOptions.map { it.id })
+        assertEquals(listOf(1, 3, 0, 2, 4), panel.performanceOptions.map { it.id })
         assertEquals(PanelIds.AUTO, panel.performanceMode.value)
         assertEquals(5, panel.fanMode.value)
         vendor.value = 1
@@ -260,7 +261,7 @@ class PowerCoreTest {
         panel.setFanMode(8)
         assertEquals(FanMode.BALANCED, store.value.fanMode)
         assertEquals(
-            listOf("Auto", "Performance", "Balanced", "Quiet", "Fixed speed", "Thor's own", "Off"),
+            listOf("Auto", "Quiet", "Balanced", "Performance", "Your own speed", "Thor's own", "Off"),
             panel.fanOptions.map { it.label },
         )
         panel.setCustomFanSpeed(65)
@@ -466,5 +467,15 @@ class PowerCoreTest {
         env.grants = Grants(usageAccess = true, overlay = true)
         assertNull(core.onResume())
         assertFalse("onResume must not flip overlay on after replaceSettings", store.value.overlay)
+    }
+
+    @Test fun openingVoimathorAsksForAHelperThatGaveUp() {
+        assertTrue(core.start())
+        core.onResume()
+        assertFalse("nothing to do while it isn't down", "changed" in engine.calls)
+        helper.value = HelperStatus.NotRunning("Root helper is not running")
+        core.state.await { it.helper is HelperStatus.NotRunning }
+        core.onResume()
+        assertTrue("changed" in engine.calls)
     }
 }
