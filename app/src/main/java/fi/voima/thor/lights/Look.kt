@@ -158,17 +158,22 @@ data class Look(
     }
 }
 
-data class Preset(val id: String, private val ownName: String, val look: Look, @StringRes private val builtInName: Int = 0) {
+data class Preset(val id: String, internal val storedName: String, val look: Look, @StringRes private val builtInName: Int = 0) {
     val builtIn: Boolean get() = builtInName != 0
 
-    /** The app names the built-ins, in its language now; the player named the rest. */
-    val name: String get() = if (builtIn) str(builtInName) else ownName
+    /** The app names the built-ins and the colours it moved over, in its language now; the player named the rest. */
+    val name: String get() = when {
+        builtIn -> str(builtInName)
+        storedName == Presets.MY_COLOURS -> str(R.string.my_colours)
+        else -> storedName
+    }
 
-    fun renamed(name: String) = copy(ownName = name)
+    fun renamed(name: String) = copy(storedName = name)
 }
 
 object Presets {
     const val MAX_OWN = 12
+    /** Stored like this in every language. */
     const val MY_COLOURS = "My colours"
 
     private fun builtIn(id: String, @StringRes name: Int, look: Look) = Preset("builtin:$id", "", look, name)

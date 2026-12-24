@@ -201,7 +201,7 @@ private fun LanguageRows() {
     }
     val inUse by Words.language.collectAsState()
     if (AppLanguage.of(inUse) == AppLanguage.CHINESE) {
-        SettingRow(str(R.string.translation_is_experimental), str(R.string.tell_us_what_reads_wrong), onClick = {
+        SettingRow(str(R.string.translation), str(R.string.tell_us_what_reads_wrong), onClick = {
             ctx.openOther(str(R.string.no_browser)) { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TRANSLATION_FEEDBACK))) }
         }, icon = Icons.Rounded.Translate) { ActionPill(str(R.string.report)) }
     }

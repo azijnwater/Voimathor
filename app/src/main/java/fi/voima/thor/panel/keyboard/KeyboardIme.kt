@@ -1,23 +1,36 @@
 package fi.voima.thor.panel.keyboard
 
+import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.os.ResultReceiver
+import android.os.SystemClock
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
+import fi.voima.thor.core.Thor
 
 /**
- * Lets the bottom screen's keyboard put text into the field on the top screen. It draws nothing: Android asks it for a
- * keyboard and hears when the field is done, and [KeyboardHost] opens and closes the real one. Where that can't open,
- * it hands the field to the player's own input method.
+ * Lets the bottom screen's keyboard put text into the field on the top screen. For that it draws nothing: Android asks it
+ * for a keyboard and hears when the field is done, and [KeyboardHost] opens and closes the real one. A field on the bottom
+ * screen gets the keys in the input method's own window, so Android moves the app out from under them. Where neither can
+ * open, it hands the field to the player's own input method.
  */
 class KeyboardIme : InputMethodService() {
+    /** The field that asked last is on the bottom screen, and ours takes it. */
+    private var showsKeys = false
+    private var keys: KeyboardView? = null
+    private var keysOf: KeyboardHost? = null
+    private var metaState = 0
+
     override fun onCreate() {
         super.onCreate()
         current = this
     }
 
     override fun onDestroy() {
+        putKeysAway()
         if (current === this) {
             current = null
             KeyboardHost.current?.onFieldChanged(null)
@@ -27,10 +40,12 @@ class KeyboardIme : InputMethodService() {
 
     override fun onCreateInputMethodInterface(): AbstractInputMethodImpl = object : InputMethodImpl() {
         override fun showSoftInput(flags: Int, resultReceiver: ResultReceiver?) {
-            super.showSoftInput(flags, resultReceiver)
             val host = KeyboardHost.current
             // With a physical keyboard connected, Android's own setting may say that nothing should open.
-            if (host?.isOpen != true && !super@KeyboardIme.onEvaluateInputViewShown()) return
+            val wanted = host?.isOpen == true || super@KeyboardIme.onEvaluateInputViewShown()
+            showsKeys = wanted && screen == Thor.BOTTOM_DISPLAY && host?.takesBottomField() == true
+            super.showSoftInput(flags, resultReceiver)
+            if (!wanted || showsKeys) return
             if (host == null || !host.onKeyboardAsked(this@KeyboardIme)) handOver()
         }
 
@@ -53,6 +68,54 @@ class KeyboardIme : InputMethodService() {
         KeyboardHost.current?.onFieldChanged(this)
     }
 
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        val host = KeyboardHost.current ?: return
+        val v = keys?.takeIf { keysOf === host } ?: host.keysFor(this).also {
+            keys = it
+            keysOf = host
+            setInputView(it)
+        }
+        host.onKeysShown(this, v)
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        super.onFinishInputView(finishingInput)
+        putKeysAway()
+    }
+
+    /** Android's own row under the keys, with the arrow that closes them. */
+    fun colorRowBelow(look: KeyboardLook) {
+        val w = window?.window ?: return
+        w.isNavigationBarContrastEnforced = false
+        w.navigationBarColor = look.background
+        val light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        w.insetsController?.setSystemBarsAppearance(if (Color.luminance(look.background) > 0.5f) light else 0, light)
+    }
+
+    private fun putKeysAway() {
+        metaState = 0
+        keys?.let { keysOf?.onKeysGone(it) }
+    }
+
+    /** A key for the app on the bottom screen. The virtual keyboard's would go to the screen that has the focus. */
+    fun sendKey(scan: Int, down: Boolean) {
+        val code = KeyCodes.of(scan) ?: return
+        val meta = when (scan) {
+            Scan.CTRL -> KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+            Scan.SHIFT -> KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+            else -> 0
+        }
+        metaState = if (down) metaState or meta else metaState and meta.inv()
+        val now = SystemClock.uptimeMillis()
+        currentInputConnection?.sendKeyEvent(
+            KeyEvent(
+                now, now, if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP, code, 0, metaState,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE,
+            ),
+        )
+    }
+
     override fun onFinishInput() {
         KeyboardHost.current?.onFieldChanged(null)
     }
@@ -64,6 +127,7 @@ class KeyboardIme : InputMethodService() {
 
     /** Back closes a keyboard that opened by itself before it does anything in the app, as Android's own does. */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (isInputViewShown) return super.onKeyDown(keyCode, event)
         if (keyCode == KeyEvent.KEYCODE_BACK && KeyboardHost.current?.takesBack == true) {
             event.startTracking()
             return true
@@ -72,6 +136,7 @@ class KeyboardIme : InputMethodService() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (isInputViewShown) return super.onKeyUp(keyCode, event)
         if (keyCode == KeyEvent.KEYCODE_BACK && event.isTracking && !event.isCanceled && KeyboardHost.current?.takesBack == true) {
             requestHideSelf(0)
             return true
@@ -82,7 +147,7 @@ class KeyboardIme : InputMethodService() {
     override fun onCreateInputView(): View? = null
     override fun onEvaluateInputViewShown(): Boolean {
         super.onEvaluateInputViewShown()
-        return false
+        return showsKeys
     }
     override fun onEvaluateFullscreenMode(): Boolean = false
 
@@ -91,4 +156,31 @@ class KeyboardIme : InputMethodService() {
         @Volatile var current: KeyboardIme? = null
             private set
     }
+}
+
+/** Android's key codes for the scan codes the layouts use. */
+internal object KeyCodes {
+    private val signs = mapOf(
+        '-' to KeyEvent.KEYCODE_MINUS, '=' to KeyEvent.KEYCODE_EQUALS, '[' to KeyEvent.KEYCODE_LEFT_BRACKET,
+        ']' to KeyEvent.KEYCODE_RIGHT_BRACKET, ';' to KeyEvent.KEYCODE_SEMICOLON, '\'' to KeyEvent.KEYCODE_APOSTROPHE,
+        '`' to KeyEvent.KEYCODE_GRAVE, '\\' to KeyEvent.KEYCODE_BACKSLASH, ',' to KeyEvent.KEYCODE_COMMA,
+        '.' to KeyEvent.KEYCODE_PERIOD, '/' to KeyEvent.KEYCODE_SLASH, ' ' to KeyEvent.KEYCODE_SPACE,
+    )
+    private val codes: Map<Int, Int> = buildMap {
+        ('a'..'z').forEach { put(Scan.of(it)!!.first, KeyEvent.KEYCODE_A + (it - 'a')) }
+        ('0'..'9').forEach { put(Scan.of(it)!!.first, KeyEvent.KEYCODE_0 + (it - '0')) }
+        signs.forEach { (c, code) -> put(Scan.of(c)!!.first, code) }
+        put(Scan.ESC, KeyEvent.KEYCODE_ESCAPE)
+        put(Scan.TAB, KeyEvent.KEYCODE_TAB)
+        put(Scan.ENTER, KeyEvent.KEYCODE_ENTER)
+        put(Scan.BACKSPACE, KeyEvent.KEYCODE_DEL)
+        put(Scan.CTRL, KeyEvent.KEYCODE_CTRL_LEFT)
+        put(Scan.SHIFT, KeyEvent.KEYCODE_SHIFT_LEFT)
+        put(Scan.LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
+        put(Scan.RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
+        put(Scan.UP, KeyEvent.KEYCODE_DPAD_UP)
+        put(Scan.DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
+    }
+
+    fun of(scan: Int): Int? = codes[scan]
 }

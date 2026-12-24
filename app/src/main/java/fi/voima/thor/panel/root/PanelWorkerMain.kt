@@ -191,6 +191,7 @@ object PanelWorkerMain {
         IBinder::class.java,
         String::class.java,
     )
+    private val amPeekService = CachedMethod("peekService", Intent::class.java, String::class.java, String::class.java)
     private val amRemoveContentProviderExternalAsUser = CachedMethod(
         "removeContentProviderExternalAsUser",
         String::class.java,
@@ -650,6 +651,12 @@ object PanelWorkerMain {
                     reply?.writeInt(result)
                     return true
                 }
+                WorkerProtocol.TX_RUNNING_SERVICE -> {
+                    val service = runningService(data.readString(), data.readString())
+                    reply?.writeNoException()
+                    reply?.writeStrongBinder(service)
+                    return true
+                }
                 WorkerProtocol.TX_FOCUS_TOP_SCREEN -> {
                     val result = focusTopScreen()
                     reply?.writeNoException()
@@ -853,6 +860,13 @@ object PanelWorkerMain {
         }
         return fresh
     }
+
+    /** Root passes the check that closes the service to apps. Only what others already bound with the same intent is found. */
+    private fun runningService(action: String?, component: String?): IBinder? = runCatching {
+        val am = getServiceInterface("activity", "android.app.IActivityManager") ?: error("activity service unavailable")
+        val intent = Intent(action).setComponent(ComponentName.unflattenFromString(component.orEmpty()))
+        amPeekService.require(am.javaClass).invoke(am, intent, null, "com.android.shell") as? IBinder
+    }.onFailure { Log.w(TAG, "running service $component", it) }.getOrNull()
 
     private fun getServiceInterface(serviceName: String, interfaceName: String): Any? {
         val cacheKey = "$serviceName#$interfaceName"

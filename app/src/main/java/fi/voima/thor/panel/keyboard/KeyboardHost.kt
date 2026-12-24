@@ -66,6 +66,10 @@ class KeyboardHost(
     private val startedAt = SystemClock.elapsedRealtime()
 
     private var view: KeyboardView? = null
+
+    /** The keys in the input method's own window while they show, for a field on the bottom screen. Never along with [view]. */
+    private var lowKeys: KeyboardView? = null
+    private val shownKeys: KeyboardView? get() = view ?: lowKeys
     private var windowManager: WindowManager? = null
     private var leaving: KeyboardView? = null
     private val sizeWatch: DisplaySizeWatch = DisplaySizeWatch(context.getSystemService(DisplayManager::class.java), Thor.BOTTOM_DISPLAY, THOR_SIZE) { w, h ->
@@ -163,7 +167,7 @@ class KeyboardHost(
             // The app answers this one after everything typed before it, and it may take its time.
             io.execute {
                 val text = runCatching { c.getTextBeforeCursor(TEXT_BEFORE, 0)?.toString() }.getOrNull()
-                main.post { if (isOpen) then(text) }
+                main.post { if (shownKeys != null) then(text) }
             }
         }
 
@@ -171,7 +175,7 @@ class KeyboardHost(
     }
 
     private val typist: Typist = Typist(sink) {
-        view?.refresh()
+        shownKeys?.refresh()
         askForWords()
     }
 
@@ -198,7 +202,7 @@ class KeyboardHost(
                 return KeyTimer.Cancel { main.removeCallbacks(run) }
             }
         },
-        onChange = { view?.refresh() },
+        onChange = { shownKeys?.refresh() },
     )
 
     private val pad = TouchpadGestures(object : PointerSink {
@@ -243,6 +247,7 @@ class KeyboardHost(
 
     private fun open(mode: KeyboardMode, player: Boolean): Boolean {
         val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Thor.BOTTOM_DISPLAY) ?: return false
+        lowKeys?.let(::onKeysGone)
         finishLeaving()
         Words.recheck()
         val on = context.applicationContext.createDisplayContext(display)
@@ -279,12 +284,12 @@ class KeyboardHost(
     private fun lookOf(on: Context, state: ThorPanelUiState) = KeyboardLook(on, state.palette, state.style, state.font)
 
     /** A new theme, style, font or language shows at once; the keys that are down stay down. */
-    private fun followTheme(v: KeyboardView) {
+    private fun followTheme(v: KeyboardView, onLook: (KeyboardLook) -> Unit = {}) {
         themeJob?.cancel()
         themeJob = runtime.scope.launch {
             combine(runtime.uiState.distinctUntilChangedBy { Triple(it.palette, it.style, it.font) }, Words.language) { state, _ -> state }
                 .drop(1)
-                .collect { v.look = lookOf(v.context, it) }
+                .collect { v.look = lookOf(v.context, it).also(onLook) }
         }
     }
 
@@ -316,8 +321,11 @@ class KeyboardHost(
         }
     }
 
-    /** Closes it, lets go of every key and gives the player's input method back. */
-    fun close(why: String, animate: Boolean = true) {
+    /**
+     * Closes it, lets go of every key and gives the player's input method back. Without [hideField] Android still wants a
+     * keyboard for the field.
+     */
+    fun close(why: String, animate: Boolean = true, hideField: Boolean = true) {
         val v = view ?: return
         PanelEvents.record("Keyboard", why)
         v.release()
@@ -333,7 +341,7 @@ class KeyboardHost(
         suggester?.close()
         suggester = null
         // Android would show the player's own keyboard for the field as soon as it is back.
-        KeyboardIme.current?.requestHideSelf(0)
+        if (hideField) KeyboardIme.current?.requestHideSelf(0)
         val ended = link
         link = null
         waiting.clear()
@@ -350,6 +358,10 @@ class KeyboardHost(
     }
 
     private fun send(type: Int, a: Int, b: Int) {
+        if (lowKeys != null) {
+            if (type == KeyboardRecord.KEY) KeyboardIme.current?.sendKey(a, down = b == 1)
+            return
+        }
         val l = link
         if (l != null) l.send(type, a, b) else if (isOpen && waiting.size < WAITING_LIMIT) waiting.add(intArrayOf(type, a, b))
     }
@@ -367,7 +379,7 @@ class KeyboardHost(
     internal fun onKeyboardAsked(ime: KeyboardIme): Boolean {
         main.removeCallbacks(closeSoon)
         if (ime.screen == Thor.BOTTOM_DISPLAY) {
-            // Ours would cover the very field it types into.
+            // The window over the whole screen would cover the very field it types into.
             if (isOpen) close("closed: the text field is on the bottom screen")
             lend()
             return false
@@ -384,6 +396,40 @@ class KeyboardHost(
         if (runtime.keyboardForTextFields && conditions().ready && open(KeyboardMode.TYPE, player = false)) return true
         lend()
         return false
+    }
+
+    /** Whether the keys can show for a field on the bottom screen. The window over the whole screen makes room for them. */
+    internal fun takesBottomField(): Boolean {
+        if (!runtime.keyboardForTextFields || !conditions().ready) return false
+        main.removeCallbacks(closeSoon)
+        if (isOpen) close("closed: the text field is on the bottom screen", hideField = false)
+        return true
+    }
+
+    internal fun keysFor(ime: KeyboardIme) =
+        KeyboardView(ime, lookOf(ime, runtime.uiState.value), typist, { touches }, pad, low = true)
+
+    internal fun onKeysShown(ime: KeyboardIme, v: KeyboardView) {
+        if (isOpen || lowKeys === v) return
+        lowKeys = v
+        Words.recheck()
+        v.look = lookOf(ime, runtime.uiState.value).also(ime::colorRowBelow)
+        followTheme(v, ime::colorRowBelow)
+        onFieldChanged(ime)
+        v.refresh()
+        PanelEvents.record("Keyboard", "opened for a text field on the bottom screen")
+    }
+
+    internal fun onKeysGone(v: KeyboardView) {
+        if (lowKeys !== v) return
+        v.release()
+        lowKeys = null
+        main.removeCallbacks(fieldGone)
+        themeJob?.cancel()
+        themeJob = null
+        typist.forget()
+        suggester?.close()
+        suggester = null
     }
 
     /** The player's own input method takes this field, and ours comes back when it is done. */
@@ -412,7 +458,7 @@ class KeyboardHost(
     }
 
     internal fun onFieldChanged(ime: KeyboardIme?) {
-        if (!isOpen) return
+        if (shownKeys == null) return
         main.removeCallbacks(fieldGone)
         val info = ime?.currentInputEditorInfo?.takeIf { ime.currentInputStarted }
         if (info == null) {
@@ -433,7 +479,7 @@ class KeyboardHost(
     private val fieldGone = Runnable { typist.start(TextFieldInfo(), "") }
 
     internal fun onCursorMoved(start: Int, end: Int) {
-        if (!isOpen) return
+        if (shownKeys == null) return
         selecting = start != end
         if (typist.field.secret) {
             cursor = end
@@ -451,7 +497,7 @@ class KeyboardHost(
         // The app answers this one, and it may take its time.
         io.execute {
             val text = runCatching { connection.getTextBeforeCursor(TEXT_BEFORE, 0)?.toString() }.getOrNull() ?: return@execute
-            main.post { if (number == textRequest && isOpen) typist.textBefore(text) }
+            main.post { if (number == textRequest && shownKeys != null) typist.textBefore(text) }
         }
     }
 
@@ -465,10 +511,10 @@ class KeyboardHost(
     }
 
     private fun askForWords() {
-        if (!isOpen || view?.mode != KeyboardMode.TYPE || !typist.field.suggest) return
+        if (shownKeys?.mode != KeyboardMode.TYPE || !typist.field.suggest) return
         val word = typist.word
         if (word.isEmpty() && suggester == null) return
-        val s = suggester ?: Suggester(context) { w, words -> if (isOpen) typist.suggest(w, words) }.also { suggester = it }
+        val s = suggester ?: Suggester(context) { w, words -> if (shownKeys != null) typist.suggest(w, words) }.also { suggester = it }
         s.ask(word)
     }
 
@@ -637,6 +683,7 @@ class KeyboardHost(
 
     fun destroy() {
         close("closed: the panel service stopped", animate = false)
+        lowKeys?.let(::onKeysGone)
         finishLeaving()
         main.removeCallbacks(checkLentField)
         context.contentResolver.unregisterContentObserver(selectionObserver)

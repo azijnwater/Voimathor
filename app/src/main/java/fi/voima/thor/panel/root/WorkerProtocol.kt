@@ -8,7 +8,7 @@ import android.os.IBinder
  */
 object WorkerProtocol {
     const val DESCRIPTOR: String = "fi.voima.thor.panel.root.IPanelWorker"
-    const val PROTOCOL_VERSION: Int = 6
+    const val PROTOCOL_VERSION: Int = 7
 
     const val TX_PING: Int = IBinder.FIRST_CALL_TRANSACTION + 0
     const val TX_REGISTER_CLIENT: Int = IBinder.FIRST_CALL_TRANSACTION + 1
@@ -56,6 +56,9 @@ object WorkerProtocol {
 
     /** Gives the keyboard focus to the app on the top screen when an app on the bottom one has it. */
     const val TX_FOCUS_TOP_SCREEN: Int = IBinder.FIRST_CALL_TRANSACTION + 37
+
+    /** The binder of a service that already runs, for one Android closes to other apps. Takes the action and the component. */
+    const val TX_RUNNING_SERVICE: Int = IBinder.FIRST_CALL_TRANSACTION + 38
 
     const val DISPLAY_WAKE_CALLBACK_DESCRIPTOR: String = "fi.voima.thor.panel.root.IDisplayWakeCallback"
     const val TX_ON_DISPLAY_WAKE_KEY: Int = IBinder.FIRST_CALL_TRANSACTION + 1

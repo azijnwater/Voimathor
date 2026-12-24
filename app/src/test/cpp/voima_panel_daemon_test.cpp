@@ -34,6 +34,7 @@ struct Fakes {
     bool resumeReturns = true;
     bool tccRunning = false;
     int tccDelayMs = 0;
+    bool broadcastWaits = false;
     std::thread::id tccThread;
 } fakes;
 
@@ -87,6 +88,12 @@ bool fakeTccRunning(DaemonContext&) {
     return fakes.tccRunning;
 }
 
+bool fakeBroadcastWaits(DaemonContext&) {
+    record("broadcast-check");
+    std::lock_guard<std::mutex> l(fakes.mu);
+    return fakes.broadcastWaits;
+}
+
 void resetFakes() {
     std::lock_guard<std::mutex> l(fakes.mu);
     fakes.log.clear();
@@ -97,6 +104,7 @@ void resetFakes() {
     fakes.resumeReturns = true;
     fakes.tccRunning = false;
     fakes.tccDelayMs = 0;
+    fakes.broadcastWaits = false;
 }
 
 std::vector<std::string> logSnapshot() {
@@ -127,6 +135,7 @@ struct Harness {
         ctx.resumeOp = fakeResume;
         ctx.restoreOp = fakeRestore;
         ctx.tccRunningOp = fakeTccRunning;
+        ctx.broadcastWaitsOp = fakeBroadcastWaits;
         ctx.stockPkg = "com.example.nonexistent.stock";
         ctx.wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
         ctx.suppressionActive = true;
@@ -335,6 +344,35 @@ void testAnOrderedBroadcastKeepsStockRunningUntilItsEnd() {
     CHECK(left() > 10'000);
     CHECK(setStockFrozenForBroadcast(h.ctx, true));
     CHECK(left() == -1);
+}
+
+// Android gives each app a minute for its start-up broadcast; stopped, stock would use up all of it.
+void testABootBroadcastDoesNotWaitForStoppedStock() {
+    const std::string pkg = "com.odin.dualscreen.assistant";
+    CHECK(isBroadcastWith("    curApp=ProcessRecord{4c3b72e 4447:com.odin.dualscreen.assistant/1000}\n", pkg));
+    CHECK(!isBroadcastWith("    curApp=ProcessRecord{4c3b72e 4447:com.odin.dualscreen.assistant.other/1000}\n", pkg));
+    CHECK(!isBroadcastWith("    curApp=ProcessRecord{1 2:com.a/1000}\n  app=4447:com.odin.dualscreen.assistant/1000\n", pkg));
+    CHECK(!isBroadcastWith("", pkg));
+
+    Harness h;
+    int64_t now = kBootBroadcastMs - 1'000;
+    h.ctx.everRegistered = true;
+    h.ctx.bootCheckAtMs = now;
+    tickTimers(h.ctx, now);
+    CHECK(waitForLog("broadcast-check"));
+    sleepMs(50);
+    CHECK(countLog("suppress-start") == 0);
+    {
+        std::lock_guard<std::mutex> l(fakes.mu);
+        fakes.broadcastWaits = true;
+    }
+    tickTimers(h.ctx, now + 1);  // Not due yet.
+    sleepMs(50);
+    CHECK(countLog("broadcast-check") == 1);
+    tickTimers(h.ctx, now + kBootCheckIntervalMs);
+    CHECK(waitForLog("suppress-start"));
+    // That was the last one: from here on the daemon doesn't wake up for it.
+    CHECK(h.ctx.bootCheckAtMs == 0);
 }
 
 // Before setup is finished, and with the takeover off, AYN's panel is the player's only one: it must keep running.
@@ -1015,6 +1053,7 @@ int main() {
     testRefreezeRepliesWithoutWaitingForVerification();
     testRefreezeSkipsVerificationWhenSuppressionOff();
     testAnOrderedBroadcastKeepsStockRunningUntilItsEnd();
+    testABootBroadcastDoesNotWaitForStoppedStock();
     testRefreezeStopsStockOnlyWhileItIsTakenOver();
     testWorkerStopReleasesWaiters();
     testRequestAfterWorkerExitDoesNotHang();

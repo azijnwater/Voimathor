@@ -1,5 +1,37 @@
 [
   {
+    "version": "1.3.7",
+    "nightly": true,
+    "Fixes": [
+      {
+        "text": "Shortcuts replace what the button did on AYN's newest update (492) too."
+      },
+      {
+        "text": "The bottom panel stays closed on the lock screen."
+      },
+      {
+        "text": "Our keyboard opens for text fields on both screens, and Google's no longer takes its place."
+      },
+      {
+        "text": "The keyboard shows the small digits on its letters only when there is no number row."
+      },
+      {
+        "text": "Panel tiles follow changes made somewhere else while the panel is open."
+      },
+      {
+        "text": "The frame rate choices follow a switch between 60 and 120 Hz right away.",
+        "open": "power"
+      },
+      {
+        "text": "Last sleep names the lid when opening it woke the Thor.",
+        "open": "sleep"
+      },
+      {
+        "text": "No more cut-off texts on the bottom screen and in setup."
+      }
+    ]
+  },
+  {
     "version": "1.3.6",
     "nightly": true,
     "New": [
@@ -111,7 +143,7 @@
         "text": "Auto recognises frame generation and shows the game's real frame rate."
       },
       {
-        "text": "Simplified Chinese (简体中文), as an experiment. Tell us on GitHub if something reads wrong."
+        "text": "Use Voimathor in Simplified Chinese (简体中文)."
       }
     ],
     "Changes": [

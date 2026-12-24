@@ -1,4 +1,5 @@
 {
+  "1.3.7": "On AYN’s newest update (492), your shortcut buttons stay out of the game again. The bottom panel also stays closed on the lock screen.",
   "1.3.6": "Pick what any button does when you press it, hold it or press it twice. The app has its own scenes too, and Voima travels along.",
   "1.3.5": {
     "summary": "Turn the bottom screen into a keyboard and touchpad, and arrange your panel by dragging.",
@@ -8,7 +9,7 @@
       "Make your own pages of tiles.",
       "Swap Screens can leave your launcher, or any app you pick, where it is.",
       "See your game’s real frame rate when it uses frame generation. The bottom panel shows FG 2x or 3x.",
-      "Use Voimathor in Simplified Chinese. It’s an experiment, so tell us if something reads wrong."
+      "Use Voimathor in Simplified Chinese."
     ]
   },
   "1.3.4": {

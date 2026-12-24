@@ -105,7 +105,9 @@ class ThorSystemControlsTest {
         override fun getStringSetting(namespace: SettingsNamespace, key: String): String? =
             settings[namespace to key]
 
+        var refused = emptySet<String>()
         override fun putIntSettingDirect(namespace: SettingsNamespace, key: String, value: Int): Boolean {
+            if (key in refused) return false
             settings[namespace to key] = value.toString()
             return true
         }
@@ -182,7 +184,8 @@ class ThorSystemControlsTest {
         var castInfo: ScreenCastInfo? = null
         var castDisconnected = false
 
-        override fun putSetting(namespace: SettingsNamespace, key: String, value: String): Boolean = true
+        var refused = emptySet<String>()
+        override fun putSetting(namespace: SettingsNamespace, key: String, value: String): Boolean = key !in refused
         override fun getSetting(namespace: SettingsNamespace, key: String): String? = null
         override fun getSystemProperty(key: String): String? = props[key]
         override fun setSystemProperty(key: String, value: String): Boolean { props[key] = value; return true }
@@ -700,6 +703,18 @@ class ThorSystemControlsTest {
         assertFalse(controls.state.value.preventAccidentalHome)
         assertTrue(backend.swapCalled)
         assertTrue(backend.clearRecentCalled)
+    }
+
+    @Test
+    fun `a tap that is refused shows what the Thor really does`() {
+        val (controls, platform, backend) = newFixture()
+        val key = SettingsNamespace.SYSTEM to ThorSystemControls.KEY_KEEP_SCREEN_ON
+        assertTrue(controls.setKeepScreenOn(false))
+        platform.settings[key] = "1"
+        platform.refused = setOf(key.second)
+        backend.refused = platform.refused
+        assertFalse(controls.setKeepScreenOn(false))
+        assertTrue(controls.state.value.keepScreenOn)
     }
 
     @Test

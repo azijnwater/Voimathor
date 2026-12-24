@@ -242,7 +242,6 @@ internal fun LanguageStep(undo: StepUndo, dualScreenLive: Boolean, pickedFocus: 
                 }
             }
         }
-        if (shown == AppLanguage.CHINESE) Txt(str(R.string.translation_is_experimental), style = VoimaType.Muted)
     }
     return StepActions()
 }

@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** The engine as the facade drives it. */
@@ -134,6 +135,7 @@ class PowerCore(
 
     private val blocked = MutableStateFlow(env.blocked())
     private val grants = MutableStateFlow(env.grants())
+    private val screenChanges = MutableStateFlow(0)
     private var started = false
     private var pending: Grant? = null
     private var pendingSetting: PendingSetting? = null
@@ -144,7 +146,7 @@ class PowerCore(
     private val parts: List<Flow<Any?>> = listOf(
         store.state, engine.desired, engine.problem, engine.autoFan, helper,
         auto.distinctUntilChanged(::sameAutoForState), game, tables,
-        live.map { it.fanPercent }.distinctUntilChanged(), blocked, grants,
+        live.map { it.fanPercent }.distinctUntilChanged(), blocked, grants, screenChanges,
     )
 
     private fun sameAutoForState(a: AutoStatus?, b: AutoStatus?): Boolean {
@@ -435,6 +437,9 @@ class PowerCore(
     private fun snapped(limits: Limits): Limits = tablesNow()?.let { limits.snappedTo(it.policies, it.gpu) } ?: limits
 
     // ---- Hooks ----------------------------------------------------------------------------------------------------
+
+    /** The top screen may run at another rate now. [PowerEnv.screenHz] must already give the new one. */
+    fun onScreenChanged() = screenChanges.update { it + 1 }
 
     fun onSleepStarted() {
         if (running) engine.onSleepStarted()

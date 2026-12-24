@@ -91,7 +91,7 @@ fun BottomScreenPage() {
         NavRow(
             AssistantTab.APPEARANCE.label,
             icon = Icons.Rounded.Palette,
-            value = "${snap.panelStyle.title}, ${themeLabel(PanelThemeId.migrate(snap.themeId))}",
+            value = snap.panelStyle.title + str(R.string.list_separator) + themeLabel(PanelThemeId.migrate(snap.themeId)),
             modifier = Modifier.focusOnReturn(AssistantTab.APPEARANCE.name),
         ) { child = AssistantTab.APPEARANCE.name }
         if (swapOnPanel(snap, layout)) {

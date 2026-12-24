@@ -9,6 +9,8 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import fi.voima.thor.core.Thor
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Abstraction for Thor's vendor fan control provider (`IFanControlProvider`) for clean testability.
@@ -263,11 +265,16 @@ class OverviewProxyBinder(
  * Binder client for Thor's `com.ro.mapping.action.MAPPING_SERVICE` (`IServerApi`), which asks about each press and release
  * of the buttons it was given by name before anything else gets them. [onButton] answers whether to keep one. It offers Home and
  * the gamepad's buttons, but not L2, R2 and Back.
+ *
+ * Since firmware 492 the service is `singleUser`, for which Android closes it to other apps. [fromRoot] then gets the running
+ * one. It may wait for the root worker, so it is only called from [later].
  */
 class MappingServiceBinder(
     private val context: Context,
     /** The buttons the service asks about now, by its names; empty while it is away. */
     private val onListening: (Set<String>) -> Unit = {},
+    private val fromRoot: (() -> IBinder?)? = null,
+    private val later: (delayMs: Long, block: () -> Unit) -> Unit = Background()::run,
     private val onButton: (name: String, down: Boolean) -> Boolean,
 ) {
     private val inputListener = object : Binder() {
@@ -280,6 +287,10 @@ class MappingServiceBinder(
     }
 
     private var names: Set<String> = setOf(INPUT_ID_HOME)
+    /** The service as root found it, while Android refuses the binding. */
+    private var found: IBinder? = null
+    private var asking = false
+    private var stopped = false
 
     private val binding = KeptBinding(
         context, { Intent(ACTION_MAPPING_SERVICE).setPackage(FALLBACK_MAPPING_PACKAGE) },
@@ -299,30 +310,83 @@ class MappingServiceBinder(
      * this one.
      */
     @Synchronized fun connect(): Boolean {
-        binding.binder?.takeIf { it.isBinderAlive }?.let {
+        stopped = false
+        live()?.let {
             unregisterListener(it, inputListener)
             return register(it)
         }
-        return binding.bind()
+        if (binding.bind()) return true
+        askRoot(ROOT_TRIES)
+        return false
     }
+
+    private fun live(): IBinder? = (binding.binder ?: found)?.takeIf { it.isBinderAlive }
 
     @Synchronized private fun register(server: IBinder): Boolean =
         registerListener(server, inputListener, names).also { onListening(if (it) names else emptySet()) }
 
+    @Synchronized private fun askRoot(tries: Int, delayMs: Long = 0L) {
+        val ask = fromRoot ?: return
+        if (asking) return
+        asking = true
+        later(delayMs) {
+            val service = ask()
+            synchronized(this) {
+                asking = false
+                when {
+                    stopped || live() != null -> Unit
+                    service != null && linked(service) -> {
+                        found = service
+                        register(service)
+                    }
+                    // AYN's service starts after the panel at boot, and again by itself after a crash.
+                    tries > 1 -> askRoot(tries - 1, ROOT_RETRY_MS)
+                }
+            }
+        }
+    }
+
+    private fun linked(service: IBinder): Boolean = runCatching { service.linkToDeath({ lost(service) }, 0) }.isSuccess
+
+    @Synchronized private fun lost(service: IBinder) {
+        if (found !== service) return
+        found = null
+        onListening(emptySet())
+        if (!stopped) askRoot(ROOT_TRIES, ROOT_RETRY_MS)
+    }
+
     @Synchronized fun disconnect() {
-        binding.binder?.takeIf { it.isBinderAlive }?.let { unregisterListener(it, inputListener) }
+        stopped = true
+        live()?.let { unregisterListener(it, inputListener) }
+        found = null
         binding.unbind()
         onListening(emptySet())
+    }
+
+    /** One thread that ends when nothing waits. */
+    private class Background {
+        private val executor = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "voima-buttons").apply { isDaemon = true } }.apply {
+            setKeepAliveTime(IDLE_S, TimeUnit.SECONDS)
+            allowCoreThreadTimeOut(true)
+        }
+
+        fun run(delayMs: Long, block: () -> Unit) {
+            executor.schedule(block, delayMs, TimeUnit.MILLISECONDS)
+        }
     }
 
     companion object {
         const val ACTION_MAPPING_SERVICE = "com.ro.mapping.action.MAPPING_SERVICE"
         const val FALLBACK_MAPPING_PACKAGE = "com.odin.mapping"
+        val COMPONENT = ComponentName(FALLBACK_MAPPING_PACKAGE, "com.ro.mapping.service.ApiService")
         const val DESCRIPTOR_SERVER_API = "com.ro.mapping.sdk.IServerApi"
         const val DESCRIPTOR_INPUT_LISTENER = "com.ro.mapping.sdk.listener.OnInputEventListener"
         const val TX_REGISTER_LISTENER = 2
         const val TX_UNREGISTER_LISTENER = 3
         const val INPUT_ID_HOME = "HOME"
+        private const val ROOT_TRIES = 6
+        private const val ROOT_RETRY_MS = 5_000L
+        private const val IDLE_S = 10L
 
         fun registerListener(server: IBinder, listener: IBinder, names: Set<String> = setOf(INPUT_ID_HOME)): Boolean {
             val data = Parcel.obtain()

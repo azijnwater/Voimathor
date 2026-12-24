@@ -11,16 +11,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
-import android.media.AudioManager
 import android.media.MediaScannerConnection
 import android.net.Uri
-import android.net.wifi.WifiManager
 import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
@@ -131,6 +128,12 @@ class ThorPanelService : Service() {
     private var postWakeStockCheckJob: Job? = null
     @Volatile private var bootstrapRetryJob: Job? = null
 
+    /** A press made as the player unlocks, see [openIfUnlocking]. */
+    private var unlockingPress: Job? = null
+
+    /** The app asked for the panel on the lock screen, and with what. See [showForApp]. */
+    private var appWaitsForUnlock: Boolean? = null
+
     /** Set at create when the overlay was up as the process died; the first START shows it again. */
     private var restoreOverlay = false
     private var receiversRegistered: Boolean = false
@@ -140,9 +143,6 @@ class ThorPanelService : Service() {
 
     private val chargingPowerLimitUri: Uri by lazy {
         Settings.System.getUriFor(ThorSystemControls.KEY_CHARGING_LIMIT_POWER_LIMIT)
-    }
-    private val secondaryVolumeUri: Uri by lazy {
-        Settings.System.getUriFor(ThorSystemControls.KEY_SECONDARY_SCREEN_VOLUME_LEVEL)
     }
     private val displayModeUri: Uri by lazy {
         Settings.System.getUriFor(ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE)
@@ -154,44 +154,12 @@ class ThorPanelService : Service() {
                 chargingPowerLimitUri -> runtime.prefs.writeAsync {
                     runtime.controls.onExternalChargingPowerLimitChanged()
                 }
-                secondaryVolumeUri -> if (::overlayHost.isInitialized && overlayHost.isShowing) {
-                    runtime.prefs.writeAsync {
-                        runtime.controls.onExternalVolumeChanged()
-                    }
-                }
                 displayModeUri -> runtime.prefs.writeAsync {
                     val before = runtime.controls.state.value.displayMode
                     val after = runtime.controls.onExternalDisplayModeChanged()
                     if (after != before) {
                         PanelEvents.record("Display mode", "${ThorSystemControls.displayModeName(after)}, changed outside the panel")
                     }
-                }
-            }
-        }
-    }
-
-    private val externalControlsReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            // Skip panel-only reads while the overlay is hidden; opening refreshes once.
-            if (!::overlayHost.isInitialized || !overlayHost.isShowing) return
-            when (intent?.action) {
-                ACTION_VOLUME_CHANGED -> {
-                    val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
-                    if (stream == -1 || stream == AudioManager.STREAM_MUSIC) {
-                        runtime.prefs.writeAsync {
-                            runtime.controls.onExternalVolumeChanged()
-                        }
-                    }
-                }
-                AudioManager.ACTION_MICROPHONE_MUTE_CHANGED -> runtime.prefs.writeAsync {
-                    runtime.controls.onExternalMicrophoneMuteChanged()
-                }
-                WifiManager.WIFI_STATE_CHANGED_ACTION,
-                BluetoothAdapter.ACTION_STATE_CHANGED,
-                NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED,
-                Intent.ACTION_AIRPLANE_MODE_CHANGED,
-                -> runtime.prefs.writeAsync {
-                    runtime.controls.onExternalConnectivityChanged()
                 }
             }
         }
@@ -372,10 +340,13 @@ class ThorPanelService : Service() {
                 }
             }
         }
-        runtime.onRequestShowForApp = { always -> if (always || !overlayHost.isShowing) showOverlay(forcedTab = 1) }
+        runtime.onRequestShowForApp = ::showForApp
         runtime.onServiceAttachedForSetupPreview()
 
-        runtime.onRequestTogglePanel = { mainHandler.post(::pressPanel) }
+        runtime.onRequestTogglePanel = {
+            val pressedAtMs = SystemClock.elapsedRealtime()
+            mainHandler.post { pressPanel(pressedAtMs) }
+        }
         runtime.onAynButtonClaimed = { mainHandler.post(::claimAynButton) }
         mappingBinder = MappingServiceBinder(
             applicationContext,
@@ -383,6 +354,7 @@ class ThorPanelService : Service() {
                 if (names.isEmpty()) runtime.buttonGate.reset()
                 runtime.heardButtons.value = names.mapNotNullTo(mutableSetOf()) { ButtonGate.NAMES[it] }
             },
+            fromRoot = { runtime.bridge.worker.runningService(MappingServiceBinder.ACTION_MAPPING_SERVICE, MappingServiceBinder.COMPONENT) },
             onButton = ::onButton,
         )
         mappingBinder?.connect()
@@ -405,10 +377,14 @@ class ThorPanelService : Service() {
                 }
                 // The process died with the overlay up (an app update kills it without a hide): show it again.
                 if (restore && !overlayHost.isShowing) {
-                    showOverlay(forcedTab = null)
-                    serviceScope.launch {
-                        delay(OverlayMemory.PROVEN_AFTER_MS)
-                        if (overlayHost.isShowing) OverlayMemory.proven(applicationContext)
+                    if (showOverlay(forcedTab = null)) {
+                        serviceScope.launch {
+                            delay(OverlayMemory.PROVEN_AFTER_MS)
+                            if (overlayHost.isShowing) OverlayMemory.proven(applicationContext)
+                        }
+                    } else {
+                        // Locking closes the panel, so there is nothing to bring back and this was no failed attempt.
+                        OverlayMemory.set(applicationContext, false)
                     }
                 }
             }
@@ -493,15 +469,22 @@ class ThorPanelService : Service() {
     // Overlay show / hide / toggle
     // -------------------------------------------------------------------------
 
-    private fun toggleOverlay() {
-        if (overlayHost.isShowing) {
-            hideOverlay(immediate = false)
-        } else {
-            showOverlay(forcedTab = null)
-        }
+    /** False when it should have opened and the lock screen is on. */
+    private fun toggleOverlay(): Boolean {
+        if (!overlayHost.isShowing) return showOverlay(forcedTab = null)
+        hideOverlay(immediate = false)
+        return true
     }
 
-    private fun showOverlay(forcedTab: Int?, immediate: Boolean = false) {
+    /**
+     * False when the lock screen is on, where the panel stays closed whoever asks: Android can show a copy of the top
+     * screen there instead, with the panel open out of sight.
+     */
+    private fun showOverlay(forcedTab: Int?, immediate: Boolean = false): Boolean {
+        if (runtime.controls.isLockScreenOn()) {
+            hideOverlay(immediate = true)
+            return false
+        }
         keyboard?.close("closed: the panel opened", animate = false)
         // Explicit show wakes displays out of OLED-off mode first if active.
         if (blankingHost.isDisplaysOff) {
@@ -521,6 +504,29 @@ class ThorPanelService : Service() {
             dualModeTouchLocked = isDualModeTouchLocked(),
             immediate = immediate,
         )
+        return true
+    }
+
+    private fun showForApp(always: Boolean) {
+        if (!always && overlayHost.isShowing) return
+        if (!showOverlay(forcedTab = 1)) appWaitsForUnlock = always || appWaitsForUnlock == true
+    }
+
+    /**
+     * A press on the lock screen is dropped, but one made during the unlock animation is the first after unlocking. The
+     * two look alike until the animation ends, which is then less than its own length away.
+     */
+    private fun openIfUnlocking(pressedAtMs: Long) {
+        unlockingPress = serviceScope.launch {
+            do {
+                delay(UNLOCK_CHECK_MS)
+                if (!runtime.controls.isLockScreenOn()) {
+                    if (!overlayHost.isShowing) showOverlay(forcedTab = null)
+                    return@launch
+                }
+            } while (SystemClock.elapsedRealtime() - pressedAtMs < UNLOCK_ANIMATION_MS)
+            PanelEvents.record("AYN button", "the lock screen is on: the panel stays closed")
+        }
     }
 
     private fun hideOverlay(immediate: Boolean) {
@@ -595,7 +601,7 @@ class ThorPanelService : Service() {
         val result = AynButtonMachine.onKeyEvent(buttonState, keyActionDown, isLongPress, nowElapsedMs, buttonSetup(stockDisabledAndActive))
         buttonState = result.nextState
         if (buttonState.waitingSinceMs == null) mainHandler.removeCallbacks(buttonWait)
-        act(result.action, if (isLongPress) "hold" else "press")
+        act(result.action, if (isLongPress) "hold" else "press", nowElapsedMs)
     }
 
     /** The press that is down belongs to a controller shortcut: its hold and its release do nothing. */
@@ -609,9 +615,11 @@ class ThorPanelService : Service() {
 
     private fun endButtonWait() {
         mainHandler.removeCallbacks(buttonWait)
-        val result = AynButtonMachine.onWaitOver(buttonState, SystemClock.elapsedRealtime(), buttonSetup(stockHasButton = false))
+        val now = SystemClock.elapsedRealtime()
+        val pressedAtMs = buttonState.waitingSinceMs ?: now
+        val result = AynButtonMachine.onWaitOver(buttonState, now, buttonSetup(stockHasButton = false))
         buttonState = result.nextState
-        act(result.action, "press")
+        act(result.action, "press", pressedAtMs)
     }
 
     private fun buttonSetup(stockHasButton: Boolean) = AynButtonSetup(
@@ -640,18 +648,23 @@ class ThorPanelService : Service() {
     }
 
     /** What a press of the AYN button does by itself: it opens or closes the panel, and closes the keyboard first. */
-    private fun pressPanel() {
+    private fun pressPanel(pressedAtMs: Long) {
+        unlockingPress?.cancel()
         if (keyboard?.isOpen == true) {
             keyboard?.close("closed with the AYN button")
             return
         }
-        toggleOverlay()
+        if (!toggleOverlay()) {
+            // Dropped, so it doesn't count as the press before the next one either.
+            buttonState = buttonState.copy(lastShortPressAtMs = null)
+            openIfUnlocking(pressedAtMs)
+        }
         runtime.prefs.writeAsync {
             runtime.controls.restoreImePinOnUnlock()
         }
     }
 
-    private fun act(action: AynButtonAction, gesture: String) {
+    private fun act(action: AynButtonAction, gesture: String, pressedAtMs: Long) {
         when (action) {
             AynButtonAction.IGNORE, AynButtonAction.NO_OP -> Unit
             AynButtonAction.WAIT -> mainHandler.postDelayed(buttonWait, AynButtonMachine.DOUBLE_PRESS_MS)
@@ -672,7 +685,7 @@ class ThorPanelService : Service() {
             }
             AynButtonAction.PRESS -> if (keyboard?.isOpen == true || runtime.hwPressAction?.action == ShortcutAction.PANEL) {
                 PanelEvents.record("AYN button", "$gesture: ${if (keyboard?.isOpen == true) "close the keyboard" else if (overlayHost.isShowing) "close the panel" else "open the panel"}")
-                pressPanel()
+                pressPanel(pressedAtMs)
             } else {
                 runPicked(gesture, runtime.hwPressAction)
             }
@@ -933,9 +946,14 @@ class ThorPanelService : Service() {
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     runtime.cancelPendingScreenshotReshow()
+                    // Android can deliver this seconds late, after the wake. What was opened since then stays.
+                    if (getSystemService(PowerManager::class.java)?.isInteractive != true) {
+                        unlockingPress?.cancel()
+                        appWaitsForUnlock = null
+                        overlayHost.onScreenOff(shouldRestoreTouchLock = { isDualModeTouchLocked() })
+                    }
                     keyboard?.close("closed: the screen went off", animate = false)
                     keyboard?.reconcile()
-                    overlayHost.onScreenOff(shouldRestoreTouchLock = { isDualModeTouchLocked() })
                     blankingHost.onScreenOff()
                     runtime.prefs.writeAsync {
                         runtime.bridge.setInteractive(false)
@@ -949,6 +967,10 @@ class ThorPanelService : Service() {
                         runtime.controls.restoreImePinOnUnlock()
                     }
                     schedulePostWakeStockCheck()
+                    appWaitsForUnlock?.takeIf { intent.action == Intent.ACTION_USER_PRESENT }?.let { always ->
+                        appWaitsForUnlock = null
+                        showForApp(always)
+                    }
                 }
                 Intent.ACTION_CLOSE_SYSTEM_DIALOGS -> {
                     val reason = intent.getStringExtra(EXTRA_CLOSE_SYSTEM_DIALOGS_REASON)
@@ -1037,20 +1059,9 @@ class ThorPanelService : Service() {
         val unlockFilter = IntentFilter(Intent.ACTION_USER_UNLOCKED)
         registerReceiver(userUnlockedReceiver, unlockFilter, Context.RECEIVER_NOT_EXPORTED)
 
-        val externalControlsFilter = IntentFilter().apply {
-            addAction(ACTION_VOLUME_CHANGED)
-            addAction(AudioManager.ACTION_MICROPHONE_MUTE_CHANGED)
-            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
-            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
-            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
-            addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
-        }
-        registerReceiver(externalControlsReceiver, externalControlsFilter, Context.RECEIVER_NOT_EXPORTED)
-
         runCatching {
             val cr = contentResolver
             cr.registerContentObserver(chargingPowerLimitUri, false, systemSettingsObserver)
-            cr.registerContentObserver(secondaryVolumeUri, false, systemSettingsObserver)
             cr.registerContentObserver(displayModeUri, false, systemSettingsObserver)
             settingsObserverRegistered = true
         }
@@ -1065,7 +1076,6 @@ class ThorPanelService : Service() {
         runCatching { unregisterReceiver(lowPriorityScreenReceiver) }
         runCatching { unregisterReceiver(systemEventsReceiver) }
         runCatching { unregisterReceiver(userUnlockedReceiver) }
-        runCatching { unregisterReceiver(externalControlsReceiver) }
         if (settingsObserverRegistered) {
             settingsObserverRegistered = false
             runCatching { contentResolver.unregisterContentObserver(systemSettingsObserver) }
@@ -1091,8 +1101,6 @@ class ThorPanelService : Service() {
 
         const val ACTION_AYN_BUTTON_KEY_EVENT: String = "action.tcc.button.key.event"
         const val ACTION_REBOOT: String = "android.intent.action.REBOOT"
-        const val ACTION_VOLUME_CHANGED: String = "android.media.VOLUME_CHANGED_ACTION"
-        const val EXTRA_VOLUME_STREAM_TYPE: String = "android.media.EXTRA_VOLUME_STREAM_TYPE"
 
         const val EXTRA_KEY_ACTION_DOWN: String = "key_action_down"
         const val EXTRA_KEY_IS_LONG_PRESS: String = "key_isLongPress"
@@ -1104,6 +1112,10 @@ class ThorPanelService : Service() {
         const val STOP_REASON_ERROR: String = "error"
         const val STOP_REASON_UNFINISHED: String = "unfinished"
         const val RECORDING_POLL_INTERVAL_MS: Long = 2_000L
+
+        /** Android 13's unlock animation takes 275 ms. Longer would also take presses from before the unlock. */
+        const val UNLOCK_ANIMATION_MS: Long = 250L
+        private const val UNLOCK_CHECK_MS = 25L
         const val POST_WAKE_STOCK_CHECK_DELAY_MS: Long = 500L
         val BOOTSTRAP_RETRIES_MS: List<Long> = listOf(5_000L, 30_000L)
 

@@ -27,18 +27,14 @@ import fi.voima.thor.power.auto.AutoIo
 import fi.voima.thor.power.auto.AutoMemory
 import fi.voima.thor.power.auto.AutoRunner
 import fi.voima.thor.power.auto.EngineHost
-import fi.voima.thor.power.auto.FrameTarget
 import fi.voima.thor.power.auto.HelperAutoIo
-import fi.voima.thor.power.auto.MainDisplay
 import fi.voima.thor.power.auto.PrefsMemoryStorage
-import fi.voima.thor.power.auto.RefreshReader
 import fi.voima.thor.power.device.CoreTimes
 import fi.voima.thor.power.device.FanNodes
 import fi.voima.thor.power.device.FanPlans
 import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.PowerPlans
 import fi.voima.thor.power.device.RealSysFs
-import fi.voima.thor.power.device.RefreshRates
 import fi.voima.thor.power.engine.ExecutorLoop
 import fi.voima.thor.power.engine.HelperPort
 import fi.voima.thor.power.engine.PowerEngine
@@ -115,28 +111,8 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     private val helperStatus = client.status(HelperOwner.POWER)
     private val loop = ExecutorLoop()
 
-    private val refresh = RefreshReader {
-        RefreshRates(system(PowerPlans.REFRESH_PEAK), system(PowerPlans.REFRESH_MIN))
-    }
-    @Volatile private var cachedModesHz: List<Float>? = null
-    private val mainDisplay = object : MainDisplay {
-        override fun modesHz(): List<Float> = cachedModesHz
-            ?: displays.getDisplay(MAIN_DISPLAY)?.supportedModes?.map { it.refreshRate }?.also { cachedModesHz = it }.orEmpty()
-        override fun currentHz() = displays.getDisplay(MAIN_DISPLAY)?.refreshRate
-    }
-    @Volatile private var cachedHz: Int? = null
-    @Volatile private var cachedHzAt: Long = 0L
+    private val screenRate = ScreenRate(app, elapsed)
     @Volatile private var cachedDocked: Boolean? = null
-
-    private fun screenHz(): Int? {
-        val now = elapsed()
-        val cached = cachedHz
-        if (cached != null && now - cachedHzAt < SCREEN_HZ_CACHE_MS) return cached
-        return FrameTarget.screenHz(refresh.read(), mainDisplay.modesHz(), mainDisplay.currentHz()).also {
-            cachedHz = it
-            cachedHzAt = now
-        }
-    }
 
     private val autoIo = RecordingAutoIo(HelperAutoIo(client))
     private var autoRunning: () -> Boolean = { false }
@@ -177,7 +153,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         log = { Log.i(FAN_TAG, it) },
     )
     private val autoMemory = AutoMemory(PrefsMemoryStorage(app))
-    private val auto = AutoRunner(EngineHost(engine), autoIo, { store.value }, refresh, mainDisplay, autoMemory, elapsed)
+    private val auto = AutoRunner(EngineHost(engine), autoIo, { store.value }, screenRate.settings, screenRate.display, autoMemory, elapsed)
 
     private val facts = AndroidAppFacts(app)
     private val detector = ForegroundDetector(UsageStatsEvents(app), ShellTopScreen(::rootShell), facts, System::currentTimeMillis)
@@ -209,7 +185,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
             setupDone = forSetup || VoimaSettings.get(app).value.onboardingDone,
         )
         override fun grants() = Grants(UsageStatsEvents.usageAccess(app), Settings.canDrawOverlays(app))
-        override fun screenHz() = this@PowerHost.screenHz()
+        override fun screenHz() = screenRate.hz()
         override fun screenOn() = pm.isInteractive
     }
 
@@ -375,6 +351,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
             pm.addThermalStatusListener(thermalListener)
         }
         displays.registerDisplayListener(displayListener, main)
+        screenRate.watch(main, core::onScreenChanged)
     }
 
     private val thermalListener = PowerManager.OnThermalStatusChangedListener { status ->
@@ -388,14 +365,10 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     }
 
     private val displayListener = object : DisplayManager.DisplayListener {
-        override fun onDisplayAdded(displayId: Int) { cachedDocked = null; cachedHzAt = 0L; cachedModesHz = null }
-        override fun onDisplayRemoved(displayId: Int) { cachedDocked = null; cachedHzAt = 0L; cachedModesHz = null }
+        override fun onDisplayAdded(displayId: Int) { cachedDocked = null }
+        override fun onDisplayRemoved(displayId: Int) { cachedDocked = null }
         override fun onDisplayChanged(displayId: Int) {
-            if (displayId == MAIN_DISPLAY) {
-                cachedHzAt = 0L
-                cachedModesHz = null
-                if (overlaysStarted) overlays.onDisplayChanged()
-            }
+            if (displayId == Thor.TOP_DISPLAY && overlaysStarted) overlays.onDisplayChanged()
             cachedDocked = null
         }
     }
@@ -434,7 +407,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         PanelEvents.record("Game", if (after != null) "a game started" else "game ended")
         VoimaPower.onForegroundGameChanged?.invoke(app, after != null)
         VoimaPower.onForegroundAppChanged?.invoke(app, after)
-        Banner.text(before, after, store.value, screenHz(), facts::label)?.let { _banners.tryEmit(it) }
+        Banner.text(before, after, store.value, screenRate.hz(), facts::label)?.let { _banners.tryEmit(it) }
     }
 
     private fun forgetGame() {
@@ -569,10 +542,8 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     }
 
     companion object {
-        private const val MAIN_DISPLAY = 0
         private const val FAN_TAG = "VoimaFan"
         private const val SAMPLE_MS = 1_000L
-        private const val SCREEN_HZ_CACHE_MS = 3_000L
         private const val DEVICE_LIVE_MS = 2_000L
         private const val ROOT_COMMAND_MAX = 250
 

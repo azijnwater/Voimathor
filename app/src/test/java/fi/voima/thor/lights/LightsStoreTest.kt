@@ -150,4 +150,17 @@ class LightsStoreTest {
         assertEquals(presets, LightsStore.presets(LightsStore.presetsJson(presets)))
         assertEquals(presets.take(1), LightsStore.presets("""[{"name":"no id"},${LightsStore.presetsJson(presets.take(1)).trim('[', ']')}]"""))
     }
+
+    /** Stored in English on every install since the first one; shown in the app's language, and never stored in it. */
+    @Test fun theMovedColoursAreNamedInTheAppsLanguage() {
+        val own = listOf(Preset("a", "My colours", Look()), Preset("b", "Mine", Look()))
+        androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        org.robolectric.RuntimeEnvironment.setQualifiers("+zh-rCN")
+        fi.voima.thor.core.Words.recheck()
+        assertEquals(listOf("我的颜色", "Mine"), own.map { it.name })
+        assertEquals(own, LightsStore.presets(LightsStore.presetsJson(own)))
+        org.robolectric.RuntimeEnvironment.setQualifiers("+en")
+        fi.voima.thor.core.Words.recheck()
+        assertEquals(listOf("My colours", "Mine"), LightsStore.presets(LightsStore.presetsJson(own)).map { it.name })
+    }
 }

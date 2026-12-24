@@ -34,8 +34,8 @@ Every surface uses these words, in this order.
   the string's id. Don't compare shown text in code; compare ids.
 - System > Appearance > Language and the first step of setup offer Follow system (the default), English and 简体中文, each
   under its own name (`AppLanguage`, which also has the hello Voima says in it).
-  Android stores the pick. Backups include it. While Chinese shows, a row says the translation is experimental and
-  opens the public issues page.
+  Android stores the pick. Backups include it. While Chinese shows, a Translation row opens
+  the public issues page, where players report wording. No text calls a language experimental.
 - `Words` asks Android for the picked language. The application's own resources don't have it while Voimathor's keyboard is
   the selected input method: Android then gives the process the Thor's language
   and reports no change. So it asks again when the Thor is unlocked and each time the panel or keyboard opens.
@@ -224,8 +224,7 @@ Full screen and mandatory on first run. One linear walk with one subject per ste
 
 1. Language (picker cards with each language's own name, and under Follow system the language it gives on this Thor. A pick
    applies at once; Android rebuilds the window, and setup goes on at this step with the focus on the pick. No flags. The
-   cards stand three in a row, four once there are more than six, which holds about ten languages. Chinese shows the
-   experimental line, as in System.)
+   cards stand three in a row, four once there are more than six, which holds about ten languages.)
 2. Welcome (Follow system, Light or Dark for the app, independent of the panel theme)
 3. Access (permissions)
 4. Your bottom panel (use Voimathor for the AYN button; music controls on the panel, which asks for notification

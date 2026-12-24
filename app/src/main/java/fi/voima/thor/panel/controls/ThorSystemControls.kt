@@ -546,8 +546,6 @@ class ThorSystemControls(
     ) {
         val before = _state.value
         val mode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
-        val focusLock = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
-        val keyFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
         val touchProp = readSystemProperty(PROP_TEMP_DISABLED_TOUCH)
         val touchLock = if (touchLockBypassActive) {
             mode == DISPLAY_MODE_DUAL && _state.value.touchLock
@@ -588,18 +586,6 @@ class ThorSystemControls(
         val airplane = platform.getIntSetting(SettingsNamespace.GLOBAL, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
         val cast = if (includePrivilegedCast) readScreenCastInfo() else _state.value.screenCast
 
-        val controllerStyle = readControllerStyle()
-        val chargingSep = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_IS_CHARGING_SEPARATION, 0) == 1
-        val vibration = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_VIBRATE_ON, 1) == 1
-        val forceLandscape = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_FORCE_LANDSCAPE, 1) == 1
-        val triggerMode = TriggerMode.fromValue(
-            platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_TRIGGER_INPUT_MODE, TriggerMode.BOTH.value),
-        )
-        val chargeLimit80 = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_PERCENT_80_CHARGE_LIMIT, 0) == 1
-        val mouseMode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_GLOBAL_GAMEPAD_TO_MOUSE_MODE, 0) == 1
-        val keyMapper = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_KEY_ADAPTER_ENABLE, 1) == 1
-        val keepScreenOn = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_KEEP_SCREEN_ON, 0) == 1
-        val preventHome = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_PREVENT_PRESS_HOME_ACCIDENTALLY, 1) == 1
         val micState = if (includePrivilegedMic) {
             readMicrophoneMuteState()
         } else {
@@ -610,8 +596,6 @@ class ThorSystemControls(
 
         val read = ThorControlState(
             displayMode = mode,
-            focusLock = focusLock,
-            systemKeyFocusLock = keyFocus,
             touchLock = touchLock,
             topBrightness = topBright,
             bottomBrightness = bottomBright,
@@ -628,21 +612,47 @@ class ThorSystemControls(
             dndEnabled = dnd,
             airplaneModeEnabled = airplane,
             screenCast = cast,
-            controllerStyle = controllerStyle,
-            chargingSeparation = chargingSep,
-            vibrationEnabled = vibration,
-            forceLandscape = forceLandscape,
-            triggerMode = triggerMode,
-            chargeLimit80 = chargeLimit80,
-            gamepadMouseMode = mouseMode,
-            keyMapperEnabled = keyMapper,
-            keepScreenOn = keepScreenOn,
             ultraBlack = platform.isUltraBlackDirect() ?: false,
-            preventAccidentalHome = preventHome,
             micMuted = micMuted,
             micMuteState = micState,
-        )
+        ).withThorSettings()
         _state.update { now -> read.keepingChanges(before, now) }
+    }
+
+    /** This state with every tile value that lives in a `Settings.System` key ([WATCHED_KEYS]) as it is now. */
+    private fun ThorControlState.withThorSettings(): ThorControlState {
+        fun int(key: String, default: Int) = platform.getIntSetting(SettingsNamespace.SYSTEM, key, default)
+        return copy(
+            focusLock = int(KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO),
+            systemKeyFocusLock = int(KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0),
+            controllerStyle = readControllerStyle(),
+            chargingSeparation = int(KEY_IS_CHARGING_SEPARATION, 0) == 1,
+            vibrationEnabled = int(KEY_VIBRATE_ON, 1) == 1,
+            forceLandscape = int(KEY_FORCE_LANDSCAPE, 1) == 1,
+            triggerMode = TriggerMode.fromValue(int(KEY_TRIGGER_INPUT_MODE, TriggerMode.BOTH.value)),
+            chargeLimit80 = int(KEY_PERCENT_80_CHARGE_LIMIT, 0) == 1,
+            gamepadMouseMode = int(KEY_GLOBAL_GAMEPAD_TO_MOUSE_MODE, 0) == 1,
+            keyMapperEnabled = int(KEY_KEY_ADAPTER_ENABLE, 1) == 1,
+            keepScreenOn = int(KEY_KEEP_SCREEN_ON, 0) == 1,
+            preventAccidentalHome = int(KEY_PREVENT_PRESS_HOME_ACCIDENTALLY, 1) == 1,
+        )
+    }
+
+    /** One of [WATCHED_KEYS] changed, or a write to one failed halfway. */
+    fun refreshThorSettings() = _state.update { it.withThorSettings() }
+
+    /** One of [STOCK_LIGHTS_KEYS] changed. */
+    fun refreshStockLights() {
+        val on = readStockLightsEnabled()
+        // While the slider moves, its own value is newer than the setting.
+        val brightness = if (stockLightsPending.isEmpty()) readStockLightsBrightness() else null
+        _state.update { it.copy(stockLightsOn = on, stockLightsBrightness = brightness ?: it.stockLightsBrightness) }
+    }
+
+    /** For a write that failed: the tile shows what the Thor really does. */
+    private fun failed(): Boolean {
+        refreshThorSettings()
+        return false
     }
 
     /** This reading with what changed from [before] to [now] on the panel or in the charge limiter. */
@@ -837,6 +847,12 @@ class ThorSystemControls(
         }
         return ok
     }
+
+    /**
+     * Whether the lock screen is on, with or without a PIN. Android says so until its unlock animation has ended, about
+     * 0.3 s after the player unlocks, and tells only its own apps when it changes.
+     */
+    fun isLockScreenOn(): Boolean = platform.isKeyguardLocked()
 
     /**
      * Called on `ACTION_SCREEN_OFF`. Without a screen lock nobody types on the lock screen, so the pin mode stays. It is
@@ -1298,8 +1314,9 @@ class ThorSystemControls(
 
     fun setStockLightsBrightness(percent: Int, temporary: Boolean = false) {
         val clamped = percent.coerceIn(0, 100)
+        val idle = stockLightsPending.put(0, clamped to temporary) == null
         _state.update { it.copy(stockLightsBrightness = clamped) }
-        if (stockLightsPending.put(0, clamped to temporary) == null) {
+        if (idle) {
             brightnessExecutor.execute {
                 val (pct, temp) = stockLightsPending.remove(0) ?: return@execute
                 val ok = writeFloatSetting(SettingsNamespace.SYSTEM, KEY_LED_LIGHT_BRIGHTNESS_PERCENT, pct / 100f)
@@ -1402,6 +1419,11 @@ class ThorSystemControls(
         return ScreenCastInfo(active = active, connecting = connecting, deviceName = name)
     }
 
+    fun refreshScreenCast() {
+        val cast = readScreenCastInfo()
+        _state.update { it.copy(screenCast = cast) }
+    }
+
     fun disconnectScreenCast() {
         castDisconnectUntilMs = clockMs() + CAST_SETTLE_WINDOW_MS
         platform.unselectMediaRouterCast()
@@ -1467,7 +1489,7 @@ class ThorSystemControls(
             writeIntSetting(SettingsNamespace.SYSTEM, KEY_TEMP_ABXY_LAYOUT_MODE, prev.modeValue)
             writeIntSetting(SettingsNamespace.SYSTEM, KEY_FLIP_BUTTON_LAYOUT, prev.flipButtonLayout)
             writeIntSetting(SettingsNamespace.SYSTEM, KEY_NO_CREATE_GAMEPAD_BUTTON_LAYOUT, prev.noCreateGamepadLayout)
-            return false
+            return failed()
         }
         _state.update { it.copy(controllerStyle = style) }
         return true
@@ -1476,7 +1498,7 @@ class ThorSystemControls(
     fun setChargingSeparation(enabled: Boolean): Boolean {
         val wasEnabled = _state.value.chargingSeparation
         if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_IS_CHARGING_SEPARATION, if (enabled) 1 else 0)) {
-            return false
+            return failed()
         }
 
         if (enabled && !wasEnabled) {
@@ -1484,7 +1506,7 @@ class ThorSystemControls(
             if (currentLimit != 0) {
                 if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_CHARGING_LIMIT_POWER_LIMIT, 0)) {
                     writeIntSetting(SettingsNamespace.SYSTEM, KEY_IS_CHARGING_SEPARATION, 0)
-                    return false
+                    return failed()
                 }
                 prefs.savedChargingPowerLimit = currentLimit
                 prefs.chargingSeparation9vOverrideActive = true
@@ -1496,8 +1518,7 @@ class ThorSystemControls(
                     prefs.chargingSeparation9vOverrideActive = false
                 } else {
                     // Keep savedChargingPowerLimit intact for retry, but bypass itself is now off.
-                    _state.update { it.copy(chargingSeparation = false) }
-                    return false
+                    return failed()
                 }
             }
         }
@@ -1520,25 +1541,25 @@ class ThorSystemControls(
     }
 
     fun setVibrationEnabled(enabled: Boolean): Boolean {
-        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_VIBRATE_ON, if (enabled) 1 else 0)) return false
+        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_VIBRATE_ON, if (enabled) 1 else 0)) return failed()
         _state.update { it.copy(vibrationEnabled = enabled) }
         return true
     }
 
     fun setForceLandscape(enabled: Boolean): Boolean {
-        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_FORCE_LANDSCAPE, if (enabled) 1 else 0)) return false
+        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_FORCE_LANDSCAPE, if (enabled) 1 else 0)) return failed()
         _state.update { it.copy(forceLandscape = enabled) }
         return true
     }
 
     fun setTriggerMode(mode: TriggerMode): Boolean {
-        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_TRIGGER_INPUT_MODE, mode.value)) return false
+        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_TRIGGER_INPUT_MODE, mode.value)) return failed()
         _state.update { it.copy(triggerMode = mode) }
         return true
     }
 
     fun setChargeLimit80(enabled: Boolean): Boolean {
-        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_PERCENT_80_CHARGE_LIMIT, if (enabled) 1 else 0)) return false
+        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_PERCENT_80_CHARGE_LIMIT, if (enabled) 1 else 0)) return failed()
         _state.update { it.copy(chargeLimit80 = enabled) }
         return true
     }
@@ -1549,19 +1570,19 @@ class ThorSystemControls(
     }
 
     fun setGamepadMouseMode(enabled: Boolean): Boolean {
-        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_GLOBAL_GAMEPAD_TO_MOUSE_MODE, if (enabled) 1 else 0)) return false
+        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_GLOBAL_GAMEPAD_TO_MOUSE_MODE, if (enabled) 1 else 0)) return failed()
         _state.update { it.copy(gamepadMouseMode = enabled) }
         return true
     }
 
     fun setKeyMapperEnabled(enabled: Boolean): Boolean {
-        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_KEY_ADAPTER_ENABLE, if (enabled) 1 else 0)) return false
+        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_KEY_ADAPTER_ENABLE, if (enabled) 1 else 0)) return failed()
         _state.update { it.copy(keyMapperEnabled = enabled) }
         return true
     }
 
     fun setKeepScreenOn(enabled: Boolean): Boolean {
-        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_KEEP_SCREEN_ON, if (enabled) 1 else 0)) return false
+        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_KEEP_SCREEN_ON, if (enabled) 1 else 0)) return failed()
         _state.update { it.copy(keepScreenOn = enabled) }
         return true
     }
@@ -1574,13 +1595,16 @@ class ThorSystemControls(
 
     fun setUltraBlack(enabled: Boolean): Boolean {
         backend.runShellCommand("echo ${if (enabled) "0x1" else "0x0"} > $NODE_ULTRA_BLACK")
-        if (platform.isUltraBlackDirect() != enabled) return false
+        if (platform.isUltraBlackDirect() != enabled) {
+            refreshUltraBlack()
+            return false
+        }
         _state.update { it.copy(ultraBlack = enabled) }
         return true
     }
 
     fun setPreventAccidentalHome(enabled: Boolean): Boolean {
-        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_PREVENT_PRESS_HOME_ACCIDENTALLY, if (enabled) 1 else 0)) return false
+        if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_PREVENT_PRESS_HOME_ACCIDENTALLY, if (enabled) 1 else 0)) return failed()
         _state.update { it.copy(preventAccidentalHome = enabled) }
         return true
     }
@@ -1667,6 +1691,16 @@ class ThorSystemControls(
         const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         const val KEY_PREVENT_PRESS_HOME_ACCIDENTALLY = "prevent_press_home_accidentally"
         const val KEY_ZEN_MODE = "zen_mode"
+
+        /** Every `Settings.System` key a tile shows and [refreshThorSettings] reads. Android tells about a change to each. */
+        val WATCHED_KEYS = listOf(
+            KEY_SCREEN_FOCUS_LOCK, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, KEY_TEMP_ABXY_LAYOUT_MODE, KEY_IS_CHARGING_SEPARATION,
+            KEY_VIBRATE_ON, KEY_FORCE_LANDSCAPE, KEY_TRIGGER_INPUT_MODE, KEY_PERCENT_80_CHARGE_LIMIT,
+            KEY_GLOBAL_GAMEPAD_TO_MOUSE_MODE, KEY_KEY_ADAPTER_ENABLE, KEY_KEEP_SCREEN_ON, KEY_PREVENT_PRESS_HOME_ACCIDENTALLY,
+        )
+
+        /** The Thor's own stick lights, shown while Voimathor's lights aren't there. */
+        val STOCK_LIGHTS_KEYS = listOf(KEY_JOYSTICK_LIGHT_ENABLED, KEY_LED_LIGHT_BRIGHTNESS_PERCENT)
 
         /** Reads 0 or 1, readable without root. */
         const val NODE_ULTRA_BLACK = "/sys/class/enhance_color_class/enhance_color_device/enhance_color"

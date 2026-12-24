@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Binder
+import android.os.IBinder
 import android.os.Parcel
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
@@ -47,7 +48,18 @@ class VendorBindersTest {
         val calls = mutableListOf<Int>()
         var alive = true
 
+        private val deaths = mutableListOf<IBinder.DeathRecipient>()
+
         override fun isBinderAlive() = alive
+
+        override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) {
+            deaths += recipient
+        }
+
+        fun die() {
+            alive = false
+            deaths.forEach { it.binderDied() }
+        }
 
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             calls += code
@@ -183,6 +195,47 @@ class VendorBindersTest {
         home.disconnect()
         assertEquals(MappingServiceBinder.TX_UNREGISTER_LISTENER, second.calls.last())
         assertNull(binds.held)
+    }
+
+    @Test fun aServiceClosedToAppsComesFromRoot() {
+        binds.installed = false
+        val waiting = mutableListOf<Pair<Long, () -> Unit>>()
+        val heard = mutableListOf<Set<String>>()
+        var running: Remote? = null
+        val buttons = MappingServiceBinder(binds, { heard += it }, { running }, { ms, block -> waiting += ms to block }) { _, _ -> true }
+        fun next() = waiting.removeAt(0).also { it.second() }.first
+
+        assertFalse(buttons.connect())
+        buttons.connect()
+        assertEquals("asked once at a time, and never on the caller's thread", 1, waiting.size)
+        next()
+        assertTrue("not running yet, so it asks again later", waiting.single().first > 0)
+
+        val first = Remote().also { running = it }
+        next()
+        assertEquals(listOf(MappingServiceBinder.TX_REGISTER_LISTENER), first.calls)
+        assertEquals(setOf("HOME"), heard.last())
+        buttons.listen(setOf("HOME", "SELECT"))
+        assertEquals(setOf("HOME", "SELECT"), heard.last())
+        assertTrue(waiting.isEmpty())
+
+        val second = Remote().also { running = it }
+        first.die()
+        assertEquals("gone, so nothing is asked", emptySet<String>(), heard.last())
+        next()
+        assertEquals("the new one gets the same buttons", setOf("HOME", "SELECT"), heard.last())
+
+        buttons.disconnect()
+        assertEquals(MappingServiceBinder.TX_UNREGISTER_LISTENER, second.calls.last())
+        second.die()
+        assertTrue("stopped, so nobody asks", waiting.isEmpty())
+    }
+
+    @Test fun rootIsNotAskedForAServiceThatIsOpen() {
+        val buttons = MappingServiceBinder(binds, fromRoot = { error("asked") }, later = { _, block -> block() }) { _, _ -> true }
+        assertTrue(buttons.connect())
+        Remote().also(binds::connect)
+        assertTrue(buttons.connect())
     }
 
     @Test fun nothingBindsAgainAfterTheServiceStopped() {

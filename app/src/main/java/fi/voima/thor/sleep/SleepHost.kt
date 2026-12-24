@@ -264,7 +264,7 @@ class SleepHost(
         }
     }
 
-    private fun screenOn() = onLid {
+    private fun screenOn(at: Long = System.currentTimeMillis()) = onLid {
         trace?.invoke("lid screenOn")
         lid.screenOn()
         val slept = if (lid.isFalseWake()) null.also { falseWake() } else sessions.realWake()
@@ -272,7 +272,7 @@ class SleepHost(
             trace?.invoke("cycle screenOn")
             cycle.screenOn()
             // After giving back: this waits on root, and a paused game must not wait for it.
-            if (slept != null) wakes.read()?.let { sessions.wokenBy(slept, it) }
+            if (slept != null) wakes.read(at)?.let { sessions.wokenBy(slept, it) }
         }
     }
 

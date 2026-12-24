@@ -395,7 +395,7 @@ open class ScreenTourTest {
             }
             // A semantics click on the footer's A button, as the tour does elsewhere.
             rule.onAllNodesWithText(
-                listOf("Let's go", "Continue", "Turn on instant replay", "Turn on sleep", "Start using Voimathor").map { shown(it, ::onScreen) }.first(::onScreen),
+                listOf("Let's go", "Continue", "Turn on replay", "Turn on sleep", "Start using Voimathor").map { shown(it, ::onScreen) }.first(::onScreen),
             ).onFirst().performSemanticsAction(SemanticsActions.OnClick)
             settle()
         }

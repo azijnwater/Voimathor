@@ -104,6 +104,33 @@ class KeyboardRenderTest {
         }
     }
 
+    /** As the input method shows them for a field on the bottom screen, along the lower edge. */
+    @Test fun lowKeys() {
+        assumeTrue(System.getenv("VOIMA_SHOTS") != null)
+        val dir = File(System.getenv("VOIMA_SHOTS")!!, "keyboard").also { it.mkdirs() }
+        for (theme in listOf(PanelThemeId.STOCK_DARK, PanelThemeId.STOCK_LIGHT)) {
+            val b = Board(theme, PanelStyle.AYN)
+            val v = KeyboardView(ctx, KeyboardLook(ctx, PanelThemes.resolve(theme), PanelStyle.AYN, PanelFont.STYLE), b.typist, { b.touches }, b.pad, low = true)
+            v.measure(View.MeasureSpec.makeMeasureSpec(1240, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+            assertEquals(Math.round(KeyboardLayouts.LOW_HEIGHT), v.measuredHeight)
+            v.layout(0, 0, 1240, v.measuredHeight)
+            fun save(name: String) {
+                val pic = Bitmap.createBitmap(1240, v.height, Bitmap.Config.ARGB_8888)
+                v.refresh(); v.draw(Canvas(pic))
+                File(dir, "low-$theme-$name.png").outputStream().use { pic.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+            b.typist.start(TextFieldInfo(FieldKind.TEXT, suggest = true, enter = EnterAction.SEARCH), "")
+            "wif".forEach { b.typist.type(it.toString()) }
+            b.typist.suggest("wif", listOf("wifi", "wife", "with")); save("type")
+            val t = SystemClock.uptimeMillis()
+            v.onTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, 560f, 140f, 0)); save("pressed")
+            holdNow?.invoke(); save("hold"); b.touches.cancel()
+            b.typist.start(TextFieldInfo(FieldKind.TEXT), ""); save("digits")
+            b.typist.show(TypePage.SYMBOLS); save("symbols")
+            b.typist.start(TextFieldInfo(FieldKind.NUMBER), ""); save("numbers")
+        }
+    }
+
     private fun all(tag: String, theme: Int, style: PanelStyle) {
         assumeTrue(System.getenv("VOIMA_SHOTS") != null)
         val text = TextFieldInfo(FieldKind.TEXT, capSentences = true, suggest = true)

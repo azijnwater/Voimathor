@@ -43,7 +43,7 @@ class SetupRecreateTest {
 
     @Test fun replayStaysOff() {
         assertFalse(ReplaySettings.get(ctx).state.value.enabled)
-        switchOffThenRecreate("Instant replay", "Turn on instant replay") {
+        switchOffThenRecreate("Instant replay", "Turn on replay") {
             ReplayStep(StepUndo(), suggestReplay = true, dualScreenLive = false, stepIndex = 0, stepCount = 1)
         }
     }

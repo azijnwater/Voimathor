@@ -19,19 +19,31 @@ data class WokenBy(val cause: WakeCause, val pkg: String? = null) {
     }
 }
 
-/** Android says why it turned the screen on only in its own log: the newest such line is the wake that just happened. */
+/** Android says why it turned the screen on only in its own log. */
 class WakeReader(context: Context, private val shell: RootExec, private val front: () -> String?) {
     private val app = context.applicationContext
 
-    /** [WakeCause.APP] when Android turned the screen on for an app's window, such as an alarm clock's: then it is in front. */
-    fun read(): WokenBy? = parse(shell.exec(COMMAND).getOrNull().orEmpty()) { uid ->
+    /**
+     * What turned the screen on that was on at [screenOnAt], by the wall clock. A lid that bounces, or a button pressed
+     * right after it opened, adds newer wakes before this is read.
+     *
+     * [WakeCause.APP] when Android turned the screen on for an app's window, such as an alarm clock's: then it is in front.
+     */
+    fun read(screenOnAt: Long): WokenBy? = parse(lineAt(shell.exec(COMMAND).getOrNull().orEmpty(), screenOnAt)) { uid ->
         val pkg = if (uid == Process.SYSTEM_UID) front() else app.packageManager.getPackagesForUid(uid)?.firstOrNull()
         pkg?.takeIf { it != app.packageName }
     }
 
     companion object {
-        internal const val COMMAND = "logcat -d -b system -s PowerGroup:I PowerManagerService:I | grep 'Waking up' | tail -n 1"
+        internal const val COMMAND = "logcat -d -v epoch -b system -s PowerGroup:I PowerManagerService:I | grep 'Waking up' | tail -n 20"
         private val LINE = Regex("Waking up .*uid=(\\d+), reason=(\\w+), details=(\\S*)")
+
+        /** The last wake up to [at]. The newest one when none is that old, such as after the clock was changed. */
+        internal fun lineAt(log: String, at: Long): String {
+            val lines = log.lines().filter { it.isNotBlank() }
+            return lines.lastOrNull { l -> l.trim().substringBefore(' ').toDoubleOrNull()?.let { it * 1000 <= at } == true }
+                ?: lines.lastOrNull().orEmpty()
+        }
 
         /** Null for a cause a player can't do anything with, such as Android itself. */
         internal fun parse(line: String, packageOf: (uid: Int) -> String?): WokenBy? {

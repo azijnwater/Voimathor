@@ -130,6 +130,10 @@ data class PadArea(val x: Float, val y: Float, val w: Float, val h: Float, val s
 class KeyboardLayout(val bar: List<Key>, val keys: List<Key>, val pads: List<PadArea> = emptyList(), private val inRows: Boolean = false) {
     private val keysTop = keys.minOf { it.y }
     private val keysBottom = keys.maxOf { it.bottom }
+    private val hasDigits = keys.any { it.act == KeyAct.Text("1") }
+
+    /** The digit a hold on [key] gives, to draw small on it. None where the digits have keys of their own. */
+    fun hint(key: Key): String? = if (hasDigits) null else key.alternates.firstOrNull()?.takeIf { it.length == 1 && it[0].isDigit() }
 
     fun padAt(x: Float, y: Float): PadArea? = pads.firstOrNull { it.contains(x, y) }
 
@@ -138,7 +142,7 @@ class KeyboardLayout(val bar: List<Key>, val keys: List<Key>, val pads: List<Pad
      * bar takes only what is above its lower edge, so a hurried top-row letter never closes the keyboard.
      */
     fun keyAt(x: Float, y: Float): Key? {
-        if (y < KeyboardLayouts.BAR_BOTTOM) return bar.minByOrNull { it.distance2(x, y) }
+        if (bar.isNotEmpty() && y < KeyboardLayouts.BAR_BOTTOM) return bar.minByOrNull { it.distance2(x, y) }
         if (padAt(x, y) != null) return null
         if (inRows && (y < keysTop - KeyboardLayouts.REACH || y > keysBottom + KeyboardLayouts.REACH)) return null
         // The row comes first: beside the indented middle row, "q" is closer than "a", but nobody there means "q".
@@ -172,6 +176,14 @@ object KeyboardLayouts {
 
     /** How far over and under Type's keys a touch still counts. Past that a resting thumb types nothing. */
     const val REACH = 45f
+
+    /**
+     * Type for a field on the bottom screen itself: without the bar, and lower, so the app keeps about as much of the screen as
+     * with Google's keyboard. Android puts a row of its own under it, 110 px high.
+     */
+    private const val LOW_SCALE = 0.66f
+    private const val LOW_TOP = 12f
+    const val LOW_HEIGHT = LOW_TOP + TYPE_HEIGHT * LOW_SCALE + 14f
     private const val GAME_TOP = 120f
     private const val GAME_PITCH = 94f
     private const val CLICK_WIDTH = 128f
@@ -349,6 +361,13 @@ object KeyboardLayouts {
             TypePage.MORE -> more(kind)
             TypePage.NUMBERS -> numbers(kind)
         },
+        inRows = true,
+    )
+
+    /** [type] along the lower edge, [LOW_HEIGHT] high. */
+    fun low(page: TypePage, kind: FieldKind, suggest: Boolean): KeyboardLayout = KeyboardLayout(
+        emptyList(),
+        type(page, kind, suggest).keys.map { it.copy(y = LOW_TOP + (it.y - STRIP_TOP) * LOW_SCALE, h = it.h * LOW_SCALE) },
         inRows = true,
     )
 

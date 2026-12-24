@@ -27,6 +27,7 @@ import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.theme.ThorMetrics
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** The panel's theme, style and font, as the keyboard draws them. */
 class KeyboardLook(context: Context, palette: PanelPalette, private val style: PanelStyle, font: PanelFont) {
@@ -87,6 +88,8 @@ class KeyboardView(
     private val typist: Typist,
     private val touches: () -> KeyTouches,
     private val pad: TouchpadGestures,
+    /** Only Type's keys, along the lower edge under the app whose field it is for. */
+    private val low: Boolean = false,
 ) : View(context) {
     /** Only colours and letters come from it, so it can change under a finger. */
     var look: KeyboardLook = look
@@ -95,12 +98,12 @@ class KeyboardView(
             invalidate()
         }
 
-    var mode: KeyboardMode = KeyboardMode.TOUCHPAD
+    var mode: KeyboardMode = if (low) KeyboardMode.TYPE else KeyboardMode.TOUCHPAD
         private set
     private var selection = mode.ordinal.toFloat()
     private var sliding: ValueAnimator? = null
     private val padFingers = HashSet<Int>()
-    private var layout = KeyboardLayouts.of(mode, typist.page, typist.field.kind, typist.field.suggest)
+    private var layout = layoutNow(fn = false)
     private var shown = listOf<Any>()
     private val rect = RectF()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -116,6 +119,8 @@ class KeyboardView(
     /** A letter stays in sight for a moment after a quick tap, or the eye would miss it. */
     private var lingering: Key? = null
     private var lingerUntil = 0L
+
+    private val previewHeight = if (low) 112f else 156f
 
     init {
         isFocusable = false
@@ -146,9 +151,19 @@ class KeyboardView(
         val now = listOf(mode, typist.page, typist.field.kind, typist.field.suggest, fn)
         if (now != shown) {
             shown = now
-            layout = KeyboardLayouts.of(mode, typist.page, typist.field.kind, typist.field.suggest, fn)
+            layout = layoutNow(fn)
         }
         invalidate()
+    }
+
+    private fun layoutNow(fn: Boolean) =
+        if (low) KeyboardLayouts.low(typist.page, typist.field.kind, typist.field.suggest)
+        else KeyboardLayouts.of(mode, typist.page, typist.field.kind, typist.field.suggest, fn)
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (!low) return super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        setMeasuredDimension(w, (w * KeyboardLayouts.LOW_HEIGHT / KeyboardLayouts.WIDTH).roundToInt())
     }
 
     private val unit get() = width / KeyboardLayouts.WIDTH
@@ -167,7 +182,7 @@ class KeyboardView(
                 val id = e.getPointerId(i)
                 val x = e.getX(i) / s
                 val y = e.getY(i) / s
-                val area = if (y < KeyboardLayouts.BAR_BOTTOM) null else layout.padAt(x, y)
+                val area = if (low || y < KeyboardLayouts.BAR_BOTTOM) null else layout.padAt(x, y)
                 if (area != null) {
                     padFingers += id
                     pad.down(id, x, y, e.eventTime, area.scroll)
@@ -211,7 +226,7 @@ class KeyboardView(
         canvas.drawColor(look.background)
         canvas.save()
         canvas.scale(s, s)
-        drawBar(canvas)
+        if (!low) drawBar(canvas)
         for (p in layout.pads) box(canvas, p.x, p.y, p.w, p.h, look.surface, CARD_RADIUS, outlined = true)
         val keys = touches()
         for (k in layout.keys) drawKey(canvas, k, keys)
@@ -286,8 +301,7 @@ class KeyboardView(
         // The line under a key that stays on until it is tapped again.
         if (k.act == KeyAct.Shift && typist.shift == ShiftState.CAPS) box(canvas, k.centerX - 20f, k.bottom - 40f, 40f, 6f, ink, 3f)
         if (keys.isLocked(k.act)) box(canvas, k.centerX - 20f, k.bottom - 17f, 40f, 6f, ink, 3f)
-        // The digit a hold gives, on the top row.
-        val digit = k.alternates.firstOrNull()?.takeIf { mode == KeyboardMode.TYPE && it.length == 1 && it[0].isDigit() }
+        val digit = layout.hint(k)
         if (digit != null) {
             text.typeface = look.bold
             text.textSize = 26f
@@ -311,28 +325,28 @@ class KeyboardView(
     private fun drawPreview(canvas: Canvas, k: Key, what: String) {
         val w = max(k.w + 34f, 146f)
         val x = (k.centerX - w / 2).coerceIn(4f, KeyboardLayouts.WIDTH - 4f - w)
-        val y = max(k.y - PREVIEW_HEIGHT - 10f, 4f)
-        box(canvas, x, y, w, PREVIEW_HEIGHT, look.accent, POPUP_RADIUS)
+        val y = max(k.y - previewHeight - 10f, 4f)
+        box(canvas, x, y, w, previewHeight, look.accent, POPUP_RADIUS)
         text.typeface = look.bold
-        text.textSize = if (what.length > 1) 48f else 92f
+        text.textSize = if (what.length > 1) 48f else if (low) 72f else 92f
         text.color = look.onAccent
         val shownText = if (typist.upper) what.uppercase() else what
-        canvas.drawText(shownText, x + w / 2, y + PREVIEW_HEIGHT / 2 + text.textSize * 0.35f, text)
+        canvas.drawText(shownText, x + w / 2, y + previewHeight / 2 + text.textSize * 0.35f, text)
     }
 
     private fun drawAlternates(canvas: Canvas, p: KeyTouches.Press) {
         val k = p.key
         val cell = KeyTouches.ALTERNATE_WIDTH
         val left = KeyTouches.alternatesLeft(k)
-        val y = max(k.y - PREVIEW_HEIGHT - 10f, 4f)
-        box(canvas, left - 8f, y, k.alternates.size * cell + 16f, PREVIEW_HEIGHT, look.popup, POPUP_RADIUS, outlined = true)
+        val y = max(k.y - previewHeight - 10f, 4f)
+        box(canvas, left - 8f, y, k.alternates.size * cell + 16f, previewHeight, look.popup, POPUP_RADIUS, outlined = true)
         k.alternates.forEachIndexed { i, a ->
             val on = i == p.alternate
-            if (on) box(canvas, left + i * cell + 2f, y + 10f, cell - 4f, PREVIEW_HEIGHT - 20f, look.accent, 26f)
+            if (on) box(canvas, left + i * cell + 2f, y + 10f, cell - 4f, previewHeight - 20f, look.accent, 26f)
             text.typeface = look.bold
             text.textSize = if (a.length > 1) 36f else 64f
             text.color = if (on) look.onAccent else look.onPopup
-            canvas.drawText(if (typist.upper) a.uppercase() else a, left + (i + 0.5f) * cell, y + PREVIEW_HEIGHT / 2 + text.textSize * 0.35f, text)
+            canvas.drawText(if (typist.upper) a.uppercase() else a, left + (i + 0.5f) * cell, y + previewHeight / 2 + text.textSize * 0.35f, text)
         }
     }
 
@@ -385,7 +399,6 @@ class KeyboardView(
         private const val KEY_RADIUS = 10 * ThorMetrics.THOR_DP_TO_PX
         private const val POPUP_RADIUS = 15 * ThorMetrics.THOR_DP_TO_PX
         private const val BORDER = 1.5f
-        private const val PREVIEW_HEIGHT = 156f
 
         @StringRes internal fun title(mode: KeyboardMode): Int = when (mode) {
             KeyboardMode.TYPE -> R.string.keyboard_type

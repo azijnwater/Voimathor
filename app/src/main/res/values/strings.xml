@@ -155,7 +155,7 @@
     <string name="brightness_up">Brightness up</string>
     <string name="brrr_feels_like_home">Brrr! Feels like home.</string>
     <string name="built_in">Built in</string>
-    <string name="built_into_the_thor_clocks_fan_radios_and">Built into the Thor. Clocks, fan, radios and screens</string>
+    <string name="built_into_the_thor_clocks_fan_radios_and">Built in. Clocks, fan, radios and screens</string>
     <string name="built_into_the_thor_starts_the_helper_and">Built into the Thor. Starts the helper and lets the panel take over the AYN button.</string>
     <string name="button_combinations">Combinations</string>
     <string name="button_release_was_missed_try_again">Button release was missed. Try again.</string>
@@ -605,6 +605,7 @@
     <string name="mute">Mute</string>
     <string name="mute_mic">Mute Mic</string>
     <string name="mute_the_mic">Mute the mic</string>
+    <string name="my_colours">My colours</string>
     <string name="name">Name</string>
     <string name="nearby_devices">Nearby devices</string>
     <string name="need_a_hand_grant_all_includes_usage_access">Need a hand? Grant all includes usage access and nearby devices.</string>
@@ -1119,7 +1120,7 @@
     <string name="touch_locked">Touch Locked</string>
     <string name="touch_locked_2">Touch locked</string>
     <string name="touch_unlocked">Touch unlocked</string>
-    <string name="translation_is_experimental">This translation is experimental</string>
+    <string name="translation">Translation</string>
     <string name="transparency_and_blur">Transparency and blur</string>
     <string name="trigger_analog">Trigger: Analog</string>
     <string name="trigger_both">Trigger: Both</string>
@@ -1142,7 +1143,7 @@
     <string name="turn_off_wi_fi">Turn off Wi-Fi</string>
     <string name="turn_on_allow_remote_control_in_basicsync">Turn on Allow remote control in BasicSync first.</string>
     <string name="turn_on_basicsync_above_first">Turn on BasicSync above first.</string>
-    <string name="turn_on_instant_replay">Turn on instant replay</string>
+    <string name="turn_on_instant_replay">Turn on replay</string>
     <string name="turn_on_sleep">Turn on sleep</string>
     <string name="turn_on_the_quick_menu_in_power_overlay">Turn on the quick menu in Power &gt; Overlay</string>
     <string name="turn_on_the_top_screen_first">Turn on the top screen first</string>

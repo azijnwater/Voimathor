@@ -238,7 +238,7 @@ class LightsStore(private val prefs: SharedPreferences) {
             presets.forEach { p ->
                 put(JSONObject().apply {
                     put("id", p.id)
-                    put("name", p.name)
+                    put("name", p.storedName)
                     put("effect", p.look.effect.name)
                     put("same", p.look.same)
                     put("left", p.look.left.hex)

@@ -93,6 +93,10 @@ constexpr int64_t kSleepBackoffMs[] = {5'000, 15'000, 30'000, 60'000};
 constexpr int64_t kOrderedBroadcastMs = 15'000;
 // For a broadcast that goes to everyone at once. Nobody says when stock has had it.
 constexpr int64_t kPlainBroadcastMs = 350;
+// Android tells the apps one by one that it has started, and gives each of them a minute. Nobody says when it is stock's
+// turn, so for this long after a start the daemon looks whether Android waits for it.
+constexpr int64_t kBootBroadcastMs = 180'000;
+constexpr int64_t kBootCheckIntervalMs = 2'000;
 constexpr int64_t kStockMonitorIntervalMs = 5'000;
 constexpr int64_t kEscapeBackoffMs[] = {3'000, 3'000, 15'000, 60'000, 300'000};
 constexpr int64_t kEscapeResetMs = 60'000;
@@ -808,6 +812,7 @@ bool suppressStockAssistant(DaemonContext& ctx, uint64_t epoch);
 bool resumeStockAssistant(DaemonContext& ctx);
 void performStockRestore(DaemonContext& ctx, const char* reason);
 bool isStockTccServicesRunning(DaemonContext& ctx);
+bool doesBroadcastWaitForStock(DaemonContext& ctx);
 ReadFileResult readAllowedCachedFile(DaemonContext& ctx, const std::string& path, std::string& out, size_t maxBytes);
 
 struct DaemonContext {
@@ -816,6 +821,7 @@ struct DaemonContext {
     bool (*resumeOp)(DaemonContext&) = resumeStockAssistant;
     void (*restoreOp)(DaemonContext&, const char*) = performStockRestore;
     bool (*tccRunningOp)(DaemonContext&) = isStockTccServicesRunning;
+    bool (*broadcastWaitsOp)(DaemonContext&) = doesBroadcastWaitForStock;
     ReadFileResult (*readFileOp)(DaemonContext&, const std::string&, std::string&, size_t) = readAllowedCachedFile;
 
     CachedFdReader fileCache;
@@ -846,6 +852,7 @@ struct DaemonContext {
     bool broadcastThawed = false;
     int64_t broadcastThawedAtMs = 0;
     int64_t broadcastRefreezeAtMs = 0;
+    int64_t bootCheckAtMs = 0;  // 0: Android's start is long enough ago.
 
     int rapidCrashCount = 0;
     int unregisteredRespawnAttempts = 0;
@@ -872,6 +879,7 @@ struct DaemonContext {
     uint64_t resumeDone = 0;
     bool resumeResult = false;
     bool verifyRequested = false;
+    bool bootCheckRequested = false;
     bool restoreRequested = false;
     bool restoreDone = false;
     std::string restoreReason;
@@ -1258,6 +1266,27 @@ bool isStockTccServicesRunning(DaemonContext& ctx) {
     return isTccServicesRunning(stockPkg);
 }
 
+/** Whether [dump], of `dumpsys activity broadcasts`, has a broadcast that is with [pkg] now. Finished ones have no curApp. */
+bool isBroadcastWith(const std::string& dump, const std::string& pkg) {
+    const std::string key = "curApp=ProcessRecord{";
+    for (size_t pos = dump.find(key); pos != std::string::npos; pos = dump.find(key, pos + key.size())) {
+        std::string record = dump.substr(pos, dump.find('}', pos) - pos);
+        if (record.find(":" + pkg + "/") != std::string::npos) return true;
+    }
+    return false;
+}
+
+bool doesBroadcastWaitForStock(DaemonContext& ctx) {
+    std::string stockPkg;
+    {
+        std::lock_guard<std::mutex> lock(ctx.mu);
+        stockPkg = ctx.stockPkg;
+    }
+    // The whole list is larger than what runCommand keeps.
+    auto res = runCommand({"/system/bin/sh", "-c", "dumpsys activity broadcasts | grep curApp="}, 2'000);
+    return isBroadcastWith(res.output, stockPkg);
+}
+
 // The single serialized owner of stock suppress / verify / resume / restore. Priority is
 // restore > resume > suppress > verify, and each request kind coalesces. Blocks on ctx.cv while idle.
 void runStockWorker(DaemonContext& ctx) {
@@ -1268,7 +1297,7 @@ void runStockWorker(DaemonContext& ctx) {
                    (ctx.restoreRequested && !ctx.restoreDone) ||
                    ctx.resumeRequested > ctx.resumeDone ||
                    ctx.suppressRequested > ctx.suppressDone ||
-                   ctx.verifyRequested;
+                   ctx.verifyRequested || ctx.bootCheckRequested;
         });
 
         if (ctx.restoreRequested && !ctx.restoreDone) {
@@ -1288,6 +1317,7 @@ void runStockWorker(DaemonContext& ctx) {
             ctx.resumeDone = ctx.resumeRequested;
             ctx.resumeResult = ctx.restoreDone;
             ctx.verifyRequested = false;
+            ctx.bootCheckRequested = false;
             ctx.cv.notify_all();
             if (ctx.stockWorkerStop) return;
             continue;
@@ -1326,6 +1356,19 @@ void runStockWorker(DaemonContext& ctx) {
             lock.unlock();
             if (allowed && ctx.tccRunningOp(ctx)) {
                 LOGW("TccServices reappeared after broadcast refreeze; re-suppressing");
+                ctx.suppressOp(ctx, epoch);
+            }
+            lock.lock();
+        }
+
+        if (ctx.bootCheckRequested) {
+            ctx.bootCheckRequested = false;
+            uint64_t epoch = ctx.stockEpoch.load();
+            bool allowed = ctx.suppressionActive && ctx.replaceStockPreferred && !ctx.broadcastThawed;
+            lock.unlock();
+            if (allowed && ctx.broadcastWaitsOp(ctx)) {
+                // Android goes on to the next app as soon as this process ends.
+                LOGI("Android's start waits for the stopped stock assistant; replacing it");
                 ctx.suppressOp(ctx, epoch);
             }
             lock.lock();
@@ -1831,6 +1874,7 @@ int computePollTimeoutMs(DaemonContext& ctx, int64_t now) {
     if (ctx.broadcastThawed && ctx.broadcastRefreezeAtMs > 0) {
         consider(ctx.broadcastRefreezeAtMs);
     }
+    if (ctx.suppressionActive && !ctx.broadcastThawed) consider(ctx.bootCheckAtMs);
     if (ctx.controlFd >= 0) {
         // tickTimers skips the check while stock is thawed; a due one would make this loop spin until the refreeze.
         if (ctx.interactive && ctx.suppressionActive && !ctx.broadcastThawed && ctx.nextStockCheckAtMs > 0) {
@@ -1904,6 +1948,16 @@ void tickTimers(DaemonContext& ctx, int64_t now) {
     if (needSafetyRefreeze) {
         if (thawedForMs >= kOrderedBroadcastMs) LOGW("Stock refrozen after %lld ms: no word that the broadcast is through", static_cast<long long>(thawedForMs));
         setStockFrozenForBroadcast(ctx, true);
+    }
+
+    // Android's start, which must not wait for a stopped stock assistant.
+    {
+        std::lock_guard<std::mutex> lock(ctx.mu);
+        if (ctx.bootCheckAtMs > 0 && now >= ctx.bootCheckAtMs && ctx.suppressionActive && !ctx.broadcastThawed) {
+            ctx.bootCheckAtMs = now < kBootBroadcastMs ? now + kBootCheckIntervalMs : 0;
+            ctx.bootCheckRequested = true;
+            ctx.cv.notify_all();
+        }
     }
 
     // 3. Background 5 s stock escape monitor (while connected, interactive, suppression active).
@@ -2076,6 +2130,7 @@ int main(int argc, char** argv) {
 
     DaemonContext ctx;
     ctx.startedAtMs = nowMonotonicMs();
+    if (ctx.startedAtMs < kBootBroadcastMs) ctx.bootCheckAtMs = ctx.startedAtMs + kBootCheckIntervalMs;
     parseArgs(argc, argv, ctx);
 
     int listenFd = bindAbstractSocket();

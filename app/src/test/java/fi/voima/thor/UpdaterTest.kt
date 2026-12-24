@@ -373,8 +373,8 @@ class UpdaterTest {
     @Test fun aNightlyInstalledByHandFollowsNightlyAndNeverAsksToGoBack() {
         freshPrefs(null)
         val device = FakeDevice(null)
-        val source = FakeSource(stable090, nightly = release(here.toString(), true), own = ownNightly)
         val nightly = here.copy(minor = here.minor or 1)
+        val source = FakeSource(stable090, nightly = release("$nightly", true), own = nightly("$nightly", rebuildOf = "0.9.0"))
         // The same whether 1.2.0 or nothing was there before: neither saved a choice.
         assertEquals(UpdateChannel.STABLE, Updater(app, source, enabled = false, installed = Version(1, 2, 0)).channel.value)
         val updater = Updater(app, source, enabled = true, device = device, installed = nightly)

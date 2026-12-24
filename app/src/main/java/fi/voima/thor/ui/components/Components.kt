@@ -314,7 +314,8 @@ fun SettingRow(
         val gap = RowControlGap.roundToPx()
         val titleWant = title.maxIntrinsicWidth(c.maxHeight)
         val controlWant = control.maxIntrinsicWidth(c.maxHeight)
-        val titleMin = minOf(titleWant, RowTitleMin.roundToPx())
+        // A description has two lines, so beside the control it needs a bit over half its width.
+        val titleMin = maxOf(minOf(titleWant, RowTitleMin.roundToPx()), if (detail != null) (titleWant * 0.55f).roundToInt() else 0)
         val loose = c.copy(minWidth = 0, minHeight = 0)
         if (c.maxWidth - gap - controlWant >= titleMin) {
             // Side by side: the control at its own width on the right, the title in what is left.

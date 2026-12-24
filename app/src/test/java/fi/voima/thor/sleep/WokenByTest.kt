@@ -34,6 +34,23 @@ class WokenByTest {
         assertTrue(WakeReader.COMMAND.length < 256)
     }
 
+    /** The lines of a night on the Thor: the lid bounced as it opened, and a button woke it again before they were read. */
+    @Test fun theLidIsNamedWhenAButtonFollows() {
+        fun line(at: String, from: String, reason: String) =
+            "        $at  2141  2443 I PowerManagerService: Waking up from $from (uid=1000, reason=$reason, details=android.policy)..."
+        val log = listOf(
+            line("1798073594.300", "Asleep", "WAKE_REASON_WAKE_KEY"),
+            line("1798102845.339", "Asleep", "WAKE_REASON_LID"),
+            line("1798102846.417", "Asleep", "WAKE_REASON_LID"),
+            line("1798102849.047", "Dozing", "WAKE_REASON_WAKE_KEY"),
+        ).joinToString("\n")
+        fun at(time: Long) = WakeReader.parse(WakeReader.lineAt(log, time)) { null }?.cause
+        assertEquals(WakeCause.LID, at(1798102845458))
+        assertEquals("a button first, on its own", WakeCause.BUTTON, at(1798073594441))
+        assertEquals("the clock went back: the newest", WakeCause.BUTTON, at(5))
+        assertNull(WakeReader.parse(WakeReader.lineAt("", 5)) { null })
+    }
+
     @Test fun theCauseIsKeptWithTheSleepItEnded() {
         val store = MemorySessionStore()
         val source = object : BatterySource {

@@ -175,7 +175,7 @@ class SetupWizardUiTest {
         assertTrue("${text.toList()} within reach", there())
     }
 
-    private fun downToTheFooter() = downTo("Continue", "Turn on instant replay", "Turn on sleep")
+    private fun downToTheFooter() = downTo("Continue", "Turn on replay", "Turn on sleep")
 
     private fun shows(text: String) = rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
 

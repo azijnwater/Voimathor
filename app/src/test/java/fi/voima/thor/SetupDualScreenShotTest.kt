@@ -134,7 +134,7 @@ open class SetupDualScreenShotTest {
         val label = listOf(
             "Let's go",
             "Continue",
-            "Turn on instant replay",
+            "Turn on replay",
             "Turn on sleep",
             "Start using Voimathor",
         ).first { onScreen(shown(it, ::onScreen)) }
@@ -150,7 +150,7 @@ open class SetupDualScreenShotTest {
 
     @Test
     @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
-    fun permissionsWithOnlyRootGranted() {
+    open fun permissionsWithOnlyRootGranted() {
         val dir = outDir()
         rule.mainClock.autoAdvance = false
         rule.setContent {
@@ -173,7 +173,7 @@ open class SetupDualScreenShotTest {
     /** Edit panel, as setup opens it over the whole top screen. */
     @Test
     @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
-    fun editPanelFromSetup() {
+    open fun editPanelFromSetup() {
         val dir = outDir()
         rule.mainClock.autoAdvance = false
         rule.setContent {
@@ -295,4 +295,11 @@ open class SetupDualScreenShotTest {
 @Config(sdk = [33], qualifiers = "zh-rCN-w880dp-h920dp-port-xxhdpi")
 class SetupDualScreenShotChineseTest : SetupDualScreenShotTest() {
     override val suffix = "_zh"
+
+    // The qualifiers on the tests themselves win over the ones on this class.
+    @Test @Config(sdk = [33], qualifiers = "zh-rCN-w832dp-h420dp-land-xxhdpi")
+    override fun permissionsWithOnlyRootGranted() = super.permissionsWithOnlyRootGranted()
+
+    @Test @Config(sdk = [33], qualifiers = "zh-rCN-w832dp-h420dp-land-xxhdpi")
+    override fun editPanelFromSetup() = super.editPanelFromSetup()
 }

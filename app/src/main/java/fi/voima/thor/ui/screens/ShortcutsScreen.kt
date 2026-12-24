@@ -322,7 +322,7 @@ private fun RowScope.SlotCell(ctx: Context, slot: ShortcutSlot, onClick: () -> U
         Txt(
             if (shown == null) str(R.string.not_set) else pickLabel(ctx, shown),
             style = VoimaType.BodyStrong.copy(color = if (slot.pick != null) Voima.Accent else if (shown != null) Voima.Text else Voima.Muted),
-            maxLines = if (narrow) 2 else 1,
+            maxLines = if (narrow) 3 else 1,
         )
     }
 }

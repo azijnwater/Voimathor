@@ -115,6 +115,9 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Process-wide singleton wiring all panel subsystems in-process:
@@ -199,6 +202,7 @@ class PanelRuntime private constructor(
     private val _stockPerformanceMode = MutableStateFlow(0)
     private val _stockFanMode = MutableStateFlow(4)
     private val _stockFanSpeed = MutableStateFlow(50)
+    private val fanSpeedWrites = AtomicInteger()
 
     private val _uiState = MutableStateFlow(ThorPanelUiState())
     val uiState: StateFlow<ThorPanelUiState> = _uiState.asStateFlow()
@@ -255,7 +259,8 @@ class PanelRuntime private constructor(
     @Volatile var onRequestKeyboard: (() -> Unit)? = null
     /**
      * Opens the bottom panel on its Settings page for the app, which then leaves it open: only the player closes it. With
-     * [always] an open panel goes to that page too.
+     * [always] an open panel goes to that page too. On the lock screen it waits for the unlock: Android starts the app's
+     * window again while it still says locked.
      */
     @Volatile var onRequestShowForApp: ((always: Boolean) -> Unit)? = null
 
@@ -408,6 +413,7 @@ class PanelRuntime private constructor(
             if (rememberLastQuickTogglePage) {
                 _rememberedQuickTogglePage.value = page
             }
+            readUnannounced()
         },
         onPageRequestHandled = { seq ->
             _pageRequest.update { if (it?.seq == seq) null else it }
@@ -456,17 +462,14 @@ class PanelRuntime private constructor(
             if (power != null) {
                 power.setCustomFanSpeed(speed)
             } else {
+                fanSpeedWrites.incrementAndGet()
                 _stockFanSpeed.value = speed
-                if (!temp) {
-                    prefs.writeAsync {
-                        if (!writeSystemInt(KEY_FAN_SPEED, speed)) {
-                            refreshStockPowerAndFan()
-                            emitToast(str(R.string.couldnt_set_fan_speed))
-                        }
-                    }
-                } else {
-                    prefs.writeAsync {
-                        writeSystemInt(KEY_FAN_SPEED, speed)
+                prefs.writeAsync {
+                    val ok = writeSystemInt(KEY_FAN_SPEED, speed)
+                    fanSpeedWrites.decrementAndGet()
+                    if (!ok && !temp) {
+                        refreshStockPowerAndFan()
+                        emitToast(str(R.string.couldnt_set_fan_speed))
                     }
                 }
             }
@@ -1031,9 +1034,39 @@ class PanelRuntime private constructor(
         if (_setupPreviewActive.value) onRequestShowForApp?.invoke(true)
     }
 
+    private val outsideChanges = OutsideChanges(
+        appContext,
+        object : OutsideChanges.Heard {
+            override fun thorSettings() = readThorSettings()
+            override fun stockLights() {
+                if (LightsPanelContract.delegate == null) prefs.writeAsync { controls.refreshStockLights() }
+            }
+            override fun refreshRate() = prefs.writeAsync { this@PanelRuntime.refreshRate.refresh() }
+            override fun fanSpeed() = prefs.writeAsync { refreshStockFanSpeed() }
+            override fun screenCast() {
+                // Only a root process of its own can tell, so not for a panel without the tile.
+                if (_uiState.value.quickTiles.any { it.tile == PanelTile.SCREEN_CAST }) prefs.writeAsync { controls.refreshScreenCast() }
+            }
+            override fun connectivity() = prefs.writeAsync { controls.onExternalConnectivityChanged() }
+            override fun microphone() = prefs.writeAsync { controls.onExternalMicrophoneMuteChanged() }
+            override fun volume() = prefs.writeAsync { controls.onExternalVolumeChanged() }
+        },
+    )
+    private val settingsReadWaiting = AtomicBoolean()
+
+    /** One read answers for every change that came in before it. */
+    private fun readThorSettings() {
+        if (!settingsReadWaiting.compareAndSet(false, true)) return
+        prefs.writeAsync {
+            settingsReadWaiting.set(false)
+            controls.refreshThorSettings()
+        }
+    }
+
     fun onOverlayVisibilityChanged(visible: Boolean) {
         overlayVisible = visible
         if (visible) {
+            outsideChanges.start()
             startStatusBarPolling()
             prefs.writeAsync {
                 bridge.watchExternalBrightness { displayId ->
@@ -1041,6 +1074,7 @@ class PanelRuntime private constructor(
                 }
             }
         } else {
+            outsideChanges.stop()
             prefs.writeAsync { bridge.watchExternalBrightness(null) }
             if (!rememberLastQuickTogglePage) _rememberedQuickTogglePage.value = 0
             _pageRequest.value = null
@@ -1086,6 +1120,7 @@ class PanelRuntime private constructor(
         if (effective == 1 && overlayVisible) {
             scope.launch(Dispatchers.IO) { HostTilesContract.delegate?.refresh() }
         }
+        readUnannounced()
         updateTelemetryLifecycle()
     }
 
@@ -1933,7 +1968,7 @@ class PanelRuntime private constructor(
         triggerScreenshotCapture(target, screenshotCombineBoth)
     }
 
-    private val screenshotReshowGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val screenshotReshowGen = AtomicLong(0L)
 
     /** The panel stays closed after a screenshot or a failed Recent apps still under way (the screen went off). */
     fun cancelPendingScreenshotReshow() {
@@ -2044,11 +2079,25 @@ class PanelRuntime private constructor(
                 _statusBarState.update {
                     sampled.copy(isRecording = it.isRecording, recordingElapsedText = it.recordingElapsedText)
                 }
-                // On the writers' queue, so a reading from before a press can't replace what the press set.
-                if (_uiState.value.quickTiles.any { it.tile == PanelTile.ULTRA_BLACK }) prefs.writeAsync { controls.refreshUltraBlack() }
+                readUnannounced()
+                // Android can lock with the screen on, and tells nobody. The panel would stay open out of sight.
+                if (controls.isLockScreenOn()) scope.launch { onRequestDismissOverlay?.invoke(true) }
                 delay(STATUS_POLL_INTERVAL_MS)
             }
         }
+    }
+
+    /** The tiles no one tells about a change, read on a timer and as they come on screen. */
+    private fun readUnannounced() {
+        // On the writers' queue, so a reading from before a press can't replace what the press set.
+        if (onScreen(PanelTile.ULTRA_BLACK)) prefs.writeAsync { controls.refreshUltraBlack() }
+    }
+
+    private fun onScreen(tile: PanelTile): Boolean {
+        val ui = _uiState.value
+        val tab = if (layoutStore.layout.value.modePageShown) _activeTab.value else PanelGrid.SETTINGS_PAGE
+        if (!overlayVisible || layoutStore.layout.value.pageOf(PanelPart.TILES) != tab) return false
+        return ui.tilePagesShown.getOrNull(shownQuickTogglePage).orEmpty().any { it.tile == tile }
     }
 
     /** Lives with the runtime, so the estimate survives the panel closing and the switch going off and on. */
@@ -2173,8 +2222,14 @@ class PanelRuntime private constructor(
         _stockFanMode.value = runCatching {
             Settings.System.getInt(resolver, KEY_FAN_MODE, 4)
         }.getOrDefault(4)
+        refreshStockFanSpeed()
+    }
+
+    private fun refreshStockFanSpeed() {
+        // While the slider moves, its own value is newer than the setting. Its last write is heard too.
+        if (fanSpeedWrites.get() > 0) return
         _stockFanSpeed.value = runCatching {
-            Settings.System.getInt(resolver, KEY_FAN_SPEED, 50)
+            Settings.System.getInt(appContext.contentResolver, KEY_FAN_SPEED, 50)
         }.getOrDefault(50)
     }
 

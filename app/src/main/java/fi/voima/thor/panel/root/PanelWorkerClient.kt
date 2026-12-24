@@ -1,5 +1,6 @@
 package fi.voima.thor.panel.root
 
+import android.content.ComponentName
 import android.content.Context
 import android.media.session.MediaSession
 import android.os.Binder
@@ -281,6 +282,15 @@ class PanelWorkerClient(
     fun focusTopScreen(): Int {
         val binder = ensureConnected() ?: return -1
         return transact(binder, WorkerProtocol.TX_FOCUS_TOP_SCREEN, {}, { it.readInt() }) ?: -1
+    }
+
+    /** The binder of the running service [component] that others bound with [action]; null while it doesn't run. */
+    fun runningService(action: String, component: ComponentName): IBinder? {
+        val binder = ensureConnected() ?: return null
+        return transact(binder, WorkerProtocol.TX_RUNNING_SERVICE, { data ->
+            data.writeString(action)
+            data.writeString(component.flattenToString())
+        }, { it.readStrongBinder() })
     }
 
     fun clearAllRecentTasks(): Int {
