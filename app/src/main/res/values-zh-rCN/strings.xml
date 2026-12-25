@@ -892,6 +892,8 @@
     <string name="screenshot_bottom">截图：下屏</string>
     <string name="screenshot_captures">截图范围</string>
     <string name="screenshot_failed">截图失败</string>
+    <string name="screenshot_saved">截图已保存</string>
+    <string name="screenshot_saved_to_x_instead">你的截图文件夹不可用，截图已保存到 %1$s</string>
     <string name="screenshot_top">截图：上屏</string>
     <string name="screenshots">截图</string>
     <string name="sd_card">SD 卡</string>

@@ -50,6 +50,10 @@ data class PowerSample(
     val fanRpm: Int? = null,
     /** An external display is connected (docked). */
     val docked: Boolean = false,
+    /** On a charger. [charging] is false on direct power. */
+    val plugged: Boolean = false,
+    /** The `battery` thermal zone in °C, next to Android's reading in [batteryC]. */
+    val batteryZoneC: Double? = null,
 ) {
     fun readings() = Readings(
         cpuC, gpuC, thermalStatus, batteryC, skinC,
@@ -57,6 +61,8 @@ data class PowerSample(
         gpuBusy = gpuBusy,
         busiestCore = coreBusy.values.maxOrNull(),
         docked = docked,
+        plugged = plugged,
+        batteryZoneC = batteryZoneC,
     )
 }
 
@@ -404,6 +410,8 @@ class Sampler(
             batteryC = b?.tempC ?: parsed.batteryC,
             fanRpm = fanRpm,
             docked = docked(),
+            plugged = b?.plugged == true,
+            batteryZoneC = parsed.batteryC,
         )
         at = t
         lastWasUi = needUi

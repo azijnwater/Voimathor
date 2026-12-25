@@ -1,5 +1,34 @@
 [
   {
+    "version": "1.3.8",
+    "nightly": true,
+    "Fixes": [
+      {
+        "text": "Important safety fix, please update. The fan stopped when the lid was closed or the screen was off, even when the Thor got hot. It now comes on by itself when it needs to, also with the lid closed.",
+        "open": "fan"
+      },
+      {
+        "text": "A screen recording with sound always starts with a picture."
+      },
+      {
+        "text": "A copied bug report no longer names the game you have open.",
+        "open": "system"
+      },
+      {
+        "text": "The message after a screenshot is in your language."
+      },
+      {
+        "text": "The touchpad scrolls the right way again after Game mode."
+      },
+      {
+        "text": "Closing our keyboard right after opening it gives you your own keyboard back."
+      },
+      {
+        "text": "Holding B or Y in setup moves one step instead of several."
+      }
+    ]
+  },
+  {
     "version": "1.3.7",
     "nightly": true,
     "Fixes": [

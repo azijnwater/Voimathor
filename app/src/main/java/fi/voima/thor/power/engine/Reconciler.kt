@@ -1,6 +1,7 @@
 package fi.voima.thor.power.engine
 
 import fi.voima.thor.core.helper.StepOutcome
+import fi.voima.thor.power.device.FanPlans
 import fi.voima.thor.power.device.Caps
 import fi.voima.thor.power.device.CpuPolicy
 import fi.voima.thor.power.device.FrameCap
@@ -19,7 +20,24 @@ internal class LedgerBook(private val store: PowerStore, private val port: Power
     val value: Ledger get() = store.ledger
 
     /** What a hand-back run now puts back. */
-    fun handBackState(): HandBackState = store.ledger.handBackState().let { if (screenOn()) it else it.withoutFan() }
+    fun handBackState(): HandBackState = store.ledger.handBackState().let {
+        val guard = guardedMode
+        when {
+            screenOn() -> it
+            // AYN's own mode then cools it, should the app go away while it is hot.
+            guard != null -> it.copy(fanDriven = true, fanBefore = it.fanBefore ?: guard.takeIf { m -> m != FanPlans.VENDOR_OFF })
+            else -> it.withoutFan()
+        }
+    }
+
+    /** AYN's `fan_mode` while a guard runs the fan with the screen off, else null. */
+    private var guardedMode: Int? = null
+
+    fun guarded(vendorMode: Int?) {
+        if (guardedMode == vendorMode) return
+        guardedMode = vendorMode
+        push()
+    }
 
     fun edit(transform: (Ledger) -> Ledger) {
         val before = handBackState()

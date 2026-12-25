@@ -1,5 +1,6 @@
 package fi.voima.thor.sleep
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -44,6 +45,31 @@ class DiagnosticsTest {
         expected.forEach { assertTrue("missing \"$it\" in:\n$text", it in text) }
         val sessions = text.substringAfter("== Last 5 sessions ==").substringBefore("== Activity log ==").trim().lines()
         assertTrue(sessions.toString(), sessions.size == 5 && sessions.all { "counts" in it })
+    }
+
+    @Test fun theBugReportNamesOnlyAppsPickedToPause() {
+        val named = data.copy(
+            settings = data.settings.copy(pausedApps = setOf("org.picked")),
+            game = "com.game, 5 processes, 3 frozen",
+            record = CycleState(
+                changes = mapOf(
+                    Item.GAME to FrozenGame("com.game", 10_123, listOf(4000)).change(),
+                    Item.APPS to listOf(FrozenGame("org.picked", 10_124, listOf(4001))).change(),
+                ),
+            ),
+            sessions = listOf(data.sessions[0].copy(wokenBy = WokenBy(WakeCause.APP, "com.alarm_clock"))),
+            log = listOf(LogGroup(LogKind.SLEEP, 1, 1, listOf("Game paused (com.game)", "Apps paused (org.picked, org.Earlier)"))),
+        )
+        val own = Diagnostics.text(named)
+        listOf("com.game, 5", "com.game:10123", "APP:com.alarm_clock", "(com.game)", "org.Earlier").forEach { assertTrue(it, it in own) }
+
+        val report = Diagnostics.text(named.copy(nameOnlyPickedApps = true))
+        listOf("com.game", "com.alarm_clock", "org.Earlier").forEach { assertFalse("$it in:\n$report", it in report) }
+        val expected = listOf(
+            "Game in front: an app, 5 processes, 3 frozen", "Paused game: an app:10123 -> 4000", "Paused apps: org.picked:10124 -> 4001",
+            "ended by APP:an app", "  Game paused (an app)", "  Apps paused (org.picked, an app)",
+        )
+        expected.forEach { assertTrue("missing \"$it\" in:\n$report", it in report) }
     }
 
     @Test fun saysHowManyOlderLogGroupsWereLeftOut() {

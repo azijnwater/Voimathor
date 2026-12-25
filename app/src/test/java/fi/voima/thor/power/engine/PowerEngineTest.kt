@@ -98,6 +98,38 @@ class PowerEngineTest {
         assertEquals(game, engine.gameInFront)
     }
 
+    @Test fun aFailingTickListenerNeitherStopsTheTicksNorTheOthers() {
+        running()
+        var ticks = 0
+        engine.addTickListener { error("a game that went away") }
+        engine.addTickListener { ticks++ }
+        loop.runReady()
+
+        repeat(3) { tick() }
+        assertEquals(3, ticks)
+    }
+
+    @Test fun ticksGoOnAfterTheReadingsFail() {
+        var fail = false
+        val failing = PowerEngine(
+            store, port, port.fs, { if (fail) error("no readings") else readings }, loop, wake,
+            vendorFanMode = { port.settings["fan_mode"]?.toIntOrNull() }, now = { loop.now },
+        )
+        failing.start(run = true, screenOn = true)
+        loop.runReady()
+        port.up(1)
+        loop.runReady()
+        var ticks = 0
+        failing.addTickListener { ticks++ }
+        loop.runReady()
+
+        fail = true
+        tick()
+        fail = false
+        tick()
+        assertEquals(1, ticks)
+    }
+
     @Test fun recordsTheGovernorInTheLedgerBeforeWriting() {
         store.setMode(PowerMode.MAX)
         var ledgerAtWrite: Map<Int, String>? = null
@@ -848,7 +880,7 @@ class PowerEngineTest {
         e.setScreen(false)
         e.onSleepStarted()
         loop.runReady()
-        assertEquals("screenOff/sleep sync(fromTick=false) must not read sensors", 0, reads)
+        assertEquals("only the fan's guard reads at screen off", 1, reads)
     }
 
     @Test fun powerNeverWritesALightKey() {

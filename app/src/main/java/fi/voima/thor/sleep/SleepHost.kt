@@ -438,8 +438,8 @@ class SleepHost(
         pendingRestore = record.state.pending.takeIf { it.isNotEmpty() }?.let(Item::shown),
     )
 
-    /** [logLimit] keeps the newest activity log groups only, for the bug report. */
-    fun diagnostics(logLimit: Int = Int.MAX_VALUE): String {
+    /** [logLimit] keeps the newest activity log groups only, and [nameOnlyPickedApps] hides the others; for the bug report. */
+    fun diagnostics(logLimit: Int = Int.MAX_VALUE, nameOnlyPickedApps: Boolean = false): String {
         val groups = log.groups()
         return Diagnostics.text(
             DiagnosticsData(
@@ -457,6 +457,7 @@ class SleepHost(
                 sessions = sessions.history(),
                 log = groups.take(logLimit),
                 logOmitted = (groups.size - logLimit).coerceAtLeast(0),
+                nameOnlyPickedApps = nameOnlyPickedApps,
             ),
         )
     }

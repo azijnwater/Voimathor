@@ -9,6 +9,7 @@ import fi.voima.thor.dual.ReplayPanel
 import fi.voima.thor.panel.host.PowerPanelContract
 import fi.voima.thor.panel.host.ReplayPanelContract
 import fi.voima.thor.panel.model.PanelTile
+import fi.voima.thor.panel.root.screenshotSavedText
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -52,6 +53,12 @@ class PanelLanguageTest {
             Thread.sleep(10)
         }
         assertEquals(expected(runtime), shown(runtime))
+    }
+
+    @Test fun aSavedScreenshotIsToldInTheLanguage() {
+        language("+zh-rCN")
+        assertEquals("截图已保存", screenshotSavedText(null))
+        assertEquals("你的截图文件夹不可用，截图已保存到 Pictures", screenshotSavedText("Pictures"))
     }
 
     @Test fun modeAndReplayTilesFollowTheLanguage() {

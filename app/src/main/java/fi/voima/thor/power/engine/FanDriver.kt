@@ -3,7 +3,10 @@ package fi.voima.thor.power.engine
 import fi.voima.thor.power.device.FanNodes
 import fi.voima.thor.power.device.FanPlans
 
-/** Sets Thor stock, drives every Voima mode through the helper, and hands the fan to the vendor at screen off. */
+/**
+ * Sets Thor stock, drives every Voima mode through the helper, and stops the fan at screen off, where [guard] then runs it
+ * whenever the Thor gets hot.
+ */
 internal class FanDriver(
     private val port: PowerPort,
     private val ledger: LedgerBook,
@@ -44,6 +47,9 @@ internal class FanDriver(
     private var lastWant: FanWant? = null
     private var cancelSpinDown: (() -> Unit)? = null
     private var spinDownWakeHeld = false
+    private val screenOffGuard = ScreenOffGuard()
+    /** A guard runs the fan with the screen off. */
+    private var guarding = false
 
     /** When drive() last sent the duty; it resends every [REWRITE_MS] so a vendor write to the node can't stick. */
     private var dutySentAt: Long? = null
@@ -52,6 +58,7 @@ internal class FanDriver(
 
     fun forget() {
         cancelScreenOffRamp()
+        endGuard()
         applied = Applied.None
         failures = 0
         gaveUpOn = null
@@ -78,6 +85,10 @@ internal class FanDriver(
     fun sync(want: FanWant, readings: Readings, fromTick: Boolean) {
         if (!screenOn()) return
         cancelScreenOffRamp()
+        if (guarding) {
+            endGuard()
+            port.fan(null)
+        }
         lastWant = want
         if (want !is FanWant.Auto) autoTier.reset()
         if (want !is FanWant.Driven && drift.reset()) problems.set(DRIFT_SOURCE, null)
@@ -93,7 +104,68 @@ internal class FanDriver(
         }
     }
 
-    fun screenOff() {
+    /** The screen went off: stops the fan, unless a guard needs it at [r]. True while one does. */
+    fun screenOff(want: FanWant?, r: Readings): Boolean {
+        screenOffGuard.begin(spinning = applied == Applied.Custom && (duty ?: 0) > 0)
+        val percent = screenOffGuard.percent(want, r, justOff = true)
+        if (percent > 0) return runGuard(percent, r)
+        spinDown()
+        return false
+    }
+
+    /**
+     * A check while the screen is off. AYN's `fan_mode` stays as it is, because any write to it starts the fan. AYN runs its own
+     * fan on the charger, and only then: a fan that turns without a reason is switched off otherwise. True while a guard runs it.
+     */
+    fun guard(want: FanWant?, r: Readings): Boolean {
+        val percent = screenOffGuard.percent(want, r)
+        if (percent > 0) return runGuard(percent, r)
+        if (cancelSpinDown != null) {
+            // The charger went in: AYN has just started its fan.
+            if (aynRuns(r)) cancelScreenOffRamp()
+            return false
+        }
+        val wasGuarding = guarding
+        endGuard()
+        if (wasGuarding) port.fan(null)
+        if (!aynRuns(r) && port.read(listOf(FanNodes.STATE)).getOrNull()?.firstOrNull()?.trim() == "1") {
+            applied = Applied.Custom
+            spinDown()
+        }
+        return false
+    }
+
+    private fun aynRuns(r: Readings) = r.plugged && vendorFanMode().let { it != null && it != FanPlans.VENDOR_CUSTOM }
+
+    private fun runGuard(percent: Int, r: Readings): Boolean {
+        val p = period ?: port.read(listOf(FanNodes.PERIOD)).getOrNull()?.firstOrNull()?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+            ?: FanNodes.PERIOD_DEFAULT
+        period = p
+        if (!guarding) {
+            cancelScreenOffRamp()
+            guarding = true
+            // Taking over from AYN's own fan must not slow it down.
+            aynDuty = if (aynRuns(r)) port.read(listOf(FanNodes.DUTY)).getOrNull()?.firstOrNull()?.trim()?.toIntOrNull() ?: 0 else 0
+            ledger.guarded(vendorFanMode() ?: FanPlans.VENDOR_SMART)
+            log("fan: on with the screen off, $percent % (battery ${r.batteryC}/${r.batteryZoneC}, board ${r.skinC}, chip ${r.hotterC}, plugged ${r.plugged})")
+        }
+        applied = Applied.ScreenOff
+        val next = maxOf(FanNodes.duty(percent, p), if (aynRuns(r)) aynDuty else 0).coerceAtMost(p)
+        duty = next
+        port.fan(next).onFailure { log("fan: the guard could not set it: $it") }
+        return true
+    }
+
+    private var aynDuty = 0
+
+    private fun endGuard() {
+        if (!guarding) return
+        guarding = false
+        aynDuty = 0
+        ledger.guarded(null)
+    }
+
+    private fun spinDown() {
         if (applied != Applied.Custom) return
         cancelScreenOffRamp()
         val p = period ?: FanNodes.PERIOD_DEFAULT

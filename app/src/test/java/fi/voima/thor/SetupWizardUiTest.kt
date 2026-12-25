@@ -250,6 +250,22 @@ class SetupWizardUiTest {
         assertStep(order[3])
     }
 
+    /** Android repeats the press of a button that is held, twenty times a second after the first half second. */
+    @Test fun holdingBOrYMovesOneStep() {
+        var exits = 0
+        show(exit = { exits++ })
+        fun hold(k: Key) {
+            rule.onNode(isFocused()).performKeyInput { keyDown(k); advanceEventTime(1_200); keyUp(k) }
+            settle()
+        }
+        goTo("Your bottom panel")
+        hold(Key.ButtonY)
+        assertStep("Pick a look")
+        hold(Key.ButtonB)
+        assertStep("Your bottom panel")
+        assertEquals(0, exits)
+    }
+
     @Test fun aFirstRunCannotBeLeft() {
         show()
         assertFalse(shows("Exit setup"))

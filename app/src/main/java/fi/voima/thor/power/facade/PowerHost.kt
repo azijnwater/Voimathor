@@ -1,6 +1,8 @@
 package fi.voima.thor.power.facade
 
 import fi.voima.thor.core.Conflict
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -35,6 +37,7 @@ import fi.voima.thor.power.device.FanPlans
 import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.PowerPlans
 import fi.voima.thor.power.device.RealSysFs
+import fi.voima.thor.power.engine.CheckAlarm
 import fi.voima.thor.power.engine.ExecutorLoop
 import fi.voima.thor.power.engine.HelperPort
 import fi.voima.thor.power.engine.PowerEngine
@@ -145,12 +148,17 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         }
     }.getOrDefault(false)
 
+    private val guardLock = AndroidPowerWakeLock(pm, "voima:fan-guard")
+    private val fanAlarm = FanCheckAlarm(app)
+
     private val engine = PowerEngine(
         store, HelperPort(client, scope, ::readViaDaemon), RealSysFs, sampler, loop, AndroidPowerWakeLock(pm),
         vendorFanMode = { vendorFanModeFlow.value ?: system(FanPlans.KEY_MODE)?.trim()?.toIntOrNull() },
         vendorPerfMode = { cachedPerfMode ?: system(PowerPlans.PERF_MODE)?.trim()?.toIntOrNull() },
         now = SystemClock::elapsedRealtime,
         log = { Log.i(FAN_TAG, it) },
+        guardLock = guardLock,
+        alarm = fanAlarm,
     )
     private val autoMemory = AutoMemory(PrefsMemoryStorage(app))
     private val auto = AutoRunner(EngineHost(engine), autoIo, { store.value }, screenRate.settings, screenRate.display, autoMemory, elapsed)
@@ -360,8 +368,18 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
-            cachedBattery = parseBatteryIntent(intent)
+            val before = cachedBattery
+            val now = parseBatteryIntent(intent).also { cachedBattery = it }
+            // AYN starts or stops its own fan with the charger.
+            if (before != null && before.plugged != now.plugged) checkFan()
         }
+    }
+
+    /** The Thor may fall asleep again as soon as a receiver returns, so it is kept awake until the check is done. */
+    private fun checkFan() {
+        if (pm.isInteractive) return
+        guardLock.acquire(FAN_CHECK_LOCK_MS)
+        engine.checkFan()
     }
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -389,6 +407,10 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
             addAction(Intent.ACTION_SCREEN_ON)
         }
         app.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        val due = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) = checkFan()
+        }
+        app.registerReceiver(due, IntentFilter(FanCheckAlarm.ACTION), Context.RECEIVER_NOT_EXPORTED)
         screenOnFlow.value = pm.isInteractive
         scope.launch {
             sampler.needsTimer(screenOnFlow).collect { want -> loop.post { sampleTimer(want) } }
@@ -543,6 +565,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
 
     companion object {
         private const val FAN_TAG = "VoimaFan"
+        private const val FAN_CHECK_LOCK_MS = 10_000L
         private const val SAMPLE_MS = 1_000L
         private const val DEVICE_LIVE_MS = 2_000L
         private const val ROOT_COMMAND_MAX = 250
@@ -562,8 +585,28 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     }
 }
 
-private class AndroidPowerWakeLock(pm: PowerManager) : WakeLock {
-    private val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "voima:power-fan").apply { setReferenceCounted(false) }
+/** Runs in Doze too, where Android may hold a plain alarm back for hours. */
+private class FanCheckAlarm(private val app: Context) : CheckAlarm {
+    private val alarms = app.getSystemService(AlarmManager::class.java)
+    private val due = PendingIntent.getBroadcast(
+        app, 0, Intent(ACTION).setPackage(app.packageName), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    override fun set(delayMs: Long) {
+        val at = SystemClock.elapsedRealtime() + delayMs
+        runCatching { alarms.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, due) }
+            .onFailure { alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, due) }
+    }
+
+    override fun cancel() = alarms.cancel(due)
+
+    companion object {
+        const val ACTION = "fi.voima.thor.power.FAN_CHECK"
+    }
+}
+
+private class AndroidPowerWakeLock(pm: PowerManager, tag: String = "voima:power-fan") : WakeLock {
+    private val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag).apply { setReferenceCounted(false) }
 
     override fun acquire(timeoutMs: Long) = lock.acquire(timeoutMs)
 

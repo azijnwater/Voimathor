@@ -13,7 +13,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Turns power settings into device state through the root helper. Every input is a message to the power [loop];
- * nothing else writes to the device. Ticks once a second while running with the screen on.
+ * nothing else writes to the device. Ticks once a second while running with the screen on. With the screen off it checks the
+ * temperatures every [CHECK_MS] while the Thor is awake, and on the charger or with the fan on it wakes the Thor for it.
  */
 class PowerEngine(
     private val store: PowerStore,
@@ -27,7 +28,10 @@ class PowerEngine(
     /** AYN's raw `performance_mode`, read through the ContentResolver; null when unknown. */
     vendorPerfMode: () -> Int? = { null },
     now: () -> Long = { System.nanoTime() / 1_000_000 },
-    log: (String) -> Unit = {},
+    private val log: (String) -> Unit = {},
+    /** Held while the fan runs on the charger with the screen off, so the Thor can't fall asleep over it. */
+    private val guardLock: WakeLock = WakeLock.None,
+    private val alarm: CheckAlarm = CheckAlarm.None,
 ) {
     private val problems = Problems { text, detail ->
         _problemDetail.value = detail
@@ -50,6 +54,9 @@ class PowerEngine(
     private var firstConnection = true
     private var tables: Tables? = null
     private var cancelTick: (() -> Unit)? = null
+    private var cancelCheck: (() -> Unit)? = null
+    /** The last check was on the charger, or left the fan running. */
+    private var needsWaking = false
     private var previewFanPercent: Int? = null
     private var inTick = false
 
@@ -136,10 +143,59 @@ class PowerEngine(
         if (!on) {
             previewFanPercent = null
             stopTicks()
-            if (connection != null) fan.screenOff()
+            check { r -> fan.screenOff(fanWanted(), r) }
+        } else {
+            stopChecks()
         }
         update()
         if (on && connection != null) scheduleTick()
+    }
+
+    /** Checks now: the wake-up is due, or the charger went in or out. Does nothing with the screen on. */
+    fun checkFan() = loop.post { checkScreenOff() }
+
+    private fun fanWanted(): FanWant? = tables?.let { desire(inputs(), it) }?.fan
+
+    private fun checkScreenOff() = check { r -> fan.guard(fanWanted(), r) }
+
+    /** One look at the temperatures with the screen off. The next one always follows: nothing else would see a hot Thor. */
+    private fun check(run: (Readings) -> Boolean) {
+        cancelCheck?.invoke()
+        cancelCheck = null
+        if (!active || screenOn) return
+        if (connection == null) return retryHelper()
+        // Not known counts as hot on the charger: look again soon, and awake.
+        var plugged = true
+        var spinning = true
+        try {
+            val r = sensors.read()
+            plugged = r.plugged
+            spinning = run(r)
+        } catch (e: Exception) {
+            log("power: a check with the screen off failed: $e")
+        } finally {
+            if (plugged && spinning) guardLock.acquire(CHECK_MS + LOCK_SLACK_MS) else guardLock.release()
+            needsWaking = plugged || spinning
+            if (needsWaking) alarm.set(WAKE_MS) else alarm.cancel()
+            cancelCheck = loop.schedule(CHECK_MS) { checkScreenOff() }
+        }
+    }
+
+    /** With the screen on the player sees that the helper gave up. With it off nobody does, and the fan needs it. */
+    private fun retryHelper() {
+        if (helperNotRunning) {
+            helperNotRunning = false
+            port.start()
+        }
+        if (needsWaking) alarm.set(WAKE_MS)
+        cancelCheck = loop.schedule(WAKE_MS) { checkScreenOff() }
+    }
+
+    private fun stopChecks() {
+        cancelCheck?.invoke()
+        cancelCheck = null
+        alarm.cancel()
+        guardLock.release()
     }
 
     /** The sleep rewrite's hook: Battery saver caps and walt while asleep, when the owner wants lower clocks. */
@@ -232,6 +288,7 @@ class PowerEngine(
         forgetApplied()
         sync(fromTick = false)
         scheduleTick()
+        checkScreenOff()
     }
 
     private fun readTables(): Tables {
@@ -270,16 +327,31 @@ class PowerEngine(
     private fun tick() {
         cancelTick = null
         if (!active || connection == null || !screenOn) return
-        val r = sensors.read()
-        inTick = true
         try {
-            tickListeners.forEach { it(r) }
+            val r = sensors.read()
+            inTick = true
+            try {
+                tickListeners.forEach { listener -> guarded { listener(r) } }
+            } finally {
+                inTick = false
+            }
+            tables?.let { reconciler.verify(it) }
+            sync(fromTick = true, readings = r)
+        } catch (e: Exception) {
+            log("power: a tick failed: $e")
         } finally {
-            inTick = false
+            // Without ticks the fan would keep its last speed however hot the Thor gets.
+            scheduleTick()
         }
-        tables?.let { reconciler.verify(it) }
-        sync(fromTick = true, readings = r)
-        scheduleTick()
+    }
+
+    /** One listener that fails must not keep the fan from following the temperature. */
+    private fun guarded(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Exception) {
+            log("power: a tick listener failed: $e")
+        }
     }
 
     private fun scheduleTick() {
@@ -311,6 +383,7 @@ class PowerEngine(
     private fun handBackAndStop() {
         previewFanPercent = null
         stopTicks()
+        stopChecks()
         port.stop()?.let { restored -> store.editLedger { it.handedBack(restored) } }
         active = false
         connection = null
@@ -325,8 +398,15 @@ class PowerEngine(
         fan.forget()
     }
 
-    private companion object {
+    internal companion object {
         const val TICK_MS = 1_000L
+
+        /** Runs on a clock that stands still while the Thor sleeps: on battery nothing wakes it, and asleep it makes no heat. */
+        const val CHECK_MS = 20_000L
+
+        /** Often enough for a battery, and rare enough for Android's limit on alarms in Doze. */
+        const val WAKE_MS = 60_000L
+        const val LOCK_SLACK_MS = 10_000L
         const val HELPER = "helper"
     }
 }

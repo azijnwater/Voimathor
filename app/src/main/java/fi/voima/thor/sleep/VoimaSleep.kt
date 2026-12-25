@@ -119,7 +119,8 @@ object VoimaSleep {
     fun clearBatteryHistory(context: Context) = host(context).sessions.clear()
 
     /** Blocks. The "Copy diagnostics" text. */
-    fun diagnostics(context: Context, logLimit: Int = Int.MAX_VALUE): String = host(context).diagnostics(logLimit)
+    fun diagnostics(context: Context, logLimit: Int = Int.MAX_VALUE, nameOnlyPickedApps: Boolean = false): String =
+        host(context).diagnostics(logLimit, nameOnlyPickedApps)
 
     /** The closed lid turned Direct Power Supply off, and it is still to be given back. */
     fun holdsDirectPowerOff(context: Context): Boolean = Item.CHARGING_SEPARATION in host(context).record.state.changes

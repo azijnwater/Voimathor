@@ -1,5 +1,6 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.games.Banner
 
@@ -16,6 +17,14 @@ object PowerDebug {
             else -> return "profile: expected AUTO, MAX, BALANCED, SAVER or CUSTOM, got $arg"
         }
         core.setMode(mode)
+        return stateLine(core.state.value)
+    }
+
+    /** `fan <QUIET|STOCK|...>`: sets the fan mode; `fan NONE` leaves the fan unmanaged. */
+    fun fan(core: PowerCore, arg: String?): String {
+        val mode = FanMode.entries.firstOrNull { it.name == arg }
+        if (mode == null && arg != "NONE") return "fan: expected NONE or one of ${FanMode.entries}, got $arg"
+        core.setFanMode(mode)
         return stateLine(core.state.value)
     }
 

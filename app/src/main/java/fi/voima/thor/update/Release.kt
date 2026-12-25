@@ -163,11 +163,14 @@ private fun releaseApk(a: JSONObject): ReleaseApk {
 }
 
 private val HEADING = Regex("^#{1,6} +", RegexOption.MULTILINE)
+/** GitHub's box around a quote, and the marks of the quote itself. */
+private val ALERT = Regex("^> ?\\[!\\w+] *\n", RegexOption.MULTILINE)
+private val QUOTE = Regex("^> ?", RegexOption.MULTILINE)
 private val LINK = Regex("""\[([^\]\n]+)]\([^)\n]+\)""")
 
 /** A release's text as the dialog shows it: without Markdown's marks, plain line ends, no blank runs, cut when very long. */
 internal fun releaseNotes(body: String): String {
     val text = body.replace("\r\n", "\n").replace('\r', '\n')
-        .replace(HEADING, "").replace(LINK, "$1").replace("**", "").replace("`", "").trim().replace(Regex("\n{3,}"), "\n\n")
+        .replace(ALERT, "").replace(QUOTE, "").replace(HEADING, "").replace(LINK, "$1").replace("**", "").replace("`", "").trim().replace(Regex("\n{3,}"), "\n\n")
     return if (text.length <= MAX_NOTES) text else text.take(MAX_NOTES).substringBeforeLast('\n').trimEnd() + "\n…"
 }

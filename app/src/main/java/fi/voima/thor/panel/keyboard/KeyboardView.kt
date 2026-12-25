@@ -128,9 +128,10 @@ class KeyboardView(
     }
 
     fun show(next: KeyboardMode, animate: Boolean) {
+        // The touchpad outlives this view and may still scroll as the last one left it.
+        pad.likeAWheel = next == KeyboardMode.GAME
         if (next == mode) return
         mode = next
-        pad.likeAWheel = next == KeyboardMode.GAME
         sliding?.cancel()
         if (animate && isAttachedToWindow) {
             sliding = ValueAnimator.ofFloat(selection, next.ordinal.toFloat()).apply {

@@ -258,6 +258,10 @@ class UpdaterTest {
         assertTrue(UpdateState.Failed(UpdateProblem.entries.first(), "无法连接。").row().detail!!.endsWith("无法连接。"))
     }
 
+    @Test fun aWarningBoxShowsAsItsText() {
+        assertEquals("Please update. The fan\n\nFixes\n- One", releaseNotes("> [!WARNING]\n> **Please update.** The fan\n\n**Fixes**\n- One"))
+    }
+
     @Test fun releaseNotesAndTheStableRebuildParse() {
         val json = """{"tag_name":"v1.0.2","prerelease":true,"body":"- Faster fan\r\n- Calmer updates\r\n\r\n\r\n\r\nThanks","assets":[""" +
             """{"name":"Voimathor-1.0.1-stable.apk","size":20,"state":"uploaded","digest":"sha256:AB","url":"https://api.github.com/r"},""" +

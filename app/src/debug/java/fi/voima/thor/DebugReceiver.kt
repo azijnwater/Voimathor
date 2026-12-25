@@ -29,7 +29,7 @@ class DebugReceiver : BroadcastReceiver() {
                     "exec" -> RootClient.shared.exec(arg.orEmpty()).toString()
                     "state" -> "sleep=${fi.voima.thor.sleep.VoimaSleep.summary(context)} sample=${VoimaPower.sample(context).value}"
                     // Power's global mode, and the state line (mode, manage, helper, game, target, GPU level, park, fan, duty).
-                    "profile", "power" -> VoimaPower.debug(context, intent.getStringExtra("op")!!, arg) ?: "unknown op"
+                    "profile", "power", "fan" -> VoimaPower.debug(context, intent.getStringExtra("op")!!, arg) ?: "unknown op"
                     // Instant replay: on, off, press (as the panel tile), save <S30|M1|M5>, quality <P1080_60|P720_60|P720_30>,
                     // audio <OFF|GAME|GAME_AND_MIC>, length <...>, mode <ALWAYS|GAMES_ONLY>; always answers with the status and buffer.
                     "replay" -> {

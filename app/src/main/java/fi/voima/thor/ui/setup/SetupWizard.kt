@@ -568,11 +568,11 @@ internal fun SetupWizard(
                             Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight ->
                                 if (wholeFocused) { if (pressed) { useButtons(); land() }; true } else false
                             Key.ButtonB -> when {
-                                index > 0 -> { if (e.type == KeyEventType.KeyDown) back(); true }
-                                exit != null -> { if (e.type == KeyEventType.KeyDown) leave(); true }
+                                index > 0 -> { if (pressed) back(); true }
+                                exit != null -> { if (pressed) leave(); true }
                                 else -> false
                             }
-                            Key.ButtonY -> { if (e.type == KeyEventType.KeyDown) skip(); true }
+                            Key.ButtonY -> { if (pressed) skip(); true }
                             Key.ButtonStart -> { if (pressed) { useButtons(); next() }; true }
                             else -> false
                         }

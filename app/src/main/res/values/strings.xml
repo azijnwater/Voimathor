@@ -895,6 +895,8 @@
     <string name="screenshot_bottom">Screenshot: Bottom</string>
     <string name="screenshot_captures">Screenshot captures</string>
     <string name="screenshot_failed">Screenshot failed</string>
+    <string name="screenshot_saved">Screenshot saved</string>
+    <string name="screenshot_saved_to_x_instead">Screenshot saved to %1$s. Your screenshot folder isn\'t available.</string>
     <string name="screenshot_top">Screenshot: Top</string>
     <string name="screenshots">Screenshots</string>
     <string name="sd_card">SD card</string>

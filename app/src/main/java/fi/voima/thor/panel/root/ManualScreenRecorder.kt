@@ -416,9 +416,7 @@ internal class ManualScreenRecorder(
         synchronized(muxerLock) {
             if (!phase.current(session)) return
             val m = muxer ?: return
-            if (muxerGate.onAudioUnavailable()) {
-                m.start()
-            }
+            if (muxerGate.onAudioUnavailable()) startMuxer(m)
         }
     }
 
@@ -432,9 +430,15 @@ internal class ManualScreenRecorder(
             } else {
                 muxerGate.onAudioFormat { m.addTrack(format) }
             }
-            if (shouldStart) {
-                m.start()
-            }
+            if (shouldStart) startMuxer(m)
+        }
+    }
+
+    private fun startMuxer(m: MediaMuxer) {
+        m.start()
+        muxerGate.writeHeld { track, frame ->
+            val info = MediaCodec.BufferInfo().apply { set(0, frame.data.size, frame.ptsUs, frame.flags) }
+            m.writeSampleData(track, ByteBuffer.wrap(frame.data), info)
         }
     }
 
@@ -442,9 +446,14 @@ internal class ManualScreenRecorder(
         synchronized(muxerLock) {
             if (!phase.current(session)) return
             val m = muxer ?: return
+            buffer.position(info.offset)
+            buffer.limit(info.offset + info.size)
+            if (isVideo && !muxerStarted) {
+                val data = ByteArray(info.size).also { buffer.get(it) }
+                muxerGate.hold(HeldFrame(data, info.presentationTimeUs, info.flags))
+                return
+            }
             muxerGate.write(isVideo, info.presentationTimeUs) { track ->
-                buffer.position(info.offset)
-                buffer.limit(info.offset + info.size)
                 m.writeSampleData(track, buffer, info)
             }
         }
@@ -757,12 +766,20 @@ internal class RecorderPhase {
     private fun isIn(phase: Phase, session: Int) = state.get().let { it.phase == phase && it.session == session }
 }
 
+/** An encoded video frame that came before the file could take it. [flags] are those of its [MediaCodec.BufferInfo]. */
+internal class HeldFrame(val data: ByteArray, val ptsUs: Long, val flags: Int) {
+    val key: Boolean get() = flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+}
+
 /**
  * Coordinates track registration before calling `MediaMuxer.start()`.
  *
  * When audio fails before delivering its output format, [onAudioUnavailable] drops the audio
  * requirement so video frames are not discarded forever waiting for an audio track that will
  * never arrive.
+ *
+ * The first frame often comes before the sound's format. It is the key frame the next ones build on, and on a still
+ * screen the only frame, so frames are held until the file can take them.
  */
 internal class MuxerStartGate {
     var started: Boolean = false
@@ -774,6 +791,7 @@ internal class MuxerStartGate {
     private var expectAudio: Boolean = false
     private var lastVideoPtsUs = -1L
     private var lastAudioPtsUs = -1L
+    private val held = mutableListOf<HeldFrame>()
 
     /** True once a frame is in the file. */
     val hasPicture: Boolean get() = lastVideoPtsUs >= 0L
@@ -784,6 +802,7 @@ internal class MuxerStartGate {
         started = false
         videoTrackIndex = -1
         audioTrackIndex = -1
+        held.clear()
         this.expectAudio = expectAudio
     }
 
@@ -803,6 +822,18 @@ internal class MuxerStartGate {
         if (started || audioTrackIndex >= 0 || !expectAudio) return false
         expectAudio = false
         return checkReady()
+    }
+
+    /** Keeps [frame] for [writeHeld]. A new key frame needs none of the older ones, so this never grows past a few seconds. */
+    fun hold(frame: HeldFrame) {
+        if (frame.key) held.clear()
+        held += frame
+    }
+
+    /** Hands [sink] what was held, once the file has started. */
+    fun writeHeld(sink: (track: Int, frame: HeldFrame) -> Unit) {
+        for (frame in held) write(isVideo = true, frame.ptsUs) { track -> sink(track, frame) }
+        held.clear()
     }
 
     /** Hands [sink] the track for a sample that is newer than the last one written; a failed write doesn't count. */

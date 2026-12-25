@@ -7,8 +7,10 @@ import android.os.Parcel
 import android.util.Log
 import android.view.SurfaceControl
 import android.view.WindowManager
+import fi.voima.thor.R
 import fi.voima.thor.core.VendorFirmware
 import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.core.str
 import fi.voima.thor.panel.controls.DisplayBrightnessInfo
 import fi.voima.thor.panel.controls.PrivilegedControlBackend
 import fi.voima.thor.panel.controls.RootShellControlBackend
@@ -271,9 +273,7 @@ class PanelPrivilegedBridge(
             }
             val first = opened.first()
             if (first.lost) settings.update { if (it.shotTree == tree) it.copy(shotTree = null) else it }
-            return Result.success(
-                if (first.missing) "Screenshot saved to ${first.folder}. Your screenshot folder isn't available." else "Screenshot saved",
-            )
+            return Result.success(screenshotSavedText(first.folder.takeIf { first.missing }))
         } catch (t: Throwable) {
             outputs.forEach { it?.abort() }
             return Result.failure(t)
@@ -286,6 +286,10 @@ class PanelPrivilegedBridge(
     override fun runShellCommand(command: String): Result<String?> =
         shellFallback.runShellCommand(command)
 }
+
+/** [insteadIn]: where it went because the player's own folder isn't available. */
+internal fun screenshotSavedText(insteadIn: String?): String =
+    if (insteadIn == null) str(R.string.screenshot_saved) else str(R.string.screenshot_saved_to_x_instead, insteadIn)
 
 /**
  * Wraps `WindowManagerGlobal.sWindowSession` in a dynamic proxy that relays `addToDisplay*`

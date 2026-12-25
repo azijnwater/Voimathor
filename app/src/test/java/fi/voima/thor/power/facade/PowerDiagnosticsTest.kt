@@ -11,7 +11,11 @@ import fi.voima.thor.power.device.FrameGenSource
 import fi.voima.thor.power.auto.ResolvedTarget
 import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.device.Limits
+import fi.voima.thor.power.engine.Desired
+import fi.voima.thor.power.engine.FanWant
+import fi.voima.thor.power.engine.Source
 import fi.voima.thor.power.engine.Tables
+import fi.voima.thor.power.engine.Tuning
 import fi.voima.thor.core.helper.HelperStatus
 import fi.voima.thor.power.store.FrameShare
 import fi.voima.thor.power.store.GameSettings
@@ -76,6 +80,17 @@ class PowerDiagnosticsTest {
         )) {
             assertTrue("missing \"$expected\" in:\n$text", expected in text)
         }
+    }
+
+    @Test fun theBugReportHidesTheGameInWhatPowerHoldsAndWroteDown() {
+        engine.desired.value = Desired(Tuning.Stock, mapOf("com.game" to 60), FanWant.Unmanaged, Source.GLOBAL)
+        store.editLedger { it.frameCap("com.game") }
+
+        assertFalse("com.game" in core.diagnosticsText(nameOnlySavedGames = true))
+        assertTrue("Frame caps on: com.game\n" in core.diagnosticsText())
+
+        core.saveGame(GameSettings("com.game", share = FrameShare.HALF))
+        assertTrue("Frame caps on: com.game\n" in core.diagnosticsText(nameOnlySavedGames = true))
     }
 
     @Test fun theBugReportNamesOnlyGamesWithTheirOwnSettings() {

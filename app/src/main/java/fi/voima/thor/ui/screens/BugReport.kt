@@ -78,7 +78,7 @@ internal object BugReport {
                 "Sound" to section { soundText(readSound(context, runtime.getOrThrow(), gateway.getOrThrow())) },
                 "Replay" to section { replayText(readReplay(context)) },
                 "Power" to section { VoimaPower.diagnosticsText(context, nameOnlySavedGames = true) },
-                "Sleep" to section { VoimaSleep.diagnostics(context, logLimit = SLEEP_LOG_GROUPS) },
+                "Sleep" to section { VoimaSleep.diagnostics(context, logLimit = SLEEP_LOG_GROUPS, nameOnlyPickedApps = true) },
                 "Lights" to section { VoimaLights.diagnosticsText(context) },
                 LOG_TITLE to section { logText(OwnLog.read()) },
             ),

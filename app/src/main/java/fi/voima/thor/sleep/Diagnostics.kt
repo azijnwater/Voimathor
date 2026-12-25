@@ -64,13 +64,22 @@ data class DiagnosticsData(
     val log: List<LogGroup>,
     /** Older activity log groups left out of [log]. */
     val logOmitted: Int = 0,
+    /** For the bug report: name only the apps picked to pause; the game in front and any other is "an app". */
+    val nameOnlyPickedApps: Boolean = false,
 )
 
 /** The text Copy diagnostics on the Sleep page puts on the clipboard. */
 object Diagnostics {
+    /** An app's package name. Versions and node paths don't match it. */
+    private val PACKAGE = Regex("""\b[A-Za-z]\w*(?:\.[A-Za-z]\w*)+""")
+
     fun text(d: DiagnosticsData): String = buildString {
         fun section(title: String) = append("\n== ").append(title).append(" ==\n")
         fun line(name: String, value: Any?) = append(name).append(": ").append(value ?: "unknown").append('\n')
+
+        val picked = d.settings.pausedApps
+        fun named(text: String) =
+            if (!d.nameOnlyPickedApps) text else PACKAGE.replace(text) { if (it.value in picked) it.value else "an app" }
 
         append("Voimathor sleep diagnostics\n")
         line("App version", d.appVersion)
@@ -119,7 +128,7 @@ object Diagnostics {
         line("Battery Saver", d.switches.batterySaver?.let(::onOff))
         line("Direct Power Supply", d.switches.chargingSeparation?.let(::onOff))
         line("Doze", d.doze)
-        line("Game in front", d.game)
+        line("Game in front", d.game?.let(::named))
 
         section("Apps")
         line("Syncthing-Fork", app(d.apps.syncthing))
@@ -134,7 +143,10 @@ object Diagnostics {
         line("Active", yesNo(d.record.active))
         line("Charging separation held by the lid", yesNo(d.record.separationHeld))
         if (d.record.changes.isEmpty()) append("No entries\n")
-        d.record.changes.forEach { (item, change) -> line(item.label, "${change.earlier} -> ${change.setTo}") }
+        d.record.changes.forEach { (item, change) ->
+            val was = if (item == Item.GAME || item == Item.APPS) named(change.earlier) else change.earlier
+            line(item.label, "$was -> ${change.setTo}")
+        }
         line("Pending restore", Item.labels(d.record.pending).ifEmpty { "none" })
 
         section("Battery")
@@ -153,14 +165,14 @@ object Diagnostics {
 
         section("Last 5 sessions")
         if (d.sessions.isEmpty()) append("None\n")
-        d.sessions.take(5).forEach { append(session(it)).append('\n') }
+        d.sessions.take(5).forEach { append(named(session(it))).append('\n') }
 
         section("Activity log")
         if (d.log.isEmpty()) append("Empty\n")
         if (d.logOmitted > 0) append("Newest ${d.log.size}; ${d.logOmitted} older left out\n")
         d.log.forEach { g ->
             append(time(g.startedAt)).append(' ').append(g.kind.name.lowercase()).append('\n')
-            g.steps.forEach { append("  ").append(it).append('\n') }
+            g.steps.forEach { append("  ").append(named(it)).append('\n') }
         }
     }
 

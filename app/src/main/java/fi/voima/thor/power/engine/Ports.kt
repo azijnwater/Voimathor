@@ -84,6 +84,10 @@ data class Readings(
     val busiestCore: Int? = null,
     /** An external display is connected. */
     val docked: Boolean = false,
+    /** On a charger, whether or not it fills the battery. */
+    val plugged: Boolean = false,
+    /** The battery's own sensor. [batteryC] comes from Android, which can lag while the Thor sleeps. */
+    val batteryZoneC: Double? = null,
 ) {
     val hotterC: Int? get() = when {
         cpuC != null && gpuC != null -> maxOf(cpuC, gpuC)
@@ -98,6 +102,22 @@ fun interface Sensors {
 interface WakeLock {
     fun acquire(timeoutMs: Long)
     fun release()
+
+    object None : WakeLock {
+        override fun acquire(timeoutMs: Long) = Unit
+        override fun release() = Unit
+    }
+}
+
+/** Wakes the Thor for the next check of the fan while the screen is off. */
+interface CheckAlarm {
+    fun set(delayMs: Long)
+    fun cancel()
+
+    object None : CheckAlarm {
+        override fun set(delayMs: Long) = Unit
+        override fun cancel() = Unit
+    }
 }
 
 /** The Thor's tables, read once per helper connection. */

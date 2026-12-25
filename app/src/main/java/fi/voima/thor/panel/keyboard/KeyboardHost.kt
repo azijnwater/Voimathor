@@ -348,7 +348,11 @@ class KeyboardHost(
         ended?.send(KeyboardRecord.RELEASE_ALL)
         val forFields = runtime.keyboardForTextFields
         val wanted = wantsOurs()
-        io.execute { ended?.close(restored = apply(wanted, keepOurs = forFields) || wanted) }
+        io.execute {
+            // Also without a link: it may still have been in the making, and then ours is selected already.
+            val restored = apply(wanted, keepOurs = forFields) || wanted
+            ended?.close(restored)
+        }
         restoreTouchLock()
         if (animate) slideOut(v) else detach(v)
     }

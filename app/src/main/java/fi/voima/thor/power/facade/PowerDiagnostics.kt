@@ -159,7 +159,7 @@ object PowerDiagnostics {
         val l = d.ledger
         if (l.isEmpty) append("Empty\n") else {
             line("Governors before", l.governors.entries.joinToString(", ") { "policy${it.key} ${it.value}" }.ifEmpty { "none" })
-            line("Frame caps on", l.framePackages.sorted().joinToString(", ").ifEmpty { "none" })
+            line("Frame caps on", l.framePackages.sorted().map(::gameName).joinToString(", ").ifEmpty { "none" })
             line("Fan driven", if (l.fanDriven) "yes, fan_mode before ${l.fanBefore ?: "unreadable"}" else "no")
             line("AYN performance mode to put back", l.perfModeBefore?.let { "performance_mode $it" } ?: "none")
             line("Cores offline", l.offlineCores.sorted().joinToString(",").ifEmpty { "none" })
@@ -177,7 +177,7 @@ object PowerDiagnostics {
             line("Frame generation", frameGen(a, hideOverlay = onlySaved))
             line("Frame cap", if (a.capLifted) "off for frame generation" else "${a.target.fps} fps")
         }
-        line("Holding", st.desired ?: "nothing")
+        line("Holding", st.desired?.let { w -> w.copy(frameCaps = w.frameCaps.mapKeys { gameName(it.key) }) } ?: "nothing")
 
         section("Frame target")
         val own = st.game?.takeIf { s.perGame }?.let { s.games[it] }?.share
