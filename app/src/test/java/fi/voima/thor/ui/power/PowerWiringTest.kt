@@ -10,6 +10,7 @@ import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.engine.FanProfiles
 import fi.voima.thor.power.engine.Tables
 import fi.voima.thor.power.facade.Blocked
 import fi.voima.thor.power.facade.PowerTileService
@@ -41,6 +42,15 @@ class PowerPagesLogicTest {
         assertEquals(FanPoint(20, 20), FanCurveEdit.move(c, 0, 10, 10)[0])
         assertEquals(FanPoint(95, 100), FanCurveEdit.move(c, 3, 99, 120)[3])
         assertEquals(FanPoint(89, 80), FanCurveEdit.move(c, 2, 95, 80)[2])
+    }
+
+    /** The ready-made curves end above what a custom curve may have, so their last points have no room to move in. */
+    @Test fun aPointPastTheHottestAllowedCanStillBeMoved() {
+        listOf(FanProfiles.PERFORMANCE_CURVE, FanProfiles.BALANCED_CURVE, FanProfiles.QUIET_CURVE).forEach { curve ->
+            val moved = FanCurveEdit.move(curve, curve.lastIndex, curve.last().tempC + 1, 95)
+            assertEquals(curve.dropLast(1), moved.dropLast(1))
+            assertEquals(FanPoint(curve[curve.lastIndex - 1].tempC + 1, 95), moved.last())
+        }
     }
 
     @Test fun pointsAreAddedInTheWidestGapInsertedByTapAndNeverPastTheLimits() {

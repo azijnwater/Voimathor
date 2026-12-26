@@ -300,6 +300,13 @@ class PanelDaemonClient internal constructor(
         return runCatching { PayloadReader(resp.payload).readBool() }.getOrNull()
     }
 
+    /** The key itself, whatever Android has reported about it so far. Null without an answer. */
+    fun isAynButtonDown(): Boolean? {
+        val resp = callControl(DaemonOp.IS_AYN_BUTTON_DOWN) ?: return null
+        if (!resp.isOk) return null
+        return runCatching { PayloadReader(resp.payload).readBool() }.getOrNull()
+    }
+
     fun suppressStockAssistant(): Boolean {
         val resp = callTransient(DaemonOp.SUPPRESS_STOCK_ASSISTANT) ?: return false
         if (!resp.isOk) return false

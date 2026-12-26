@@ -473,16 +473,17 @@ private fun InteractiveCurveEditor(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Txt(str(R.string.templates), style = VoimaType.Label)
+            // Cut the way the store does it. When that curve is stored already, nothing comes back to correct the page.
             SmallButton(str(R.string.performance)) {
-                points = FanProfiles.PERFORMANCE_CURVE
+                points = PowerSettings.cleanCurve(FanProfiles.PERFORMANCE_CURVE)
                 selected = 1
             }
             SmallButton(str(R.string.balanced)) {
-                points = FanProfiles.BALANCED_CURVE
+                points = PowerSettings.cleanCurve(FanProfiles.BALANCED_CURVE)
                 selected = 1
             }
             SmallButton(str(R.string.quiet)) {
-                points = FanProfiles.QUIET_CURVE
+                points = PowerSettings.cleanCurve(FanProfiles.QUIET_CURVE)
                 selected = 1
             }
         }
@@ -558,7 +559,7 @@ internal object FanCurveEdit {
         val prev = points.getOrNull(i - 1)?.tempC
         val next = points.getOrNull(i + 1)?.tempC
         val lo = prev?.let { it + 1 } ?: PowerSettings.CURVE_TEMPS.first
-        val hi = next?.let { it - 1 } ?: PowerSettings.CURVE_TEMPS.last
+        val hi = next?.let { it - 1 } ?: maxOf(lo, PowerSettings.CURVE_TEMPS.last)
         val p = FanPoint(tempC.coerceIn(lo, hi), PowerSettings.pointPercent(percent))
         return points.toMutableList().also { it[i] = p }
     }

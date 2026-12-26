@@ -16,6 +16,7 @@ import fi.voima.thor.core.helper.HelperClient
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.str
 import fi.voima.thor.panel.controls.ThorControlState
+import fi.voima.thor.panel.controls.VolumeStep
 import fi.voima.thor.panel.host.HostTileId
 import fi.voima.thor.panel.host.HostTilesContract
 import fi.voima.thor.panel.host.LightsPanelContract
@@ -24,6 +25,7 @@ import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.replay.Replay
+import fi.voima.thor.ui.percent
 import java.util.concurrent.Executors
 
 /** Runs a [ShortcutPick], for the controller shortcuts and for the AYN button. */
@@ -78,8 +80,8 @@ object ShortcutActions {
             ShortcutAction.SCREENSHOT -> panel.takeScreenshot()
             ShortcutAction.RECORD -> panel.toggleRecording()
 
-            ShortcutAction.VOLUME_UP -> volume(app, AudioManager.ADJUST_RAISE)
-            ShortcutAction.VOLUME_DOWN -> volume(app, AudioManager.ADJUST_LOWER)
+            ShortcutAction.VOLUME_UP -> stepVolume(app, panel, 1)
+            ShortcutAction.VOLUME_DOWN -> stepVolume(app, panel, -1)
             ShortcutAction.MUTE -> volume(app, AudioManager.ADJUST_TOGGLE_MUTE)
             ShortcutAction.MIC_MUTE -> flip(panel, PanelTile.MIC_MUTE) { micMuted }
             ShortcutAction.PLAY_PAUSE -> media(app, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
@@ -145,6 +147,31 @@ object ShortcutActions {
     fun appName(app: Context, pkg: String): String = runCatching {
         app.packageManager.getApplicationLabel(app.packageManager.getApplicationInfo(pkg, 0)).toString()
     }.getOrDefault(pkg)
+
+    /**
+     * The screens' volume together while they go together on the panel, else the one of the screen in use, as [brightness] does.
+     * Android's bar shows only its own volume, so a change of the bottom screen's is said.
+     */
+    private fun stepVolume(app: Context, panel: PanelRuntime, by: Int) = worker.execute {
+        val audio = app.getSystemService(AudioManager::class.java)
+        // Android's step up would unmute and raise in one go, and take the top screen away from the bottom one.
+        if (by > 0 && audio.isStreamMute(AudioManager.STREAM_MUSIC)) {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+        }
+        val step = if (by > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+        // Muted and turned down: a new level for both would switch the sound on.
+        if (audio.isStreamMute(AudioManager.STREAM_MUSIC)) return@execute volume(app, step)
+        panel.controls.stepVolume(by) { screen, level ->
+            when (screen) {
+                VolumeStep.TOP -> volume(app, step)
+                VolumeStep.BOTTOM -> panel.emitToast(str(R.string.bottom_screen_x, percent(level)))
+                VolumeStep.BOTH -> {
+                    volume(app, AudioManager.ADJUST_SAME)
+                    panel.emitToast(str(R.string.both_screens_x, percent(level)))
+                }
+            }
+        }
+    }
 
     private fun volume(app: Context, change: Int) =
         app.getSystemService(AudioManager::class.java).adjustStreamVolume(AudioManager.STREAM_MUSIC, change, AudioManager.FLAG_SHOW_UI)

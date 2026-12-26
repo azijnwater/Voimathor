@@ -94,6 +94,8 @@ class SleepCycle(
     private val game: GameFreeze? = null,
     private val apps: AppsFreeze? = null,
     private val emptyBattery: EmptyBattery? = null,
+    /** Timers on the sleep thread, for trying a failed restore again while awake. */
+    private val retry: Scheduler? = null,
 ) {
     /** Called once a cycle passes its conditions, never for a skipped or cancelled one. */
     @Volatile var onSleepStarted: (() -> Unit)? = null
@@ -106,6 +108,7 @@ class SleepCycle(
     private var skipped = false
     /** A false wake thawed what was paused: the screen-off that ends it pauses it again. */
     private var refreeze = false
+    private var retryTimer: Cancel? = null
 
     val state: CycleState get() = record.state
 
@@ -137,6 +140,7 @@ class SleepCycle(
         refreeze = false
         skipped = false
         cancelDelay()
+        cancelRetry()
         emptyBattery?.cancel()
         if (record.state.active) fire(onRealWake)
         if (!record.state.exists) return
@@ -151,6 +155,7 @@ class SleepCycle(
 
     @Synchronized fun screenOff() {
         if (!running || device.screenOn()) return
+        cancelRetry()
         if (record.state.active) return freezeAgain()
         if (delayPending) return
         beginDelay()
@@ -394,6 +399,29 @@ class SleepCycle(
         record.setActive(false)
         val pending = record.state.pending
         if (pending.isNotEmpty()) lines += "Not given back: " + Item.labels(pending)
+        retryLater(0)
+    }
+
+    private fun retryLater(round: Int) {
+        cancelRetry()
+        if (!running || record.state.pending.none { it in Item.SWITCHES }) return
+        val ms = RETRY_AFTER_MS.getOrNull(round) ?: return
+        retryTimer = retry?.after(ms) { retrySwitches(round) }
+    }
+
+    private fun cancelRetry() {
+        retryTimer?.cancel()
+        retryTimer = null
+    }
+
+    /** Root can be away for longer than the tries of a wake last. */
+    @Synchronized private fun retrySwitches(round: Int) {
+        retryTimer = null
+        if (!running || record.state.active || !device.screenOn()) return
+        val lines = mutableListOf<String>()
+        for (item in Item.SWITCHES) record.changes[item]?.let { restoreSwitch(item, it, lines) }
+        if (lines.isNotEmpty()) log.write(LogKind.RECOVERY, lines)
+        retryLater(round + 1)
     }
 
     private fun restoreSwitch(item: Item, change: Change, lines: MutableList<String>) {
@@ -409,5 +437,6 @@ class SleepCycle(
         const val RESTORE_TRIES = 3
         const val SCREEN_OFF_TOLD_MS = 1_000L
         const val RESTORE_GAP_MS = 1_000L
+        val RETRY_AFTER_MS = listOf(5_000L, 15_000L, 60_000L)
     }
 }

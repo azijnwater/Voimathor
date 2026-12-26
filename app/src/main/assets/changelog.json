@@ -1,5 +1,36 @@
 [
   {
+    "version": "1.5.1",
+    "nightly": true,
+    "Changes": [
+      {
+        "text": "The volume shortcuts change both screens when you last used the slider for both.",
+        "open": "shortcuts"
+      }
+    ],
+    "Fixes": [
+      {
+        "text": "The fan no longer keeps starting and stopping while charging with the lid closed.",
+        "open": "fan"
+      },
+      {
+        "text": "Holding the AYN button now also works on older AYN updates, such as 293."
+      },
+      {
+        "text": "Wi-Fi and Bluetooth are tried again after waking when the first tries fail.",
+        "open": "sleep"
+      },
+      {
+        "text": "On Nightly, installing a full release no longer moves you to Stable.",
+        "open": "system"
+      },
+      {
+        "text": "Moving the last point of a fan curve picked under Start from no longer closes Voimathor.",
+        "open": "fan"
+      }
+    ]
+  },
+  {
     "version": "1.4.0",
     "New": [
       {

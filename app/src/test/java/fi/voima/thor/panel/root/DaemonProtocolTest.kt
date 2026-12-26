@@ -104,7 +104,8 @@ class DaemonProtocolTest {
         assertTrue(DaemonOp.isValid(DaemonOp.SAMPLE_POWER))
         assertFalse(DaemonOp.isValid(0))
         assertTrue(DaemonOp.isValid(DaemonOp.OPEN_KEYBOARD))
-        assertFalse(DaemonOp.isValid(22))
+        assertTrue(DaemonOp.isValid(DaemonOp.IS_AYN_BUTTON_DOWN))
+        assertFalse(DaemonOp.isValid(23))
 
         assertTrue(DaemonOp.isSlowOp(DaemonOp.PUT_SYSTEM_SETTING))
         assertTrue(DaemonOp.isSlowOp(DaemonOp.IS_STOCK_ASSISTANT_ACTIVE))

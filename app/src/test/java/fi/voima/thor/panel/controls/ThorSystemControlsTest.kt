@@ -547,6 +547,62 @@ class ThorSystemControlsTest {
         )
     }
 
+    private fun FakePlatform.bottomVolume() = getIntSetting(SettingsNamespace.SYSTEM, ThorSystemControls.KEY_SECONDARY_SCREEN_VOLUME_LEVEL, -1)
+
+    @Test
+    fun `a volume step moves both screens while they go together, also in a new process`() {
+        val platform = FakePlatform()
+        val prefs = newPrefs()
+        fun controls() = ThorSystemControls(platform, FakeBackend(), prefs, clockMs = { 1_000L }, brightnessExecutor = Executor { it.run() })
+        controls().setDualVolume(60)
+        assertEquals(9 to 9, platform.currentMusicVolume to platform.bottomVolume())
+
+        val controls = controls()
+        val steps = mutableListOf<Pair<VolumeStep, Int>>()
+        controls.stepVolume(1) { screen, level -> steps += screen to level }
+        assertEquals(10 to 10, platform.currentMusicVolume to platform.bottomVolume())
+        repeat(2) { controls.stepVolume(-1) { screen, level -> steps += screen to level } }
+        assertEquals(8 to 8, platform.currentMusicVolume to platform.bottomVolume())
+        assertEquals(listOf(VolumeStep.BOTH to 67, VolumeStep.BOTH to 60, VolumeStep.BOTH to 53), steps)
+        assertTrue(controls.state.value.isDualVolumeActive)
+    }
+
+    @Test
+    fun `a volume step is left to Android once a volume key moved the top screen away`() {
+        val (controls, platform, _) = newFixture()
+        controls.setDualVolume(60)
+        platform.currentMusicVolume = 3
+        val steps = mutableListOf<VolumeStep>()
+        controls.stepVolume(1) { screen, _ -> steps += screen }
+        assertEquals(listOf(VolumeStep.TOP), steps)
+        assertEquals(3 to 9, platform.currentMusicVolume to platform.bottomVolume())
+        assertFalse(controls.state.value.isDualVolumeActive)
+    }
+
+    @Test
+    fun `a volume step changes the bottom screen while it is the only one on`() {
+        val (controls, platform, _) = newFixture()
+        controls.setDualVolume(60)
+        controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_BOTTOM_ONLY)
+        val steps = mutableListOf<Pair<VolumeStep, Int>>()
+        controls.stepVolume(1) { screen, level -> steps += screen to level }
+        assertEquals(listOf(VolumeStep.BOTTOM to 67), steps)
+        assertEquals(9 to 10, platform.currentMusicVolume to platform.bottomVolume())
+    }
+
+    /** The bottom screen's write goes through root, so presses can come in faster than it lands. */
+    @Test
+    fun `quick volume steps add up while writes wait`() {
+        val queued = ArrayDeque<Runnable>()
+        val platform = FakePlatform()
+        val controls = ThorSystemControls(platform, FakeBackend(), newPrefs(), clockMs = { 1_000L }, brightnessExecutor = Executor { queued.add(it) })
+        controls.setDualVolume(20)
+        while (queued.isNotEmpty()) queued.removeFirst().run()
+        repeat(3) { controls.stepVolume(1) { _, _ -> } }
+        while (queued.isNotEmpty()) queued.removeFirst().run()
+        assertEquals(6 to 6, platform.currentMusicVolume to platform.bottomVolume())
+    }
+
     @Test
     fun `dual volume links both streams and individual or external change unlinks`() {
         val (controls, platform, _) = newFixture()

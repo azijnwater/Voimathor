@@ -140,6 +140,7 @@
     <string name="both_analog_digital">Both (Analog + Digital)</string>
     <string name="both_screens">Both screens</string>
     <string name="both_screens_off">Both screens off</string>
+    <string name="both_screens_x">Both screens: %1$s</string>
     <string name="bottom">Bottom</string>
     <string name="bottom_landscape">Bottom landscape</string>
     <string name="bottom_only">Bottom Only</string>
@@ -149,6 +150,7 @@
     <string name="bottom_screen_panel">Bottom screen panel</string>
     <string name="bottom_screen_panel_and_in_game_overlay">Bottom screen panel and in-game overlay</string>
     <string name="bottom_screen_toggles">Bottom screen toggles</string>
+    <string name="bottom_screen_x">Bottom screen: %1$s</string>
     <string name="breathe">Breathe</string>
     <string name="brightness">Brightness</string>
     <string name="brightness_down">Brightness down</string>

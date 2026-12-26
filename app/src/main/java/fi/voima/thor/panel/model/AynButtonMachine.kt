@@ -36,6 +36,8 @@ data class AynButtonState(
     val lastShortPressAtMs: Long? = null,
     /** When the press that waits for a second one was let go. */
     val waitingSinceMs: Long? = null,
+    /** When the press that may become a hold by our own count went down: call [AynButtonMachine.onHoldDue] for it. */
+    val downSinceMs: Long? = null,
 )
 
 /** What the player set for the button, and whether the bottom screen is off now. */
@@ -46,6 +48,8 @@ data class AynButtonSetup(
     val bottomScreenBlanked: Boolean = false,
     /** Taking over from the stock panel is off, and that panel runs. */
     val stockHasButton: Boolean = false,
+    /** The firmware may not report holds, so they are counted here ([AynButtonMachine.countsHolds]). */
+    val countsHolds: Boolean = false,
 )
 
 /**
@@ -54,6 +58,7 @@ data class AynButtonSetup(
  * - A hold runs its action once. Its release never counts as a press, also when a hold does nothing.
  * - A press turns a bottom screen that is off back on, whatever else is set. Otherwise it runs its action, at most once
  *   per [SHORT_PRESS_DEBOUNCE_MS].
+ * - Where the firmware may not report a hold, a button that is still down after a while is one too, whichever comes first.
  * - Only with a double press set does a press wait [DOUBLE_PRESS_MS] for a second one. The second one acts as it goes down.
  */
 object AynButtonMachine {
@@ -62,26 +67,51 @@ object AynButtonMachine {
     /** From letting go of the first press to the second. Longer is easier to hit, and the panel opens that much later. */
     const val DOUBLE_PRESS_MS: Long = 250L
 
+    /** How much later than Android's own delay a hold is counted here, so a report of the firmware comes first. */
+    const val HOLD_MARGIN_MS: Long = 100L
+
+    /** 377 and later report a hold. 293 doesn't, and what is between them is unknown. */
+    private const val FIRST_BUILD_WITH_HOLDS = 377
+    private val BUILD = Regex("1\\.0\\.0\\.(\\d+)")
+
+    /** Whether holds have to be counted here on the firmware that calls itself [display], as `Thor_V1.0.0.377_20260206_165408_user`. */
+    fun countsHolds(display: String): Boolean =
+        BUILD.find(display)?.groupValues?.get(1)?.toIntOrNull()?.let { it < FIRST_BUILD_WITH_HOLDS } == true
+
     fun onKeyEvent(state: AynButtonState, down: Boolean, longPress: Boolean, nowMs: Long, setup: AynButtonSetup = AynButtonSetup()): AynButtonResult {
         if (setup.stockHasButton) return AynButtonResult(state, AynButtonAction.IGNORE)
         if (down && longPress) {
             if (state.consumed) return AynButtonResult(state, AynButtonAction.NO_OP)
-            return AynButtonResult(state.copy(consumed = true, waitingSinceMs = null), if (setup.hold) AynButtonAction.HOLD else AynButtonAction.NO_OP)
+            return AynButtonResult(state.copy(consumed = true, waitingSinceMs = null, downSinceMs = null), if (setup.hold) AynButtonAction.HOLD else AynButtonAction.NO_OP)
         }
         if (down) {
             val since = state.waitingSinceMs
-            if (since == null || nowMs - since > DOUBLE_PRESS_MS) return AynButtonResult(state, AynButtonAction.NO_OP)
+            if (since == null || nowMs - since > DOUBLE_PRESS_MS) {
+                val counted = setup.countsHolds && !state.consumed
+                return AynButtonResult(if (counted) state.copy(downSinceMs = state.downSinceMs ?: nowMs) else state, AynButtonAction.NO_OP)
+            }
             return AynButtonResult(state.copy(consumed = true, waitingSinceMs = null), AynButtonAction.DOUBLE_PRESS)
         }
-        if (state.consumed) return AynButtonResult(state.copy(consumed = false), AynButtonAction.NO_OP)
-        if (!setup.doublePress) return press(state, nowMs, setup)
+        val released = state.copy(consumed = false, downSinceMs = null)
+        if (state.consumed) return AynButtonResult(released, AynButtonAction.NO_OP)
+        if (!setup.doublePress) return press(released, nowMs, setup)
         // A release without a new press before it is a repeated report.
-        if (state.waitingSinceMs != null) return AynButtonResult(state, AynButtonAction.NO_OP)
-        return AynButtonResult(state.copy(waitingSinceMs = nowMs), AynButtonAction.WAIT)
+        if (state.waitingSinceMs != null) return AynButtonResult(released, AynButtonAction.NO_OP)
+        return AynButtonResult(released.copy(waitingSinceMs = nowMs), AynButtonAction.WAIT)
+    }
+
+    /**
+     * The press of [downSinceMs] has lasted as long as a hold. [stillDown] is the key itself: the report of its release can
+     * be seconds late, and then this is an ordinary press.
+     */
+    fun onHoldDue(state: AynButtonState, downSinceMs: Long, stillDown: Boolean, setup: AynButtonSetup): AynButtonResult {
+        if (state.downSinceMs != downSinceMs) return AynButtonResult(state, AynButtonAction.NO_OP)
+        if (!stillDown) return AynButtonResult(state.copy(downSinceMs = null), AynButtonAction.NO_OP)
+        return onKeyEvent(state, down = true, longPress = true, nowMs = downSinceMs, setup = setup)
     }
 
     /** A controller shortcut uses the press that is down, or about to be reported as down. */
-    fun claim(state: AynButtonState): AynButtonState = state.copy(consumed = true, waitingSinceMs = null)
+    fun claim(state: AynButtonState): AynButtonState = state.copy(consumed = true, waitingSinceMs = null, downSinceMs = null)
 
     /** No second press came. */
     fun onWaitOver(state: AynButtonState, nowMs: Long, setup: AynButtonSetup): AynButtonResult {

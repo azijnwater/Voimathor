@@ -92,7 +92,12 @@ class SleepHost(
     private val deepDoze = DeepDoze(RootDoze(shell))
     private val freezer = RootFreezer(app, shell)
     private val gameFreeze = GameFreeze(freezer, Pause.REAL)
-    val cycle: SleepCycle = SleepCycle(settings, device, switches, record, timer, log, Pause.REAL, steps, deepDoze, gameFreeze, AppsFreeze(freezer, Pause.REAL), emptyBattery)
+    private val retry = HandlerScheduler(cycleHandler).let { timers ->
+        object : Scheduler by timers {
+            override fun after(ms: Long, task: () -> Unit) = timers.after(ms) { step(task) }
+        }
+    }
+    val cycle: SleepCycle = SleepCycle(settings, device, switches, record, timer, log, Pause.REAL, steps, deepDoze, gameFreeze, AppsFreeze(freezer, Pause.REAL), emptyBattery, retry)
     val control = SleepControl(store, this, this)
 
     // Owned by the caller's thread, under this object's lock.

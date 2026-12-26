@@ -182,7 +182,7 @@ class ScreenOffFanTest {
     @Test fun onTheChargerItNeverRunsSlowerThanAynsSmart() {
         fun smart(c: Double) = if (c <= 65) 20 + (c - 25) * 25 / 40 else 45 + (c - 65) * 55 / 40
         for (c in 50..105) {
-            val ours = ScreenOffGuard().percent(null, cool.copy(cpuC = c, plugged = true))
+            val ours = ScreenOffGuard { 0L }.percent(null, cool.copy(cpuC = c, plugged = true))
             assertTrue("$c: $ours", ours >= smart(c.toDouble()).toInt())
         }
     }
@@ -195,6 +195,38 @@ class ScreenOffFanTest {
         assertTrue(port.fans.none { (it ?: 0) > 0 })
         nextCheck()
         assertTrue("still warm 20 s later: something runs", percent!! >= 39)
+    }
+
+    @Test fun aChipThatCoolsAtOnceDoesNotStopAndStartTheFanOnTheCharger() {
+        start(FanMode.AUTO)
+        readings = cool.copy(cpuC = 50, plugged = true)
+        screen(false)
+        nextCheck()
+        assertEquals(36, percent)
+        port.fans.clear()
+        repeat(60) {
+            readings = readings.copy(cpuC = if (it % 4 == 3) 50 else 46)
+            nextCheck()
+        }
+        assertTrue("never off in 20 minutes", port.fans.all { (it ?: 0) >= 10_000 })
+
+        readings = readings.copy(cpuC = 46)
+        loop.advance(ScreenOffGuard.HOLD_MS - 60_000)
+        assertEquals("quiet, but on", FanSpeed.MIN, percent)
+        loop.advance(120_000)
+        assertNull("off once it stayed cool", port.fans.last())
+    }
+
+    @Test fun theCableComingOutEndsTheHold() {
+        start(FanMode.AUTO)
+        readings = cool.copy(batteryC = 41.0, plugged = true)
+        screen(false)
+        nextCheck()
+        nodes(state = 1, duty = 20_000)
+        readings = cool
+        engine.checkFan()
+        loop.advance(FanDriver.RAMP_DURATION_MS)
+        assertEquals("0", state)
     }
 
     @Test fun aFailingCheckIsLoggedAndTheNextOneStillRuns() {
@@ -241,7 +273,7 @@ class ScreenOffFanTest {
         assertEquals(100, percent)
 
         readings = cool.copy(plugged = true)
-        nextCheck()
+        loop.advance(ScreenOffGuard.HOLD_MS + PowerEngine.CHECK_MS)
         assertNull(port.fans.last())
         loop.advance(10_000)
         assertEquals("AYN has it back", "1", state)

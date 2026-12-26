@@ -73,6 +73,9 @@ data class ClearMemoryResult(
     val availableRamGbFormatted: String,
 )
 
+/** Which volume a step of [ThorSystemControls.stepVolume] is for. */
+enum class VolumeStep { TOP, BOTTOM, BOTH }
+
 data class ThorControlState(
     val displayMode: Int = ThorSystemControls.DISPLAY_MODE_DUAL,
     val focusLock: Int = ThorSystemControls.FOCUS_LOCK_AUTO,
@@ -1224,6 +1227,27 @@ class ThorSystemControls(
         val req = VolumeWrite(clamped, temporary, fromDual = true)
         submitVolumeWrite(VOLUME_OUTPUT_PRIMARY, req)
         submitVolumeWrite(VOLUME_OUTPUT_SECONDARY, req)
+    }
+
+    /**
+     * One of the bottom screen's 15 volume steps up or down, for a change made with the panel closed: on both screens while
+     * they go together, on the bottom one while it is the only one on. [done] hears which, with the new percentage.
+     * [VolumeStep.TOP] changes nothing: that volume is Android's own.
+     */
+    fun stepVolume(by: Int, done: (VolumeStep, Int) -> Unit) = brightnessExecutor.execute {
+        // While a write waits, the state is ahead of what can be read, and quick steps add up in it.
+        if (volumePending.isEmpty()) {
+            // The setting can be older than this process, and a volume key can have moved one screen away since.
+            _state.update { it.copy(dualVolume = prefs.dualVolumePercent.coerceIn(0, 100), isDualVolumeActive = prefs.dualVolumeActive) }
+            onExternalVolumeChanged()
+        }
+        val now = _state.value
+        fun next(percent: Int) = stepToPercent(percentToStep(percent, 0, SECONDARY_VOLUME_MAX) + by, 0, SECONDARY_VOLUME_MAX)
+        when {
+            now.displayMode == DISPLAY_MODE_BOTTOM_ONLY -> next(now.secondaryVolume).let { setSecondaryVolume(it); done(VolumeStep.BOTTOM, it) }
+            now.isDualVolumeActive -> next(now.dualVolume).let { setDualVolume(it); done(VolumeStep.BOTH, it) }
+            else -> done(VolumeStep.TOP, now.primaryVolume)
+        }
     }
 
     /**

@@ -1031,9 +1031,19 @@ void testInputMethodRestoreDecision() {
     for (const char* bad : {"", "nopackage", "a.b/", "--user/0", "a.b/c;reboot", "a.b/c d"}) CHECK(!isValidInputMethodId(bad));
 }
 
+void testAynButtonBit() {
+    uint8_t bits[KEY_MAX / 8 + 1] = {};
+    CHECK(!isKeyBitSet(bits, KEY_F24));
+    bits[24] = 1 << 1;  // F23, its neighbour.
+    CHECK(!isKeyBitSet(bits, KEY_F24));
+    bits[24] = 1 << 2;
+    CHECK(isKeyBitSet(bits, KEY_F24));
+}
+
 }  // namespace
 
 int main() {
+    testAynButtonBit();
     testLostKeyboardConnectionReleasesEverything();
     testKeyboardRecords();
     testKeyboardKeysAndMap();

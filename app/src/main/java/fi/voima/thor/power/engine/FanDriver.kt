@@ -47,7 +47,7 @@ internal class FanDriver(
     private var lastWant: FanWant? = null
     private var cancelSpinDown: (() -> Unit)? = null
     private var spinDownWakeHeld = false
-    private val screenOffGuard = ScreenOffGuard()
+    private val screenOffGuard = ScreenOffGuard(now)
     /** A guard runs the fan with the screen off. */
     private var guarding = false
 

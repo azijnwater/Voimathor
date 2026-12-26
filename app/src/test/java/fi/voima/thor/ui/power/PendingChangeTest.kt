@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performSemanticsAction
@@ -109,6 +110,31 @@ class PendingChangeTest {
 
         assertTrue("the curve was dropped", comesToStartAt(0))
         assertEquals(FanMode.CUSTOM, core.state.value.settings.fanMode)
+        core.setFanMode(null)
+    }
+
+    /** The stored curve doesn't change then, so nothing else corrects what the page shows. */
+    @Test fun aReadyMadeCurvePickedAgainShowsWhatIsStored() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        VoimaSettings.get(ctx).update { it.copy(advancedSettings = true) }
+        val core = VoimaPower.of(ctx)
+        core.setFanMode(FanMode.CUSTOM)
+        core.setFanStyle(FanStyle.CURVE)
+        core.setFanCurve(FanProfiles.BALANCED_CURVE)
+        rule.waitUntil(3_000) { core.state.value.settings.fanCurve.let { it.first().percent == 20 && it.size == 6 } }
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val st by core.state.collectAsState()
+            VoimaTheme { Column(Modifier.verticalScroll(rememberScrollState())) { FanPage(core, st) } }
+        }
+        change { }
+        rule.onAllNodesWithText("P6 · 95°").assertCountEquals(1)
+        rule.onAllNodesWithText("Balanced")[1].performSemanticsAction(SemanticsActions.OnClick)
+        change { }
+        rule.mainClock.advanceTimeBy(1_000)
+        change { }
+        rule.onAllNodesWithText("102°", substring = true).assertCountEquals(0)
+        rule.onAllNodesWithText("P6 · 95°").assertCountEquals(1)
         core.setFanMode(null)
     }
 }

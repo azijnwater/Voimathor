@@ -46,7 +46,9 @@ object DaemonOp {
     /** Our input method and the player's. After the reply the connection carries [KeyboardRecord]s until it ends. */
     const val OPEN_KEYBOARD: Int = 21
 
-    fun isValid(op: Int): Boolean = op in PING..OPEN_KEYBOARD
+    const val IS_AYN_BUTTON_DOWN: Int = 22
+
+    fun isValid(op: Int): Boolean = op in PING..IS_AYN_BUTTON_DOWN
 
     fun isSlowOp(op: Int): Boolean = when (op) {
         PUT_SYSTEM_SETTING,

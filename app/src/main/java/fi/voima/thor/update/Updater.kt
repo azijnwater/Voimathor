@@ -79,7 +79,10 @@ class Updater internal constructor(
     private val _channel = MutableStateFlow(pickedChannel ?: UpdateChannel.default(installed))
     val channel: StateFlow<UpdateChannel> = _channel.asStateFlow()
 
-    /** The channel the player picked, or null while [channel] only follows the installed version. */
+    /**
+     * The channel the player picked, or null while [channel] only follows the installed version. Also Nightly once a copy
+     * that followed it installed a full release.
+     */
     val pickedChannel: UpdateChannel? get() = UpdateChannel.of(prefs.getString(KEY_CHANNEL, null))
 
     private val _snooze = MutableStateFlow(prefs.getString(KEY_SNOOZE, null)?.let { Snooze(it, prefs.getLong(KEY_SNOOZE_UNTIL, 0)) })
@@ -305,6 +308,11 @@ class Updater internal constructor(
         _state.value = UpdateState.Installing(release)
         // Going back to Stable keeps the settings; a copy is saved first all the same.
         if (release.toStable) AppConfigBackup.saveCopy(app, "before-switch")
+        // A full release would otherwise move a copy that only follows Nightly to Stable. Never the other way round: a
+        // nightly installed by hand later has to follow Nightly.
+        if (pickedChannel == null && _channel.value == UpdateChannel.NIGHTLY && !release.version.isNightly) {
+            prefs.edit().putString(KEY_CHANNEL, UpdateChannel.NIGHTLY.key).commit()
+        }
         // The window closes with the old app; MY_PACKAGE_REPLACED opens it again when it was open (reopenIfAsked).
         prefs.edit().putLong(KEY_REOPEN, if (windowOpen) System.currentTimeMillis() else 0L).commit()
         try {

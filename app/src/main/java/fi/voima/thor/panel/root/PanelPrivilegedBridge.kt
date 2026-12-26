@@ -71,6 +71,9 @@ class PanelPrivilegedBridge(
     fun isStockAssistantActive(): Boolean =
         daemon.isStockAssistantActive() ?: false
 
+    fun isAynButtonDown(): Boolean =
+        daemon.isAynButtonDown() ?: false
+
     fun suppressStockAssistant(): Boolean =
         daemon.suppressStockAssistant()
 

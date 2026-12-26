@@ -140,6 +140,7 @@
     <string name="both_analog_digital">双模（模拟 + 数字）</string>
     <string name="both_screens">双屏</string>
     <string name="both_screens_off">关闭两个屏幕</string>
+    <string name="both_screens_x">双屏：%1$s</string>
     <string name="bottom">下屏</string>
     <string name="bottom_landscape">下屏横屏</string>
     <string name="bottom_only">仅下屏</string>
@@ -149,6 +150,7 @@
     <string name="bottom_screen_panel">下屏面板</string>
     <string name="bottom_screen_panel_and_in_game_overlay">下屏面板和游戏内悬浮窗</string>
     <string name="bottom_screen_toggles">下屏开关</string>
+    <string name="bottom_screen_x">下屏：%1$s</string>
     <string name="breathe">呼吸</string>
     <string name="brightness">亮度</string>
     <string name="brightness_down">降低亮度</string>

@@ -18,6 +18,7 @@ import android.content.IntentFilter
 import android.database.ContentObserver
 import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
@@ -26,6 +27,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.ViewConfiguration
 import androidx.core.app.NotificationCompat
 import fi.voima.thor.R
 import fi.voima.thor.core.PanelEvents
@@ -120,6 +122,7 @@ class ThorPanelService : Service() {
     private var mappingBinder: MappingServiceBinder? = null
 
     private var buttonState: AynButtonState = AynButtonState()
+    private val countsHolds = AynButtonMachine.countsHolds(Build.DISPLAY)
     private val wakePress = WakePress()
     private var recordingPollJob: Job? = null
     private lateinit var screenRecordCoordinator: ScreenRecordCoordinator
@@ -425,6 +428,7 @@ class ThorPanelService : Service() {
     override fun onDestroy() {
         isRunning = false
         mainHandler.removeCallbacks(buttonWait)
+        mainHandler.removeCallbacks(holdDue)
         unregisterDynamicReceivers()
         recordingPollJob?.cancel()
         postWakeStockCheckJob?.cancel()
@@ -599,8 +603,15 @@ class ThorPanelService : Service() {
         val since = buttonState.waitingSinceMs
         if (keyActionDown && since != null && nowElapsedMs - since > AynButtonMachine.DOUBLE_PRESS_MS) endButtonWait()
         val result = AynButtonMachine.onKeyEvent(buttonState, keyActionDown, isLongPress, nowElapsedMs, buttonSetup(stockDisabledAndActive))
+        val wasDownSince = buttonState.downSinceMs
         buttonState = result.nextState
         if (buttonState.waitingSinceMs == null) mainHandler.removeCallbacks(buttonWait)
+        if (buttonState.downSinceMs != wasDownSince) {
+            mainHandler.removeCallbacks(holdDue)
+            if (buttonState.downSinceMs != null) {
+                mainHandler.postDelayed(holdDue, ViewConfiguration.getLongPressTimeout() + AynButtonMachine.HOLD_MARGIN_MS)
+            }
+        }
         act(result.action, if (isLongPress) "hold" else "press", nowElapsedMs)
     }
 
@@ -608,7 +619,22 @@ class ThorPanelService : Service() {
     private fun claimAynButton() {
         if (!runtime.takesOverStock) return
         mainHandler.removeCallbacks(buttonWait)
+        mainHandler.removeCallbacks(holdDue)
         buttonState = AynButtonMachine.claim(buttonState)
+    }
+
+    /** Only on firmware that may not report a hold. The daemon says whether the button is down; without an answer it is no hold. */
+    private val holdDue = Runnable {
+        val downSinceMs = buttonState.downSinceMs ?: return@Runnable
+        serviceScope.launch(Dispatchers.IO) {
+            val down = runtime.bridge.isAynButtonDown()
+            withContext(Dispatchers.Main) {
+                val stillDown = down && !blankingHost.isDisplaysOff
+                val result = AynButtonMachine.onHoldDue(buttonState, downSinceMs, stillDown, buttonSetup(stockHasButton = false))
+                buttonState = result.nextState
+                act(result.action, "hold", downSinceMs)
+            }
+        }
     }
 
     private val buttonWait = Runnable { endButtonWait() }
@@ -628,6 +654,7 @@ class ThorPanelService : Service() {
         doublePress = runtime.hwDoublePressAction != null,
         bottomScreenBlanked = runtime.controls.state.value.displayMode == DisplayMode.TOP_ONLY,
         stockHasButton = stockHasButton,
+        countsHolds = countsHolds,
     )
 
     private fun turnBottomScreenOff(gesture: String) {

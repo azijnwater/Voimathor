@@ -400,6 +400,46 @@ class UpdaterTest {
         assertEquals(UpdateChannel.NIGHTLY, Updater(app, source, enabled = false, installed = nightly).channel.value)
     }
 
+    /** Lets the updater install the full release [version] over [installed], and returns the copy that starts after it. */
+    private fun installsFullRelease(version: String, installed: Version, own: Release? = null): Updater {
+        val full = release(version)
+        val device = FakeDevice(facts(version))
+        val updater = Updater(app, FakeSource(stable = full, nightly = full, own = own), enabled = true, device = device, installed = installed)
+        updater.checkNow()
+        val offered = (updater.awaitState { it is UpdateState.Available } as UpdateState.Available).release
+        runBlocking { updater.install(offered.key)!!.join() }
+        assertEquals(listOf("${offered.key}.apk"), device.installs)
+        return Updater(app, FakeSource(full), enabled = false, installed = full.version)
+    }
+
+    @Test fun aCopyOnNightlyStaysOnNightlyWhenItInstallsAFullRelease() {
+        freshPrefs(null)
+        val updated = installsFullRelease("98.2.0", installed = Version(98, 1, 2))
+        assertEquals(UpdateChannel.NIGHTLY, updated.channel.value)
+
+        // Reset goes back to the installed version's own kind.
+        updated.resetToDefaults()
+        assertNull(updated.pickedChannel)
+        assertEquals(UpdateChannel.STABLE, updated.channel.value)
+    }
+
+    @Test fun aPlayerWhoPickedStableStaysOnStable() {
+        freshPrefs(UpdateChannel.STABLE)
+        assertEquals(UpdateChannel.STABLE, installsFullRelease("98.2.0", installed = Version(98, 1, 2)).channel.value)
+        // Also over the way back.
+        val back = installsFullRelease("0.9.0", installed = here, own = ownNightly)
+        assertEquals(UpdateChannel.STABLE, back.channel.value)
+    }
+
+    @Test fun aCopyThatStartedOnAFullReleaseStaysOnStable() {
+        freshPrefs(null)
+        val updated = installsFullRelease("98.4.0", installed = Version(98, 2, 0))
+        assertEquals(UpdateChannel.STABLE, updated.channel.value)
+        // Nothing is stored, so a nightly installed by hand later still follows Nightly.
+        assertNull(updated.pickedChannel)
+        assertEquals(UpdateChannel.NIGHTLY, Updater(app, FakeSource(null), enabled = false, installed = Version(98, 5, 0)).channel.value)
+    }
+
     @Test fun backToStableSavesASettingsCopyBeforeItInstalls() {
         freshPrefs()
         val backups = File(app.filesDir, "backups").apply { deleteRecursively() }

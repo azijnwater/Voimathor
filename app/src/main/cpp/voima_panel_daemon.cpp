@@ -71,6 +71,7 @@ constexpr uint32_t kOpResumeStockAssistant = 18;
 constexpr uint32_t kOpReadFilesBatch = 19;
 constexpr uint32_t kOpSamplePower = 20;
 constexpr uint32_t kOpOpenKeyboard = 21;
+constexpr uint32_t kOpIsAynButtonDown = 22;
 
 constexpr int32_t kStatusOk = 0;
 constexpr int32_t kStatusBadRequest = -1;
@@ -117,6 +118,29 @@ void sleepMs(int64_t ms) {
     req.tv_sec = ms / 1000;
     req.tv_nsec = (ms % 1000) * 1'000'000LL;
     while (nanosleep(&req, &req) == -1 && errno == EINTR) {}
+}
+
+bool isKeyBitSet(const uint8_t* bits, int code) {
+    return (bits[code / 8] >> (code % 8)) & 1;
+}
+
+// Any device will do: the firmware goes by the same key code and doesn't look at the device either.
+bool isAynButtonDown() {
+    DIR* dir = opendir("/dev/input");
+    if (!dir) return false;
+    bool down = false;
+    while (!down) {
+        const dirent* entry = readdir(dir);
+        if (!entry) break;
+        if (strncmp(entry->d_name, "event", 5) != 0) continue;
+        int fd = openat(dirfd(dir), entry->d_name, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        uint8_t bits[KEY_MAX / 8 + 1] = {};
+        down = ioctl(fd, EVIOCGKEY(sizeof(bits)), bits) >= 0 && isKeyBitSet(bits, KEY_F24);
+        close(fd);
+    }
+    closedir(dir);
+    return down;
 }
 
 std::string trimString(const std::string& s) {
@@ -1790,6 +1814,11 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
             sendResponse(fd, reqId, kStatusOk, reply);
             ctx.shutdownRequested.store(true);
             ctx.wakeLoop();
+            return;
+        }
+        case kOpIsAynButtonDown: {
+            appendU8(reply, isAynButtonDown() ? 1 : 0);
+            sendResponse(fd, reqId, kStatusOk, reply);
             return;
         }
         case kOpOpenKeyboard:

@@ -75,6 +75,7 @@ private class Closed(wifiOn: Boolean = true) : SleepDevice {
             override fun isFalseWake() = lid.isFalseWake()
             override fun onFalseWake() = falseWake()
         },
+        retry = clock,
     )
 
     init {
@@ -265,5 +266,55 @@ class LateLidTest {
         assertFalse(t.wifi.on)
         assertTrue(t.wifi.sets.isEmpty())
         assertTrue(t.bluetooth.on)
+    }
+
+    // ---- A restore that fails -------------------------------------------------------------------------------------
+
+    private fun wokenWithFailures(failures: Int) = Closed().closeAndSleep().also {
+        it.lid.lidChanged(false)
+        it.wifi.failSets = failures
+        it.on()
+        assertEquals(listOf(Item.WIFI), it.record.state.pending)
+    }
+
+    @Test fun aRadioThatFailedThreeTimesIsTriedAgainWhileAwake() {
+        for (failures in listOf(3, 5, 8)) {
+            val t = wokenWithFailures(failures)
+            t.clock.advance(120_000)
+            t.assertGivenBack()
+            assertEquals(LogKind.RECOVERY to listOf("Wi-Fi back on"), t.log.last())
+        }
+    }
+
+    @Test fun itStopsTryingAndTheNextWakeTriesAgain() {
+        val t = wokenWithFailures(1_000)
+        t.clock.advance(3_600_000)
+        val tries = t.wifi.sets.size
+        t.clock.advance(3_600_000)
+        assertEquals("no endless tries", tries, t.wifi.sets.size)
+        t.wifi.failSets = 0
+        t.off()
+        t.on()
+        t.assertGivenBack()
+    }
+
+    @Test fun nothingIsTriedAgainOnceAsleep() {
+        val t = wokenWithFailures(3)
+        t.clock.advance(1_000)
+        t.off()
+        val tries = t.wifi.sets.size
+        t.clock.advance(600_000)
+        assertEquals(tries, t.wifi.sets.size)
+        assertFalse(t.wifi.on)
+    }
+
+    @Test fun aRadioThePlayerTurnedOnMeanwhileIsLeftAlone() {
+        val t = wokenWithFailures(3)
+        t.wifi.on = true
+        t.clock.advance(5_000)
+        assertTrue(t.record.state.pending.isEmpty())
+        t.wifi.on = false
+        t.clock.advance(600_000)
+        assertFalse("turned off by hand afterwards", t.wifi.on)
     }
 }
