@@ -206,7 +206,7 @@ Below 600 dp of screen width (`compactWidth()` in `Components.kt`; the app on th
 | Capture | **Instant replay:** the switch, Record (Always or Games only), Length, Quality, Audio. Games only waits for an app from Your games on the top screen. An empty list shows Open Your games in place of the ready message. **Screenshots:** "Screenshot captures" (Ask every time, Top screen, Bottom screen, Both screens), the default the panel's Screenshot tile uses, and joining both screens into one image. **Save folders.** |
 | Sleep | Manage sleep; When to sleep (Wait after the screen goes off and the conditions); During sleep (switches, then Pause other apps, whose list with Search opens under the row, and Turn the Thor off at); Lid; Apps and sync (only once a supported sync app is installed); Sleep history (Last sleep with its length, battery use and what woke the Thor; Battery drain and Activity open as pages). |
 | Lights | The live stick preview with Manage lights, Same for both / Each stick, Brightness; presets; the look (effect, colours with the swatch picker, speed, while charging). |
-| System | Appearance (App theme with Follow system, Light and Dark; Language, see "Languages"); Advanced settings; Updates; This Thor (Permissions, Device health, and Diagnostics with Advanced settings); Backup & reset (Save config, Load config, Run setup again, Reset & start fresh); About (Changelog, Copy report for a bug, Credits; the version heads Updates). |
+| System | Appearance (App theme with Follow system, Light and Dark; Language, see "Languages"; Sounds, on by default: a press, a switch, going back and moving with the stick or D-pad anywhere in the app, and setup's music and sounds); Advanced settings; Updates; This Thor (Permissions, Device health, and Diagnostics with Advanced settings); Backup & reset (Save config, Load config, Run setup again, Reset & start fresh); About (buttons to Discord, the website and GitHub; Copy report for a bug, Changelog, Credits; the version heads Updates). |
 
 ### Depth and Advanced settings
 
@@ -266,6 +266,13 @@ Steps that do not apply are left out (Cooling while another power app is install
 - **One Voima:** the seal on Display 4 is the one that travels (`SealFlight`). It jumps up off the bottom screen, crosses the
   top one and lands in its place again, as large to the eye on both, and never shows on both at once. What it says pops up
   when it has landed. Going to a step with the live panel it only leaves. The tiny one in a speech bubble is the exception.
+- **Sound:** a tune of 36 s goes round under setup at the media volume, without a break (`ui/setup/GaplessLoop.kt`). One sound answers every
+  press, and others going back and moving with the stick or D-pad on the top screen (`ui/setup/SetupSound.kt`). A switch that turned
+  answers with On or Off instead; one that didn't turn, as on the way to a permission, with the press. A change by the app itself is silent.
+  Each place has its own sounds: sea, wind, birds, underwater or crickets. Voima swishes or splashes along, and lands with a plop and a
+  call. It fades out over 3 s when setup closes, and in half a second when setup goes behind another app or the screen turns off. The
+  speaker button in the header turns it off, and System > Sounds with it. It starts off when something else is already playing.
+  Every call that can wait for Android's sound service runs on `SoundThread`, so a press never does. A sound more than 0.4 s late is dropped.
 - **Opening:** only on a first run, and once. Voima rolls in, waves under the app's name and jumps off the top screen onto
   Display 4 for the first hello, in 3.6 s. Any button or touch ends it, and does nothing else.
 - **Frame:** progress pills with "N of M", the step centred, and a footer mapping each action to a pad button:

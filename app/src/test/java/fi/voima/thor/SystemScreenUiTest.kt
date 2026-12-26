@@ -69,13 +69,22 @@ class SystemScreenUiTest {
 
     @Test fun firstScreenHoldsEverydayRowsAndAdvancedShowsDiagnostics() {
         show()
-        listOf("Appearance", "App theme", "Advanced settings", "Updates", "Permissions", "Device health", "Version", "Changelog", "Copy report for a bug", "Credits", "Run setup again")
+        listOf("Appearance", "App theme", "Sounds", "Advanced settings", "Updates", "Permissions", "Device health", "Version", "Changelog", "Copy report for a bug", "Credits", "Run setup again")
             .forEach { assertTrue("$it is missing", shows(it)) }
         listOf("Diagnostics", "Debug tools").forEach { assertTrue("$it shows without Advanced settings", !shows(it)) }
         click("Advanced settings")
         settle()
         assertTrue(fi.voima.thor.core.settings.VoimaSettings.get(ctx).value.advancedSettings)
         listOf("Diagnostics", "Debug tools").forEach { assertTrue("$it is missing", shows(it)) }
+    }
+
+    @Test fun soundsAreOnUntilThePlayerTurnsThemOff() {
+        val settings = fi.voima.thor.core.settings.VoimaSettings.get(ctx)
+        assertTrue(settings.value.sounds)
+        show()
+        click("Sounds")
+        settle()
+        assertTrue(!settings.value.sounds)
     }
 
     /** Notifications and battery allowed; root, overlay and the optional grants missing. */

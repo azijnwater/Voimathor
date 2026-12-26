@@ -76,12 +76,16 @@ class LidGuard(
     private val log: SleepLog,
     private val pause: Pause,
     private val onSeparationRestored: () -> Unit = {},
+    /** The Thor is on and no longer belongs asleep: a screen-on that counted as a false wake is a real one after all. */
+    private val onReleased: () -> Unit = {},
 ) {
     private var running = false
     private var closed = false
     private var docked = false
     private var awake = false
     private var separationWanted = false
+    /** On while it belongs asleep. The cycle gives nothing back then. */
+    private var heldBack = false
 
     private var lastKeyAt: Long? = null
     private var keysThisWake = 0
@@ -106,6 +110,7 @@ class LidGuard(
         separationWanted = false
         if (belongsAsleep && awake) scheduleCloseSleep()
         logLid(reconcileSeparation())
+        checkRelease()
     }
 
     /** Manage sleep off, both lid options off, or the host stopping: give charging separation back. */
@@ -113,6 +118,7 @@ class LidGuard(
         running = false
         forget()
         logLid(reconcileSeparation())
+        checkRelease()
     }
 
     /** The lid reader failed: log it once, give back charging separation, and stop until the next [start]. */
@@ -121,12 +127,14 @@ class LidGuard(
         running = false
         forget()
         logLid(listOf(reason) + reconcileSeparation() + "Lid features stopped until the next start")
+        checkRelease()
     }
 
     /** A lid option changed while running. */
     @Synchronized fun settingsChanged() {
         if (!protecting) forget()
         logLid(reconcileSeparation())
+        checkRelease()
     }
 
     @Synchronized fun lidChanged(closed: Boolean) {
@@ -135,6 +143,7 @@ class LidGuard(
         if (!closed) forget()
         else if (belongsAsleep && awake) scheduleCloseSleep()
         logLid(reconcileSeparation())
+        checkRelease()
     }
 
     @Synchronized fun displayChanged(docked: Boolean) {
@@ -150,6 +159,7 @@ class LidGuard(
             }
         }
         logLid(reconcileSeparation())
+        checkRelease()
     }
 
     /** Docked use: the power button with the lid closed while awake puts it to sleep. */
@@ -159,6 +169,7 @@ class LidGuard(
 
     @Synchronized fun screenOn() {
         awake = true
+        checkRelease()
     }
 
     @Synchronized fun screenOff() {
@@ -166,6 +177,7 @@ class LidGuard(
         keysThisWake = 0
         recheckTimer?.cancel()
         recheckTimer = null
+        checkRelease()
     }
 
     /** A screen-on with the lid closed, no external display and the lid protection on. */
@@ -180,6 +192,12 @@ class LidGuard(
     /** The cycle's give-back seam: retry a charging-separation entry the lid no longer holds. */
     @Synchronized fun giveBack(lines: MutableList<String>) {
         if (!record.state.separationHeld) giveBackSeparation(lines)
+    }
+
+    private fun checkRelease() {
+        val released = heldBack && awake && !belongsAsleep
+        heldBack = awake && belongsAsleep
+        if (released) onReleased()
     }
 
     private fun scheduleCloseSleep() {

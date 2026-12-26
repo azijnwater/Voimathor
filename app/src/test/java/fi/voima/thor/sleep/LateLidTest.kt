@@ -1,0 +1,269 @@
+package fi.voima.thor.sleep
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+private class Radio(var on: Boolean) : Switch {
+    var failSets = 0
+    val sets = mutableListOf<Boolean>()
+    override fun read() = on
+    override fun set(on: Boolean): Boolean {
+        sets += on
+        if (failSets > 0) { failSets--; return false }
+        this.on = on
+        return true
+    }
+}
+
+private class Sessions(private val clock: FakeClock) : SessionStore, BatterySource {
+    var opened: OpenSession? = null
+    var finished = emptyList<SleepSession>()
+    override fun loadOpen() = opened
+    override fun saveOpen(session: OpenSession?) { opened = session }
+    override fun loadHistory() = finished
+    override fun saveHistory(sessions: List<SleepSession>) { finished = sessions }
+    override fun read() = BatteryNow(percent = 80, charging = false)
+    override fun wall() = clock.time
+    override fun elapsed() = clock.time
+    override fun uptime() = clock.time
+}
+
+/**
+ * The lid rules, the cycle and the battery sessions together on a fake clock, joined as [SleepHost] joins them. The sleep key
+ * turns the screen off [keyMs] later, or does nothing while [keyWorks] is false.
+ */
+private class Closed(wifiOn: Boolean = true) : SleepDevice {
+    val clock = FakeClock()
+    val store = MemoryStore()
+    val record = CycleRecord(store)
+    val settings = SleepSettings(enabled = true, wifiOff = true, bluetoothOff = true, locationOff = false, lidStayAsleep = true)
+    val wifi = Radio(wifiOn)
+    val bluetooth = Radio(true)
+    val log = mutableListOf<Pair<LogKind, List<String>>>()
+    val sessions = Sessions(clock).let { BatterySessions(it, it) }
+    var screen = true
+    var keyWorks = true
+    var keyMs = 100L
+    var keys = 0
+    var realWakes = 0
+    /** Steps the cycle's thread has not reached yet, while [cycleBusy]. */
+    private val waiting = mutableListOf<() -> Unit>()
+    var cycleBusy = false
+        set(value) { field = value; if (!value) while (waiting.isNotEmpty()) waiting.removeAt(0)() }
+
+    override fun screenOn() = screen
+    override fun pluggedIn() = false
+
+    private val write = SleepLog { kind, steps -> log += kind to steps }
+    val lid: LidGuard = LidGuard(
+        { settings }, record, null,
+        SleepKey { keys++; if (keyWorks) clock.after(keyMs) { off() }; keyWorks }, clock, write, {},
+        onReleased = { if (screen) wake(sessions.realWake()) },
+    )
+    val cycle: SleepCycle = SleepCycle(
+        { settings }, this, SleepSwitches(wifi, bluetooth, Radio(false)), record,
+        object : DelayTimer {
+            override fun schedule(ms: Long, kind: DelayKind) = Unit
+            override fun cancel() = Unit
+        },
+        write, {},
+        object : SleepSteps {
+            override fun isFalseWake() = lid.isFalseWake()
+            override fun onFalseWake() = falseWake()
+        },
+    )
+
+    init {
+        cycle.onRealWake = { realWakes++ }
+        cycle.start()
+        lid.start(closed = false, docked = false, awake = true)
+    }
+
+    private fun onCycle(step: () -> Unit) { if (cycleBusy) waiting += step else step() }
+    private fun falseWake() { if (sessions.falseWake()) lid.onFalseWake() }
+    private fun wake(@Suppress("UNUSED_PARAMETER") slept: Long?) = onCycle { cycle.screenOn() }
+
+    fun off() {
+        if (!screen) return
+        screen = false
+        lid.screenOff()
+        sessions.screenOff()
+        onCycle { cycle.screenOff() }
+    }
+
+    fun on() {
+        screen = true
+        lid.screenOn()
+        wake(if (lid.isFalseWake()) null.also { falseWake() } else sessions.realWake())
+    }
+
+    /** Lid closed, asleep, radios off, a minute later. */
+    fun closeAndSleep() = apply {
+        lid.lidChanged(true)
+        clock.advance(60_000)
+        assertFalse(screen)
+        assertFalse(wifi.on)
+        keys = 0
+    }
+
+    fun assertGivenBack() {
+        assertTrue("Wi-Fi", wifi.on)
+        assertTrue("Bluetooth", bluetooth.on)
+        assertEquals(CycleState(), record.state)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+class LateLidTest {
+    @Test fun theLidEventBeforeTheScreenIsAnOrdinaryWake() {
+        val t = Closed().closeAndSleep()
+        t.lid.lidChanged(false)
+        assertFalse("nothing before the screen is on", t.wifi.on)
+        t.on()
+        t.assertGivenBack()
+        assertEquals(0, t.keys)
+        assertEquals(1, t.realWakes)
+    }
+
+    @Test fun theLidEventWhileTheSleepKeyWaitsForItsTurn() {
+        val t = Closed()
+        t.lid.lidChanged(true)
+        t.clock.advance(1_700)
+        assertFalse(t.screen)
+        // Opened again at once: the next key has to wait, and the late event cancels it.
+        t.on()
+        assertFalse(t.wifi.on)
+        t.lid.lidChanged(false)
+        t.assertGivenBack()
+        t.clock.advance(60_000)
+        assertTrue("stays on", t.screen)
+        assertEquals(1, t.keys)
+    }
+
+    @Test fun theLidEventAfterASleepKeyThatDidNothing() {
+        val t = Closed().closeAndSleep()
+        t.keyWorks = false
+        t.on()
+        t.clock.advance(200)
+        assertFalse(t.wifi.on)
+        t.lid.lidChanged(false)
+        t.assertGivenBack()
+        assertEquals(1, t.keys)
+    }
+
+    @Test fun theLidEventBetweenTheSleepKeyAndTheScreenGoingOff() {
+        val t = Closed().closeAndSleep()
+        t.on()
+        t.clock.advance(50)
+        t.lid.lidChanged(false)
+        t.clock.advance(1_000)
+        assertFalse(t.screen)
+        assertFalse("asleep again", t.wifi.on)
+        t.on()
+        t.assertGivenBack()
+    }
+
+    @Test fun theLidEventAfterTheKeyPutItBackToSleep() {
+        val t = Closed().closeAndSleep()
+        t.on()
+        t.clock.advance(1_000)
+        t.lid.lidChanged(false)
+        assertFalse(t.wifi.on)
+        t.on()
+        t.assertGivenBack()
+    }
+
+    @Test fun theLidEventAfterItGaveUpSendingKeys() {
+        val t = Closed().closeAndSleep()
+        t.keyWorks = false
+        t.on()
+        t.clock.advance(30_000)
+        assertEquals(LidGuard.MAX_KEYS, t.keys)
+        assertFalse("closed: nothing is given back", t.wifi.on)
+        t.lid.lidChanged(false)
+        t.assertGivenBack()
+    }
+
+    @Test fun aFalseWakeThatWasAlreadyCountedSendsNoKey() {
+        val t = Closed().closeAndSleep()
+        t.sessions.falseWake()
+        t.on()
+        t.clock.advance(5_000)
+        assertEquals(0, t.keys)
+        assertTrue(t.screen)
+        t.lid.lidChanged(false)
+        t.assertGivenBack()
+    }
+
+    @Test fun theLidOpensWhileTheCycleIsStillBusy() {
+        val t = Closed().closeAndSleep()
+        t.keyWorks = false
+        t.cycleBusy = true
+        t.on()
+        t.lid.lidChanged(false)
+        t.cycleBusy = false
+        t.assertGivenBack()
+    }
+
+    @Test fun aDockedThorThatStayedOnGetsItsRadiosBack() {
+        val t = Closed().closeAndSleep()
+        t.keyWorks = false
+        t.on()
+        t.lid.displayChanged(docked = true)
+        t.assertGivenBack()
+    }
+
+    @Test fun openAndClosedQuicklyEndsAsleepAndTheNextWakeGivesBack() {
+        for (gap in listOf(50L, 400L, 899L, 1_400L, 1_600L, 3_000L)) {
+            val t = Closed().closeAndSleep()
+            t.on()
+            t.lid.lidChanged(false)
+            t.clock.advance(gap)
+            t.lid.lidChanged(true)
+            t.clock.advance(60_000)
+            assertFalse("closed after $gap ms: asleep", t.screen)
+            assertFalse("closed after $gap ms: radios off", t.wifi.on)
+            t.lid.lidChanged(false)
+            t.on()
+            t.assertGivenBack()
+        }
+    }
+
+    @Test fun aThorThatIsReallyClosedStaysAsleepWithItsRadiosOff() {
+        val t = Closed().closeAndSleep()
+        repeat(3) {
+            t.on()
+            t.clock.advance(60_000)
+            assertFalse(t.screen)
+        }
+        assertEquals(3, t.keys)
+        assertEquals(listOf(false), t.wifi.sets)
+        assertEquals(0, t.realWakes)
+    }
+
+    @Test fun closingAndOpeningWhileAwakeChangesNothing() {
+        val t = Closed()
+        t.lid.lidChanged(true)
+        t.clock.advance(1_000)
+        t.lid.lidChanged(false)
+        t.clock.advance(60_000)
+        assertTrue(t.wifi.sets.isEmpty() && t.log.isEmpty())
+    }
+
+    @Test fun aRadioThePlayerTurnedOffStaysOff() {
+        val t = Closed(wifiOn = false)
+        t.lid.lidChanged(true)
+        t.clock.advance(60_000)
+        t.keyWorks = false
+        t.on()
+        t.lid.lidChanged(false)
+        t.clock.advance(300_000)
+        assertFalse(t.wifi.on)
+        assertTrue(t.wifi.sets.isEmpty())
+        assertTrue(t.bluetooth.on)
+    }
+}

@@ -354,6 +354,8 @@
     <string name="disabled">Disabled</string>
     <string name="discard">Discard</string>
     <string name="disconnected">Disconnected</string>
+    <string name="discord">Discord</string>
+    <string name="github">GitHub</string>
     <string name="display_modes_and_brightness">Display modes and brightness</string>
     <string name="display_over_other_apps">Display over other apps</string>
     <string name="display_settings">Display settings</string>
@@ -399,6 +401,8 @@
     <string name="everything_allowed">Everything allowed</string>
     <string name="everything_is_allowed">Everything is allowed</string>
     <string name="everything_is_on_the_panel">Everything is on the panel</string>
+    <string name="sounds">Sounds</string>
+    <string name="setup_sound">Setup sounds</string>
     <string name="exit_setup">Exit setup</string>
     <string name="export">Export</string>
     <string name="export_your_voimathor_settings_to_a_json">Saves all your settings to a file</string>
@@ -1218,6 +1222,7 @@
     <string name="want_music_controls_up_top">Want music controls up top?</string>
     <string name="we_did_it_what_are_we_playing_first">We did it. What are we playing first?</string>
     <string name="wear_not_reported">Wear not reported</string>
+    <string name="website">Website</string>
     <string name="welcome">Welcome</string>
     <string name="welcome_to_voimathor">Welcome to Voimathor</string>
     <string name="what_are_we_listening_to">What are we listening to?</string>

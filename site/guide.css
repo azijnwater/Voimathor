@@ -1,0 +1,23 @@
+body { background: linear-gradient(#bce6ff, transparent 370px) no-repeat }
+[data-theme=dark] body { background: linear-gradient(#204075, transparent 370px) no-repeat }
+body:before { content: ""; position: absolute; inset: 0 0 auto; height: 330px; background: var(--clouds) center top / cover; opacity: .44; pointer-events: none }
+.guide-page { position: relative }
+.guide-page { width: min(86%, 760px); padding: 54px 0 70px }
+.guide-page h1 { font-size: clamp(38px, 6vw, 64px); line-height: 1.06 }
+.guide-page h2 { font-size: clamp(28px, 3.4vw, 38px); margin: 1.6em 0 .5em }
+.guide-page p, .guide-page li { max-width: 65ch; color: var(--text) }
+.guide-page .lead { font-size: 21px; margin-top: 1.2em }
+.guide-page ul { padding-left: 1.2em; margin: 1em 0 }
+.guide-page li + li { margin-top: .5em }
+.guide-page .scroll { overflow-x: auto; margin-block: 24px 14px }
+.guide-page table { width: 100%; border-collapse: collapse; font-size: 17px }
+.guide-page th, .guide-page td { text-align: left; padding: .65em .8em .65em 0; border-bottom: 1px solid #93aac459 }
+.guide-page .download { margin-top: 26px }
+.guide-page td { font-variant-numeric: tabular-nums; white-space: nowrap }
+.guide-page td:nth-child(2) { background: linear-gradient(90deg, #58b4ff55 var(--fan),transparent var(--fan)) left calc(100% - 5px)/100% 5px no-repeat }
+@media (max-width: 600px) {
+  .guide-page { width: 90%; padding-top: 28px }
+  .guide-page table { font-size: 14px }
+  .guide-page th, .guide-page td { padding-right: .4em }
+  .guide-page th:first-child { width: 35% }
+}

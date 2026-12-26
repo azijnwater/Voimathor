@@ -1,5 +1,17 @@
 package fi.voima.thor.ui.setup
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import fi.voima.thor.ui.components.LocalPressSound
+import fi.voima.thor.ui.components.PressSounds
+import fi.voima.thor.ui.components.RowIcon
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.widthIn
 import fi.voima.thor.core.str
@@ -117,6 +129,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -240,6 +253,10 @@ internal fun SetupWizard(
     val runtime = remember(ctx) { PanelRuntime.get(ctx) }
     val displayMode = runtime.displayMode()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val sound = rememberSetupSound(view.context.findActivity())
+    val presses = remember(sound) {
+        PressSounds({ sound.play(SetupSound.Effect.SELECT) }) { on -> sound.play(if (on) SetupSound.Effect.ON else SetupSound.Effect.OFF) }
+    }
 
     // On a fresh first-run install, start the bottom panel with a starter set of everyday tiles. Not a
     // LaunchedEffect: that runs after the effects below, which start the panel, and starting it saves a tile order.
@@ -413,6 +430,7 @@ internal fun SetupWizard(
             if (step == Step.REPLAY && delta > 0) suggestReplay = false
             lastIndex = index
             stepName = it.name
+            sound.play(if (delta > 0) SetupSound.Effect.SELECT else SetupSound.Effect.BACK)
         }
     }
     fun back() = go(-1)
@@ -429,6 +447,7 @@ internal fun SetupWizard(
         if (!activeActions.enabled) return
         activeActions.onPrimary()
         if (step == Step.FINISH) {
+            sound.play(SetupSound.Effect.SELECT)
             teardownDisplay4()
             core.settings.update { it.copy(onboardingDone = true) }
             DirectBootOnboarding.setDone(ctx, true)
@@ -476,6 +495,7 @@ internal fun SetupWizard(
         val page = remember { FocusRequester() }
         Box(
             Modifier
+                .soundsOnMove(sound)
                 .holdsFocus { page.requestFocus() }
                 .fillMaxSize()
                 .background(Voima.Surface)
@@ -484,7 +504,7 @@ internal fun SetupWizard(
                 .focusRequester(page)
                 .focusGroup(),
         ) {
-            if (step == Step.BOTH_SCREENS) {
+            CompositionLocalProvider(LocalPressSound provides presses) { if (step == Step.BOTH_SCREENS) {
                 StayingAppsPage(panel, snap, undo) { pageOpen = false }
             } else {
                 Box(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)) {
@@ -495,7 +515,7 @@ internal fun SetupWizard(
                         onClose = { pageOpen = false },
                     )
                 }
-            }
+            } }
         }
         return
     }
@@ -514,8 +534,8 @@ internal fun SetupWizard(
     val change = rememberSceneChange(step.scene, index)
     // Voima sits on the bottom screen unless the panel is there. On the first step it comes down when the opening is over.
     val flights = remember { arrayOfNulls<SealFlight>(1) }
+    val below = dualScreenLive && companionKindFor(step) != SetupCompanionKind.LIVE_PANEL
     val flight = remember(change) {
-        val below = dualScreenLive && companionKindFor(step) != SetupCompanionKind.LIVE_PANEL
         SealFlight(change, flights[0], lands = below).also { flights[0] = it }
     }
     DisposableEffect(flight) {
@@ -527,9 +547,29 @@ internal fun SetupWizard(
             if (!opening.playing) return@LaunchedEffect flight.finish()
             snapshotFlow { opening.landed }.first { it }
         }
+        launch {
+            if (change.from != null) sound.play(change.to.arrival.ride)
+            if (!below) {
+                // The panel is down there, so Voima calls on the way past.
+                delay(700)
+                sound.play(SetupSound.Effect.HELLO)
+                return@launch
+            }
+            snapshotFlow { flight.landed }.first { it }
+            sound.play(SetupSound.Effect.LAND)
+            sound.play(SetupSound.Effect.CALL)
+        }
         flight.run()
     }
+    LaunchedEffect(change) { sound.enter(change.to) }
     LaunchedEffect(opening) {
+        if (opening.playing) launch {
+            sound.play(SetupSound.Effect.ROLL)
+            snapshotFlow { opening.waving }.first { it }
+            if (!opening.jumping) sound.play(SetupSound.Effect.HELLO)
+            snapshotFlow { opening.jumping }.first { it }
+            if (!opening.landed) sound.play(SetupSound.Effect.LIGHT)
+        }
         opening.run()
         introPlayed = true
     }
@@ -551,6 +591,7 @@ internal fun SetupWizard(
                         translationY = (1f - opening.step) * 36.dp.toPx()
                     }
                     .displayCutoutPadding()
+                    .soundsOnMove(sound)
                     .onPreviewKeyEvent { e ->
                         if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0 && endIntro()) {
                             taken = e.key
@@ -623,8 +664,10 @@ internal fun SetupWizard(
                     }
                     Spacer(Modifier.width(14.dp))
                     Txt(str(R.string.x_of_x, index + 1, steps.size), style = VoimaType.Label)
+                    Spacer(Modifier.width(14.dp))
+                    SoundButton(sound) { on -> core.settings.update { it.copy(sounds = on) } }
                     if (exit != null) {
-                        Spacer(Modifier.width(14.dp))
+                        Spacer(Modifier.width(8.dp))
                         fi.voima.thor.ui.components.SmallButton(str(R.string.exit_setup)) { leave() }
                     }
                 }
@@ -647,7 +690,7 @@ internal fun SetupWizard(
                     ) { target ->
                         val isCurrent = target == step
                         // The step that slides away keeps its controls for a moment, and must not get the focus.
-                        Box(if (isCurrent) Modifier.focusRequester(content).focusGroup() else Modifier) { VoimaTheme(dark || target.scene.night) {
+                        Box(if (isCurrent) Modifier.focusRequester(content).focusGroup() else Modifier) { VoimaTheme(dark || target.scene.night) { CompositionLocalProvider(LocalPressSound provides presses) {
                             val computed = when (target) {
                                 Step.LANGUAGE -> LanguageStep(undo, dualScreenLive, languageFocus)
                                 Step.WELCOME -> {
@@ -673,7 +716,7 @@ internal fun SetupWizard(
                             }
                             // In here, so a change inside the step also reaches the footer.
                             if (isCurrent) activeActions = computed
-                        } }
+                        } } }
                     }
                 }
 
@@ -721,6 +764,28 @@ internal fun SetupWizard(
         // Continue turning off takes the focus with it, so the step's own control gets it first. After a touch it can't.
         land()
         if (!hasFocus) runCatching { whole.requestFocus() }
+    }
+}
+
+@Composable
+private fun SoundButton(sound: SetupSound, keep: (Boolean) -> Unit) {
+    val label = str(R.string.setup_sound)
+    Box(
+        Modifier
+            .size(width = 48.dp, height = 34.dp)
+            .semantics {
+                contentDescription = label
+                toggleableState = ToggleableState(sound.on)
+            }
+            .focusClick(ChipShape, role = Role.Switch, pressSound = false) {
+                sound.toggle()
+                keep(sound.on)
+                sound.play(SetupSound.Effect.ON)
+            }
+            .background(Voima.Sunken, ChipShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        RowIcon(if (sound.on) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff, size = 20.dp)
     }
 }
 

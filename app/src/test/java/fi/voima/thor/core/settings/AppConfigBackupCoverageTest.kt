@@ -79,7 +79,7 @@ class AppConfigBackupCoverageTest {
 
     private val setup = SavedSetup("s1", "Quiet RPG", mapOf(0 to 1_500_000), 500_000)
 
-    private val core = Settings(onboardingDone = true, stopWifiDebugLog = true, advancedSettings = true, appTheme = AppTheme.DARK, buttonLook = ButtonLook.PLAYSTATION)
+    private val core = Settings(sounds = false, onboardingDone = true, stopWifiDebugLog = true, advancedSettings = true, appTheme = AppTheme.DARK, buttonLook = ButtonLook.PLAYSTATION)
 
     private val layout = PanelLayout(
         columns = 5, rows = 3, toggleNames = false, fpsCard = false, readouts = Readouts.LINE,

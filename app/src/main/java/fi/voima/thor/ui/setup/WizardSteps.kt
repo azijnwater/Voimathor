@@ -946,6 +946,8 @@ internal fun LightsStep(
             modifier = Modifier.padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(8.dp),
+            // The check makes a chip wider, and picking one must not push another onto the next row.
+            maxItemsInEachRow = 4,
         ) {
             if (lead != null) PresetChip(lead, s.look, selected = true) {}
             presets.forEach { p ->

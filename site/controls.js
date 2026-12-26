@@ -1,3 +1,5 @@
+import { W, H } from './panel-draw.js';
+
 function screenPoint(project, x, y, corners, beyond) {
   // Undo the perspective divide on the plane of the glass.
   const [[ax,ay,aw],[bx,by,bw],[cx,cy,cw]] = corners.map(p => project(...p));
@@ -48,8 +50,8 @@ export function controls(thor, panel, game) {
     const xy = screenPoint(project,x,y,deck);
     if (thor.hasAttribute('data-both-off')) return { run: panel.home };
     if (xy) {
-      const target = panel.hit(xy[0]*600,xy[1]*523);
-      if (target) return { ...target, panel: xy.map((n,i) => n*[600,523][i]) };
+      const target = panel.hit(xy[0]*W,xy[1]*H);
+      if (target) return { ...target, panel: xy.map((n,i) => n*[W,H][i]) };
     }
     if (screenPoint(project,x,y,lid)) return { run: next };
     if (!thor.deckFacing) return;
@@ -121,7 +123,7 @@ export function controls(thor, panel, game) {
     if (down.pan) return nav.zoomBy(1,0,0,u,v);
     if (key?.panel) {
       const p = screenPoint(thor.projectPoint,(event.clientX-r.left)/r.width,(event.clientY-r.top)/r.height,deck,true);
-      if (!p || panel.move(p[0]*600,p[1]*523,true)) return;
+      if (!p || panel.move(p[0]*W,p[1]*H,true)) return;
       // Not a slide or a swipe, so turn the Thor instead.
       panel.release();
       down.target = null;

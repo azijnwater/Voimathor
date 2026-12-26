@@ -5,6 +5,8 @@ package fi.voima.thor.ui.components
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Rect
 import fi.voima.thor.R
@@ -100,7 +102,9 @@ import androidx.compose.ui.unit.dp
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaColors
 import fi.voima.thor.ui.theme.VoimaType
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Cards and rail items. */
 val RowShape = RoundedCornerShape(18.dp)
@@ -152,6 +156,12 @@ private const val FOCUS_TINT = 0.16f
 @androidx.annotation.VisibleForTesting
 object FocusMarkPreview { @Volatile var showAll = false }
 
+/** The sounds of a press and of a switch that turned on or off. */
+class PressSounds(val press: () -> Unit, val turned: (Boolean) -> Unit)
+
+/** The sounds of every control below it, as in setup. */
+val LocalPressSound = androidx.compose.runtime.staticCompositionLocalOf<PressSounds?> { null }
+
 /**
  * Clickable + focusable with the focus mark. A/Enter/D-pad centre activate it; the Thor's A button reaches it as
  * the DPAD_CENTER fallback key.
@@ -162,13 +172,15 @@ fun Modifier.focusClick(
     enabled: Boolean = true,
     role: Role = Role.Button,
     outset: DpSize = DpSize.Zero,
+    pressSound: Boolean = true,
     onClick: () -> Unit,
 ): Modifier {
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
+    val sound = LocalPressSound.current
     return this
         .focusMark(focused || FocusMarkPreview.showAll, shape, outset)
-        .clickable(interactionSource = source, indication = null, enabled = enabled, role = role, onClick = onClick)
+        .clickable(interactionSource = source, indication = null, enabled = enabled, role = role) { if (pressSound) sound?.press?.invoke(); onClick() }
 }
 
 /**
@@ -288,6 +300,7 @@ fun SettingRow(
     icon: ImageVector? = null,
     app: String? = null,
     stretches: Boolean = false,
+    pressSound: Boolean = true,
     trailing: @Composable () -> Unit = {},
 ) {
     val base = modifier.fillMaxWidth().heightIn(min = 46.dp)
@@ -309,7 +322,7 @@ fun SettingRow(
             }
             Box { trailing() }
         },
-        modifier = (if (onClick != null) base.focusClick(outset = RowFocusOutset, onClick = onClick) else base).padding(vertical = 2.dp),
+        modifier = (if (onClick != null) base.focusClick(outset = RowFocusOutset, pressSound = pressSound, onClick = onClick) else base).padding(vertical = 2.dp),
     ) { (title, control), c ->
         val gap = RowControlGap.roundToPx()
         val titleWant = title.maxIntrinsicWidth(c.maxHeight)
@@ -385,10 +398,31 @@ fun ToggleRow(
     onChange: (Boolean) -> Unit,
 ) {
     // A disabled row stays focusable (so D-pad focus never jumps away) but ignores A and shows a dimmed switch.
-    SettingRow(label, detail, onClick = { if (enabled) onChange(!checked) }, icon = icon, app = app) {
+    val pressed = switchPress(checked)
+    SettingRow(label, detail, onClick = { pressed(); if (enabled) onChange(!checked) }, icon = icon, app = app, pressSound = false) {
         Box(if (enabled) Modifier else Modifier.alpha(0.4f)) { Switch(checked) }
     }
 }
+
+/**
+ * What a press on a switch calls. The switch answers with On or Off once it has turned, and as any other control when it doesn't,
+ * as on the way to a permission. A change without a press is silent.
+ */
+@Composable
+private fun switchPress(checked: Boolean): () -> Unit {
+    val sounds by rememberUpdatedState(LocalPressSound.current)
+    val now by rememberUpdatedState(checked)
+    val scope = rememberCoroutineScope()
+    return {
+        val before = now
+        scope.launch {
+            val turned = withTimeoutOrNull(SWITCH_TURNS_MS) { snapshotFlow { now }.first { it != before } }
+            if (turned == null) sounds?.press?.invoke() else sounds?.turned?.invoke(turned)
+        }
+    }
+}
+
+private const val SWITCH_TURNS_MS = 150L
 
 /**
  * Single choice as a segmented pill (Cocoon's Solid | Glass). Each segment is a focus target; D-pad moves between
@@ -801,7 +835,7 @@ fun SubPageHeader(parent: String, title: String, onBack: () -> Unit) {
         SubPageTitle(parent, title, onBack)
         return
     }
-    val back by androidx.compose.runtime.rememberUpdatedState(onBack)
+    val back by rememberUpdatedState(onBack)
     androidx.compose.runtime.DisposableEffect(nav, parent, title) {
         val header = fi.voima.thor.ui.PinnedHeader(parent, title) { back() }
         nav.header = header

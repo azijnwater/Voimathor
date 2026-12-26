@@ -1,4 +1,5 @@
 import { vertex, fragment, legends } from "./model/finish.js";
+import { say } from "./words.js";
 
 const canvas = document.getElementById("thor");
 const gl = canvas.getContext("webgl2", { alpha: true, antialias: true, powerPreference: "low-power" });
@@ -68,7 +69,7 @@ function renderer(model) {
   const uniform = name => gl.getUniformLocation(program, name);
   gl.uniform1f(uniform("distanceToEye"), distance);
   const pressLocation = uniform("pressed");
-  const brightness = uniform("brightness"), warmth = uniform("warmth");
+  const brightness = uniform("brightness");
   const cameraLocation = uniform("camera"), frameLocation = uniform("frame");
   const textures = ["poster", "panel", "marks"].map((name, i) => {
     gl.uniform1i(uniform(name), i);
@@ -100,9 +101,8 @@ function renderer(model) {
     }
     const { camera, bounds, projectPoint } = projection;
     gl.uniform4fv(pressLocation, canvas.press || [0,0,0,0]);
-    const { top, bottom, warm } = canvas.screens || { top: 1, bottom: 1, warm: 0 };
+    const { top, bottom } = canvas.screens || { top: 1, bottom: 1 };
     gl.uniform2f(brightness, top, bottom);
-    gl.uniform1f(warmth, warm);
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.uniformMatrix3fv(cameraLocation, false, camera);
     gl.uniform4fv(frameLocation, bounds);
@@ -278,14 +278,14 @@ async function start() {
   expand.onclick = () => {
     if (dialog.open) return dialog.close();
     dialog.append(viewer);
-    expand.ariaLabel = 'Close enlarged view';
+    expand.ariaLabel = say('Close enlarged view');
     dialog.showModal();
     if (view.zoom === 1 && canvas.clientHeight > canvas.clientWidth) zoomBy(1.13,0,0);
     canvas.focus({ preventScroll: true });
   };
   dialog.addEventListener('close', () => {
     slot.append(viewer);
-    expand.ariaLabel = 'Enlarge Thor';
+    expand.ariaLabel = say('Enlarge Thor');
     expand.focus({ preventScroll: true });
   });
   dialog.onclick = event => { if (event.target === dialog) dialog.close(); };

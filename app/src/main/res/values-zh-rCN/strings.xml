@@ -353,6 +353,8 @@
     <string name="disabled">停用</string>
     <string name="discard">放弃</string>
     <string name="disconnected">未连接</string>
+    <string name="discord">Discord</string>
+    <string name="github">GitHub</string>
     <string name="display_modes_and_brightness">显示模式和亮度</string>
     <string name="display_over_other_apps">显示在其他应用的上层</string>
     <string name="display_settings">显示设置</string>
@@ -398,6 +400,8 @@
     <string name="everything_allowed">已全部允许</string>
     <string name="everything_is_allowed">已全部允许</string>
     <string name="everything_is_on_the_panel">所有部件都已在面板上</string>
+    <string name="sounds">声音</string>
+    <string name="setup_sound">向导声音</string>
     <string name="exit_setup">退出向导</string>
     <string name="export">导出</string>
     <string name="export_your_voimathor_settings_to_a_json">将所有设置保存到文件</string>
@@ -1215,6 +1219,7 @@
     <string name="want_music_controls_up_top">想在顶部显示音乐控制吗？</string>
     <string name="we_did_it_what_are_we_playing_first">大功告成。先玩哪个游戏？</string>
     <string name="wear_not_reported">未提供损耗数据</string>
+    <string name="website">网站</string>
     <string name="welcome">欢迎</string>
     <string name="welcome_to_voimathor">欢迎使用 Voimathor</string>
     <string name="what_are_we_listening_to">我们在听什么？</string>

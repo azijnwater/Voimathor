@@ -53,7 +53,6 @@ in float shade;
 flat in int material;
 uniform sampler2D poster, panel, marks;
 uniform vec2 brightness;
-uniform float warmth;
 uniform float distanceToEye;
 out vec4 color;
 
@@ -86,7 +85,6 @@ void main() {
     if (m == TOP) {
       float acrossLid = -.5*(p.y-4.) + .8660254*(point.z-3.5);
       screen = texture(poster, vec2(.5+p.x/132.8,(83.8-acrossLid)/74.7),-.35).rgb;
-      screen = mix(screen,vec3(1.,.57,.125),.17*warmth);
     }
     if (m == PANEL) screen = texture(panel,(p-vec2(-37.15,14.37))/vec2(74.3,64.7),-.5).rgb;
     screen *= m == TOP ? brightness.x : brightness.y;

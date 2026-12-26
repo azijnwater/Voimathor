@@ -50,7 +50,7 @@ footer { --shore: 185px; background: linear-gradient(var(--snow), #cef1ff) }
 [data-theme=dark] footer { background: linear-gradient(var(--snow), #4370a0 60%, var(--snow)) }
 footer .coast::before { transform: translate3d(0, calc(-19% * var(--travel)), 0) }
 
-.breeze, .panel, .parcel, .guide, .daylight, .starlight { --travel: 0 }
+.breeze, .panel, .parcel, .guide, .daylight, .starlight, .worksite { --travel: 0 }
 .breeze svg > path { translate: 0 calc(7% * var(--travel)) }
 .breeze svg > g[fill=none] { translate: calc(5% * var(--travel)) 0 }
 .breeze svg > g[fill="#fff"], .breeze svg > g[fill="#56aff6"] { translate: 0 calc(-6% * var(--travel)) }
@@ -72,13 +72,14 @@ footer .coast::before { transform: translate3d(0, calc(-19% * var(--travel)), 0)
 .night::after { background: url(art/edge.svg) center / 100% 100% no-repeat }
 [data-theme=dark] .night::after { background-image: url(art/edge.svg#dark) }
 
-.daylight, .starlight { position: relative; isolation: isolate; overflow: clip; background: none }
-.daylight::before, .starlight::before {
+.daylight, .starlight, .worksite { position: relative; isolation: isolate; overflow: clip; background: none }
+.daylight::before, .starlight::before, .worksite::before {
   background: var(--weather) center / 100% 100% no-repeat;
   transform: translate3d(0, calc(18% * var(--travel)), 0);
 }
 .daylight { --weather: url(art/sky.svg); --sky-art: url(art/stable-sky.svg) }
 .starlight { --weather: url(art/stars.svg); --sky-art: url(art/nightly-sky.svg) }
+.worksite { --weather: url(art/works.svg); --sky-art: url(art/lite-sky.svg); mask-image: linear-gradient(#000 84%, transparent) }
 .editions article > div::after {
   content: "";
   position: absolute;

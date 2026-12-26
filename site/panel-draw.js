@@ -1,66 +1,143 @@
 import { icons, palettes } from './panel-assets.js';
+import { say } from './words.js';
 
-icons.mic = [24,24,[['M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3z M5 11h2a5 5 0 0 0 10 0h2a7 7 0 0 1-6 6.93V22h-2v-4.07A7 7 0 0 1 5 11']]];
-icons.micOff = [24,24,[['M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23A6.7 6.7 0 0 0 19 11zm-4 .17V5a3 3 0 0 0-6 0v.17l6 6zM4.27 3 3 4.27l6.01 6.01V11a3 3 0 0 0 4.35 2.68l1.66 1.66A5.31 5.31 0 0 1 6.7 11H5a7 7 0 0 0 6 6.93V22h2v-4.07a7 7 0 0 0 3.24-1.37L19.73 20 21 18.73z']]];
-icons.blank = [24,24,[['M2 4.27 3.27 3 21 20.73 19.73 22l-3.1-3.1C10.8 21.3 4 18.4 1 12a12 12 0 0 1 4.4-5.06L2 4.27zm5.58 4.8A5 5 0 0 0 14.93 16.42l-1.46-1.46a3 3 0 0 1-4.43-4.43zM8.2 5.66C14 3.6 20.5 6.25 23 12a12 12 0 0 1-3.18 4.31l-3.17-3.17A5 5 0 0 0 10.86 7.35z']]];
-icons.memory = [24,24,[['M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3',2]]];
-icons.keep = [24,24,[['M1 12Q12 -2 23 12Q12 26 1 12Z M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z']]];
-for (const [, , paths] of Object.values(icons)) {
-  for (const path of paths) path[0] = new Path2D(path[0]);
-}
+// The bottom screen is 1240 by 1080 pixels. The app lays its panel out in units of 1/160 inch, and so does this.
+const PX = 2.30625;
+export const W = 1240/PX, H = 1080/PX, GAP = 10;
+const DP = 1.5/PX;
+// Roboto's line box, to centre text the way Android does.
+const ASCENT = .9277, DESCENT = .2441, LINE = ASCENT+DESCENT;
+export { LINE };
 
-const channel = (hex,i) => parseInt(hex.slice(i,i+2),16);
-function blend(from, to, part) {
+for (const [, , paths] of Object.values(icons)) for (const path of paths) path[0] = new Path2D(path[0]);
+
+const channels = hex => [1,3,5].map(i => parseInt(hex.slice(i,i+2),16));
+export function mix(from, to, part) {
   if (part <= 0) return from;
   if (part >= 1) return to;
-  return 'rgb('+[1,3,5].map(i => Math.round(channel(from,i)+(channel(to,i)-channel(from,i))*part))+')';
+  const a = channels(from), b = channels(to);
+  return '#'+a.map((n,i) => Math.round(n+(b[i]-n)*part).toString(16).padStart(2,'0')).join('');
+}
+const luminance = hex => channels(hex).map(n => n/255).map(n => n <= .04045 ? n/12.92 : ((n+.055)/1.055)**2.4)
+  .reduce((sum,n,i) => sum+n*[.2126,.7152,.0722][i],0);
+export const contrast = (a,b) => {
+  const [low,high] = [luminance(a),luminance(b)].sort((x,y) => x-y);
+  return (high+.05)/(low+.05);
+};
+
+// A theme's colours, with the ones the app works out from them.
+export function look(theme) {
+  const c = palettes[theme], { primaryBackground: bg, panelBackground: card, fourth, primary: ink, secondary: soft, accent } = c;
+  const dark = luminance(bg) < .2, deep = dark ? bg : ink;
+  return { bg, card, fourth, ink, soft, accent, dark, border: c.cardBorder, selected: c.panelBackgroundSelected,
+    on: contrast(deep,accent) > contrast('#ffffff',accent) ? deep : '#ffffff',
+    sheet: dark ? c.dialogBackground || fourth : card, dimmed: dark ? '#ffffff2e' : '#0000001a',
+    rings: [c.cpuBase,c.gpuBase,c.pwrBase,c.ramBase].map(color => color || accent) };
+}
+
+const clamp = (n,low,high) => Math.max(low,Math.min(high,n));
+
+// Where everything goes. Outside the editor the app keeps a little room to shift its picture, which spares the screen.
+export function frame(editing) {
+  const dx = editing ? 0 : 3*DP, dy = editing ? 0 : 2*DP;
+  const x = 15+dx, w = W-2*x, y = 60*DP+5+dy;
+  return { x, y, w, h: H-y-5-117.5-dy, status: dy+26*DP, bar: { x, y: H-dy-112.5, w, h: 97.5 } };
+}
+export function cells(page) {
+  const w = (page.w+GAP)/10, h = (page.h+GAP)/10;
+  return { w, h, rect: p => ({ x: page.x+p.x*w, y: page.y+p.y*h, w: p.w*w-GAP, h: p.h*h-GAP }) };
+}
+
+// How the tile box divides its card. Open in the editor, it has its page numbers at the foot.
+export function board({ x, y, w, h }, [columns,rows], open) {
+  const height = open ? h-42 : h*.92, cell = { w: (w-20)/columns, h: height/rows };
+  const spot = i => ({ x: x+10+i%columns*cell.w, y: y+Math.floor(i/columns)*cell.h });
+  const indexAt = (u,v) => clamp(Math.trunc((v-y)/cell.h),0,rows-1)*columns+clamp(Math.trunc((u-x-10)/cell.w),0,columns-1);
+  return { ...cell, height, spot, indexAt };
 }
 
 export function paint(canvas, theme, { glide, pressed } = { glide: (_,goal) => goal }) {
   const ctx = canvas.getContext('2d');
-  ctx.setTransform(canvas.width/600,0,0,canvas.height/523,0,0);
-  const colors = palettes[theme];
-  const { primaryBackground: bg, panelBackground: card, primary: ink, secondary: soft, fourth, accent } = colors;
-  const on = ['Voimathor','Sakura'].includes(theme) ? '#ffffff' : bg;
+  ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);
+  // Without this a browser rounds the width of small letters.
+  ctx.textRendering = 'geometricPrecision';
+  const c = look(theme);
+  const { card, fourth, ink, soft, accent, on } = c;
 
-  function box(x,y,w,h,fill,r=0) {
+  function box(x, y, w, h, fill, r = 0) {
     ctx.beginPath();
-    ctx.roundRect(x,y,w,h,r);
+    ctx.roundRect(x,y,w,h,Math.min(r,w/2,h/2));
     ctx.fillStyle = fill;
     ctx.fill();
-    if (fill === card && colors.cardBorder && r >= 20) {
-      ctx.strokeStyle = colors.cardBorder;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    }
   }
 
-  function arc(x,y,r,color,thickness,part=1) {
+  function ring(x, y, w, h, color, thickness, r) {
     ctx.beginPath();
-    ctx.arc(x,y,r,-Math.PI/2,Math.PI*(2*part-.5));
+    ctx.roundRect(x,y,w,h,Math.min(r,w/2,h/2));
     ctx.lineWidth = thickness;
     ctx.strokeStyle = color;
     ctx.stroke();
   }
 
-  function text(value,x,y,size,color=ink,weight=400,width=560,align='center') {
-    ctx.font = weight+' '+size+'px Roboto, sans-serif';
-    ctx.fillStyle = color;
-    ctx.textAlign = align;
-    ctx.textBaseline = 'middle';
-    ctx.fillText(value,x,y,width);
+  function plate({ x, y, w, h }, fill = card) {
+    box(x,y,w,h,fill,20);
+    if (c.border) ring(x+DP/2,y+DP/2,w-DP,h-DP,c.border,DP,20-DP/2);
   }
 
-  function icon(id,x,y,size,color) {
-    const [w,h,paths] = icons[id];
-    const scale = size/Math.max(w,h);
+  function dot(x, y, r, fill) {
+    ctx.beginPath();
+    ctx.arc(x,y,r,0,2*Math.PI);
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+
+  function arc(x, y, r, color, thickness, part = 1) {
+    ctx.beginPath();
+    ctx.arc(x,y,r,-Math.PI/2,Math.PI*(2*part-.5));
+    ctx.lineWidth = thickness;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+
+  // Text whose line box is centred on y.
+  const font = (size,weight) => { ctx.font = `${weight} ${size}px Roboto, sans-serif`; };
+  function text(value, x, y, size, { color = ink, weight = 400, align = 'center', width } = {}) {
+    font(size,weight);
+    ctx.fillStyle = color;
+    ctx.textAlign = align;
+    ctx.fillText(value,x,y+(ASCENT-DESCENT)/2*size,width);
+  }
+  function measure(value, size, weight = 400) {
+    font(size,weight);
+    return ctx.measureText(value).width;
+  }
+
+  // Up to two lines, the second cut short when it doesn't fit. Chinese can break after any character.
+  function lines(value, size, width) {
+    const out = [''];
+    for (const word of value.match(/\s*(?:\p{Script=Han}|[^\s\p{Script=Han}]+)/gu)) {
+      const longer = (out.at(-1)+word).trim();
+      if (!out.at(-1) || measure(longer,size) <= width) out[out.length-1] = longer;
+      else if (out.length < 2) out.push(word.trim());
+      else { out[1] += word; break; }
+    }
+    return out.map(line => {
+      if (measure(line,size) <= width) return line;
+      while (line && measure(line+'…',size) > width) line = line.slice(0,-1);
+      return line.trimEnd()+'…';
+    });
+  }
+
+  function icon(id, x, y, size, color) {
+    const [w,h,paths] = icons[id], scale = size/Math.max(w,h);
     ctx.save();
     ctx.translate(x-w*scale/2,y-h*scale/2);
     ctx.scale(scale,scale);
     ctx.strokeStyle = ctx.fillStyle = color;
     for (const [path,stroke,cap,join,alpha] of paths) {
       ctx.globalAlpha = alpha ?? 1;
-      if (!stroke) ctx.fill(path,'evenodd');
+      if (!stroke) ctx.fill(path);
       else {
         ctx.lineWidth = stroke;
         ctx.lineCap = cap || 'butt';
@@ -72,100 +149,172 @@ export function paint(canvas, theme, { glide, pressed } = { glide: (_,goal) => g
   }
 
   // How far a control is pressed in, from 0 to 1.
-  function press(name) {
-    return glide('press '+name,pressed === name ? 1 : 0,pressed === name ? 60 : 20);
-  }
+  const press = name => name ? glide('press '+name,pressed === name ? 1 : 0,pressed === name ? 60 : 20) : 0;
 
-  function tile(x,y,id,label,active,name) {
-    const lit = glide('lit '+name,active ? 1 : 0), down = press(name);
-    const r = 28-1.7*down;
-    box(x-r,y-r,2*r,2*r,blend(fourth,accent,lit),r);
-    icon(id,x,y,29-1.7*down,blend(soft,on,lit));
+  // A round button with its name, centred on x and y.
+  function tile(x, y, { id, label, on: active, name }, scale = 1, width = 72.5) {
+    const lit = name ? glide('lit '+name,active ? 1 : 0) : +!!active, down = press(name);
+    const r = 25.25*scale*(1-.06*down), mid = y-10.5*scale;
+    dot(x,mid,r,mix(fourth,accent,lit));
+    icon(id,x,mid,26*scale*(1-.06*down),mix(soft,on,lit));
     if (down > .01) {
       ctx.globalAlpha = .17*down;
-      box(x-r,y-r,2*r,2*r,active ? on : ink,r);
+      dot(x,mid,r,active ? on : ink);
       ctx.globalAlpha = 1;
     }
-    const lines = label.split('\n');
-    lines.forEach((line,i) => text(line,x,y+44.5+(i-(lines.length-1)/2)*14,12.25,blend(soft,ink,lit),400,74));
+    const size = 11*Math.min(scale,1.1), rows = lines(label,size,width);
+    rows.forEach((line,i) => text(line,x,y+29.25*scale+(i-(rows.length-1)/2)*size*12.5/11,size,{ color: mix(soft,ink,lit) }));
   }
 
-  function status(wifi,bluetooth) {
-    text('16:14',48,22,17,ink,500);
-    if (wifi) {
-      text('1.9 KB/s',435,22,17,ink,500);
-      icon('status_wifi_3',488,20,20,ink);
-    }
-    if (bluetooth) icon('bluetooth',wifi ? 385 : 488,20,19,ink);
-    box(514,13,27,15,ink,2);
-    box(515.5,14.5,24,12,bg,1);
-    box(517,16,20,9,ink);
-    box(511,17,2,7,ink);
-    text('96%',561,22,17,ink,500);
-    text('3 h 15 min left',545,41,11.5,soft);
+  function quickTile(cell, x, y, item) {
+    tile(x+cell.w/2,y+cell.h/2,item,clamp(Math.min(cell.h*.92/87.5,cell.w*.8/50.5),.6,1.25),cell.w*.94);
   }
 
-  function counter({ fps, samples, drift, pace },hz) {
-    box(19,51,221,226,card,22);
-    const w = hz === 120 ? 145 : 134;
-    box(129.5-w/2,71,w,28,accent,14);
-    text(hz+' HZ MODE',129.5,86,17.5,on,600);
-    const offset = fps >= 100 ? 19 : 0;
-    text(fps,108,170,68,ink,700);
-    text('FPS',174+offset,182,17.5);
-    // A slow frame lifts the scale. Ease it so the whole line doesn't jump.
-    const max = glide('scale',Math.max(...samples,1000/hz)*1.3,9,true);
-    const y = ms => 250-31*ms/max;
+  function status({ status: y, x: left }, { wifi, bluetooth, editing }) {
+    const percent = measure('96%',15,700), battery = percent+29, below = measure(say('3 h 15 min left'),10);
+    // The time left is the wider of the two, so the battery sits a little further in.
+    const middle = W-left-Math.max(battery,below)/2, right = middle+battery/2, x = right-battery, top = y-7;
+    text('16:14',left+6,y,15,{ weight: 700, align: 'left' });
+    text('96%',right,y,15,{ weight: 700, align: 'right' });
+    box(x,y-3.15,1.75,6.3,ink,.87);
+    ring(x+2.59,top+.98,21.71,12.04,ink,1.4,.87);
+    box(x+4.55+17.79*.04,top+2.94,17.79*.96,8.12,soft,.43);
+    text(say('3 h 15 min left'),middle,y+18.4,10,{ color: soft });
+    if (wifi) icon('status_wifi_3',x-18.5,y,17,ink);
+    if (bluetooth) icon('bluetooth',x-(wifi ? 45 : 18),y,16,ink);
+    if (!editing) return;
+    const w = measure(say('Editing'),11,600)+31, start = (W-w)/2;
+    box(start,y-9.5,w,19,accent+'24',10);
+    ring(start+DP/2,y-9.5+DP/2,w-DP,19-DP,accent+'66',DP,10);
+    dot(start+13,y,3,accent);
+    text(say('Editing'),start+21,y,11,{ color: accent, weight: 600, align: 'left' });
+  }
+
+  // The last half minute, a reading twice a second, from nothing to well above the slowest.
+  function pace(x, y, w, h, times, target) {
+    const top = Math.max(...times,target)*1.3, at = ms => y+h*(1-ms/top), color = mix(accent,ink,.35);
     const line = new Path2D();
-    const step = 185/(samples.length-2);
-    const end = samples.at(-2)+(samples.at(-1)-samples.at(-2))*drift;
-    line.moveTo(37,y(samples[0]+(samples[1]-samples[0])*drift));
-    for (let i=1; i<samples.length-1; i++) line.lineTo(37+step*(i-drift),y(samples[i]));
-    line.lineTo(222,y(end));
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = ink;
+    times.forEach((ms,i) => line.lineTo(x+i*w/(times.length-1),at(ms)));
+    ctx.lineWidth = 2*DP;
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
+    ctx.strokeStyle = color;
     ctx.stroke(line);
-    line.lineTo(222,250);
-    line.lineTo(37,250);
+    line.lineTo(x+w,y+h);
+    line.lineTo(x,y+h);
     ctx.fillStyle = accent+'38';
     ctx.fill(line);
-    ctx.setLineDash([4,3]);
-    ctx.strokeStyle = ink+'88';
-    ctx.lineWidth = .75;
     ctx.beginPath();
-    ctx.moveTo(37,y(1000/hz));
-    ctx.lineTo(222,y(1000/hz));
+    ctx.setLineDash([5*DP,4*DP]);
+    ctx.moveTo(x,at(target));
+    ctx.lineTo(x+w,at(target));
+    ctx.lineWidth = DP;
+    ctx.strokeStyle = ink+'8c';
     ctx.stroke();
     ctx.setLineDash([]);
-    box(220,y(end)-2,4,4,ink,2);
-    text(Math.round(pace)+' ms',129,260,14.5,soft);
+    dot(x+w,at(times.at(-1)),2.5*DP,color);
   }
 
-  function readings(fahrenheit,{speed,temp,cpu,gpu,power,ram}) {
-    box(19,288,105,96,card,22);
-    box(135,288,105,96,card,22);
-    box(250,288,331,96,card,22);
-    icon('temp',50,317,17,'#e39c30');
-    icon('fan_normal',165,317,18,soft);
-    text('TEMP',89,315,11.5,soft);
-    text('FAN',208,315,11.5,soft);
-    text(fahrenheit ? Math.round(temp*1.8+32)+'°F' : temp+'°C',66,353,24,ink,500);
-    text(speed+'%',178,353,24,ink,500);
-    const gauges = [
-      ['CPU',cpu,'MHz','#4a8ff0',cpu/3200], ['GPU',gpu,'MHz','#2ba6cb',gpu/719],
-      ['PWR',power.toFixed(2),'W','#d97b1a',power/25], ['RAM',ram.toFixed(2),'GB','#2e9e63',ram/16],
-    ];
-    gauges.forEach(([title,value,unit,color,part],i) => {
-      const x = 302+i*75.7;
-      arc(x,336,32.5,ink+'16',4);
-      arc(x,336,32.5,color+'96',4,glide('gauge '+title,part,9,true));
-      box(x-2,301.5,4,4,ink,2);
-      text(title,x,317,8.5,soft);
-      text(value,x,338,17.5,ink,500);
-      text(unit,x,357,8.5,soft);
+  function fps({ x, y, w, h }, { fps: rate, hz, times }) {
+    const roomy = h >= 130 && w >= 120;
+    if (roomy) {
+      const label = say('{hz} HZ MODE',{ hz }), wide = measure(label,16,600)+30, mid = y+.15*h, tall = 16*LINE+6;
+      box(x+(w-wide)/2,mid-tall/2,wide,tall,accent,25);
+      text(label,x+w/2,mid,16,{ color: on, weight: 600 });
+      const chart = .46*.3*h, start = y+.7*h+(.3*h-chart-13*LINE)/2;
+      pace(x+16,start,w-32,chart,times,1000/hz);
+      text(say('{n} ms',{ n: Math.round(times.at(-1)) }),x+w/2,start+chart+13*LINE/2,13,{ color: soft });
+    }
+    const top = roomy ? .3*h : 0, tall = roomy ? .4*h : h;
+    const full = measure(rate,.75*tall,700)+10+measure('FPS',.2*tall);
+    const scale = clamp((w-10)/full,.5,1), size = .75*tall*scale, unit = .2*tall*scale;
+    const start = x+(w-full*scale)/2, mid = y+top+tall/2;
+    text(rate,start,mid,size,{ weight: 700, align: 'left' });
+    // The unit stands on the same line as the number.
+    text('FPS',start+full*scale,mid+(ASCENT-DESCENT)/2*(size-unit),unit,{ align: 'right' });
+  }
+
+  function stat({ x, y, w, h }, { icon: id, title, value }) {
+    if (h < 70) {
+      const start = x+(w-24-measure(value,20,500))/2;
+      icon(id,start+9,y+h/2,18,soft);
+      return text(value,start+24,y+h/2,20,{ weight: 500, align: 'left' });
+    }
+    const size = Math.min(w,h), mark = size*(id === 'temp' ? .2 : .19), [vw,vh] = icons[id], fit = mark/Math.max(vw,vh);
+    icon(id,x+.2*w+mark/2,y+.2*h+mark/2,Math.max(vw,vh)*fit,soft);
+    text(title,x+.8*w,y+.2*h+.06*LINE*size,.12*size,{ color: soft, align: 'right' });
+    text(value,x+.2*w,y+.8*h-.125*LINE*size,.25*size,{ weight: 500, align: 'left' });
+  }
+
+  function gauges({ x, y, w, h }, { cpu, gpu, power, ram }) {
+    const all = [['CPU',String(cpu),'MHz',cpu/3200],['GPU',String(gpu),'MHz',gpu/719],
+      [say('PWR'),power.toFixed(2),'W',power/25],['RAM',ram.toFixed(2),'GB',ram/16]];
+    const columns = w/h > 1.9 ? 4 : 2, pad = h < 70 ? 6 : 12;
+    const cw = (w-2*pad)/columns, ch = (h-2*pad)/(4/columns), d = Math.min(cw,ch), line = .055*d;
+    all.forEach(([title,value,unit,part],i) => {
+      const u = x+pad+(i%columns+.5)*cw, v = y+pad+(Math.floor(i/columns)+.5)*ch, r = (d-line)/2;
+      arc(u,v,r,fourth,line);
+      arc(u,v,r,c.rings[i]+'96',line,glide('gauge '+title,part,9,true));
+      dot(u,v-r,line*.425,ink);
+      text(title,u,v-.28*d,.13*d,{ color: soft });
+      text(value,u,v,.25*d,{ weight: 500 });
+      text(unit,u,v+.271*d,.13*d,{ color: soft });
     });
   }
 
-  return { ctx, box, arc, icon, text, tile, press, mix: blend, status, counter, readings, bg, card, ink, soft, fourth,
-    accent, on, dialog: colors.dialogBackground || card };
+  function line({ x, y, w, h }, { temp, speed, cpu, gpu, power, ram }) {
+    const items = [[say('TEMP'),temp],[say('FAN'),speed],['CPU',cpu+' MHz'],['GPU',gpu+' MHz'],[say('PWR'),power.toFixed(2)+' W'],['RAM',ram.toFixed(2)+' GB']]
+      .map(([name,value]) => [name,value,measure(name,10),measure(value,13,500)]);
+    const gap = (w-16-items.reduce((sum,[,,a,b]) => sum+a+4+b,0))/(items.length+1);
+    let u = x+8+gap;
+    for (const [name,value,a,b] of items) {
+      text(name,u,y+h/2,10,{ color: soft, align: 'left' });
+      text(value,u+a+4,y+h/2,13,{ weight: 500, align: 'left' });
+      u += a+b+4+gap;
+    }
+  }
+
+  // A slider's track. The words beside it belong to the row it is in.
+  function track({ x, y, w, h }, { name, id, value, dimmed, upright, min = 0, quick }) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(x,y,w,h,Math.min(15,w/2,h/2));
+    ctx.clip();
+    box(x,y,w,h,fourth);
+    // Under a finger the fill stays with it. A tap or an arrow key lets it slide over.
+    const level = glide('slider '+name,value/100,quick ? 90 : 24), fill = dimmed ? c.dimmed : accent;
+    if (upright) box(x,y+h*(1-level),w,h*level,fill);
+    else box(x,y,w*level,h,fill);
+    if (min > 1) box(x,y,w*min/100,h,ink+'14');
+    if (id) {
+      const size = upright ? Math.min(w*.36,26) : h*.55;
+      icon(id,upright ? x+w/2 : x+7.5+size/2,upright ? y+h-10-size/2 : y+h/2,size,value >= 12 && !dimmed ? on : ink);
+    }
+    ctx.restore();
+  }
+
+  function dots(count, at, x, y) {
+    for (let i=0; i<count; i++) dot(x+(i-(count-1)/2)*14,y,3,mix(accent,soft,Math.abs(i-at)));
+  }
+
+  function check(x, y, checked) {
+    if (!checked) return arc(x,y,7.38,ink,1.44);
+    dot(x,y,9,accent);
+    ctx.beginPath();
+    ctx.moveTo(x-4.14,y+.18);
+    ctx.lineTo(x-1.26,y+3.06);
+    ctx.lineTo(x+4.32,y-2.7);
+    ctx.lineWidth = 1.98;
+    ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.strokeStyle = on;
+    ctx.stroke();
+  }
+
+  function toggle(x, y, lit) {
+    box(x-38,y-10,38,20,mix(fourth,accent,lit),10);
+    if (lit < 1) ring(x-38+DP/2,y-10+DP/2,38-DP,20-DP,mix(soft,accent,lit),DP,10);
+    dot(x-28+18*lit,y,8,mix(soft,on,lit));
+  }
+
+  return { ctx, ...c, box, ring, plate, dot, arc, icon, text, measure, press, tile, quickTile, status, fps, stat, gauges, line, track, dots, check, toggle, DP };
 }

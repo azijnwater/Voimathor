@@ -189,6 +189,21 @@ class SleepHostTest {
         assertEquals(1, host.sessions.history().single().falseWakes)
     }
 
+    @Test fun aLidThatReadsOpenLateStillGivesWifiBack() {
+        lid(closed = true)
+        screen(false)
+        drain()
+        // The key does nothing here, so the Thor stays on.
+        screen(true)
+        drain()
+        assertFalse(wifi.isWifiEnabled)
+        lid(closed = false)
+        drain()
+        assertTrue(wifi.isWifiEnabled)
+        assertEquals(CycleState(), host.record.state)
+        assertEquals("the sleep ended", 1, host.sessions.history().size)
+    }
+
     @Test fun theDelayAlarmReturnsAtOnceAndAWakeLockBridgesToTheStep() {
         host.store.update { it.copy(delayMs = 60_000) }
         drain()

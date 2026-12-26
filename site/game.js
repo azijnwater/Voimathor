@@ -1,9 +1,13 @@
+import { say } from './words.js';
+
 const games = [
-  ['Hollow Knight: Silksong', 'silksong'],
-  ['Skate 3', 'skate'],
-  ['The Legend of Zelda: Breath of the Wild', 'wild'],
-  ['The Witcher 3: Wild Hunt', 'witcher'],
+  [say('Hollow Knight: Silksong'), 'silksong'],
+  [say('Skate 3'), 'skate'],
+  [say('The Legend of Zelda: Breath of the Wild'), 'wild'],
+  [say('The Witcher 3: Wild Hunt'), 'witcher'],
 ];
+
+const clip = file => new URL('play/' + file + '.mp4', import.meta.url).href;
 
 export function gameplay(thor, announce) {
   const film = document.querySelector('#gameplay');
@@ -17,7 +21,7 @@ export function gameplay(thor, announce) {
     for (const button of controls) {
       button.hidden = false;
       button.toggleAttribute('data-paused', paused || asleep);
-      button.setAttribute('aria-label', paused || asleep ? 'Play gameplay' : 'Pause gameplay');
+      button.setAttribute('aria-label', paused || asleep ? say('Play gameplay') : say('Pause gameplay'));
     }
     if (paused || asleep || document.hidden || !visible.size) {
       film.pause();
@@ -52,9 +56,9 @@ export function gameplay(thor, announce) {
     thor.dispatchEvent(new Event('beforegamechange'));
     selected = (index + games.length) % games.length;
     const [name, file] = games[selected];
-    film.src = 'play/' + file + '.mp4';
+    film.src = clip(file);
     thor.dispatchEvent(new CustomEvent('gamechange', { detail: selected }));
-    film.setAttribute('aria-label', name + ' gameplay');
+    film.setAttribute('aria-label', say('{game} gameplay', { game: name }));
     paused = false;
     update();
     announce(name);
@@ -78,7 +82,7 @@ export function gameplay(thor, announce) {
   document.addEventListener('visibilitychange', update);
   for (const button of controls) button.addEventListener('click', toggle);
   document.querySelector('.next').addEventListener('click', () => next());
-  film.src = 'play/' + games[0][1] + '.mp4';
-  film.setAttribute('aria-label', games[0][0] + ' gameplay');
+  film.src = clip(games[0][1]);
+  film.setAttribute('aria-label', say('{game} gameplay', { game: games[0][0] }));
   return { games, next, choose, toggle, seek, sleep };
 }

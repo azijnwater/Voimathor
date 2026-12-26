@@ -172,6 +172,7 @@ object AppConfigBackup {
                 advancedSettings = parsed.advancedSettings ?: it.advancedSettings,
                 appTheme = parsed.appTheme ?: it.appTheme,
                 buttonLook = parsed.buttonLook ?: it.buttonLook,
+                sounds = parsed.sounds ?: it.sounds,
             )
         }
         if (parsed.stopWifiDebugLog != stoppedWifiLog) WifiDebugLog.applySetting(app)
@@ -217,6 +218,7 @@ object AppConfigBackup {
         put("advancedSettings", s.advancedSettings)
         put("appTheme", s.appTheme.name)
         put("buttonLook", s.buttonLook.name)
+        put("sounds", s.sounds)
     }
 
     private fun exportUpdater(updater: Updater) = JSONObject().apply {
@@ -453,6 +455,7 @@ object AppConfigBackup {
         val stopWifiDebugLog: Boolean,
         /** Null when the backup predates the switch: the switch stays as it is. */
         val advancedSettings: Boolean?,
+        val sounds: Boolean?,
         /** Null when the backup predates the choice: it stays as it is. */
         val language: AppLanguage?,
         val appTheme: AppTheme?,
@@ -497,6 +500,7 @@ object AppConfigBackup {
         ParsedBackup(
             stopWifiDebugLog = coreObj.optBoolean("stopWifiDebugLog", false),
             advancedSettings = if (coreObj.has("advancedSettings")) coreObj.optBoolean("advancedSettings") else null,
+            sounds = if (coreObj.has("sounds")) coreObj.optBoolean("sounds") else null,
             language = if (coreObj.has("language")) AppLanguage.of(coreObj.optString("language")) else null,
             appTheme = if (coreObj.has("appTheme")) AppTheme.parse(coreObj.optString("appTheme")) else null,
             buttonLook = if (coreObj.has("buttonLook")) ButtonLook.parse(coreObj.optString("buttonLook")) else null,

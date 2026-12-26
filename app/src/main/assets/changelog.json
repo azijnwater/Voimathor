@@ -1,5 +1,36 @@
 [
   {
+    "version": "1.4.0",
+    "New": [
+      {
+        "text": "Voimathor has a Discord server. The link is in System > About.",
+        "open": "system"
+      },
+      {
+        "text": "Setup has music and sounds, and so do the buttons in the app. Turn them off in System.",
+        "open": "system"
+      }
+    ],
+    "Changes": [
+      {
+        "text": "Third stable, with everything from nightlies 1.3.1 to 1.3.8."
+      }
+    ],
+    "Fixes": [
+      {
+        "text": "Important safety fix, please update. The fan stopped when the lid was closed or the screen was off, even when the Thor got hot. It now comes on by itself when it needs to, also with the lid closed.",
+        "open": "fan"
+      },
+      {
+        "text": "Wi-Fi and Bluetooth also come back when the Thor notices late that you opened the lid.",
+        "open": "sleep"
+      },
+      {
+        "text": "After a restart on update 492, other apps no longer start a minute late."
+      }
+    ]
+  },
+  {
     "version": "1.3.8",
     "nightly": true,
     "Fixes": [

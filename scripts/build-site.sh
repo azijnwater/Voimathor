@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assembles the GitHub Pages site: site/ plus docs/images as images/, into one folder ready to upload as it is.
+# Assembles the GitHub Pages site in every language: site/ plus docs/images as images/, into one folder ready to upload as it is.
 #
 #   scripts/build-site.sh [out-dir]    (default /tmp/voimathor-site)
 set -euo pipefail

@@ -1,8 +1,19 @@
 package fi.voima.thor.ui.screens
 
-import android.content.Intent
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material3.Icon
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.res.painterResource
+import fi.voima.thor.ui.components.compactWidth
+import fi.voima.thor.ui.components.focusClick
+import android.content.Intent
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -19,7 +30,6 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.ui.Alignment
 import fi.voima.thor.core.Words
 import fi.voima.thor.core.AppLanguage
 import androidx.annotation.StringRes
@@ -151,6 +161,9 @@ fun SystemScreen(
             settings.update { it.copy(appTheme = theme) }
         }
         LanguageRows()
+        ToggleRow(str(R.string.sounds), app.sounds, icon = Icons.AutoMirrored.Rounded.VolumeUp) { on ->
+            settings.update { it.copy(sounds = on) }
+        }
     }
     Section("") {
         ToggleRow(str(R.string.advanced_settings), advanced, str(R.string.show_tuning_and_diagnostic_options), icon = Icons.Rounded.Tune) { on ->
@@ -169,9 +182,9 @@ fun SystemScreen(
     )
     Section(str(R.string.about)) {
         if (Thor.isLite()) SettingRow(str(R.string.thor_lite_support_is_experimental), LITE_ABOUT, icon = Icons.Rounded.Info) { StatusDot(Status.WARN) }
-        // The version sits at the top of Updates.
-        Open(SystemPage.CHANGELOG)
+        LinksRow()
         BugReportRow()
+        Open(SystemPage.CHANGELOG)
         Open(SystemPage.CREDITS)
         if (advanced) {
             SettingRow(
@@ -206,6 +219,36 @@ private fun LanguageRows() {
         }, icon = Icons.Rounded.Translate) { ActionPill(str(R.string.report)) }
     }
 }
+
+/** Where Voimathor is online: three buttons beside each other, under each other on the narrow bottom screen. */
+@Composable
+private fun LinksRow() {
+    val ctx = LocalContext.current
+    val links = listOf(
+        Triple(painterResource(R.drawable.ic_link_discord), str(R.string.discord), DISCORD),
+        Triple(rememberVectorPainter(Icons.Rounded.Public), str(R.string.website), WEBSITE),
+        Triple(painterResource(R.drawable.ic_link_github), str(R.string.github), "https://github.com/${BuildConfig.UPDATE_REPO}"),
+    )
+    @Composable
+    fun Link(icon: Painter, name: String, url: String, modifier: Modifier) = Row(
+        modifier.heightIn(min = 48.dp)
+            .focusClick(RowShape) { ctx.openOther(str(R.string.no_browser)) { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
+            .background(Voima.Sunken, RowShape),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = Voima.Accent)
+        Txt(name, style = VoimaType.RowTitle, maxLines = 1)
+    }
+    if (compactWidth()) Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        links.forEach { (icon, name, url) -> Link(icon, name, url, Modifier.fillMaxWidth()) }
+    } else Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        links.forEach { (icon, name, url) -> Link(icon, name, url, Modifier.weight(1f)) }
+    }
+}
+
+private const val DISCORD = "https://discord.gg/MhmtnArs3f"
+private const val WEBSITE = "https://voimathor.app"
 
 private const val TRANSLATION_FEEDBACK = "https://github.com/${BuildConfig.UPDATE_REPO}/issues"
 

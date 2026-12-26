@@ -64,6 +64,7 @@ class SleepHost(
     private val lid = LidGuard(
         settings, record, separation, SleepKey.root(shell), HandlerScheduler(lidHandler), log, Pause.REAL,
         onSeparationRestored = { fi.voima.thor.power.charge.ChargeLimiter.get(app).onLidSeparationRestored() },
+        onReleased = { if (power.isInteractive) wake(System.currentTimeMillis(), sessions.realWake()) },
     )
     private val lidMemory = LidMemory.open(app)
     private val basicSyncStates = BasicSyncStates()
@@ -267,13 +268,15 @@ class SleepHost(
     private fun screenOn(at: Long = System.currentTimeMillis()) = onLid {
         trace?.invoke("lid screenOn")
         lid.screenOn()
-        val slept = if (lid.isFalseWake()) null.also { falseWake() } else sessions.realWake()
-        onCycle {
-            trace?.invoke("cycle screenOn")
-            cycle.screenOn()
-            // After giving back: this waits on root, and a paused game must not wait for it.
-            if (slept != null) wakes.read(at)?.let { sessions.wokenBy(slept, it) }
-        }
+        wake(at, if (lid.isFalseWake()) null.also { falseWake() } else sessions.realWake())
+    }
+
+    /** [slept] is the end of the sleep that is over, or null when none is. */
+    private fun wake(at: Long, slept: Long?) = onCycle {
+        trace?.invoke("cycle screenOn")
+        cycle.screenOn()
+        // After giving back: this waits on root, and a paused game must not wait for it.
+        if (slept != null) wakes.read(at)?.let { sessions.wokenBy(slept, it) }
     }
 
     /** Whichever thread sees a false wake first sends the Thor back to sleep; the session counts it once. */

@@ -13,9 +13,21 @@
   <div>
     <img src="/favicon.svg" width="130" height="130" alt="Voima the seal">
     <h1>Voima can’t find that page</h1>
-    <p>The link might be old or have a typo in it.</p>
     <a class="download" href="/">Go to the homepage</a>
   </div>
 </main>
+<script>
+try {
+  if (/^\/zh-cn\//.test(location.pathname) || localStorage.getItem('voimathor-language') === 'zh-cn') {
+    document.documentElement.lang = 'zh-CN';
+    document.title = '找不到页面 | Voimathor';
+    document.querySelector('h1').textContent = 'Voima 找不到这个页面';
+    document.querySelector('img').alt = '小海豹 Voima';
+    const home = document.querySelector('.download');
+    home.textContent = '返回首页';
+    home.href = '/zh-cn/';
+  }
+} catch {}
+</script>
 </body>
 </html>

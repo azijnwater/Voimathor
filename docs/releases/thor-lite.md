@@ -1,10 +1,10 @@
 **Only for the AYN Thor Lite.** On a Thor Base, Pro or Max this version does nothing: get the [regular Voimathor](https://github.com/azijnwater/Voimathor/releases/latest) instead.
 
-This is an experiment. Nobody has ever run Voimathor on a Thor Lite, so nothing here has been tested on one. It is for Lite owners who like to try things and can live with something not working.
+This is very experimental: nothing here has been tested on a Thor Lite. It is for Lite owners who like to try things and can live with something not working.
 
 **What is there to try**
-- The bottom screen panel, with its themes, tiles and media controls
-- Sleep: Wi-Fi, Bluetooth, Battery Saver and sync while the screen is off
+- The bottom screen panel, with its themes, tiles, media controls, keyboard and touchpad
+- Sleep: Wi-Fi, Bluetooth, Battery Saver, sync and paused apps while the screen is off
 - Screenshots, recording and Instant replay
 - Controller shortcuts
 - Stick lights, the charge limit and some tiles, but only if Voimathor finds the Lite's own switches for them

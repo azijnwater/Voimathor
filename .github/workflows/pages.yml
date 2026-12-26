@@ -9,11 +9,12 @@ on:
       - "docs/releases/highlights.json"
       - "app/src/main/assets/changelog.json"
       - "scripts/site-releases.py"
+      - "scripts/site_languages.py"
       - "scripts/build-site.sh"
       - ".github/workflows/pages.yml"
   release:
     types: [published, edited, unpublished, deleted]
-  # The star count is written into the page when it is built.
+  # The star and download counts are written into the page when it is built.
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:

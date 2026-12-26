@@ -316,6 +316,9 @@ internal class SealFlight(private val change: SceneChange?, before: SealFlight?,
     /** On the top screen. */
     val crossing get() = crosses && clock.value.let { it < CROSSING && (fromBelow == null || it >= LEAP) }
 
+    /** Back on the bottom screen. */
+    val landed get() = lands && clock.value >= touchdown + FALL
+
     /** How far what Voima says has popped up. It speaks once it is there. */
     val speech get() = if (!lands) 1f else overshoot((clock.value - touchdown - FALL) / 0.34f)
 
@@ -419,6 +422,12 @@ internal class SetupIntro(playing: Boolean) {
 
     /** Off the top screen: from here on Voima lands on the bottom one. */
     val landed get() = seconds >= LANDS
+
+    /** Voima has rolled in and says hello. */
+    val waving get() = seconds >= ROLL
+
+    /** On the way down to the bottom screen. */
+    val jumping get() = seconds >= JUMP
 
     /** How much of the first step shows. */
     val step get() = ((seconds - LANDS + 0.15f) / 0.35f).coerceIn(0f, 1f)

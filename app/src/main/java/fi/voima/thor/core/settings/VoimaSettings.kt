@@ -21,6 +21,8 @@ data class Settings(
     val appTheme: AppTheme = AppTheme.SYSTEM,
     // What is printed or stuck on the player's buttons; what they do is the Thor's own setting.
     val buttonLook: ButtonLook = ButtonLook.NINTENDO,
+    // Buttons and the stick in the app, and setup's music and sounds.
+    val sounds: Boolean = true,
     // Performance: owned by power (its own store, voima_power), see power/facade/VoimaPower.kt.
     // Sleep: owned by sleep (its own store, voima_sleep), see sleep/VoimaSleep.kt.
     // Bottom screen: owned by the panel (its own store, voima_panel_prefs), see panel/controls/PanelPrefs.kt.
@@ -85,6 +87,7 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
             advancedSettings = prefs.getBoolean("advancedSettings", d.advancedSettings),
             appTheme = AppTheme.parse(prefs.getString("appTheme", null)),
             buttonLook = ButtonLook.parse(prefs.getString("buttonLook", null)),
+            sounds = prefs.getBoolean("sounds", d.sounds),
         )
     }
 
@@ -95,6 +98,7 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
             .putBoolean("advancedSettings", s.advancedSettings)
             .putString("appTheme", s.appTheme.name)
             .putString("buttonLook", s.buttonLook.name)
+            .putBoolean("sounds", s.sounds)
             .apply()
     }
 

@@ -188,7 +188,7 @@ class MainActivity : ComponentActivity() {
                     VoimaService.start(this@MainActivity)
                 }
                 else if (rerun) SetupWizard(core, exit = leaveRerun, finished = leaveRerun)
-                else {
+                else fi.voima.thor.ui.components.WithControlSounds(settings.sounds) {
                     val nav = rememberAppNav(if (backToSystem) Dest.SYSTEM else Dest.HOME)
                     AppShell(
                         core, openAssistantSettings.value,

@@ -20,7 +20,7 @@ if (viewer) {
 // Each illustration travels from -1 at the bottom of the viewport to 1 at the top.
 // The bay starts at rest and the footer settles into place at the end of the page.
 const scenes = [...document.querySelectorAll(
-  '.bay, .breeze, .panel, .night, .daylight, .starlight, .parcel, .guide, footer'
+  '.bay, .breeze, .panel, .night, .daylight, .starlight, .worksite, .parcel, .guide, footer'
 )];
 
 function paint() {
