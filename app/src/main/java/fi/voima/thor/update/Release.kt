@@ -82,6 +82,7 @@ enum class UpdateProblem(@StringRes private val titleRes: Int, @StringRes privat
     NO_RELEASE(R.string.no_release_published_yet, R.string.check_again_later),
     BAD_RELEASE(R.string.the_latest_release_cant_be_installed, R.string.a_newer_release_replaces_it_check_again),
     BAD_DOWNLOAD(R.string.the_download_didnt_match_the_release, R.string.check_now_to_download_it_again),
+    NO_SPACE(R.string.not_enough_space, R.string.free_up_space_then_check_now),
     WRONG_KEY(R.string.the_release_is_signed_with_a_different_key, R.string.android_only_installs_updates_signed_with),
     INSTALL_FAILED(R.string.install_failed, R.string.check_now_to_try_again);
 

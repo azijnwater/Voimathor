@@ -42,8 +42,8 @@ val updateMockHost: String? = updateApi.takeIf { it.startsWith("http://") }?.let
 // present, so debug builds installed over ADB and releases installed by the updater can replace each other.
 val releaseKey = Properties().apply {
     val path = providers.gradleProperty("voimathor.keystore").orNull
-        ?: "${System.getProperty("user.home")}/.config/voimathor/keystore.properties"
-    file(path).takeIf { it.isFile }?.inputStream()?.use { load(it) }
+        ?: "${providers.systemProperty("user.home").get()}/.config/voimathor/keystore.properties"
+    providers.fileContents(layout.projectDirectory.file(path)).asText.orNull?.let { load(it.reader()) }
 }
 
 android {
@@ -72,6 +72,12 @@ android {
         manifestPlaceholders["settingsFormat"] = settingsFormat
         buildConfigField("boolean", "THOR_LITE", "$lite")
         manifestPlaceholders["builtFor"] = if (lite) "LITE" else "THOR"
+    }
+
+    // Keep in sync with res/xml/locales_config.xml and AppLanguage in Words.kt;
+    // adding a language without listing it here strips its resources from the APK.
+    androidResources {
+        localeFilters += listOf("en", "zh-rCN")
     }
 
     signingConfigs {
@@ -109,11 +115,38 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.maxHeapSize = "1536m"
+                // Short-lived Robolectric forks finish before C2 JIT pays back; C1 with a 256 MB code cache and
+                // ParallelGC cuts JIT/GC thread contention so more parallel forks scale cleanly.
+                it.jvmArgs("-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=256m", "-XX:+UseParallelGC")
                 // scripts/build.sh sets this on the desktop, which has the memory for it.
-                it.maxParallelForks = (findProperty("voimathor.testForks") as String?)?.toInt() ?: 1
+                it.maxParallelForks = providers.gradleProperty("voimathor.testForks").map(String::toInt).getOrElse(1)
+                val voimaShots = providers.environmentVariable("VOIMA_SHOTS").orNull
+                val voimaIcons = providers.environmentVariable("VOIMA_ICONS").orNull
+                val voimaConfig = providers.environmentVariable("VOIMA_CONFIG").orNull
                 // The screenshot tests read these, so a run with them never counts as up to date.
-                if (System.getenv("VOIMA_SHOTS") != null) it.outputs.upToDateWhen { false }
-                it.inputs.property("voimaTheme", System.getenv("VOIMA_THEME") ?: "")
+                if (voimaShots != null || voimaIcons != null || voimaConfig != null) it.outputs.upToDateWhen { false }
+                it.inputs.property("voimaTheme", providers.environmentVariable("VOIMA_THEME").orElse(""))
+                // Render-only classes boot Robolectric Native Graphics sandboxes just to skip when their env var is unset.
+                // Skip loading them during full runs unless requested explicitly via --tests or their env var.
+                val hasExplicitTestFilter = gradle.startParameter.taskRequests.any { req ->
+                    req.args.any { arg -> arg == "--tests" || arg.startsWith("--tests=") }
+                }
+                if (!hasExplicitTestFilter) {
+                    if (voimaShots == null) {
+                        it.exclude(
+                            "fi/voima/thor/ScreenTour*Test.class",
+                            "fi/voima/thor/PanelRenderTest.class",
+                            "fi/voima/thor/AppPlacesShotTest.class",
+                            "fi/voima/thor/SetupDualScreenShot*Test.class",
+                            "fi/voima/thor/LightsDialogRenderTest.class",
+                            "fi/voima/thor/KeyboardRenderTest.class",
+                            "fi/voima/thor/ScreenshotTest.class",
+                            "fi/voima/thor/power/overlay/OverlayShotsTest.class",
+                        )
+                    }
+                    if (voimaIcons == null) it.exclude("fi/voima/thor/IconRenderTest.class")
+                    if (voimaConfig == null) it.exclude("fi/voima/thor/ConfigPictureTest.class")
+                }
             }
         }
     }

@@ -40,7 +40,7 @@ internal class EarlierHelpers(private val uid: Int, private val ownPid: Int, pri
         runCatching { File(proc, "$pid/stat").readText() }.getOrNull()?.substringAfterLast(')')?.trim()?.split(' ')?.getOrNull(19)?.toLongOrNull()
 
     companion object {
-        /** The app waits 15 s for a reply, so its first request survives this. */
+        /** Well below [ReconnectRule.FIRST_REPLY_MS], which the app waits for the first answer. */
         const val LIMIT_MS = 5_000L
         private const val POLL_MS = 20L
     }

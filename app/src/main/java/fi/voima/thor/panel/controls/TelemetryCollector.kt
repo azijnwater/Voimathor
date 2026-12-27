@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.round
@@ -151,11 +150,6 @@ object TelemetryParsers {
         val value = raw?.trim()?.toFloatOrNull() ?: return null
         val celsius = if (value > 1000f) value / 1000f else value
         return round1(celsius)
-    }
-
-    /** Converts °C to °F rounded to 1 decimal place (or returns rounded °C if [fahrenheit] is false). */
-    fun convertTemp(celsius: Float, fahrenheit: Boolean): Float {
-        return if (fahrenheit) round1(celsius * 9f / 5f + 32f) else round1(celsius)
     }
 
     /** Converts vendor `IFanControlProvider` ratio (`0.0f..1.0f`) to integer `0..100`. */

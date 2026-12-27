@@ -6,6 +6,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.KeyEvent
 import fi.voima.thor.R
 import fi.voima.thor.core.ShortcutAction
@@ -16,6 +17,7 @@ import fi.voima.thor.core.helper.HelperClient
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.str
 import fi.voima.thor.panel.controls.ThorControlState
+import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.controls.VolumeStep
 import fi.voima.thor.panel.host.HostTileId
 import fi.voima.thor.panel.host.HostTilesContract
@@ -25,6 +27,7 @@ import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.replay.Replay
+import fi.voima.thor.sleep.VoimaSleep
 import fi.voima.thor.ui.percent
 import java.util.concurrent.Executors
 
@@ -49,7 +52,10 @@ object ShortcutActions {
         val panel = PanelRuntime.get(app)
         val display = if (panel.controls.state.value.displayMode == DisplayMode.BOTTOM_ONLY) Thor.BOTTOM_DISPLAY else Thor.TOP_DISPLAY
         when (pick.action) {
-            ShortcutAction.HOME -> open(app, Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), display, str(R.string.home))
+            ShortcutAction.HOME -> open(app, Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), display, str(R.string.home_screen))
+            ShortcutAction.HOME_TOP -> openHome(app, panel, setOf(Thor.TOP_DISPLAY))
+            ShortcutAction.HOME_BOTTOM -> openHome(app, panel, setOf(Thor.BOTTOM_DISPLAY))
+            ShortcutAction.HOME_BOTH -> openHome(app, panel, setOf(Thor.TOP_DISPLAY, Thor.BOTTOM_DISPLAY))
             ShortcutAction.BACK -> worker.execute {
                 if (HelperClient.of(app).key(KeyEvent.KEYCODE_BACK).isFailure) RootClient.shared.exec("input keyevent ${KeyEvent.KEYCODE_BACK}")
             }
@@ -66,15 +72,26 @@ object ShortcutActions {
 
             ShortcutAction.PANEL -> panel.onRequestTogglePanel?.invoke()
             ShortcutAction.SWAP_SCREENS -> panel.swapScreens()
+            ShortcutAction.SWITCH_CONTROLS -> worker.execute { switchControls(app, panel) }
             ShortcutAction.BOTTOM_SCREEN -> panel.toggleBottomScreen()
             ShortcutAction.KEYBOARD -> panel.pressTile(PanelTile.KEYBOARD)
             ShortcutAction.BRIGHTER -> brightness(panel, BRIGHTNESS_STEP)
             ShortcutAction.DIMMER -> brightness(panel, -BRIGHTNESS_STEP)
             ShortcutAction.ULTRA_BLACK ->
-                if (PanelTile.ULTRA_BLACK.key in panel.computeSupportedTileKeys()) flip(panel, PanelTile.ULTRA_BLACK) { ultraBlack }
-                else panel.emitToast(str(R.string.couldnt_change_ultra_black))
+                if (PanelTile.ULTRA_BLACK.key in panel.computeSupportedTileKeys()) {
+                    flip(panel, PanelTile.ULTRA_BLACK, ShortcutAction.ULTRA_BLACK) { ultraBlack }
+                } else {
+                    panel.emitToast(str(R.string.couldnt_change_ultra_black))
+                }
             ShortcutAction.SCREENS_OFF -> panel.pressTile(PanelTile.DISPLAYS_OFF)
             ShortcutAction.SLEEP -> panel.pressTile(PanelTile.SLEEP)
+            ShortcutAction.MANAGE_SLEEP -> if (VoimaSleep.standaloneInstalled(app)) {
+                panel.emitToast(str(R.string.off_another_sleep_app_is_installed))
+            } else {
+                val on = !VoimaSleep.settings(app).value.enabled
+                VoimaSleep.setEnabled(app, on)
+                say(panel, PanelTile.MANAGE_SLEEP, on)
+            }
 
             ShortcutAction.SAVE_CLIP -> Replay.get(app).saveFromShortcut()
             ShortcutAction.SCREENSHOT -> panel.takeScreenshot()
@@ -83,7 +100,7 @@ object ShortcutActions {
             ShortcutAction.VOLUME_UP -> stepVolume(app, panel, 1)
             ShortcutAction.VOLUME_DOWN -> stepVolume(app, panel, -1)
             ShortcutAction.MUTE -> volume(app, AudioManager.ADJUST_TOGGLE_MUTE)
-            ShortcutAction.MIC_MUTE -> flip(panel, PanelTile.MIC_MUTE) { micMuted }
+            ShortcutAction.MIC_MUTE -> flip(panel, PanelTile.MIC_MUTE, ShortcutAction.MIC_MUTE) { micMuted }
             ShortcutAction.PLAY_PAUSE -> media(app, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
             ShortcutAction.NEXT_TRACK -> media(app, KeyEvent.KEYCODE_MEDIA_NEXT)
             ShortcutAction.PREVIOUS_TRACK -> media(app, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
@@ -101,22 +118,59 @@ object ShortcutActions {
             }
             ShortcutAction.CLEAN_MEMORY -> panel.runCleanMemory()
 
-            ShortcutAction.WIFI -> flip(panel, PanelTile.WIFI) { wifiEnabled }
-            ShortcutAction.BLUETOOTH -> flip(panel, PanelTile.BLUETOOTH) { bluetoothEnabled }
-            ShortcutAction.DO_NOT_DISTURB -> flip(panel, PanelTile.DO_NOT_DISTURB) { dndEnabled }
+            ShortcutAction.WIFI -> flip(panel, PanelTile.WIFI, ShortcutAction.WIFI) { wifiEnabled }
+            ShortcutAction.BLUETOOTH -> flip(panel, PanelTile.BLUETOOTH, ShortcutAction.BLUETOOTH) { bluetoothEnabled }
+            ShortcutAction.DO_NOT_DISTURB -> flip(panel, PanelTile.DO_NOT_DISTURB, ShortcutAction.DO_NOT_DISTURB) { dndEnabled }
+            ShortcutAction.TAILSCALE -> HostTilesContract.delegate?.let { tiles ->
+                if (HostTileId.TAILSCALE in tiles.tiles.value) tiles.press(HostTileId.TAILSCALE)
+                else panel.emitToast(str(R.string.tailscale_is_not_installed))
+            }
+        }
+    }
+
+    internal fun refreshControlFor(controls: ThorSystemControls, action: ShortcutAction) {
+        when (action) {
+            ShortcutAction.WIFI,
+            ShortcutAction.BLUETOOTH,
+            ShortcutAction.DO_NOT_DISTURB,
+            -> controls.onExternalConnectivityChanged()
+            ShortcutAction.ULTRA_BLACK -> controls.refreshUltraBlack()
+            ShortcutAction.MIC_MUTE -> controls.onExternalMicrophoneMuteChanged()
+            ShortcutAction.BRIGHTER,
+            ShortcutAction.DIMMER,
+            -> controls.refreshDisplayAndBrightness()
+            else -> Unit
         }
     }
 
     /** Reads first: with the panel closed nothing follows these. For the same reason a message says what changed. */
-    private fun flip(panel: PanelRuntime, tile: PanelTile, read: ThorControlState.() -> Boolean) = worker.execute {
-        panel.controls.refreshAll(includePrivilegedCast = false, includePrivilegedMic = tile == PanelTile.MIC_MUTE)
-        val on = !panel.controls.state.value.read()
+    private fun flip(
+        panel: PanelRuntime,
+        tile: PanelTile,
+        action: ShortcutAction,
+        read: ThorControlState.() -> Boolean,
+    ) = worker.execute {
+        refreshControlFor(panel.controls, action)
+        val on = !(panel.askedFor(tile) ?: panel.controls.state.value.read())
         panel.pressTile(tile)
         say(panel, tile, on)
     }
 
+    /** Between the top and the bottom screen. The way back to Auto is the Focus Mode tile. */
+    private fun switchControls(app: Context, panel: PanelRuntime) {
+        if (panel.controls.state.value.displayMode != DisplayMode.DUAL) return panel.emitToast(str(R.string.switching_the_controls_needs_both_screens))
+        val now = panel.controls.switchFocus(inUse = { HelperClient.of(app).focusedDisplay().getOrDefault(Thor.TOP_DISPLAY) })
+        panel.emitToast(
+            when (now) {
+                DisplayMode.FOCUS_TOP -> str(R.string.controls_x, str(R.string.top_screen))
+                DisplayMode.FOCUS_BOTTOM -> str(R.string.controls_x, str(R.string.bottom_screen))
+                else -> str(R.string.couldnt_change_focus_mode)
+            },
+        )
+    }
+
     private fun brightness(panel: PanelRuntime, by: Int) = worker.execute {
-        panel.controls.refreshAll(includePrivilegedCast = false)
+        refreshControlFor(panel.controls, if (by > 0) ShortcutAction.BRIGHTER else ShortcutAction.DIMMER)
         panel.stepBrightness(by)
     }
 
@@ -124,9 +178,35 @@ object ShortcutActions {
         panel.emitToast(str(if (on) R.string.x_is_on else R.string.x_is_off, tile.defaultLabel))
 
     private fun open(app: Context, intent: Intent, display: Int, name: String) {
-        runCatching {
-            app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle())
-        }.onFailure { PanelRuntime.get(app).emitToast(str(R.string.couldnt_open_x, name)) }
+        startOn(app, intent, display).onFailure { PanelRuntime.get(app).emitToast(str(R.string.couldnt_open_x, name)) }
+    }
+
+    private fun startOn(app: Context, intent: Intent, display: Int): Result<Unit> = runCatching {
+        app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle())
+    }
+
+    /** For the Home button, from any thread. False when nothing opened: no app is picked for [display], it is gone or it refused. */
+    internal fun openHomeApp(app: Context, panel: PanelRuntime, display: Int): Boolean {
+        if (HomeApps.screensOn(setOf(display), panel.controls.state.value.displayMode).isEmpty()) return false
+        val start = HomeApps.startOf(app, panel.homeApp(display), display) ?: return false
+        return startOn(app, start, display).onFailure { Log.w(TAG, "home app", it) }.isSuccess
+    }
+
+    private fun openHome(app: Context, panel: PanelRuntime, wanted: Set<Int>) {
+        val screens = HomeApps.screensOn(wanted, panel.controls.state.value.displayMode)
+        // Only one was asked for, and that one is dark.
+        if (screens.isEmpty()) {
+            val screen = if (Thor.TOP_DISPLAY in wanted) R.string.top_screen else R.string.bottom_screen
+            return panel.emitToast(str(R.string.x_is_off, str(screen)))
+        }
+        // The panel would cover it, and the Home button closes the panel too.
+        if (Thor.BOTTOM_DISPLAY in screens) panel.onRequestDismissOverlay?.invoke(false)
+        screens.forEach { display ->
+            val picked = panel.homeApp(display)
+            val start = HomeApps.startOf(app, picked, display)
+            if (start != null) open(app, start, display, appName(app, picked!!))
+            else open(app, HomeApps.androidsOwn(app, display), display, str(R.string.home_screen))
+        }
     }
 
     /** Without the tile's question: the player gave a button to it. */
@@ -150,7 +230,8 @@ object ShortcutActions {
 
     /**
      * The screens' volume together while they go together on the panel, else the one of the screen in use, as [brightness] does.
-     * Android's bar shows only its own volume, so a change of the bottom screen's is said.
+     * Android's bar shows the level when the top screen changes, also together with the bottom one. It doesn't know the
+     * bottom screen's own volume, so that one is said.
      */
     private fun stepVolume(app: Context, panel: PanelRuntime, by: Int) = worker.execute {
         val audio = app.getSystemService(AudioManager::class.java)
@@ -165,10 +246,7 @@ object ShortcutActions {
             when (screen) {
                 VolumeStep.TOP -> volume(app, step)
                 VolumeStep.BOTTOM -> panel.emitToast(str(R.string.bottom_screen_x, percent(level)))
-                VolumeStep.BOTH -> {
-                    volume(app, AudioManager.ADJUST_SAME)
-                    panel.emitToast(str(R.string.both_screens_x, percent(level)))
-                }
+                VolumeStep.BOTH -> volume(app, AudioManager.ADJUST_SAME)
             }
         }
     }
@@ -182,5 +260,6 @@ object ShortcutActions {
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
     }
 
+    private const val TAG = "VoimaShortcuts"
     private const val BRIGHTNESS_STEP = 10
 }

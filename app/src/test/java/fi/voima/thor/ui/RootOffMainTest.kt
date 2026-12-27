@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.root.RootTransport
+import fi.voima.thor.timeToGoWrong
 import fi.voima.thor.ui.assistant.AssistantTab
 import fi.voima.thor.ui.power.PowerTab
 import fi.voima.thor.ui.screens.SystemPage
@@ -16,8 +17,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -28,7 +33,15 @@ import java.util.concurrent.CopyOnWriteArrayList
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w832dp-h468dp-land-xxhdpi")
 class RootOffMainTest {
-    @get:Rule val rule = createComposeRule()
+    private val composeRule = createComposeRule()
+    @get:Rule val chain: RuleChain = RuleChain
+        .outerRule(object : TestWatcher() {
+            override fun finished(description: Description) {
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        })
+        .around(composeRule)
+    private val rule get() = composeRule
     private val ctx = ApplicationProvider.getApplicationContext<Context>()
 
     /** Without it the Lights page only says that lights are not supported. */
@@ -41,6 +54,7 @@ class RootOffMainTest {
 
     @After fun restore() {
         RootClient.shared.transport = before
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     private fun watchRoot() {
@@ -88,6 +102,42 @@ class RootOffMainTest {
             "${route.dest} ${route.child.orEmpty()}" to waits.toList()
         }.filterValues { it.isNotEmpty() }
         assertEquals(emptyMap<String, List<String>>(), found)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class RootOffMainServiceTest {
+    private val ctx = ApplicationProvider.getApplicationContext<Context>()
+    private val before = RootClient.shared.transport
+    private val asked = CopyOnWriteArrayList<String>()
+    private val waits = CopyOnWriteArrayList<String>()
+
+    @After fun restore() {
+        RootClient.shared.transport = before
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun watchRoot() {
+        val main = Looper.getMainLooper().thread
+        RootClient.shared.transport = RootTransport { command ->
+            asked += command
+            val stack = main.stackTrace
+            val at = stack.indexOfFirst { it.className == RootClient::class.java.name && it.methodName.startsWith("exec") }
+            if (at >= 0) {
+                val caller = stack.drop(at).firstOrNull { ".core.root." !in it.className && "fi.voima" in it.className }
+                waits += "$command <- ${caller?.className?.substringAfterLast('.')}.${caller?.methodName}"
+            }
+            if (command.startsWith("sh ")) throw fi.voima.thor.core.root.RootException("no scripts in this test")
+            if (command == "id -u") "0\n".toByteArray() else null
+        }
+    }
+
+    private fun flipSwitches(o: org.json.JSONObject): org.json.JSONObject = o.apply {
+        for (key in keys().asSequence().toList()) when (val v = get(key)) {
+            is Boolean -> put(key, !v)
+            is org.json.JSONObject -> flipSwitches(v)
+        }
     }
 
     /** Every tap on the panel is answered at once; what it changes is written on the panel's own queue. */
@@ -144,7 +194,7 @@ class RootOffMainTest {
             steps.mapValues { (_, act) ->
                 waits.clear()
                 act()
-                Thread.sleep(150)
+                timeToGoWrong(40) // Any thread of any part may ask root.
                 main.idleFor(java.time.Duration.ofMillis(500))
                 waits.toList()
             }.filterValues { it.isNotEmpty() }

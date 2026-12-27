@@ -1,11 +1,17 @@
 package fi.voima.thor.panel.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.flow.first
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,21 +30,19 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -54,18 +58,22 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.round
 import fi.voima.thor.panel.controls.TelemetryParsers
 import fi.voima.thor.panel.controls.TelemetrySnapshot
+import fi.voima.thor.panel.controls.VolumeStep
 import fi.voima.thor.panel.edit.PanelEditor
-import fi.voima.thor.panel.host.LightsPanelContract
 import fi.voima.thor.panel.model.DisplayMode
 import fi.voima.thor.panel.model.PanelDetail
 import fi.voima.thor.panel.model.PanelLayout
@@ -81,6 +89,7 @@ import fi.voima.thor.ui.temperature
 import fi.voima.thor.ui.watts
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** The look every part shares: rounded, on the card colour, with the theme's border. */
 @Composable
@@ -104,7 +113,6 @@ internal fun FpsRefreshCard(
     refreshRateHz: Int,
     cardColor: Color,
     showRate: Boolean,
-    canFocus: Boolean,
     card: DpSize,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -113,7 +121,6 @@ internal fun FpsRefreshCard(
     val fps by remember(readings) { derivedStateOf { readings.value.fps } }
     val frameTimesMs by remember(readings) { derivedStateOf { readings.value.frameTimesMs } }
     val palette = LocalPanelPalette.current
-    var focused by remember { mutableStateOf(false) }
     val is120 = refreshRateHz >= 90
     val pillFill = if (is120) palette.fps120Fill else palette.fps60Fill
     val style = LocalPanelStyle.current
@@ -128,10 +135,9 @@ internal fun FpsRefreshCard(
     Column(
         modifier = modifier
             .clip(fpsCardShape)
-            .background(if (focused) palette.panelBackgroundSelected else cardColor)
+            .background(cardColor)
             .panelCardBorder(palette, fpsCardShape)
-            .onFocusChanged { focused = it.isFocused }
-            .panelClick(canFocus = canFocus, onLongClick = onLongClick) { if (showRate) onClick() },
+            .panelClick(onLongClick = onLongClick) { if (showRate) onClick() },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (roomy && showRate) {
@@ -198,11 +204,7 @@ internal fun FpsRefreshCard(
             val rawWidth = numberPaint.measureText(numberText) + gapPx +
                 maxOf(unitPaint.measureText(unitText), badge?.let { unitPaint.measureText(it) } ?: 0f)
             val availableWidth = (size.width - marginPx).coerceAtLeast(1f)
-            val scale = if (rawWidth > availableWidth) {
-                (availableWidth / rawWidth).coerceIn(0.5f, 1.0f)
-            } else {
-                1.0f
-            }
+            val scale = (availableWidth / rawWidth).coerceAtMost(1f)
             if (scale < 1.0f) {
                 numberPaint.textSize *= scale
                 unitPaint.textSize *= scale
@@ -341,7 +343,6 @@ internal fun QuickTile(
     item: QuickToggleTileUi,
     cell: Size,
     showLabel: Boolean,
-    canFocus: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
@@ -364,7 +365,6 @@ internal fun QuickTile(
         tileScale = scale,
         textScale = PanelLayout.textScale(scale),
         labelMaxWidth = (cell.width / density * 0.94f).dp,
-        canFocus = canFocus,
         onClick = onClick,
         onLongClick = onLongClick,
         modifier = modifier,
@@ -374,11 +374,9 @@ internal fun QuickTile(
 /** The quick toggles, a page at a time. */
 @Composable
 internal fun QuickTogglesCard(
-    island: IslandState?,
     pages: List<List<QuickToggleTileUi>>,
     layout: PanelLayout,
     pagerState: PagerState,
-    canFocus: Boolean,
     size: DpSize,
     onTileClick: (PanelTile) -> Unit,
     onTileLongClick: (PanelTile) -> Unit,
@@ -399,8 +397,8 @@ internal fun QuickTogglesCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             QuickTile(
-                                item, board.cell, layout.namesShown, canFocus, onClick = { onTileClick(item.tile) },
-                                modifier = (island?.tileModifier(i < layout.shownColumns) ?: Modifier).setupPointer(item.tile.key in pointAt),
+                                item, board.cell, layout.namesShown, onClick = { onTileClick(item.tile) },
+                                modifier = Modifier.setupPointer(item.tile.key in pointAt),
                                 onLongClick = if (item.tile.supportsLongPress) ({ onTileLongClick(item.tile) }) else null,
                             )
                         }
@@ -409,18 +407,29 @@ internal fun QuickTogglesCard(
             }
         }
         Box(Modifier.weight(0.08f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (pages.size > 1) PageDots(pages.size, pagerState.currentPage, palette)
+            if (pages.size > 1) PageDots(pages.size, pagerState.currentPage, size, palette)
         }
     }
 }
 
+/** The pages of a [card] as dots at its foot. When they don't all fit, six at most move along with the page. */
 @Composable
-internal fun PageDots(count: Int, current: Int, palette: PanelPalette) {
+internal fun PageDots(count: Int, current: Int, card: DpSize, palette: PanelPalette) {
+    val fit = pageDotsThatFit(card.width / 1.tdp, card.height / 1.tdp)
+    val shown = if (count <= fit) count else minOf(fit, 6)
+    val first = (current - shown / 2).coerceIn(0, count - shown)
     Row(horizontalArrangement = Arrangement.spacedBy(8.tdp), verticalAlignment = Alignment.CenterVertically) {
-        repeat(count) { i ->
-            Box(Modifier.size(6.tdp).clip(CircleShape).background(if (i == current) palette.accent else palette.secondary))
+        repeat(shown) { i ->
+            Box(Modifier.size(6.tdp).clip(CircleShape).background(if (first + i == current) palette.accent else palette.secondary))
         }
     }
+}
+
+/** How many dots of 6, 8 apart, stay clear of the card's round corners of 20. The lower the card, the closer they are to its foot. */
+private fun pageDotsThatFit(width: Float, height: Float): Int {
+    val up = (20 - height * 0.04f).coerceIn(0f, 17f)
+    val side = 17 - sqrt(17 * 17 - up * up)
+    return ((width - 2 * side + 8) / 14).toInt().coerceAtLeast(1)
 }
 
 /** A cell of [board] at [offset], which is read while placing: moving it draws nothing again. */
@@ -439,7 +448,6 @@ private fun hardwareReadings(readings: State<TelemetrySnapshot>): State<Telemetr
 internal fun TemperatureCard(
     readings: State<TelemetrySnapshot>,
     fahrenheit: Boolean,
-    canFocus: Boolean,
     size: DpSize,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -452,27 +460,32 @@ internal fun TemperatureCard(
         iconFraction = 0.20f,
         title = LocalPanelStyle.current.pick(str(R.string.temp), str(R.string.temp_2)),
         valueText = temperature(telemetry.cpuTempC, fahrenheit),
-        canFocus = canFocus,
         size = size,
         onClick = onClick,
         onLongClick = onLongClick,
     )
 }
 
-/** The fan's speed: a reading, not a button, so no tap, press feedback or D-pad stop. */
+/** The fan's speed: a reading, not a button, so no tap or press feedback. */
 @Composable
 internal fun FanCard(readings: State<TelemetrySnapshot>, size: DpSize, onLongClick: () -> Unit) {
     val telemetry by hardwareReadings(readings)
+    // Once as the panel opens: as many turns as the fan is fast, slowing down to a stop.
+    val turn = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        val speed = snapshotFlow { telemetry.fanPercent }.first { it > 0 }
+        turn.animateTo(360f * (1 + speed / 25), tween(1100, easing = LinearOutSlowInEasing))
+    }
     TelemetryStatCard(
         icon = PanelIcons.fan,
         iconTint = LocalPanelPalette.current.fanIconTint,
         iconFraction = 0.19f,
         title = LocalPanelStyle.current.pick(str(R.string.fan_2), str(R.string.fan)),
         valueText = percent(telemetry.fanPercent.coerceIn(0, 100)),
-        canFocus = false,
         size = size,
         onClick = null,
         onLongClick = onLongClick,
+        iconTurn = { turn.value },
     )
 }
 
@@ -527,7 +540,9 @@ internal fun GaugesCard(readings: State<TelemetrySnapshot>, layout: PanelLayout,
                 row.forEach {
                     PanelRingGauge(
                         title = it.title, value = it.value, fraction = it.fraction, unit = it.unit, ringColor = it.color,
-                        bidirectional = it.signed, modifier = Modifier.weight(1f).fillMaxHeight(),
+                        // Rings as wide as their column would touch.
+                        bidirectional = it.signed, modifier = Modifier.weight(1f).fillMaxHeight()
+                            .padding(horizontal = 3.tdp, vertical = if (gauges.size > columns) 3.tdp else 0.tdp),
                     )
                 }
             }
@@ -542,16 +557,14 @@ private fun TelemetryStatCard(
     iconFraction: Float,
     title: String,
     valueText: String,
-    canFocus: Boolean,
     size: DpSize,
     onClick: (() -> Unit)?,
     onLongClick: () -> Unit,
+    iconTurn: () -> Float = { 0f },
 ) {
     val palette = LocalPanelPalette.current
-    var focused by remember { mutableStateOf(false) }
-
     val press = if (onClick != null) {
-        Modifier.onFocusChanged { focused = it.isFocused }.panelClick(canFocus = canFocus, onLongClick = onLongClick, onClick = onClick)
+        Modifier.panelClick(onLongClick = onLongClick, onClick = onClick)
     } else {
         Modifier.holdToEdit(onLongClick)
     }
@@ -559,7 +572,7 @@ private fun TelemetryStatCard(
     Box(
         Modifier
             .fillMaxSize()
-            .panelCard(if (focused) palette.panelBackgroundSelected else LocalPanelCardColor.current)
+            .panelCard()
             .then(press),
     ) {
         // Too low for a title: the icon and the value beside each other.
@@ -569,7 +582,7 @@ private fun TelemetryStatCard(
                 horizontalArrangement = Arrangement.spacedBy(6.tdp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                PanelIconImage(icon, title, Modifier.size(18.tdp), tint = iconTint)
+                PanelIconImage(icon, title, Modifier.size(18.tdp).graphicsLayer { rotationZ = iconTurn() }, tint = iconTint)
                 Text(valueText, color = palette.primary, fontSize = 20.tsp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
             return@Box
@@ -592,7 +605,8 @@ private fun TelemetryStatCard(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .offset(x = horizontalInset, y = verticalInset)
-                .size(iconSize),
+                .size(iconSize)
+                .graphicsLayer { rotationZ = iconTurn() },
         )
 
         Text(
@@ -618,16 +632,42 @@ private fun TelemetryStatCard(
     }
 }
 
-/** Every reading as text, one line high. */
+/** The gap between two readings on one line, in raw dp at full text size. */
+private const val READING_GAP = 9
+
+/** Every reading as text, one line high. A narrower card has smaller text, so that the readings stay apart. */
 @Composable
 internal fun OneLineTelemetryCard(
     readings: State<TelemetrySnapshot>,
     tempFahrenheit: Boolean,
+    size: DpSize,
     onLongClick: () -> Unit,
 ) {
     val telemetry by hardwareReadings(readings)
     val palette = LocalPanelPalette.current
     val style = LocalPanelStyle.current
+    val base = LocalTextStyle.current
+    fun text(tsp: Int, weight: FontWeight, scale: Float) = base.merge(
+        fontSize = tsp.tsp * scale,
+        fontWeight = weight,
+        letterSpacing = if (base.letterSpacing.isSpecified) base.letterSpacing * scale else TextUnit.Unspecified,
+    )
+    val measurer = rememberTextMeasurer()
+    val room = with(LocalDensity.current) { (size.width - 16.tdp).toPx() }
+    val gaps = with(LocalDensity.current) { (4.tdp * 6 + READING_GAP.tdp * 7).toPx() }
+    val names = style.pick(str(R.string.temp), str(R.string.temp_2)) + style.pick(str(R.string.fan_2), str(R.string.fan)) + "CPUGPURAM"
+    val powerNames = listOf(style.pick(str(R.string.pwr), str(R.string.power)), str(R.string.charging_2))
+    // From the longest readings there can be, so the text keeps its size while they change.
+    val scale = remember(measurer, base, room, gaps, names, powerNames) {
+        fun width(text: String, look: TextStyle) = measurer.measure(text, look, softWrap = false, maxLines = 1).size.width
+        val name = text(10, FontWeight.Normal, 1f)
+        val value = text(13, FontWeight.Medium, 1f)
+        val longest = width(names, name) + powerNames.maxOf { width(it, name) } +
+            width(temperature(100f, false) + percent(100) + mhz(3000) + mhz(3000) + watts(20.0) + gigabytes(10.0), value)
+        (room / (longest + gaps)).coerceAtMost(1f)
+    }
+    val nameStyle = text(10, FontWeight.Normal, scale)
+    val valueStyle = text(13, FontWeight.Medium, scale)
     val items = listOf(
         style.pick(str(R.string.temp), str(R.string.temp_2)) to temperature(telemetry.cpuTempC, tempFahrenheit),
         style.pick(str(R.string.fan_2), str(R.string.fan)) to percent(telemetry.fanPercent.coerceIn(0, 100)),
@@ -647,16 +687,14 @@ internal fun OneLineTelemetryCard(
                 Text(
                     text = label,
                     color = palette.secondary,
-                    fontSize = 10.tsp,
-                    fontWeight = FontWeight.Normal,
+                    style = nameStyle,
                     maxLines = 1,
                 )
-                Spacer(modifier = Modifier.width(4.tdp))
+                Spacer(modifier = Modifier.width(4.tdp * scale))
                 Text(
                     text = value,
                     color = palette.primary,
-                    fontSize = 13.tsp,
-                    fontWeight = FontWeight.Medium,
+                    style = valueStyle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -670,7 +708,7 @@ private const val TILE_HEIGHT = 87.5f
 
 /** Both screens, one of them, or swapped. */
 @Composable
-internal fun ScreenModesCard(state: ThorPanelUiState, callbacks: ThorPanelCallbacks, canFocus: Boolean, size: DpSize) {
+internal fun ScreenModesCard(state: ThorPanelUiState, callbacks: ThorPanelCallbacks, size: DpSize) {
     val count = if (state.showSwapScreensButton) 4 else 3
     val narrow = size.width / count < 90.tdp
     // On a low card the buttons give up the room around them first, then get smaller: the names have to stay whole.
@@ -690,7 +728,6 @@ internal fun ScreenModesCard(state: ThorPanelUiState, callbacks: ThorPanelCallba
             variant = PanelTileVariant.MODE,
             tileScale = scale,
             labelMaxWidth = maxLabelWidth,
-            canFocus = canFocus,
             onClick = { callbacks.onSelectDisplayMode(DisplayMode.DUAL) },
             modifier = spacing,
         )
@@ -701,7 +738,6 @@ internal fun ScreenModesCard(state: ThorPanelUiState, callbacks: ThorPanelCallba
             variant = PanelTileVariant.MODE,
             tileScale = scale,
             labelMaxWidth = maxLabelWidth,
-            canFocus = canFocus,
             onClick = { callbacks.onSelectDisplayMode(DisplayMode.TOP_ONLY) },
             modifier = spacing,
         )
@@ -712,7 +748,6 @@ internal fun ScreenModesCard(state: ThorPanelUiState, callbacks: ThorPanelCallba
             variant = PanelTileVariant.MODE,
             tileScale = scale,
             labelMaxWidth = maxLabelWidth,
-            canFocus = canFocus,
             onClick = { callbacks.onSelectDisplayMode(DisplayMode.BOTTOM_ONLY) },
             modifier = spacing,
         )
@@ -724,7 +759,6 @@ internal fun ScreenModesCard(state: ThorPanelUiState, callbacks: ThorPanelCallba
                 variant = PanelTileVariant.MODE,
             tileScale = scale,
                 labelMaxWidth = maxLabelWidth,
-                canFocus = canFocus,
                 onClick = callbacks.onSwapScreensClick,
                 onLongClick = callbacks.onSwapScreensLongClick,
                 modifier = spacing,
@@ -739,79 +773,135 @@ private class SliderRow(
     val value: Int,
     val dimmed: Boolean = false,
     val min: Int = 0,
+    val iconLabel: String? = null,
+    val onIcon: (() -> Unit)? = null,
     val change: (Int, Boolean) -> Unit,
 )
 
+private data class BrightnessSliders(
+    val dual: Int,
+    val top: Int,
+    val bottom: Int,
+    val dualActive: Boolean,
+    val sticks: Int,
+)
+
+private data class VolumeSliders(
+    val dual: Int,
+    val top: Int,
+    val bottom: Int,
+    val dualActive: Boolean,
+)
+
 @Composable
-internal fun BrightnessCard(state: ThorPanelUiState, callbacks: ThorPanelCallbacks, canFocus: Boolean, size: DpSize) {
+internal fun BrightnessCard(
+    state: ThorPanelUiState,
+    sliders: State<PanelSliderState>,
+    callbacks: ThorPanelCallbacks,
+    size: DpSize,
+) {
+    val showSticks = state.showStickLightsSlider
+    val brightness by remember(sliders, showSticks) {
+        derivedStateOf {
+            val s = sliders.value
+            BrightnessSliders(
+                dual = s.dualBrightness,
+                top = s.topBrightness,
+                bottom = s.bottomBrightness,
+                dualActive = s.isDualBrightnessActive,
+                sticks = if (showSticks) s.lightsBrightness ?: s.stockLightsBrightness else 0,
+            )
+        }
+    }
     val style = LocalPanelStyle.current
     val lights = state.lightsState
     val rows = buildList {
         if (state.layout.shows(PanelDetail.BRIGHTNESS_DUAL)) add(
             SliderRow(
-                style.pick(str(R.string.dual_screen), str(R.string.both)), PanelIcons.forBrightness(state.dualBrightness), state.dualBrightness,
-                dimmed = !state.isDualBrightnessActive, change = callbacks.onDualBrightnessChange,
+                style.pick(str(R.string.dual_screen), str(R.string.both)), PanelIcons.forBrightness(brightness.dual), brightness.dual,
+                dimmed = !brightness.dualActive, change = callbacks.onDualBrightnessChange,
             ),
         )
         if (state.layout.shows(PanelDetail.BRIGHTNESS_TOP)) add(
             SliderRow(
-                style.pick(str(R.string.top_screen_2), str(R.string.top)), PanelIcons.forBrightness(state.topBrightness), state.topBrightness,
+                style.pick(str(R.string.top_screen_2), str(R.string.top)), PanelIcons.forBrightness(brightness.top), brightness.top,
                 change = callbacks.onTopBrightnessChange,
             ),
         )
         if (state.layout.shows(PanelDetail.BRIGHTNESS_BOTTOM)) add(
             SliderRow(
-                style.pick(str(R.string.bottom_screen_2), str(R.string.bottom)), PanelIcons.forBrightness(state.bottomBrightness), state.bottomBrightness,
+                style.pick(str(R.string.bottom_screen_2), str(R.string.bottom)), PanelIcons.forBrightness(brightness.bottom), brightness.bottom,
                 change = callbacks.onBottomBrightnessChange,
             ),
         )
-        if (state.showStickLightsSlider) {
+        if (showSticks) {
             add(
                 SliderRow(
-                    style.pick(str(R.string.stick_lights_2), str(R.string.sticks)), PanelIcons.stickLights, lights?.brightness ?: state.stockLightsBrightness,
+                    style.pick(str(R.string.stick_lights), str(R.string.sticks)), PanelIcons.stickLights, brightness.sticks,
                     dimmed = lights?.let { !it.sticksOn } ?: !state.stockLightsOn,
                 ) { percent, temporary -> callbacks.onStickLightsSliderChange(percent, temporary) },
             )
         }
     }
-    SlidersCard(rows, canFocus, size)
+    SlidersCard(rows, size)
 }
 
+private fun muteLabel(silent: Boolean) = str(if (silent) R.string.unmute else R.string.mute)
+
 @Composable
-internal fun VolumeCard(state: ThorPanelUiState, callbacks: ThorPanelCallbacks, canFocus: Boolean, size: DpSize) {
+internal fun VolumeCard(
+    state: ThorPanelUiState,
+    sliders: State<PanelSliderState>,
+    callbacks: ThorPanelCallbacks,
+    size: DpSize,
+) {
+    val volume by remember(sliders) {
+        derivedStateOf {
+            val s = sliders.value
+            VolumeSliders(
+                dual = s.dualVolume,
+                top = s.topVolume,
+                bottom = s.bottomVolume,
+                dualActive = s.isDualVolumeActive,
+            )
+        }
+    }
     val style = LocalPanelStyle.current
     val rows = buildList {
         if (state.layout.shows(PanelDetail.VOLUME_DUAL)) add(
             SliderRow(
-                style.pick(str(R.string.dual_screen), str(R.string.both)), PanelIcons.forVolume(state.dualVolume), state.dualVolume,
-                dimmed = !state.isDualVolumeActive, change = callbacks.onDualVolumeChange,
+                style.pick(str(R.string.dual_screen), str(R.string.both)), PanelIcons.forVolume(volume.dual), volume.dual,
+                iconLabel = muteLabel(volume.top == 0 && volume.bottom == 0), onIcon = { callbacks.onVolumeIconClick(VolumeStep.BOTH) },
+                dimmed = !volume.dualActive, change = callbacks.onDualVolumeChange,
             ),
         )
         if (state.layout.shows(PanelDetail.VOLUME_TOP)) add(
             SliderRow(
-                style.pick(str(R.string.top_screen_2), str(R.string.top)), PanelIcons.forVolume(state.topVolume), state.topVolume,
+                style.pick(str(R.string.top_screen_2), str(R.string.top)), PanelIcons.forVolume(volume.top), volume.top,
+                iconLabel = muteLabel(volume.top == 0), onIcon = { callbacks.onVolumeIconClick(VolumeStep.TOP) },
                 change = callbacks.onTopVolumeChange,
             ),
         )
         if (state.layout.shows(PanelDetail.VOLUME_BOTTOM)) add(
             SliderRow(
-                style.pick(str(R.string.bottom_screen_2), str(R.string.bottom)), PanelIcons.forVolume(state.bottomVolume), state.bottomVolume,
+                style.pick(str(R.string.bottom_screen_2), str(R.string.bottom)), PanelIcons.forVolume(volume.bottom), volume.bottom,
+                iconLabel = muteLabel(volume.bottom == 0), onIcon = { callbacks.onVolumeIconClick(VolumeStep.BOTTOM) },
                 change = callbacks.onBottomVolumeChange,
             ),
         )
     }
-    SlidersCard(rows, canFocus, size)
+    SlidersCard(rows, size)
 }
 
 /** Sliders under each other, as many as fit. A narrow card stands its first one upright. */
 @Composable
-private fun SlidersCard(rows: List<SliderRow>, canFocus: Boolean, size: DpSize) {
+private fun SlidersCard(rows: List<SliderRow>, size: DpSize) {
     if (size.width < 130.tdp) {
         val row = rows.firstOrNull()
         Box(Modifier.fillMaxSize().panelCard().padding(horizontal = 14.tdp, vertical = 10.tdp)) {
             if (row != null) PanelSlider(
                 value = row.value, onValueChange = row.change, label = row.label, icon = row.icon, isFillDimmed = row.dimmed,
-                minValue = row.min, canFocus = canFocus, upright = true, modifier = Modifier.fillMaxSize(),
+                minValue = row.min, iconLabel = row.iconLabel, onIconClick = row.onIcon, upright = true, modifier = Modifier.fillMaxSize(),
             )
         }
         return
@@ -827,7 +917,7 @@ private fun SlidersCard(rows: List<SliderRow>, canFocus: Boolean, size: DpSize) 
         shown.forEach {
             PanelSlider(
                 value = it.value, onValueChange = it.change, label = it.label, icon = it.icon, isFillDimmed = it.dimmed,
-                minValue = it.min, canFocus = canFocus, modifier = Modifier.fillMaxWidth().height(height),
+                minValue = it.min, iconLabel = it.iconLabel, onIconClick = it.onIcon, modifier = Modifier.fillMaxWidth().height(height),
             )
         }
     }

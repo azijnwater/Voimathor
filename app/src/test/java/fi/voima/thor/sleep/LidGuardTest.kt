@@ -60,13 +60,17 @@ private class LidRig(
     val separation = TestSwitch(separationOn, store, Item.CHARGING_SEPARATION)
     val keys = mutableListOf<Long>()
     var keyWorks = true
+    /** The lid lines that were in the log when the last key was pressed. */
+    var loggedAtKey = emptyList<String>()
     val log = mutableListOf<Pair<LogKind, List<String>>>()
     val guard = LidGuard(
-        { settings }, record, separation, SleepKey { keys += clock.now(); keyWorks }, clock,
+        { settings }, record, separation, SleepKey { keys += clock.now(); loggedAtKey = allLidLines; keyWorks }, clock,
         { kind, steps -> log += kind to steps }, {},
     )
 
-    val lidLines get() = log.filter { it.first == LogKind.LID }.flatMap { it.second }
+    val allLidLines: List<String> get() = log.filter { it.first == LogKind.LID }.flatMap { it.second }
+    /** Without the time of each key. */
+    val lidLines get() = allLidLines.filterNot { it.startsWith("Sleep key at ") }
 
     /** A screen-on the host has checked against isInteractive, as the cycle sees it. */
     fun screenOn(): Boolean {
@@ -182,12 +186,24 @@ class LidGuardTest {
         assertEquals("Still awake with the lid closed after 5 sleep keys, giving up", r.lidLines.last())
     }
 
+    /** The Activity page shows an entry's first line, so that has to be the reason. */
+    @Test fun theReasonAndThenTheTimeAreLoggedBeforeTheKeyIsPressed() {
+        val r = LidRig()
+        r.guard.start(closed = false, docked = false, awake = true)
+        r.guard.lidChanged(true)
+        r.clock.advance(LidGuard.CLOSE_MS)
+        assertEquals(1, r.keys.size)
+        assertEquals("Lid closed, put to sleep", r.loggedAtKey.first())
+        assertTrue(r.loggedAtKey.last().startsWith("Sleep key at "))
+        assertEquals("nothing more when the key was sent", r.loggedAtKey, r.allLidLines)
+    }
+
     @Test fun aFailedSleepKeyIsLogged() {
         val r = LidRig()
         r.keyWorks = false
         r.guard.start(closed = true, docked = false, awake = false)
         r.screenOn()
-        assertEquals(listOf("Woke with the lid closed, sent back to sleep: sleep key failed"), r.lidLines)
+        assertEquals(listOf("Woke with the lid closed, sent back to sleep", "Sleep key failed"), r.lidLines)
     }
 
     @Test fun falseWakeNeedsClosedUndockedAndTheProtectionOn() {
@@ -228,6 +244,20 @@ class LidGuardTest {
         r.screenOn() // its key waits until 0.9 s
         r.clock.advance(300)
         r.guard.lidChanged(false)
+        r.clock.advance(10_000)
+        assertEquals(listOf(0L), r.keys)
+    }
+
+    @Test fun aWaitingKeyIsDroppedWhenTheThorIsDocked() {
+        val r = LidRig()
+        r.guard.start(closed = true, docked = false, awake = false)
+        r.screenOn()
+        r.clock.advance(200)
+        r.guard.screenOff()
+        r.clock.advance(100)
+        r.screenOn() // its key waits until 0.9 s
+        r.clock.advance(300)
+        r.guard.displayChanged(true)
         r.clock.advance(10_000)
         assertEquals(listOf(0L), r.keys)
     }

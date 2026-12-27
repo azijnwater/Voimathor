@@ -457,7 +457,8 @@ class FanHold {
         if (!tempC.isFinite()) return (b + correction).roundToInt().coerceIn(FanSpeed.MIN, FanSpeed.MAX)
         val error = tempC - targetC
         val effError = if (abs(error) <= DEADBAND_C) 0.0 else error - sign(error) * DEADBAND_C
-        correction = (correction + SLOW * effError).coerceIn(-BOUND, BOUND)
+        // More than the fan can do would have to be worked off before it reacts to the next change.
+        correction = (correction + SLOW * effError).coerceIn(maxOf(-BOUND, FanSpeed.MIN - b), minOf(BOUND, FanSpeed.MAX - b))
         return (b + GAIN * effError + correction).roundToInt().coerceIn(FanSpeed.MIN, FanSpeed.MAX)
     }
 

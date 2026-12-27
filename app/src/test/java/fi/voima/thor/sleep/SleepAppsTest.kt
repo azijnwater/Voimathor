@@ -191,6 +191,17 @@ class SyncthingForkTest {
         assertTrue(r.store.state.changes.isEmpty())
     }
 
+    @Test fun nothingIsStoppedWhenTheRecordCannotBeSaved() {
+        val r = AppsRig()
+        r.store.allowSave = false
+        assertEquals(
+            listOf("Syncthing-Fork not stopped, could not save recovery record", "BasicSync not stopped, could not save recovery record"),
+            r.stopApps(),
+        )
+        assertTrue(r.syncthingUp)
+        assertTrue(r.basicSyncSent().isEmpty())
+    }
+
     @Test fun unansweredSyncthingIsStillStoppedAndRecordedAsUnreachable() {
         val r = AppsRig(SleepSettings(enabled = true, syncthing = true))
         r.syncthingUp = false
@@ -546,6 +557,22 @@ class SyncAroundSleepTest {
         r.apps.settingsChanged(r.settings, r.settings.copy(enabled = false), r.record)
         assertEquals(listOf("START"), r.basicSyncSent())
         assertEquals(LogKind.SYSTEM to listOf("Sync before sleep and after wake ended", "BasicSync back to manually started"), r.log.last())
+    }
+
+    @Test fun aModeBasicSyncDoesNotAnswerForIsKeptAndGivenBackLater() {
+        val r = rig()
+        r.syncMode.mode = BasicSyncMode.AUTO
+        r.mode = BasicSyncMode.STOPPED
+        r.remoteControl = false
+        val off = r.settings.copy(syncAroundSleep = false)
+        r.apps.settingsChanged(r.settings, off, r.record)
+        assertTrue(r.basicSyncSent().isEmpty())
+        assertEquals(BasicSyncMode.AUTO, r.syncMode.mode)
+
+        r.remoteControl = true
+        r.apps.settingsChanged(off, off.copy(pauseGame = true), r.record)
+        assertEquals(listOf("AUTO_MODE"), r.basicSyncSent())
+        assertNull(r.syncMode.mode)
     }
 
     @Test fun aPendingBasicSyncEntryBecomesTheCapturedMode() {

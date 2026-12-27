@@ -10,10 +10,7 @@ import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
-import android.view.Display
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
@@ -56,10 +53,6 @@ data class DisplayBlankingState(
     /** Returns true if a cover tap or hardware/gamepad button press at [nowMs] should wake both displays out of OLED-off mode. */
     fun shouldWakeOnInput(nowMs: Long, graceMs: Long = WAKE_GRACE_MS): Boolean =
         displaysOff && (nowMs - displaysOffSinceMs >= graceMs)
-
-    /** Returns true if a cover tap at [nowMs] should wake both displays out of OLED-off mode. */
-    fun shouldWakeOnCoverTap(nowMs: Long, graceMs: Long = WAKE_GRACE_MS): Boolean =
-        shouldWakeOnInput(nowMs, graceMs)
 
     /** On real Android sleep, clear temporary OLED-off mode so waking the device never stays black. */
     fun onSystemScreenOff(): DisplayBlankingState =
@@ -268,6 +261,8 @@ class ScreenBlankingHost(
         val wm = displayContext.getSystemService(WindowManager::class.java) ?: return false
 
         bridge.installWindowSessionProxy()
+        // The worker adds its own cover once this one has faded in.
+        bridge.worker.startAhead()
 
         val size = realSize(display, if (displayId == Thor.TOP_DISPLAY) TOP_WIDTH_PX to TOP_HEIGHT_PX else BOTTOM_SIZE)
         val (w, h) = size

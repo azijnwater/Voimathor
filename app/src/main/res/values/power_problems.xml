@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What went wrong with power, on its page. PowerEngine and its parts write the English lines. Every language has the same order. -->
+    <string-array name="power_problems">
+        <item>Could not set the limits: %1$s</item>
+        <item>Could not set the fan mode</item>
+        <item>The Thor keeps taking the fan back (fan_mode %1$s)</item>
+        <item>Root helper is not running</item>
+        <item>big cores</item>
+        <item>middle cores</item>
+        <item>small cores</item>
+    </string-array>
+</resources>

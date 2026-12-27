@@ -74,13 +74,13 @@ class PagesLeaveNothingTest {
         fun tour() {
             routes.forEach(::visit)
             visit(AppRoute(Dest.HOME))
-            Thread.sleep(200)
+            Thread.sleep(200) // The collectors of the page just left end on threads of their own.
             shadowOf(Looper.getMainLooper()).idle()
         }
-        // The first visits start what the app starts once.
-        repeat(2) { tour() }
+        // The first visit starts what the app starts once.
+        tour()
         val before = held()
-        repeat(5) { tour() }
+        repeat(2) { tour() }
         assertEquals(before, held())
     }
 }

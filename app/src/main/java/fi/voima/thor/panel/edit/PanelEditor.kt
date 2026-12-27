@@ -73,7 +73,7 @@ class PanelEditor(private val store: PanelEditStore) {
     }
 
     fun close() {
-        if (_state.value.busy) cancel()
+        cancel()
         undo.clear()
         _state.value = PanelEditState()
     }
@@ -164,6 +164,7 @@ class PanelEditor(private val store: PanelEditStore) {
                 tilePages = if (it.movingTile != null) tilesBefore else it.tilePages,
             )
         }
+        showTilePage(_state.value.tilePage)
     }
 
     fun add(part: PanelPart, page: Int) = change {

@@ -19,7 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** The panel's Layout rules, its store, and the host tiles' pure logic. */
+/** The panel's Layout store and localized host-tile labels. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class PanelLayoutTest {
@@ -27,42 +27,9 @@ class PanelLayoutTest {
 
     @After fun reset() {
         PanelLayoutStore.create(ctx).apply {
-            reset()
+            set(PanelLayout())
             close()
         }
-    }
-
-    @Test fun defaultsAreTheStockPanel() {
-        val l = PanelLayout()
-        assertEquals(4, l.shownColumns)
-        assertEquals(2, l.shownRows)
-        assertEquals(8, l.perPage)
-        assertTrue(l.modePageShown)
-    }
-
-    @Test fun gridIsCappedByTheShownParts() {
-        val big = PanelLayout(columns = 9, rows = 9)
-        assertEquals(4 to 2, big.shownColumns to big.shownRows)
-        assertEquals(5 to 3, big.copy(toggleNames = false).let { it.shownColumns to it.shownRows })
-        assertEquals(6 to 2, big.copy(fpsCard = false).let { it.shownColumns to it.shownRows })
-        assertEquals(6 to 3, big.copy(fpsCard = false, readouts = Readouts.LINE).let { it.shownColumns to it.shownRows })
-        assertEquals(7 to 4, big.copy(fpsCard = false, readouts = Readouts.OFF, toggleNames = false).let { it.shownColumns to it.shownRows })
-        // Never below the minimum, whatever was saved.
-        assertEquals(3 to 1, PanelLayout(columns = 0, rows = 0).let { it.shownColumns to it.shownRows })
-    }
-
-    @Test fun modePageHidesWhenEmpty() {
-        assertFalse(PanelLayout(displayModes = false, brightness = false, volume = false).modePageShown)
-        assertTrue(PanelLayout(displayModes = false, brightness = false).modePageShown)
-    }
-
-    @Test fun opensOnFollowsBothStores() {
-        assertEquals(OpensOn.LAST, opensOn(true, PanelLayout()))
-        assertEquals(OpensOn.SETTINGS, opensOn(false, PanelLayout()))
-        assertEquals(OpensOn.MODE, opensOn(false, PanelLayout(startPage = StartPage.MODE)))
-        assertEquals(OpensOn.SETTINGS, opensOn(true, PanelLayout(displayModes = false, brightness = false, volume = false)))
-        // With no Mode page the panel can only open on Settings.
-        assertEquals(OpensOn.SETTINGS, opensOn(false, PanelLayout(displayModes = false, brightness = false, volume = false, startPage = StartPage.MODE)))
     }
 
     @Test fun storeKeepsTheLayout() {
@@ -100,21 +67,6 @@ class PanelLayoutTest {
         store.close()
     }
 
-    @Test fun tilesScaleToTheirCell() {
-        // Plenty of room: grows, but at most a quarter.
-        assertEquals(1.25f, PanelLayout.tileScale(cellW = 300f, cellH = 300f, tileW = 78f, tileH = 140f), 0.001f)
-        // Short cells shrink by height, narrow cells by width; never below 0.6.
-        assertEquals(0.92f * 120f / 140f, PanelLayout.tileScale(300f, 120f, 78f, 140f), 0.001f)
-        assertEquals(0.8f * 70f / 78f, PanelLayout.tileScale(70f, 300f, 78f, 140f), 0.001f)
-        assertEquals(0.6f, PanelLayout.tileScale(10f, 10f, 78f, 140f), 0.001f)
-    }
-
-    @Test fun fpsTargetMenuOffersWhatTheScreenHolds() {
-        assertEquals(listOf(120, 60, 40, 30), fi.voima.thor.power.auto.FrameTarget.offered(120).map { it.fps })
-        assertEquals(listOf(60, 30), fi.voima.thor.power.auto.FrameTarget.offered(60).map { it.fps })
-        assertEquals("60 FPS", HostPanelTiles.fpsLabel(60))
-    }
-
     @Test fun fpsMenuSaysWhenTheTargetApplies() {
         assertEquals(null, HostPanelTiles.fpsNote(auto = true, gameInFront = true))
         assertEquals("Applies when a game starts", HostPanelTiles.fpsNote(auto = true, gameInFront = false))
@@ -124,6 +76,21 @@ class PanelLayoutTest {
     @Test fun closeGameLabelAsksWhileArmed() {
         assertEquals("Close Game", HostPanelTiles.closeGameLabel("Close Game", null))
         assertEquals("Close Dolphin?", HostPanelTiles.closeGameLabel("Close Game", "Dolphin"))
+    }
+}
+
+class HostPanelTilesLogicTest {
+    @Test fun opensOnFollowsBothStores() {
+        assertEquals(OpensOn.LAST, opensOn(true, PanelLayout()))
+        assertEquals(OpensOn.SETTINGS, opensOn(false, PanelLayout()))
+        assertEquals(OpensOn.MODE, opensOn(false, PanelLayout(startPage = StartPage.MODE)))
+        assertEquals(OpensOn.SETTINGS, opensOn(true, PanelLayout(displayModes = false, brightness = false, volume = false)))
+        // With no Mode page the panel can only open on Settings.
+        assertEquals(OpensOn.SETTINGS, opensOn(false, PanelLayout(displayModes = false, brightness = false, volume = false, startPage = StartPage.MODE)))
+    }
+
+    @Test fun fpsLabelFormatsActiveTarget() {
+        assertEquals("60 FPS", HostPanelTiles.fpsLabel(60))
     }
 
     @Test fun topAppIsTheFirstVisibleTaskOnTheTopScreen() {

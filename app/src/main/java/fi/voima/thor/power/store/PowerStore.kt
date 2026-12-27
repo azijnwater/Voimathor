@@ -25,10 +25,14 @@ class PowerStore(private val prefs: SharedPreferences) {
     @Volatile var ledger: Ledger = PowerJson.ledger(prefs.getString(K_LEDGER, null))
         private set
 
-    @Synchronized fun update(transform: (PowerSettings) -> PowerSettings) {
+    /** The state has a value that isn't in the file yet; the next save takes it along. */
+    private var unsaved = false
+
+    @Synchronized fun update(save: Boolean = true, transform: (PowerSettings) -> PowerSettings) {
         val next = transform(_state.value).normalized()
-        if (next == _state.value) return
-        write(next)
+        if (next == _state.value && !(save && unsaved)) return
+        if (save) write(next)
+        unsaved = !save
         _state.value = next
     }
 
@@ -37,6 +41,7 @@ class PowerStore(private val prefs: SharedPreferences) {
     fun setFrameShare(share: FrameShare) = update { it.copy(frameShare = share) }
     fun setPriority(priority: Priority) = update { it.copy(priority = priority) }
     fun setPark(on: Boolean) = update { it.copy(park = on) }
+    fun setWattLimit(watts: Int) = update { it.copy(wattLimit = watts) }
     fun setCustomLimits(limits: Limits) = update { it.copy(customLimits = limits) }
     fun setCustomCpu(policy: Int, khz: Int) = update { it.copy(customLimits = it.customLimits.copy(cpuKhz = it.customLimits.cpuKhz + (policy to khz))) }
     fun setCustomGpu(khz: Int?) = update { it.copy(customLimits = it.customLimits.copy(gpuKhz = khz)) }
@@ -49,8 +54,9 @@ class PowerStore(private val prefs: SharedPreferences) {
     fun setHoldTemp(tempC: Int) = update { it.copy(holdTempC = tempC, fanSliderOn = false) }
     fun setFanBatteryGuard(on: Boolean) = update { it.copy(fanBatteryGuard = on) }
 
-    /** The panel's slider: Custom with a flat curve at [percent]; the value is kept for the slider. */
-    fun setFanSlider(percent: Int) = update { it.copy(fanMode = FanMode.CUSTOM, fanSlider = percent, fanSliderOn = true) }
+    /** The panel's slider: Custom with a flat curve at [percent]; the value is kept for the slider. A drag's steps don't [save]. */
+    fun setFanSlider(percent: Int, save: Boolean = true) =
+        update(save) { it.copy(fanMode = FanMode.CUSTOM, fanSlider = percent, fanSliderOn = true) }
     fun setPerGame(on: Boolean) = update { it.copy(perGame = on) }
     fun setBanner(on: Boolean) = update { it.copy(banner = on) }
     fun setOverlay(on: Boolean) = update { it.copy(overlay = on) }
@@ -92,13 +98,16 @@ class PowerStore(private val prefs: SharedPreferences) {
         return next
     }
 
-    /** Clears persisted power settings and emits defaults immediately. */
+    /** Clears persisted power settings and emits defaults immediately. The Quick Settings tile stays, and so does [tileAdded]. */
     @Synchronized fun reset(clearLedger: Boolean = true) {
         val keepLedger = if (!clearLedger && !ledger.isEmpty) ledger else null
+        val keepTile = tileAdded
         prefs.edit().clear().apply {
+            if (keepTile) putBoolean(K_TILE_ADDED, true)
             if (keepLedger != null) putString(K_LEDGER, PowerJson.ledger(keepLedger))
         }.commit()
         if (clearLedger) ledger = Ledger()
+        unsaved = false
         _state.value = PowerSettings()
     }
 
@@ -130,7 +139,7 @@ class PowerStore(private val prefs: SharedPreferences) {
         prefs.edit().putBoolean(K_FIXED_TARGETS, true).apply()
     }
 
-    private fun write(s: PowerSettings, sync: Boolean = false) {
+    private fun write(s: PowerSettings) {
         // A store's first write is in the fixed-target format; only a store an older build wrote needs moving.
         val fresh = !prefs.contains(K_FRAME_SHARE)
         prefs.edit()
@@ -141,6 +150,7 @@ class PowerStore(private val prefs: SharedPreferences) {
             .putString(K_FRAME_SHARE, s.frameShare.name)
             .putString("priority", s.priority.name)
             .putBoolean("park", s.park)
+            .putInt("watt_limit", s.wattLimit)
             .putString("custom_cpu", s.customLimits.cpuKhz.toSortedMap().entries.joinToString(",") { "${it.key}:${it.value}" })
             .putOrRemove("custom_gpu", s.customLimits.gpuKhz)
             .putString("custom_governor", s.customGovernor.name)
@@ -168,7 +178,7 @@ class PowerStore(private val prefs: SharedPreferences) {
             .putString("quick_menu_scope", s.quickMenuScope.name)
             .putString("games", PowerJson.games(s.games.values))
             .putString("setups", PowerJson.setups(s.setups))
-            .run { if (sync) commit() else apply() }
+            .apply()
     }
 
     private fun read(): PowerSettings {
@@ -181,6 +191,7 @@ class PowerStore(private val prefs: SharedPreferences) {
             frameShare = str(K_FRAME_SHARE)?.let { enumOrNull<FrameShare>(it) } ?: d.frameShare,
             priority = str("priority")?.let { enumOrNull<Priority>(it) } ?: d.priority,
             park = prefs.getBoolean("park", d.park),
+            wattLimit = int("watt_limit") ?: d.wattLimit,
             customLimits = Limits(
                 cpuKhz = str("custom_cpu").orEmpty().split(',').mapNotNull { pair ->
                     val id = pair.substringBefore(':').toIntOrNull()

@@ -91,6 +91,8 @@ class PanelLayoutTest {
         val scale = PanelLayout.tileScale(cellW = 200f, cellH = 100f, tileW = 100f, tileH = 100f)
         assertEquals(0.92f, scale, 1e-5f)
         assertEquals(0.92f, PanelLayout.textScale(scale), 1e-5f)
+        // Width-limited: narrow cell shrinks by width
+        assertEquals(0.80f * 70f / 78f, PanelLayout.tileScale(cellW = 70f, cellH = 300f, tileW = 78f, tileH = 140f), 1e-5f)
 
         // Upper clamp at 1.25 for tileScale, 1.10 for textScale
         val huge = PanelLayout.tileScale(cellW = 500f, cellH = 500f, tileW = 50f, tileH = 50f)
@@ -173,7 +175,7 @@ class PanelLayoutTest {
         prefs.edit().putString(PanelLayoutStore.KEY_READOUTS, "OFF").apply()
         assertEquals(Readouts.OFF, store.layout.value.readouts)
 
-        store.reset()
+        store.set(PanelLayout())
         assertEquals(PanelLayout(), store.layout.value)
 
         store.close()
@@ -185,7 +187,7 @@ class PanelLayoutTest {
 }
 
 /** Minimal JVM-safe SharedPreferences fake for unit-testing stores without Robolectric. */
-private class InMemorySharedPreferences : SharedPreferences {
+internal class InMemorySharedPreferences : SharedPreferences {
     private val map = LinkedHashMap<String, Any?>()
     private val listeners = LinkedHashSet<SharedPreferences.OnSharedPreferenceChangeListener>()
 

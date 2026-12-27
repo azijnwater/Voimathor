@@ -27,18 +27,19 @@ class PanelRuntimeLongPressTest {
         PanelTile.CLEAR_ALL_TASKS,
         PanelTile.DISPLAYS_OFF,
         PanelTile.ULTRA_BLACK,
+        PanelTile.EXTRA_DIM,
     )
 
     @Test
     fun supportsLongPressMatchesEveryTileWithDestination() {
         for (tile in PanelTile.entries) {
-            val action = PanelRuntime.resolveLongPressAction(tile)
+            val action = resolveLongPressAction(tile)
             if (tile in tilesWithoutSettings) {
                 assertFalse("${tile.key} should not support long press", tile.supportsLongPress)
-                assertEquals(PanelRuntime.LongPressAction.None, action)
+                assertEquals(LongPressAction.None, action)
             } else {
                 assertTrue("${tile.key} should support long press", tile.supportsLongPress)
-                assertTrue("${tile.key} should have a long-press destination", action != PanelRuntime.LongPressAction.None)
+                assertTrue("${tile.key} should have a long-press destination", action != LongPressAction.None)
             }
         }
     }
@@ -46,48 +47,56 @@ class PanelRuntimeLongPressTest {
     @Test
     fun longPressActionDispatchMatchesSpec() {
         assertEquals(
-            PanelRuntime.LongPressAction.Dialog(PanelDialog.FocusMode),
-            PanelRuntime.resolveLongPressAction(PanelTile.FOCUS_LOCK),
+            LongPressAction.Dialog(PanelDialog.FocusMode),
+            resolveLongPressAction(PanelTile.FOCUS_LOCK),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.Dialog(PanelDialog.ControllerStyle),
-            PanelRuntime.resolveLongPressAction(PanelTile.CONTROLLER_STYLE),
+            LongPressAction.Dialog(PanelDialog.ControllerStyle),
+            resolveLongPressAction(PanelTile.CONTROLLER_STYLE),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.Dialog(PanelDialog.TriggerMode),
-            PanelRuntime.resolveLongPressAction(PanelTile.TRIGGER_MODE),
+            LongPressAction.Dialog(PanelDialog.TriggerMode),
+            resolveLongPressAction(PanelTile.TRIGGER_MODE),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.Dialog(PanelDialog.Screenshot),
-            PanelRuntime.resolveLongPressAction(PanelTile.SCREENSHOT),
+            LongPressAction.Dialog(PanelDialog.Screenshot),
+            resolveLongPressAction(PanelTile.SCREENSHOT),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.Dialog(PanelDialog.ScreenRecord),
-            PanelRuntime.resolveLongPressAction(PanelTile.SCREEN_RECORD),
+            LongPressAction.Dialog(PanelDialog.ScreenRecord),
+            resolveLongPressAction(PanelTile.SCREEN_RECORD),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.Dialog(PanelDialog.InstantReplay),
-            PanelRuntime.resolveLongPressAction(PanelTile.INSTANT_REPLAY),
+            LongPressAction.Dialog(PanelDialog.InstantReplay),
+            resolveLongPressAction(PanelTile.INSTANT_REPLAY),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_LIGHTS, "Lights"),
-            PanelRuntime.resolveLongPressAction(PanelTile.AMBIENT_LIGHT),
+            LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_LIGHTS, "Lights"),
+            resolveLongPressAction(PanelTile.AMBIENT_LIGHT),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_APPEARANCE, "Appearance"),
-            PanelRuntime.resolveLongPressAction(PanelTile.THEME_MODE),
+            LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_APPEARANCE, "Appearance"),
+            resolveLongPressAction(PanelTile.THEME_MODE),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_FAN, "Fan"),
-            PanelRuntime.resolveLongPressAction(PanelTile.FAN_CONTROL),
+            LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_FAN, "Fan"),
+            resolveLongPressAction(PanelTile.FAN_CONTROL),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_OVERLAY, "Overlay"),
-            PanelRuntime.resolveLongPressAction(PanelTile.PERF_OVERLAY),
+            LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_OVERLAY, "Overlay"),
+            resolveLongPressAction(PanelTile.PERF_OVERLAY),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_SLEEP, "Sleep"),
-            PanelRuntime.resolveLongPressAction(PanelTile.SLEEP),
+            LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_SLEEP, "Sleep"),
+            resolveLongPressAction(PanelTile.SLEEP),
+        )
+        assertEquals(
+            LongPressAction.OpenAppExtra(PanelOverlayHost.EXTRA_OPEN_SLEEP, "Sleep"),
+            resolveLongPressAction(PanelTile.MANAGE_SLEEP),
+        )
+        assertEquals(
+            LongPressAction.OpenApp("com.tailscale.ipn", "Tailscale"),
+            resolveLongPressAction(PanelTile.TAILSCALE),
         )
         for (tile in listOf(
             PanelTile.PERFORMANCE_MODE,
@@ -96,28 +105,28 @@ class PanelRuntimeLongPressTest {
             PanelTile.REFRESH_RATE,
             PanelTile.CHARGING_SEPARATION,
         )) {
-            val action = PanelRuntime.resolveLongPressAction(tile) as PanelRuntime.LongPressAction.OpenAppExtra
+            val action = resolveLongPressAction(tile) as LongPressAction.OpenAppExtra
             assertEquals(PanelOverlayHost.EXTRA_OPEN_POWER_TUNE, action.extraKey)
         }
         assertEquals(
-            PanelRuntime.LongPressAction.SystemSettings(listOf(Settings.ACTION_WIFI_SETTINGS), "Wi-Fi settings"),
-            PanelRuntime.resolveLongPressAction(PanelTile.WIFI),
+            LongPressAction.SystemSettings(listOf(Settings.ACTION_WIFI_SETTINGS), "Wi-Fi settings"),
+            resolveLongPressAction(PanelTile.WIFI),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.SystemSettings(listOf(Settings.ACTION_BLUETOOTH_SETTINGS), "Bluetooth settings"),
-            PanelRuntime.resolveLongPressAction(PanelTile.BLUETOOTH),
+            LongPressAction.SystemSettings(listOf(Settings.ACTION_BLUETOOTH_SETTINGS), "Bluetooth settings"),
+            resolveLongPressAction(PanelTile.BLUETOOTH),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.SystemSettings(PanelRuntime.CAST_SETTINGS_ACTIONS, "Screen Cast settings"),
-            PanelRuntime.resolveLongPressAction(PanelTile.SCREEN_CAST),
+            LongPressAction.SystemSettings(CAST_SETTINGS_ACTIONS, "Screen Cast settings"),
+            resolveLongPressAction(PanelTile.SCREEN_CAST),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.SystemSettings(listOf(Settings.ACTION_SOUND_SETTINGS), "Sound settings"),
-            PanelRuntime.resolveLongPressAction(PanelTile.VIBRATION),
+            LongPressAction.SystemSettings(listOf(Settings.ACTION_SOUND_SETTINGS), "Sound settings"),
+            resolveLongPressAction(PanelTile.VIBRATION),
         )
         assertEquals(
-            PanelRuntime.LongPressAction.None,
-            PanelRuntime.resolveLongPressAction(PanelTile.CLEAR_MEMORY),
+            LongPressAction.None,
+            resolveLongPressAction(PanelTile.CLEAR_MEMORY),
         )
     }
 }

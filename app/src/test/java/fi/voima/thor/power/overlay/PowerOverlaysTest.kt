@@ -356,4 +356,36 @@ class PowerOverlaysTest {
         assertEquals("30", afterFresh.getValue("Avg").value)
         assertEquals("55°C", afterFresh.getValue("CPU temp").value)
     }
+
+    @Test fun overlayVisibilityCallbackTracksInGamePreviewAndStop() = runTest {
+        val visibleEvents = mutableListOf<Boolean>()
+        set(PowerSettings(overlay = true), game = null)
+        val o = PowerOverlays(
+            state, sample, banners,
+            writes = { writes += it },
+            windows = { _: @Composable () -> Unit -> FakeWindow().also { created += it } },
+            notice = { notices += it },
+            screen = { IntSize(1920, 1080) },
+            insetPx = 55,
+            gameName = { "Hades" },
+            clock = { testScheduler.currentTime },
+            onOverlayVisibleChanged = { visibleEvents += it },
+        )
+        o.start(CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+        assertEquals(emptyList<Boolean>(), visibleEvents)
+
+        // Game enters -> visible.
+        set(PowerSettings(overlay = true), game = GAME)
+        assertEquals(listOf(true), visibleEvents)
+
+        // Game leaves -> hidden.
+        set(PowerSettings(overlay = true), game = null)
+        assertEquals(listOf(true, false), visibleEvents)
+
+        // Preview on -> visible; stop -> hidden.
+        o.setPreview(true)
+        assertEquals(listOf(true, false, true), visibleEvents)
+        o.stop()
+        assertEquals(listOf(true, false, true, false), visibleEvents)
+    }
 }

@@ -57,27 +57,17 @@ class DisplayBlankingStateTest {
     @Test
     fun coverTapWakesOnlyAfterGracePeriodAndOnlyInDisplaysOffMode() {
         val off = DisplayBlankingState().withDisplaysOff(true, nowMs = 1_000L)
-        assertFalse(off.shouldWakeOnCoverTap(nowMs = 1_000L))
-        assertFalse(off.shouldWakeOnCoverTap(nowMs = 1_399L))
-        assertTrue(off.shouldWakeOnCoverTap(nowMs = 1_400L))
-        assertTrue(off.shouldWakeOnCoverTap(nowMs = 5_000L))
-
-        // Normal single-screen blanking must NOT wake on a cover tap or button input.
-        val singleScreen = DisplayBlankingState(displayMode = ThorSystemControls.DISPLAY_MODE_TOP_ONLY)
-        assertFalse(singleScreen.shouldWakeOnCoverTap(nowMs = 10_000L))
-        assertFalse(singleScreen.shouldWakeOnInput(nowMs = 10_000L))
-    }
-
-    @Test
-    fun hardwareButtonInputRespectsGracePeriodAndOnlyWakesInDisplaysOffMode() {
-        val off = DisplayBlankingState().withDisplaysOff(true, nowMs = 2_000L)
-        assertFalse(off.shouldWakeOnInput(nowMs = 2_000L))
-        assertFalse(off.shouldWakeOnInput(nowMs = 2_399L))
-        assertTrue(off.shouldWakeOnInput(nowMs = 2_400L))
-        assertTrue(off.shouldWakeOnInput(nowMs = 10_000L))
+        assertFalse(off.shouldWakeOnInput(nowMs = 1_000L))
+        assertFalse(off.shouldWakeOnInput(nowMs = 1_399L))
+        assertTrue(off.shouldWakeOnInput(nowMs = 1_400L))
+        assertTrue(off.shouldWakeOnInput(nowMs = 5_000L))
 
         val awake = off.withDisplaysOff(false, nowMs = 2_500L)
         assertFalse(awake.shouldWakeOnInput(nowMs = 10_000L))
+
+        // Normal single-screen blanking must NOT wake on a cover tap or button input.
+        val singleScreen = DisplayBlankingState(displayMode = ThorSystemControls.DISPLAY_MODE_TOP_ONLY)
+        assertFalse(singleScreen.shouldWakeOnInput(nowMs = 10_000L))
     }
 
     @Test
@@ -85,7 +75,7 @@ class DisplayBlankingStateTest {
         val first = DisplayBlankingState().withDisplaysOff(true, nowMs = 1_000L)
         val second = first.withDisplaysOff(true, nowMs = 1_350L)
         assertEquals(1_000L, second.displaysOffSinceMs)
-        assertTrue(second.shouldWakeOnCoverTap(nowMs = 1_400L))
+        assertTrue(second.shouldWakeOnInput(nowMs = 1_400L))
     }
 
     @Test

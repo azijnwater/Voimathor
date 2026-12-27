@@ -84,8 +84,9 @@ class DebugReceiver : BroadcastReceiver() {
                         host.tiles.value.entries.joinToString(" | ") { (id, t) -> "${id.key}=${t.label}${if (t.active) "*" else ""}" }
                     }
                     "sleep" -> fi.voima.thor.sleep.VoimaSleep.status(context).let {
-                        "summary=${fi.voima.thor.sleep.VoimaSleep.summary(context)} wifi=${it.switches.wifi} bt=${it.switches.bluetooth} " +
-                            "saver=${it.switches.batterySaver} lid=${it.capabilities.lidFound} saverControl=${it.capabilities.batterySaverControl} " +
+                        val sw = fi.voima.thor.sleep.VoimaSleep.switchStates(context)
+                        "summary=${fi.voima.thor.sleep.VoimaSleep.summary(context)} wifi=${sw.wifi} bt=${sw.bluetooth} " +
+                            "saver=${sw.batterySaver} lid=${it.capabilities.lidFound} saverControl=${it.capabilities.batterySaverControl} " +
                             "restore=${it.pendingRestore} last=${it.log.firstOrNull()?.let { g -> "${g.kind} ${g.steps}" }}"
                     }
                     "bugreport" -> fi.voima.thor.ui.screens.BugReport.read(context).let { text ->

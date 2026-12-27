@@ -24,8 +24,8 @@ import fi.voima.thor.core.ButtonPress
  * The helper's line format. A line is tab-separated fields. Inside a field, `\` `tab` `newline` and `CR` are written
  * as `\\` `\t` `\n` `\r`; a field that is exactly `\N` is null.
  *
- * Requests (app to helper) are answered in order by one line starting `ok` or `err`. The helper also sends two
- * unsolicited lines at any time between replies: `combo`, `chord <code>...`, `held <id>` and `pressed <code>...`.
+ * Requests (app to helper) are answered in order by one line starting `ok` or `err`. The helper also sends unsolicited
+ * lines at any time between replies ([HelperPush]): `held <id>`, `began <id>` and `pressed <code>...`.
  */
 object Wire {
     const val OK = "ok"
@@ -141,8 +141,10 @@ object Wire {
 
 class ProtocolException(message: String) : Exception(message)
 
-/** Who holds the helper. The helper hands back each owner that has sent it a request. */
-/** Input is the controller shortcuts: they hold the helper for its button reader alone, so they work without power. */
+/**
+ * Who holds the helper. The helper hands back each owner that has sent it a request. Input is the controller shortcuts:
+ * they hold the helper for its button reader alone, so they work without power.
+ */
 enum class HelperOwner(val wire: String) { POWER("power"), LIGHTS("lights"), INPUT("input") }
 
 /** What the app asks the helper. Each has one reply line. */
@@ -152,7 +154,7 @@ sealed interface Request {
         get() = when (this) {
             Ping, is Read, is Shell, is Release, LightsStats, GameIdentity -> null
             is LightsLook, is LightsInputs, LightsStop, is LightsPut, is LightsLedger -> HelperOwner.LIGHTS
-            is Holds, is Heard, is Live, is Key, is Press, is Pass, is HomeLock -> HelperOwner.INPUT
+            is Holds, is Heard, is Live, is Key, is Press, is Pass, is HomeLock, FocusedDisplay -> HelperOwner.INPUT
             else -> HelperOwner.POWER
         }
 
@@ -164,7 +166,7 @@ sealed interface Request {
     /** Play [look] from [startMs] (`elapsedRealtime`), with the charging beat when [beat]. Replaces what plays. */
     data class LightsLook(val look: Look, val startMs: Long, val beat: Boolean) : Request
 
-    data class LightsInputs(val batteryPercent: Int, val charging: Boolean) : Request
+    data class LightsInputs(val batteryPercent: Int, val charging: Boolean, val brightness: String?, val sticks: String?) : Request
 
     /** Stop playing and write nothing more. No restore. */
     data object LightsStop : Request
@@ -172,7 +174,7 @@ sealed interface Request {
     /** One write of a shared light key; a null value deletes it. */
     data class LightsPut(val key: String, val value: String?) : Request
 
-    /** Reply: the player's [fi.voima.thor.lights.PlayerStats] as three fields. */
+    /** Reply: the player's [fi.voima.thor.lights.PlayerStats] as four fields. */
     data object LightsStats : Request
 
     /** The lights ledger the helper's own hand-back restores. */
@@ -201,6 +203,9 @@ sealed interface Request {
 
     /** Press and let go of an Android key, as the button would, on the display in use. */
     data class Key(val keyCode: Int) : Request
+
+    /** Reply: the id of the display in use, where [Key] would go. */
+    data object FocusedDisplay : Request
 
     /** The buttons the app hears of before the system does. They come as [Press], and not from the gamepad's own node. */
     data class Heard(val codes: Set<Int>) : Request
@@ -242,7 +247,7 @@ sealed interface Request {
             Ping -> listOf("ping")
             is Release -> listOf("release", who.wire)
             is LightsLook -> listOf("lights-look") + LightsCodec.look(look) + listOf("$startMs", flag(beat))
-            is LightsInputs -> listOf("lights-inputs", "$batteryPercent", flag(charging))
+            is LightsInputs -> listOf("lights-inputs", "$batteryPercent", flag(charging), brightness, sticks)
             LightsStop -> listOf("lights-stop")
             is LightsPut -> listOf("lights-put", key, value)
             is LightsLedger -> listOf("lights-ledger") + LightsCodec.ledger(ledger)
@@ -254,6 +259,7 @@ sealed interface Request {
             is Fan -> listOf("fan", duty?.toString() ?: VENDOR)
             is Ledger -> listOf("ledger") + LedgerCodec.fields(state)
             is Key -> listOf("key", keyCode.toString())
+            FocusedDisplay -> listOf("focused-display")
             is Heard -> listOf("heard") + codes.sorted().map { it.toString() }
             is Press -> listOf("press", code.toString(), flag(down))
             is Pass -> listOf("pass", code.toString(), flag(down))
@@ -296,7 +302,10 @@ sealed interface Request {
                 "ping" -> Ping
                 "release" -> Release(HelperOwner.entries.firstOrNull { it.wire == arg(0) } ?: throw ProtocolException("unknown owner ${arg(0)}"))
                 "lights-look" -> LightsLook(LightsCodec.look(args), long(LightsCodec.LOOK_FIELDS), flag(LightsCodec.LOOK_FIELDS + 1))
-                "lights-inputs" -> LightsInputs(int(0), flag(1))
+                "lights-inputs" -> {
+                    if (args.size != 4) throw ProtocolException("bad lights inputs")
+                    LightsInputs(int(0), flag(1), args[2], args[3])
+                }
                 "lights-stop" -> LightsStop
                 "lights-put" -> LightsPut(arg(0), args.getOrElse(1) { throw ProtocolException("missing argument 2") })
                 "lights-ledger" -> LightsLedger(LightsCodec.ledger(args))
@@ -309,6 +318,7 @@ sealed interface Request {
                 "heard" -> Heard(args.indices.map { int(it) }.toSet())
                 "holds" -> Holds(args.map { combo(it) })
                 "key" -> Key(int(0))
+                "focused-display" -> FocusedDisplay
                 "press" -> Press(int(0), flag(1))
                 "pass" -> Pass(int(0), flag(1))
                 "live" -> Live(flag(0))
@@ -467,12 +477,12 @@ internal object LightsCodec {
         return LightsLedger(colourRecorded = flag(f[0]), colourBefore = f[1])
     }
 
-    fun stats(s: PlayerStats): List<String?> = listOf("${s.fps}", s.lastWriteAt?.toString(), "${s.writesLastMinute}")
+    fun stats(s: PlayerStats): List<String?> = listOf("${s.fps}", s.lastWriteAt?.toString(), "${s.writesLastMinute}", Request.flag(s.chip))
 
     fun stats(f: List<String?>): PlayerStats {
-        if (f.size != 3) throw ProtocolException("bad lights stats")
+        if (f.size != 4) throw ProtocolException("bad lights stats")
         fun int(s: String?) = s?.toIntOrNull() ?: throw ProtocolException("not a number: $s")
-        return PlayerStats(int(f[0]), f[1]?.let { it.toLongOrNull() ?: throw ProtocolException("not a number: $it") }, int(f[2]))
+        return PlayerStats(int(f[0]), f[1]?.let { it.toLongOrNull() ?: throw ProtocolException("not a number: $it") }, int(f[2]), flag(f[3]))
     }
 
     private fun flag(s: String?) = when (s) {

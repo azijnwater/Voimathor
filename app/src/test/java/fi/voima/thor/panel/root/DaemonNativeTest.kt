@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.security.MessageDigest
 import java.util.Properties
 import java.util.concurrent.TimeUnit
 
@@ -20,17 +21,40 @@ class DaemonNativeTest {
         assumeTrue("NDK clang++ for x86_64 Linux hosts not found", clang != null)
 
         val source = File("src/test/cpp/voima_panel_daemon_test.cpp").absoluteFile
-        val binary = File("build/tmp/daemonNativeTest/voima_panel_daemon_test").absoluteFile
-        binary.parentFile.mkdirs()
+        val cacheDir = File("build/tmp/daemonNativeTest").absoluteFile.apply { mkdirs() }
+        val key = sourceHash(clang!!.path)
+        val binary = File(cacheDir, "voima_panel_daemon_test_$key")
 
-        val build = run(
-            listOf(clang!!.path, "-std=c++17", "-static", "-fno-exceptions", "-fno-rtti", "-w", "-o", binary.path, source.path),
-            timeoutSeconds = 180,
-        )
-        assertEquals("native test build failed:\n${build.second}", 0, build.first)
+        if (!binary.canExecute()) {
+            val tmp = File(cacheDir, "voima_panel_daemon_test_$key.tmp")
+            val build = run(
+                listOf(clang.path, "-std=c++17", "-static", "-fno-exceptions", "-fno-rtti", "-w", "-o", tmp.path, source.path),
+                timeoutSeconds = 180,
+            )
+            assertEquals("native test build failed:\n${build.second}", 0, build.first)
+            if (!tmp.renameTo(binary)) {
+                tmp.copyTo(binary, overwrite = true)
+                binary.setExecutable(true)
+                tmp.delete()
+            }
+            cacheDir.listFiles()?.filter { it.name.startsWith("voima_panel_daemon_test_") && it != binary }?.forEach { it.delete() }
+        }
 
         val result = run(listOf(binary.path), timeoutSeconds = 120)
         assertEquals("native daemon tests failed:\n${result.second}", 0, result.first)
+    }
+
+    private fun sourceHash(clangPath: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(clangPath.toByteArray())
+        listOf(File("src/main/cpp"), File("src/test/cpp"))
+            .flatMap { dir -> dir.listFiles()?.filter { it.isFile && (it.name.endsWith(".cpp") || it.name.endsWith(".h")) }.orEmpty() }
+            .sortedBy { it.path }
+            .forEach { f ->
+                digest.update(f.name.toByteArray())
+                digest.update(f.readBytes())
+            }
+        return digest.digest().joinToString("") { "%02x".format(it) }.take(16)
     }
 
     private fun run(command: List<String>, timeoutSeconds: Long): Pair<Int, String> {

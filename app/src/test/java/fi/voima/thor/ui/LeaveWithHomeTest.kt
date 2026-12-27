@@ -16,6 +16,7 @@ import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.ui.screens.ShortcutsScreen
 import fi.voima.thor.ui.power.OverlayPage
 import fi.voima.thor.ui.theme.VoimaTheme
+import fi.voima.thor.waitUntil
 import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,14 +41,8 @@ class LeaveWithHomeTest {
         rule.waitForIdle()
     }
 
-    private fun until(what: String, done: () -> Boolean) {
-        val end = System.nanoTime() + 5_000_000_000L
-        while (!done()) {
-            assertTrue("timed out waiting for $what", System.nanoTime() < end)
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
-            Thread.sleep(10)
-        }
-    }
+    private fun until(what: String, done: () -> Boolean) =
+        waitUntil(what, between = { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)) }, done = done)
 
     @Test fun recordingAShortcutStopsWithTheWindow() {
         ControllerShortcuts.installForTest(ctx)

@@ -45,6 +45,7 @@ class LightsHost(context: Context) {
         now = SystemClock::elapsedRealtime,
         supported = Thor.supported() && VendorFirmware.of(app).hasLights(),
         setupDone = { VoimaSettings.get(app).value.onboardingDone },
+        runOf = { pkg -> RootClient.shared.run("pidof ${RootClient.quote(pkg)}")?.trim()?.ifEmpty { null } },
     )
 
     init {
@@ -164,7 +165,8 @@ class ClientLightsHelper(private val client: HelperClient) : LightsHelper {
     }
     override fun connected() = client.connected()
     override fun look(look: Look, startMs: Long, beat: Boolean) = client.lightsLook(look, startMs, beat)
-    override fun inputs(batteryPercent: Int, charging: Boolean) = client.lightsInputs(batteryPercent, charging)
+    override fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?) =
+        client.lightsInputs(batteryPercent, charging, brightness, sticks)
     override fun stopPlaying() = client.lightsStop()
     override fun put(key: String, value: String?) = client.lightsPut(key, value)
     override fun ledger(ledger: LightsLedger) = client.lightsLedger(ledger)

@@ -11,7 +11,9 @@ import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.ShortcutAction
 import fi.voima.thor.core.ShortcutPick
 import fi.voima.thor.core.Thor
+import fi.voima.thor.dual.ShortcutActions
 import fi.voima.thor.panel.overlay.PanelOverlayHost
+import fi.voima.thor.waitUntil
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,6 +57,7 @@ class LockScreenPanelTest {
     }
 
     @After fun stop() {
+        PanelRuntime.statusPollIntervalMs = PanelRuntime.STATUS_POLL_INTERVAL_MS
         runtime.hwDoublePressAction = null
         lock(false)
         controller.destroy()
@@ -72,14 +75,17 @@ class LockScreenPanelTest {
 
     private fun send(action: String) = service.onStartCommand(Intent(ctx, ThorPanelService::class.java).setAction(action), 0, 1)
 
+    private fun aynButton(down: Boolean, long: Boolean = false) {
+        service.onStartCommand(
+            Intent(ctx, ThorPanelService::class.java).setAction(ThorPanelService.ACTION_HARDWARE_KEY)
+                .putExtra(ThorPanelService.EXTRA_KEY_ACTION_DOWN, down)
+                .putExtra(ThorPanelService.EXTRA_KEY_IS_LONG_PRESS, long),
+            0, 1,
+        )
+    }
+
     private fun press() {
-        for (down in listOf(true, false)) {
-            service.onStartCommand(
-                Intent(ctx, ThorPanelService::class.java).setAction(ThorPanelService.ACTION_HARDWARE_KEY)
-                    .putExtra(ThorPanelService.EXTRA_KEY_ACTION_DOWN, down),
-                0, 1,
-            )
-        }
+        for (down in listOf(true, false)) aynButton(down)
         shadowOf(Looper.getMainLooper()).idle()
     }
 
@@ -204,6 +210,57 @@ class LockScreenPanelTest {
         assertEquals(emptySet<String>(), opened)
     }
 
+    /** As AYN's mapping service asks. True when the system doesn't get the press. */
+    private fun home(): Boolean {
+        val onButton = ThorPanelService::class.java.getDeclaredMethod("onButton", String::class.java, Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+        val kept = onButton.invoke(service, "HOME", true) as Boolean
+        onButton.invoke(service, "HOME", false)
+        pass(1_000)
+        return kept
+    }
+
+    @Test fun homeLeavesSetupAndClosesThePanelElsewhere() {
+        try {
+            runtime.setSetupPreviewMode(true)
+            runtime.setupInFront = true
+            pass(1_000)
+            assertTrue(panelUp)
+            assertFalse("in setup the system gets it", home())
+            assertTrue(panelUp)
+            assertTrue("setup still has the bottom screen", runtime.setupPreviewActive.value)
+
+            press()
+            pass(1_000)
+            assertTrue("the player's own panel is open", runtime.panelOverSetup.value)
+            assertTrue("Home closes it", home())
+            assertFalse(runtime.panelOverSetup.value)
+            assertTrue("setup's part is below", panelUp && runtime.setupPreviewActive.value)
+
+            // Voima waits below while an Android page for a permission covers setup.
+            runtime.setupInFront = false
+            assertTrue("setup isn't in front", home())
+            assertFalse(panelUp)
+        } finally {
+            runtime.setupInFront = false
+            runtime.setSetupPreviewMode(false)
+        }
+    }
+
+    /** With one screen in setup, the panel is the player's own. */
+    @Test fun homeClosesThePanelInASetupWithoutTheBottomScreen() {
+        runtime.setupInFront = true
+        try {
+            press()
+            pass(1_000)
+            assertTrue(panelUp)
+            assertTrue(home())
+            assertFalse(panelUp)
+        } finally {
+            runtime.setupInFront = false
+        }
+    }
+
     /** Unlocking brings the app's window back before Android says the lock screen is gone. */
     @Test fun thePanelTheAppAskedForWaitsForTheUnlock() {
         lock(true)
@@ -223,16 +280,16 @@ class LockScreenPanelTest {
         assertFalse("screen off", panelUp)
 
         pass(1_000)
-        press()
-        assertTrue(panelUp)
-        lock(true)
-        val end = System.nanoTime() + 10_000_000_000L
-        // The check runs on a background thread, every 2 s of real time.
-        while (panelUp && System.nanoTime() < end) {
-            Thread.sleep(50)
-            pass(50)
+        PanelRuntime.statusPollIntervalMs = 50L
+        try {
+            press()
+            assertTrue(panelUp)
+            lock(true)
+            // The check runs on a background thread; shortened here so the test doesn't wait 2 s.
+            waitUntil("the panel to close on the lock screen", pollMs = 20, between = { pass(20) }) { !panelUp }
+        } finally {
+            PanelRuntime.statusPollIntervalMs = PanelRuntime.STATUS_POLL_INTERVAL_MS
         }
-        assertFalse("locked with the screen on", panelUp)
         lock(false)
         press()
         assertTrue("one press opens it again", panelUp)
@@ -254,6 +311,31 @@ class LockScreenPanelTest {
         press()
         assertTrue("the service runs, so the first press works", panelUp)
         assertTrue("and it comes back after the next crash", OverlayMemory.takeRestore(ctx))
+    }
+
+    /** The displays go dark while the button is still down, so its release belongs to the dark screens. */
+    @Test fun afterAHoldThatTurnsBothScreensOffTheNextPressOpensThePanel() {
+        val before = runtime.onShortcutAction
+        ShortcutActions.install(ctx)
+        runtime.hwHoldAction = ShortcutPick(ShortcutAction.SCREENS_OFF)
+        try {
+            aynButton(down = true)
+            aynButton(down = true, long = true)
+            assertTrue(runtime.displaysOff.value)
+            aynButton(down = false)
+            assertTrue("the release leaves them off", runtime.displaysOff.value)
+            // What a touch does.
+            runtime.onRequestDisplaysOff!!(false)
+            pass(1_000)
+            assertFalse(runtime.displaysOff.value)
+            assertFalse(panelUp)
+            press()
+            assertTrue("the first press", panelUp)
+        } finally {
+            runtime.onRequestDisplaysOff!!(false)
+            runtime.hwHoldAction = ShortcutPick(ShortcutAction.BOTTOM_SCREEN)
+            runtime.onShortcutAction = before
+        }
     }
 
     @Test fun otherActionsOfTheButtonStillRun() {

@@ -11,12 +11,12 @@ import fi.voima.thor.panel.model.PanelTile
 import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.xmlpull.v1.XmlPullParser
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -24,29 +24,11 @@ class WordsTest {
     private val app: Context get() = ApplicationProvider.getApplicationContext()
     private val placeholder = Regex("""%\d+\$[a-z]|%[a-z]""")
 
-    private fun texts(locale: Locale): Map<String, String> {
-        val r = app.createConfigurationContext(Configuration(app.resources.configuration).apply { setLocale(locale) }).resources
-        return R.string::class.java.fields.filter { r.getResourcePackageName(it.getInt(null)) == app.packageName }
-            .associate { it.name to r.getString(it.getInt(null)) }
-    }
-
-    /** A placeholder lost in translation crashes or hides a number. Chinese may drop an English-only word such as it/them. */
-    @Test fun chineseFillsInNothingEnglishDoesNot() {
-        val english = texts(Locale.ENGLISH)
-        val wrong = texts(Locale.SIMPLIFIED_CHINESE).filter { (name, text) ->
-            !placeholder.findAll(english.getValue(name)).map { it.value }.toSet()
-                .containsAll(placeholder.findAll(text).map { it.value }.toSet())
-        }
-        assertTrue("$wrong", wrong.isEmpty())
-    }
-
-    @Test fun theSleepLogHasTheSameLinesInBothLanguages() {
-        fun lines(locale: Locale) = app.createConfigurationContext(Configuration(app.resources.configuration).apply { setLocale(locale) })
-            .resources.getStringArray(R.array.sleep_log).toList()
-        val english = lines(Locale.ENGLISH)
-        val chinese = lines(Locale.SIMPLIFIED_CHINESE)
-        assertEquals(english.size, chinese.size)
-        assertEquals(english.map { l -> placeholder.findAll(l).map { it.value }.toList() }, chinese.map { l -> placeholder.findAll(l).map { it.value }.toList() })
+    @Test fun theListsHaveTheSameLinesInEveryLanguage() = listOf(R.array.sleep_log, R.array.power_problems, R.array.update_problems).forEach { list ->
+        fun lines(language: AppLanguage) = app.createConfigurationContext(Configuration(app.resources.configuration).apply { setLocale(Locale.forLanguageTag(language.tag)) })
+            .resources.getStringArray(list).map { l -> placeholder.findAll(l).map { it.value }.sorted().toList() }
+        val english = lines(AppLanguage.ENGLISH)
+        AppLanguage.entries.filter { it != AppLanguage.SYSTEM }.forEach { assertEquals(it.name, english, lines(it)) }
     }
 
     @Test fun textFollowsTheLanguageWithoutARestart() {
@@ -87,18 +69,56 @@ class WordsTest {
         assertEquals(tile, PanelTile.SLEEP.defaultLabel)
     }
 
+    /** Android picks the form by the language asked for, also when the text it finds is English. */
+    @Test fun englishCountsTheEnglishWayOnAThorInALanguageTheAppLacks() {
+        val lacking = listOf("ja", "ru", "th", "uk").filter { AppLanguage.of(it) == AppLanguage.SYSTEM }
+        val counted = lacking.associateWith { tag ->
+            RuntimeEnvironment.setQualifiers("+$tag")
+            (app as android.app.Application).onConfigurationChanged(app.resources.configuration)
+            assertEquals(tag, Words.language.value.substringBefore('-'))
+            listOf(1, 2, 21).map { plural(R.plurals.apps, it) }
+        }
+        assertEquals(lacking.associateWith { listOf("1 app", "2 apps", "21 apps") }, counted)
+    }
+
     @Test fun languageTagsFindTheirLanguage() {
         assertEquals(AppLanguage.CHINESE, AppLanguage.of("zh-Hans-CN"))
         assertEquals(AppLanguage.ENGLISH, AppLanguage.of("en-GB"))
         assertEquals(AppLanguage.SYSTEM, AppLanguage.of(""))
-        assertEquals(AppLanguage.SYSTEM, AppLanguage.of("ru"))
-        assertEquals("a language the app doesn't have shows English", AppLanguage.ENGLISH, AppLanguage.shown("ru"))
+        assertEquals(AppLanguage.SYSTEM, AppLanguage.of("cy"))
+        assertEquals("a language the app doesn't have shows English", AppLanguage.ENGLISH, AppLanguage.shown("cy"))
     }
 
-    @Test fun pickedLanguageIsKept() {
-        AppLanguage.pick(app, AppLanguage.CHINESE)
-        assertEquals(AppLanguage.CHINESE, AppLanguage.picked(app))
-        AppLanguage.pick(app, AppLanguage.SYSTEM)
-        assertEquals(AppLanguage.SYSTEM, AppLanguage.picked(app))
+    @Test fun localesConfigMatchesAppLanguage() {
+        val tags = mutableSetOf<String>()
+        val xml = app.resources.getXml(R.xml.locales_config)
+        try {
+            var event = xml.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && xml.name == "locale") {
+                    val name = xml.getAttributeValue("http://schemas.android.com/apk/res/android", "name")
+                    if (!name.isNullOrEmpty()) tags += name
+                }
+                event = xml.next()
+            }
+        } finally {
+            xml.close()
+        }
+        val expected = AppLanguage.entries.filter { it != AppLanguage.SYSTEM }.map { it.tag }.toSet()
+        assertEquals(expected, tags)
+    }
+
+    @Test fun englishAndChineseResourcesResolve() {
+        fun resourcesFor(locale: Locale) =
+            app.createConfigurationContext(Configuration(app.resources.configuration).apply { setLocale(locale) }).resources
+
+        val en = resourcesFor(Locale.ENGLISH)
+        val zh = resourcesFor(Locale.SIMPLIFIED_CHINESE)
+
+        assertEquals("Voimathor", en.getString(R.string.app_name))
+        assertEquals("Follow system", en.getString(R.string.follow_system))
+        assertEquals("跟随系统", zh.getString(R.string.follow_system))
+        assertNotEquals(en.getStringArray(R.array.sleep_log).first(), zh.getStringArray(R.array.sleep_log).first())
+        assertNotEquals(en.getStringArray(R.array.power_problems).first(), zh.getStringArray(R.array.power_problems).first())
     }
 }

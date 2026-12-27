@@ -116,8 +116,10 @@ class HelpersOffMainTest {
     /** Both helpers up and registered, asked for off the main thread as the service does. */
     private fun runtimeWithHelpers(): PanelRuntime {
         RootClient.shared.transport = RootTransport { command ->
-            // Tests before this one leave retries for the Wi-Fi logger behind, up to 35 s long.
-            if ("cnss_diag" !in command) shells += command
+            // Tests before this one leave retries behind: for the Wi-Fi logger, up to 35 s long, and for a helper that ran
+            // from their own data folder.
+            val leftBehind = "cnss_diag" in command || ("helper.sh" in command && ctx.filesDir.path !in command)
+            if (!leftBehind) shells += command
             if ("worker" in command) PanelWorkerClient.onBinderReceived(Worker())
             null
         }
@@ -167,20 +169,23 @@ class HelpersOffMainTest {
             shells.clear()
             act()
             val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ms)
+            // The panel asks for its readings on its own threads, by the real clock.
             while (System.nanoTime() < end) {
                 shadowOf(Looper.getMainLooper()).idle()
-                Thread.sleep(20)
+                Thread.sleep(15)
             }
         }
-        during(2_500) {
-            runtime.prepareForOverlayOpen(forcedTab = 1)
-            runtime.onOverlayVisibilityChanged(true)
+        asked.clear()
+        shells.clear()
+        runtime.prepareForOverlayOpen(forcedTab = 1)
+        runtime.onOverlayVisibilityChanged(true)
+        fi.voima.thor.waitUntil("panel readings", seconds = 5, pollMs = 15, between = shadowOf(Looper.getMainLooper())::idle) {
+            "READ_FILES_BATCH" in asked && "TX_GET_GAME_FPS" in asked
         }
-        assertTrue("no readings: $asked", "READ_FILES_BATCH" in asked && "TX_GET_GAME_FPS" in asked)
         assertEquals(emptyList<String>(), shells.toList())
 
-        during(700) { runtime.onOverlayVisibilityChanged(false) }
-        during(2_000) {}
+        during(250) { runtime.onOverlayVisibilityChanged(false) }
+        during(500) {}
         assertEquals(emptyList<String>(), asked.toList() + shells)
     }
 

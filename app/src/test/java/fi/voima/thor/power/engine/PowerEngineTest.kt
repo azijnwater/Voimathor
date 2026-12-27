@@ -6,13 +6,26 @@ import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.FanNodes
 import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.device.ProcStat
 import fi.voima.thor.power.device.Step
 import fi.voima.thor.power.device.statements
 import fi.voima.thor.core.helper.HelperStatus
+import fi.voima.thor.power.facade.BatteryNow
+import fi.voima.thor.power.facade.BatteryThermal
+import fi.voima.thor.power.facade.SamplePaths
+import fi.voima.thor.power.facade.SampleTimer
+import fi.voima.thor.power.facade.Sampler
+import fi.voima.thor.power.facade.UsbInput
 import fi.voima.thor.power.store.FanStyle
 import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.GameSettings
 import fi.voima.thor.power.store.PowerStore
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -1098,5 +1111,273 @@ class PowerEngineTest {
         port.up(2)
         loop.runReady()
         assertEquals("late preview while stopped must be ignored", normalFan, engine.desired.value?.fan)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun sampleTimerIsSuppressedWhileEngineTicksAndRestartsWhenEngineStops() = runTest {
+        var timerWakeups = 0
+        val countingLoop = object : PowerLoop {
+            override fun schedule(delayMs: Long, task: () -> Unit): () -> Unit =
+                loop.schedule(delayMs) {
+                    if (delayMs > 0) timerWakeups++
+                    task()
+                }
+        }
+        val paths = SamplePaths.resolve(port.fs)
+        var helperReads = 0
+        val sampler = Sampler(
+            paths = { paths },
+            helper = { req -> helperReads++; req.map { port.fs.read(it).orEmpty() } },
+            direct = { req -> req.map { "" } },
+            battery = { BatteryNow(80, -1_500_000, 4_000, plugged = false) },
+            thermal = { 0 },
+            fps = { 60.0 },
+            now = { loop.now },
+        )
+        val e = PowerEngine(
+            store, port, port.fs, sampler, countingLoop, wake,
+            vendorFanMode = { port.settings["fan_mode"]?.toIntOrNull() },
+            vendorPerfMode = { port.settings["performance_mode"]?.toIntOrNull() },
+            now = { loop.now },
+        )
+        val sampleTimer = SampleTimer(countingLoop, sampler, engineTicking = { e.ticking.value })
+        val screenOn = MutableStateFlow(true)
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val timerJob = backgroundScope.launch(dispatcher) {
+            sampler.needsTimer(screenOn, e.ticking).collect { want -> countingLoop.post { sampleTimer.setRunning(want) } }
+        }
+        val overlayJob = backgroundScope.launch(dispatcher) { sampler.sample.collect {} }
+
+        try {
+            // Start engine with helper connected: engine.ticking becomes true and suppresses sampleTimer.
+            e.start(run = true, screenOn = true)
+            loop.runReady()
+            port.up(1)
+            loop.runReady()
+            runCurrent()
+            loop.runReady()
+            assertTrue(e.ticking.value)
+
+            timerWakeups = 0
+            helperReads = 0
+            loop.advance(30_000)
+            assertEquals("only PowerEngine.tick() should fire over 30 s (not duplicate sampleTimer)", 30, timerWakeups)
+            assertEquals(30, helperReads)
+
+            // Helper drops: engine stops ticking and sampleTimer immediately takes over.
+            port.status(HelperStatus.NotRunning("down"))
+            loop.runReady()
+            runCurrent()
+            loop.runReady()
+            assertFalse(e.ticking.value)
+
+            timerWakeups = 0
+            helperReads = 0
+            loop.advance(5_000)
+            assertEquals("sampleTimer must keep 1 Hz readings running while helper is down", 5, timerWakeups)
+            assertEquals(5, helperReads)
+
+            // Helper returns: engine resumes ticking and sampleTimer stops again.
+            port.up(2)
+            loop.runReady()
+            runCurrent()
+            loop.runReady()
+            assertTrue(e.ticking.value)
+
+            timerWakeups = 0
+            loop.advance(5_000)
+            assertEquals("sampleTimer must yield back to PowerEngine.tick()", 5, timerWakeups)
+
+            // Manage power off: engine stops ticking and sampleTimer restarts immediately.
+            e.setRun(false)
+            loop.runReady()
+            runCurrent()
+            loop.runReady()
+            assertFalse(e.ticking.value)
+
+            timerWakeups = 0
+            loop.advance(5_000)
+            assertEquals("sampleTimer must run when Manage power is off", 5, timerWakeups)
+
+            // Screen off stops sampleTimer as well.
+            screenOn.value = false
+            e.setScreen(false)
+            runCurrent()
+            loop.runReady()
+
+            timerWakeups = 0
+            loop.advance(5_000)
+            assertEquals(0, timerWakeups)
+        } finally {
+            overlayJob.cancel()
+            timerJob.cancel()
+        }
+    }
+
+    @Test fun powerEngineCallsReadThermalWhileScreenOffAndReadWhileScreenOn() {
+        var fullReads = 0
+        var thermalReads = 0
+        val countingSensors = object : Sensors {
+            override fun read(): Readings {
+                fullReads++
+                return readings
+            }
+            override fun readThermal(): Readings {
+                thermalReads++
+                return readings
+            }
+        }
+        val e = PowerEngine(
+            store, port, port.fs, countingSensors, loop, wake,
+            vendorFanMode = { port.settings["fan_mode"]?.toIntOrNull() }, now = { loop.now },
+        )
+        store.setFanMode(FanMode.QUIET)
+        e.start(run = true, screenOn = true)
+        loop.runReady()
+        port.up(1)
+        loop.runReady()
+
+        repeat(3) { tick() }
+        assertEquals(3, fullReads)
+        assertEquals(0, thermalReads)
+
+        e.setScreen(false)
+        loop.runReady()
+        assertEquals(3, fullReads)
+        assertEquals(1, thermalReads)
+
+        repeat(5) { loop.advance(PowerEngine.CHECK_MS) }
+        e.checkFan()
+        loop.runReady()
+        assertEquals(3, fullReads)
+        assertEquals(7, thermalReads)
+
+        e.setScreen(true)
+        loop.runReady()
+        tick()
+        assertEquals(4, fullReads)
+        assertEquals(7, thermalReads)
+    }
+
+    @Test fun screenOffChecksOnBypassPowerUseThermalOnlyReadsAndPreserveSafetyGuard() {
+        port.fs.files["/sys/class/thermal/thermal_zone0/type"] = "cpu-0-0"
+        port.fs.files["/sys/class/thermal/thermal_zone1/type"] = "gpuss-0"
+        port.fs.files["/sys/class/thermal/thermal_zone2/type"] = "battery"
+        port.fs.files["/sys/class/thermal/thermal_zone3/type"] = "xo-therm"
+        port.fs.files["/sys/class/thermal/thermal_zone0/temp"] = "42000"
+        port.fs.files["/sys/class/thermal/thermal_zone1/temp"] = "40000"
+        port.fs.files["/sys/class/thermal/thermal_zone2/temp"] = "29000"
+        port.fs.files["/sys/class/thermal/thermal_zone3/temp"] = "38000"
+        port.fs.files["$gpu/gpu_busy_percentage"] = "25 %"
+        port.fs.files[FanNodes.DUTY] = "15000"
+        port.fs.files[ProcStat.PATH] = "cpu  100 0 50 850 0 0 0 0\ncpu0 50 0 25 425 0 0 0 0\n"
+        port.fs.files[UsbInput.CURRENT] = "1500000"
+        port.fs.files[UsbInput.VOLTAGE] = "5000000"
+
+        val samplePaths = SamplePaths.resolve(port.fs)
+        val guardLock = FakeWakeLock()
+        val alarmDelays = mutableListOf<Long>()
+        val alarm = object : CheckAlarm {
+            override fun set(delayMs: Long) { alarmDelays += delayMs }
+            override fun cancel() = Unit
+        }
+
+        var helperRoundTrips = 0
+        var procStatReads = 0
+        var gpuBusyReads = 0
+        var fanDutyReads = 0
+        var usbInputRoundTrips = 0
+        var batteryCurrentIpcs = 0
+        val sampler = Sampler(
+            paths = { samplePaths },
+            helper = { req ->
+                helperRoundTrips++
+                if (req == UsbInput.PATHS) usbInputRoundTrips++
+                if (ProcStat.PATH in req) procStatReads++
+                if (req.any { it.endsWith("gpu_busy_percentage") }) gpuBusyReads++
+                if (FanNodes.DUTY in req) fanDutyReads++
+                req.map { port.fs.read(it).orEmpty() }
+            },
+            direct = { req -> req.map { "" } },
+            battery = {
+                batteryCurrentIpcs++
+                BatteryNow(percent = 100, currentUa = 0, voltageMv = 4_400, plugged = true, tempC = 29.0)
+            },
+            thermal = { 0 },
+            fps = { null },
+            now = { loop.now },
+            batteryThermal = { BatteryThermal(plugged = true, tempC = 29.0) },
+        )
+
+        val e = PowerEngine(
+            store, port, port.fs, sampler, loop, wake,
+            vendorFanMode = { port.settings["fan_mode"]?.toIntOrNull() },
+            vendorPerfMode = { port.settings["performance_mode"]?.toIntOrNull() },
+            now = { loop.now },
+            guardLock = guardLock,
+            alarm = alarm,
+        )
+        store.setFanMode(FanMode.QUIET)
+        e.start(run = true, screenOn = true)
+        loop.runReady()
+        port.up(1)
+        loop.runReady()
+        tick()
+        assertEquals(7.5, sampler.sample.value.watts!!, 1e-6)
+        assertEquals(25, sampler.sample.value.gpuBusy)
+
+        // Enter screen-off on bypass power (plugged at 100%) and run 20 scheduled screen-off checks (every 20 s).
+        e.setScreen(false)
+        loop.runReady()
+        helperRoundTrips = 0
+        procStatReads = 0
+        gpuBusyReads = 0
+        fanDutyReads = 0
+        usbInputRoundTrips = 0
+        batteryCurrentIpcs = 0
+        alarmDelays.clear()
+
+        repeat(20) { loop.advance(PowerEngine.CHECK_MS) }
+        assertEquals("20 thermal-only helper calls (vs 40 before)", 20, helperRoundTrips)
+        assertEquals(0, procStatReads)
+        assertEquals(0, gpuBusyReads)
+        assertEquals(0, fanDutyReads)
+        assertEquals(0, batteryCurrentIpcs)
+        assertEquals(0, usbInputRoundTrips)
+        assertEquals("alarm cadence must stay WAKE_MS on every check", List(20) { PowerEngine.WAKE_MS }, alarmDelays)
+
+        // Safety Rule #10: warm chip, GPU, battery zone, and board trigger identical ScreenOffGuard fan responses.
+        port.fs.files["/sys/class/thermal/thermal_zone0/temp"] = "65000"
+        loop.advance(PowerEngine.CHECK_MS)
+        assertEquals(FanNodes.duty(45, 50_000), port.fans.last())
+        assertTrue(guardLock.held)
+
+        port.fs.files["/sys/class/thermal/thermal_zone0/temp"] = "42000"
+        port.fs.files["/sys/class/thermal/thermal_zone1/temp"] = "105000"
+        loop.advance(PowerEngine.CHECK_MS)
+        assertEquals(FanNodes.duty(100, 50_000), port.fans.last())
+
+        port.fs.files["/sys/class/thermal/thermal_zone1/temp"] = "40000"
+        port.fs.files["/sys/class/thermal/thermal_zone2/temp"] = "44000"
+        loop.advance(PowerEngine.CHECK_MS)
+        assertEquals(FanNodes.duty(80, 50_000), port.fans.last())
+
+        port.fs.files["/sys/class/thermal/thermal_zone2/temp"] = "29000"
+        port.fs.files["/sys/class/thermal/thermal_zone3/temp"] = "74000"
+        loop.advance(PowerEngine.CHECK_MS)
+        assertEquals(FanNodes.duty(75, 50_000), port.fans.last())
+
+        // Wake 200 ms after a screen-off check: full screen-on read returns complete telemetry, never incomplete thermal-only sample.
+        port.fs.files["/sys/class/thermal/thermal_zone3/temp"] = "38000"
+        loop.advance(200)
+        e.setScreen(true)
+        loop.runReady()
+        val afterWake = sampler.take()
+        assertEquals(7.5, afterWake.watts!!, 1e-6)
+        assertEquals(25, afterWake.gpuBusy)
+        assertEquals(20, afterWake.fanPercent)
+        assertEquals(42, afterWake.cpuC)
+        assertEquals(38.0, afterWake.skinC!!, 1e-6)
+        assertTrue(afterWake.coreBusy.isEmpty())
     }
 }

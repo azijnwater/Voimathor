@@ -51,7 +51,6 @@ class SystemBackupResetUiTest {
         ctx = ApplicationProvider.getApplicationContext()
         VoimaSettings.resetForTest()
         ReplaySettings.resetForTest()
-        AppConfigResetter.resetAll(ctx)
     }
 
     @Test

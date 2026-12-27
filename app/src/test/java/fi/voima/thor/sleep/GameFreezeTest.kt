@@ -58,8 +58,14 @@ private class FakeFreezer(private val store: MemoryStore) : Freezer {
 
 private class Off : Switch {
     var on = true
+    /** What happens elsewhere while the switch takes its time. */
+    var meanwhile: (() -> Unit)? = null
     override fun read() = on
-    override fun set(on: Boolean): Boolean { this.on = on; return true }
+    override fun set(on: Boolean): Boolean {
+        meanwhile?.also { meanwhile = null }?.invoke()
+        this.on = on
+        return true
+    }
 }
 
 private class FreezeRig(var settings: SleepSettings = SleepSettings(enabled = true, wifiOff = true, pauseGame = true)) : SleepDevice {
@@ -400,6 +406,21 @@ class GameFreezeTest {
         assertEquals(listOf("Wi-Fi turned off", "Woke before everything was changed"), r.lastLog().second)
     }
 
+    @Test fun frozenAfterAllWhenAFalseWakeCameFirst() {
+        val r = FreezeRig()
+        r.cycle.start()
+        r.wifi.meanwhile = { r.screen = true; r.falseWake = true }
+        r.sleep()
+        assertFalse(r.freezer.anyFrozen())
+        r.cycle.screenOn()
+        r.sleep()
+        assertTrue(r.freezer.allFrozen())
+        r.falseWake = false
+        r.wake()
+        assertFalse(r.freezer.anyFrozen())
+        assertEquals(CycleState(), r.store.state)
+    }
+
     private val chat = "chat.app"
 
     private fun chatRig(vararg picked: String) = FreezeRig(SleepSettings(enabled = true, wifiOff = true, pausedApps = picked.toSet())).apply {
@@ -476,11 +497,16 @@ class GameFreezeTest {
     }
 
     @Test fun discoveryUsesMembershipEvenWhenTheProcessFileReportsZeroBytes() {
-        org.junit.Assume.assumeTrue(java.io.File("/bin/sh").exists())
+        // On Windows the shell that comes with Git.
+        val sh = listOf("/bin/sh", "C:/Program Files/Git/bin/sh.exe").firstOrNull { java.io.File(it).exists() }
+        org.junit.Assume.assumeTrue("no shell here", sh != null)
         val dir = java.nio.file.Files.createTempDirectory("game-freeze").toFile()
         val shell = RootExec { command ->
-            assertTrue(command.length < 256)
-            Result.success(ProcessBuilder("/bin/sh", "-c", command).start().inputStream.bufferedReader().use { it.readText() })
+            assertTrue(command.replace(dir.invariantSeparatorsPath, "${RootFreezer.ROOT}/uid_1099999").length < 256)
+            // Through standard input: Windows loses the double quotes in an argument.
+            val run = ProcessBuilder(sh).start()
+            run.outputStream.use { it.write(command.toByteArray()) }
+            Result.success(run.inputStream.bufferedReader().use { it.readText() })
         }
         try {
             fun group(pid: Int, populated: Int) {
@@ -488,13 +514,13 @@ class GameFreezeTest {
                 group.resolve("cgroup.procs").createNewFile()
                 group.resolve("cgroup.events").writeText("populated $populated\nfrozen 0\n")
             }
-            assertEquals(emptyList<Int>(), RootFreezer.discoverPids(shell, dir.path))
+            assertEquals(emptyList<Int>(), RootFreezer.discoverPids(shell, dir.invariantSeparatorsPath))
             group(4100, 1)
             group(4120, 0)
             group(4180, 1)
-            assertEquals(listOf(4100, 4180), RootFreezer.discoverPids(shell, dir.path))
+            assertEquals(listOf(4100, 4180), RootFreezer.discoverPids(shell, dir.invariantSeparatorsPath))
             dir.resolve("pid_4100/cgroup.events").delete()
-            assertNull(RootFreezer.discoverPids(shell, dir.path))
+            assertNull(RootFreezer.discoverPids(shell, dir.invariantSeparatorsPath))
         } finally {
             dir.deleteRecursively()
         }

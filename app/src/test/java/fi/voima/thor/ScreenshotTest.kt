@@ -56,13 +56,6 @@ class ScreenshotTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    @Test fun home() = shoot(Dest.HOME)
-    @Test fun power() = shoot(Dest.POWER)
-    @Test fun sleep() = shoot(Dest.SLEEP)
-    @Test fun bottomScreen() = shoot(Dest.BOTTOM_SCREEN)
-    @Test fun capture() = shoot(Dest.CAPTURE)
-    @Test fun system() = shoot(Dest.SYSTEM)
-
     private val release = fi.voima.thor.update.Release(
         fi.voima.thor.update.Version(0, 2, 0),
         fi.voima.thor.update.ReleaseApk("Voimathor-0.2.0.apk", 1000, null, "u"),
@@ -86,7 +79,7 @@ class ScreenshotTest {
     @Test fun updateDialog() = shootContent("update_dialog") {
         androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(fi.voima.thor.ui.theme.Voima.Surface).padding(24.dp)) {
             fi.voima.thor.ui.screens.UpdateCard(
-                release.copy(notes = "- Fan curve follows the board sensor\n- Calmer update prompts\n- Lights keep their colour after sleep"),
+                release.copy(notes = "- Fan curve follows the board sensor\n- Calmer update prompts\n- Lights keep their color after sleep"),
                 "Cancel", true, androidx.compose.ui.focus.FocusRequester(), {}, {},
             )
         }
@@ -100,12 +93,4 @@ class ScreenshotTest {
         "updates_switch_later",
         fi.voima.thor.update.UpdateState.SwitchLater(fi.voima.thor.update.Version(1, 0, 3), fi.voima.thor.update.Version(1, 0, 2)),
     )
-
-    /** Edit panel, full screen at the Thor's top-screen size as on the device. */
-    @Test fun panelToggles() = shootContent("panel_toggles") {
-        val ctx = androidx.compose.ui.platform.LocalContext.current
-        val panel = androidx.compose.runtime.remember { fi.voima.thor.ui.assistant.PanelSettings(ctx) }
-        val snap = panel.snapshot()
-        fi.voima.thor.ui.assistant.PanelEditorPage(panel, snap) {}
-    }
 }

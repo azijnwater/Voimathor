@@ -14,6 +14,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import fi.voima.thor.power.store.GameSettings
+import fi.voima.thor.ui.power.GameEditor
+import fi.voima.thor.ui.power.InstalledApp
 import fi.voima.thor.ui.screens.WhatsNewCard
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.update.Changelog
@@ -81,7 +84,7 @@ open class ScreenTourTest {
                     fi.voima.thor.replay.ControllerShortcut(3, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.RECENT_APPS), setOf(158), fi.voima.thor.core.ButtonPress.TWICE),
                     fi.voima.thor.replay.ControllerShortcut(5, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.CLOSE_BOTTOM_APP), setOf(158)),
                     fi.voima.thor.replay.ControllerShortcut(4, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.MUTE), setOf(304, 307, 310)),
-                    fi.voima.thor.replay.ControllerShortcut(4, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.SETTINGS), setOf(102)),
+                    fi.voima.thor.replay.ControllerShortcut(6, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.SETTINGS), setOf(102)),
                 ),
             )
         }
@@ -181,6 +184,39 @@ open class ScreenTourTest {
         snap("power_fan_advanced", dir)
     }
 
+    @Test fun powerLimit() {
+        advancedOn()
+        val dir = out()
+        val core = fi.voima.thor.power.facade.VoimaPower.of(rule.activity)
+        core.setWattLimit(8)
+        try {
+            shell(Dest.POWER)
+            // On the paused clock the scroll never moves, and performScrollTo keeps asking for it.
+            rule.mainClock.autoAdvance = true
+            rule.onAllNodesWithText(shown("Power limit")).onFirst().performScrollTo()
+            settle()
+            snap("power_limit", dir)
+        } finally {
+            core.setWattLimit(0)
+        }
+    }
+
+    @Test fun powerLimitForAGame() {
+        advancedOn()
+        val dir = out()
+        val core = fi.voima.thor.power.facade.VoimaPower.of(rule.activity)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            VoimaTheme {
+                Box(Modifier.fillMaxSize().background(Voima.Muted)) {
+                    GameEditor(core, core.state.value, InstalledApp("example.game", "Arcade"), GameSettings("example.game", wattLimit = 6)) {}
+                }
+            }
+        }
+        settle()
+        snap("power_limit_game", dir)
+    }
+
     @Test fun bottomScreenNextToAnotherPanel() {
         val pkg = fi.voima.thor.core.Conflict.PANEL.pkg
         val info = android.content.pm.ApplicationInfo().apply { packageName = pkg; enabled = true }
@@ -199,6 +235,31 @@ open class ScreenTourTest {
     @Test fun lights() = tour(Dest.LIGHTS)
     @Test fun lightsPresets() = tour(Dest.LIGHTS, "presets" to listOf("All presets"))
     @Test fun lightsPicker() = tour(Dest.LIGHTS, "picker" to listOf("Left"))
+
+    /** While gaming without what it needs: Manage power off, then another power app installed. */
+    @Test fun lightsNeedPower() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val power = fi.voima.thor.power.facade.VoimaPower.of(ctx)
+        val dir = out()
+        fun gaming(name: String) {
+            settle()
+            rule.onAllNodesWithText(shown("Flash when a clip is saved")).onFirst().performScrollTo()
+            settle()
+            snap("lights_$name", dir)
+        }
+        power.setManage(false)
+        shell(Dest.LIGHTS)
+        rule.mainClock.autoAdvance = true
+        gaming("needs_manage_power")
+        org.robolectric.shadows.ShadowBuild.setModel("AYN Thor")
+        org.robolectric.shadows.ShadowBuild.setSystemOnChipModel("QCS8550")
+        val pkg = "com.aure.clustertune"
+        val info = ApplicationInfo().apply { packageName = pkg; enabled = true }
+        shadowOf(ctx.packageManager).installPackage(android.content.pm.PackageInfo().apply { packageName = pkg; applicationInfo = info })
+        power.start()
+        rule.waitUntil(5_000) { power.state.value.blocked == fi.voima.thor.power.facade.Blocked.STANDALONE }
+        gaming("another_power_app")
+    }
 
     @Test fun bottom() = tour(Dest.BOTTOM_SCREEN)
     @Test fun bottomAdvanced() {
@@ -241,7 +302,7 @@ open class ScreenTourTest {
             rule.onAllNodesWithText(shown("Background")).onFirst().performClick()
             settle()
             snap("custom_picker", dir)
-            rule.onNodeWithContentDescription(shown("Colour field")).performTouchInput { click(androidx.compose.ui.geometry.Offset(width * 0.9f, height * 0.4f)) }
+            rule.onNodeWithContentDescription(shown("Color field")).performTouchInput { click(androidx.compose.ui.geometry.Offset(width * 0.9f, height * 0.4f)) }
             settle()
             snap("custom_picked", dir)
             val picked = runtime.customThemeColors.background
@@ -290,7 +351,7 @@ open class ScreenTourTest {
         shell(Dest.SHORTCUTS)
         snap("shortcuts", dir)
         rule.mainClock.autoAdvance = true
-        rule.onAllNodesWithText(shown("Vibrate when a shortcut works")).onFirst().performScrollTo()
+        rule.onAllNodesWithText(shown("System vibration")).onFirst().performScrollTo()
         settle()
         snap("shortcuts_end", dir)
         fi.voima.thor.core.settings.VoimaSettings.get(androidx.test.core.app.ApplicationProvider.getApplicationContext())
@@ -336,6 +397,34 @@ open class ScreenTourTest {
         snap("shortcut_recording_playstation", dir)
     }
     @Test fun system() = tour(Dest.SYSTEM)
+    /** Better speakers with its line, while JamesDSP is installed. */
+    @Test fun systemSpeakers() {
+        val dir = out()
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val settings = fi.voima.thor.core.settings.VoimaSettings.get(ctx)
+        val speakers = fi.voima.thor.sound.VoimaSpeakers
+        val pkg = fi.voima.thor.core.Conflict.SOUND.pkg
+        shadowOf(ctx.packageManager).installPackage(
+            android.content.pm.PackageInfo().apply {
+                packageName = pkg
+                applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = pkg; enabled = true }
+            },
+        )
+        settings.update { it.copy(onboardingDone = true, betterSpeakers = true) }
+        speakers.start(ctx)
+        try {
+            waitUntil("the other app") { speakers.state.value == fi.voima.thor.sound.SpeakersState.OTHER_APP }
+            shell(Dest.SYSTEM)
+            rule.mainClock.autoAdvance = true
+            rule.onAllNodesWithText(shown("Device health")).onFirst().performScrollTo()
+            settle()
+            snap("system_speakers", dir)
+        } finally {
+            settings.update { it.copy(betterSpeakers = false) }
+            waitUntil("off") { speakers.state.value == fi.voima.thor.sound.SpeakersState.OFF }
+        }
+    }
+    @Test fun systemLanguages() = tour(Dest.SYSTEM, "languages" to listOf("Language"))
     @Test fun systemAccess() = tour(Dest.SYSTEM, "access" to listOf("Permissions"))
     @Test fun systemHealth() = tour(Dest.SYSTEM, "health" to listOf("Device health"))
     @Test fun systemDiagnostics() {
@@ -463,13 +552,13 @@ class ScreenTourBottomTest : ScreenTourTest() {
     override val suffix = "_bottom"
 }
 
-/** The same pages in Chinese, to look for cut-off text and missing glyphs. */
-@Config(sdk = [33], qualifiers = "zh-rCN-w832dp-h420dp-land-369dpi")
-class ScreenTourChineseTest : ScreenTourTest() {
-    override val suffix = "_zh"
+/** The same pages in [SHOT_LANGUAGE], to look for cut-off text and missing glyphs. */
+@Config(sdk = [33], qualifiers = "$SHOT_LANGUAGE-w832dp-h420dp-land-369dpi")
+class ScreenTourLanguageTest : ScreenTourTest() {
+    override val suffix = "_$SHOT_LANGUAGE"
 }
 
-@Config(sdk = [33], qualifiers = "zh-rCN-w468dp-h500dp-port-369dpi")
-class ScreenTourChineseBottomTest : ScreenTourTest() {
-    override val suffix = "_zh_bottom"
+@Config(sdk = [33], qualifiers = "$SHOT_LANGUAGE-w468dp-h500dp-port-369dpi")
+class ScreenTourLanguageBottomTest : ScreenTourTest() {
+    override val suffix = "_${SHOT_LANGUAGE}_bottom"
 }

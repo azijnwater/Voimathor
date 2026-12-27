@@ -42,6 +42,9 @@ data class PanelSettingsSnapshot(
     val showLedBrightnessSlider: Boolean,
     val showSwapScreensButton: Boolean,
     val swapStayApps: Set<String> = emptySet(),
+    /** Null for Android's own. */
+    val homeAppTop: String? = null,
+    val homeAppBottom: String? = null,
     val keyboardForTextFields: Boolean,
     val showEditButton: Boolean,
     val showTasksButton: Boolean,
@@ -107,6 +110,8 @@ class PanelSettings(context: Context) {
         showLedBrightnessSlider = runtime.showLedBrightnessSlider,
         showSwapScreensButton = runtime.showSwapScreensButton,
         swapStayApps = runtime.swapStayApps,
+        homeAppTop = runtime.homeAppTop,
+        homeAppBottom = runtime.homeAppBottom,
         keyboardForTextFields = runtime.keyboardForTextFields,
         showEditButton = runtime.showEditButton,
         showTasksButton = runtime.showTasksButton,

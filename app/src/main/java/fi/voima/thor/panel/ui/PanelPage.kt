@@ -1,9 +1,8 @@
 package fi.voima.thor.panel.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -22,8 +22,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -35,6 +37,7 @@ import fi.voima.thor.panel.edit.PanelEditState
 import fi.voima.thor.panel.model.PanelGrid
 import fi.voima.thor.panel.model.PanelPart
 import fi.voima.thor.panel.model.PlacedPart
+import fi.voima.thor.ui.Motion
 import kotlin.math.roundToInt
 
 /** Where the cells of [PanelGrid] are on a page of [size] px with [gap] px between parts. */
@@ -60,6 +63,7 @@ internal fun PanelPage(
     edit: PanelEditState,
     drag: PanelDrag?,
     modifier: Modifier = Modifier,
+    entrance: PageEntrance? = null,
     card: @Composable (PanelPart, DpSize) -> Unit,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -68,8 +72,9 @@ internal fun PanelPage(
             PanelGeometry(Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()), with(density) { PART_GAP.tdp.toPx() })
         }
         parts.firstOrNull { it.part == edit.moving }?.let { DropPlace(geometry.rect(it)) }
+        val far = with(density) { 46.tdp.toPx() }
         val held = edit.moving?.takeIf { m -> parts.none { it.part == m } }?.let { drag?.picked }
-        // In the parts' own order, so a move never rebuilds a card or changes the D-pad's way through the page.
+        // In the parts' own order, so a move never rebuilds a card.
         for (placed in (if (held != null) parts + held else parts).sortedBy { it.part }) key(placed.part) {
             val rect = geometry.rect(placed)
             val size = with(density) { DpSize(rect.width.toDp(), rect.height.toDp()) }
@@ -78,7 +83,13 @@ internal fun PanelPage(
             } else {
                 Modifier.layout { m, _ ->
                     val p = m.measure(rect.constraints())
-                    layout(constraints.maxWidth, constraints.maxHeight) { p.place(rect.topLeft.rounded()) }
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        p.placeWithLayer(rect.topLeft.rounded()) {
+                            val left = entrance?.left(rect, geometry.size, far) ?: return@placeWithLayer
+                            translationX = left.x
+                            translationY = left.y
+                        }
+                    }
                 }
             }
             Box(place.testTag("part_" + placed.part.key)) { card(placed.part, size) }
@@ -120,21 +131,37 @@ private fun Modifier.edited(rect: Rect, held: Boolean, removing: Boolean, drag: 
         // Let go: the card travels from the finger to its place.
         if (!held && wasHeld) shown.snapTo(Rect(drag.part, shown.value.size))
         wasHeld = held
-        shown.animateTo(rect, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow))
+        shown.animateTo(rect, Motion.travel())
     }
-    return zIndex(if (held) 1f else 0f).layout { m, c ->
-        val now = shown.value
-        val p = m.measure(now.constraints())
+    // Up into the hand with a small bounce, and down with one.
+    val lift = animateFloatAsState(if (held) 1f else 0f, Motion.lift(), label = "lift")
+    val shrunk = animateFloatAsState(if (held && removing) 1f else 0f, Motion.slide(), label = "shrunk")
+    val lean = rememberLean(held) { drag.part }
+    val above by remember(held) { derivedStateOf { held || lift.value > 0.02f } }
+    val size by remember { derivedStateOf { shown.value.constraints() } }
+    return zIndex(if (above) 1f else 0f).layout { m, c ->
+        val p = m.measure(size)
         layout(c.maxWidth, c.maxHeight) {
-            p.placeWithLayer((if (held) drag.part else now.topLeft).rounded()) {
-                if (held) {
-                    val scale = if (removing) 0.45f else 1.04f
-                    scaleX = scale
-                    scaleY = scale
-                    if (removing) alpha = 0.8f
-                }
+            placeFreely(p, if (held) drag.part else shown.value.topLeft, moving = held || shown.isRunning) {
+                val scale = 1f + 0.05f * lift.value - 0.60f * shrunk.value
+                scaleX = scale
+                scaleY = scale
+                rotationZ = lean()
+                alpha = (1f - 0.2f * shrunk.value).coerceIn(0f, 1f)
             }
         }
+    }
+}
+
+/** Between two pixels while it moves, and on whole ones at rest, where text has to be sharp. */
+internal fun Placeable.PlacementScope.placeFreely(p: Placeable, at: Offset, moving: Boolean, layer: GraphicsLayerScope.() -> Unit = {}) {
+    val whole = at.rounded()
+    p.placeWithLayer(whole) {
+        if (moving) {
+            translationX = at.x - whole.x
+            translationY = at.y - whole.y
+        }
+        layer()
     }
 }
 

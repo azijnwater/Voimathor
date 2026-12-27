@@ -47,7 +47,8 @@ release first, and back up your settings in System > Backup & reset if you want 
   reachable with the D-pad. L1 and R1 switch categories, and B goes back.
 - If you change a screen, render it with the screenshot tour and look at it:
   `VOIMA_SHOTS=/tmp/voima-shots ./gradlew testDebugUnitTest --tests 'fi.voima.thor.ScreenTour*'`.
-  Check the normal, `_bottom` (the narrow bottom screen) and `_focus` images.
+  Check the normal, `_bottom` (the narrow bottom screen) and `_focus` images. `SHOT_LANGUAGE` in `ShotTheme.kt` picks the
+  second language it renders.
 - Anything that runs in the background has to stay cheap: no polling loops that start processes, and no disk writes
   while a feature is off.
 - Anything Voimathor changes on the Thor has to be put back when that part is turned off, the app stops or it is

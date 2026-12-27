@@ -48,8 +48,14 @@ private class FakeDoze(private val store: MemoryStore) : Doze {
 
 private class AlwaysOn : Switch {
     var on = true
+    /** What happens elsewhere while the switch takes its time. */
+    var meanwhile: (() -> Unit)? = null
     override fun read() = on
-    override fun set(on: Boolean): Boolean { this.on = on; return true }
+    override fun set(on: Boolean): Boolean {
+        meanwhile?.also { meanwhile = null }?.invoke()
+        this.on = on
+        return true
+    }
 }
 
 private class DozeRig(var settings: SleepSettings = SleepSettings(enabled = true, wifiOff = true, deepDoze = true)) : SleepDevice {
@@ -203,7 +209,22 @@ class DeepDozeTest {
         assertEquals(listOf("Wi-Fi turned off", "Woke before everything was changed"), r.lastLog().second)
     }
 
-    @Test fun realWakeGivesBackAfterTheRadiosAndBeforeApps() {
+    @Test fun forcedAfterAllWhenAFalseWakeCameFirst() {
+        val r = DozeRig()
+        r.cycle.start()
+        r.wifi.meanwhile = { r.screen = true; r.falseWake = true }
+        r.sleep()
+        assertFalse(r.doze.forced)
+        r.cycle.screenOn()
+        r.sleep()
+        assertTrue(r.doze.forced)
+        r.falseWake = false
+        r.wake()
+        assertFalse(r.doze.deepEnabled || r.doze.forced)
+        assertEquals(CycleState(), r.store.state)
+    }
+
+    @Test fun realWakeSendsTheRadiosThenEndsDozeAndClearsTheWindowsBeforeApps() {
         val r = DozeRig()
         r.cycle.start()
         r.sleep()

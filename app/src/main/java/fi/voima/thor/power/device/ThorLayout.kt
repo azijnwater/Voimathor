@@ -144,7 +144,6 @@ object ThorLayout {
     }
 
     fun possible(fs: SysFs): List<Int> = CpuList.parse(fs.read(CPU_POSSIBLE))
-    fun onlineCpus(fs: SysFs): List<Int> = CpuList.parse(fs.read(CPU_ONLINE))
 
     /** The GPU table, from the primary kgsl node or its fallback; null when neither has frequencies. */
     fun gpu(fs: SysFs): GpuTable? {

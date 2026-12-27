@@ -65,6 +65,16 @@ class PanelEditorTest {
         assertEquals(0, store.layout.pageOf(PanelPart.TEMP))
     }
 
+    @Test fun closingWhileAPartIsResizedLeavesTheNextDragAlone() {
+        editor.startStretch(PanelPart.FPS)
+        editor.stretch(PartEdge.RIGHT, 3, 0)
+        editor.close()
+        assertEquals(PanelLayout(), store.layout)
+        editor.open()
+        editor.startMove(PanelPart.FPS)
+        assertEquals(PanelPart.FPS, state.moving)
+    }
+
     @Test fun resizingTheTileBoxLaysTheTilesOutAgain() {
         val tiles = store.visible
         editor.select(PanelPart.FPS)
@@ -194,5 +204,16 @@ class PanelEditorTest {
         editor.close()
         assertEquals(PanelLayout(), store.layout)
         assertFalse(state.active)
+    }
+
+    @Test fun cancellingATileOnANewPageLeavesNoPageThatIsGone() {
+        val tiles = state.tilePages
+        editor.showTilePage(tiles.lastIndex)
+        editor.startTile(tiles[0][0])
+        editor.tileToPage(tiles.size)
+        assertEquals(tiles.size, state.tilePage)
+        editor.cancel()
+        assertEquals(tiles, state.tilePages)
+        assertEquals(tiles.lastIndex, state.tilePage)
     }
 }

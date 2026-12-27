@@ -18,7 +18,6 @@ object DaemonProtocol {
     const val PROTOCOL_VERSION: Int = 1
     const val HEADER_SIZE: Int = 12
     const val MAX_PAYLOAD_BYTES: Int = 256 * 1024
-    const val MAX_READ_FILE_BYTES: Int = 64 * 1024
 }
 
 object DaemonOp {
@@ -49,19 +48,6 @@ object DaemonOp {
     const val IS_AYN_BUTTON_DOWN: Int = 22
 
     fun isValid(op: Int): Boolean = op in PING..IS_AYN_BUTTON_DOWN
-
-    fun isSlowOp(op: Int): Boolean = when (op) {
-        PUT_SYSTEM_SETTING,
-        IS_STOCK_ASSISTANT_ACTIVE,
-        SUPPRESS_STOCK_ASSISTANT,
-        RESUME_STOCK_ASSISTANT,
-        FORCE_STOP_PACKAGE,
-        LOCK_SCREEN,
-        GET_SF_FLIPS,
-        OPEN_KEYBOARD,
-        -> true
-        else -> false
-    }
 }
 
 /** What the open keyboard sends: a type and two signed 16-bit values. `voima_panel_keyboard.h` reads them. */
@@ -265,11 +251,6 @@ object DaemonCodec {
 
     fun writeRequest(output: OutputStream, request: DaemonRequest) {
         output.write(encodeRequest(request))
-        output.flush()
-    }
-
-    fun writeResponse(output: OutputStream, response: DaemonResponse) {
-        output.write(encodeResponse(response))
         output.flush()
     }
 

@@ -1,6 +1,8 @@
 package fi.voima.thor.ui.assistant
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
@@ -14,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -21,10 +25,13 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.dual.HostPanelTiles
+import fi.voima.thor.panel.host.HostTilesContract
 import fi.voima.thor.panel.model.PanelDetail
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.PanelPart
@@ -41,28 +48,51 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+import org.junit.runners.model.Statement
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
-/** Edit panel on both screens: dragging on the panel itself, picking on the page. With VOIMA_SHOTS it saves pictures. */
+/** Edit panel on both screens: dragging on the panel itself, picking on the page. Runs in LEGACY graphics; see [PanelEditorShotTest] for VOIMA_SHOTS captures. */
 @RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [33], qualifiers = "w620dp-h540dp-land-xhdpi")
-class PanelEditorPageTest {
-    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+open class PanelEditorPageTest {
+    protected open val requiresShots: Boolean get() = false
+    private val composeRule = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule val chain: RuleChain = RuleChain
+        .outerRule(TestRule { base, _ ->
+            object : Statement() {
+                override fun evaluate() {
+                    if (requiresShots) assumeTrue(System.getenv("VOIMA_SHOTS") != null)
+                    base.evaluate()
+                }
+            }
+        })
+        .around(object : TestWatcher() {
+            override fun finished(description: Description) {
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+            }
+        })
+        .around(composeRule)
+    protected val rule get() = composeRule
 
-    private val ctx = ApplicationProvider.getApplicationContext<Context>()
-    private val runtime get() = PanelRuntime.get(ctx)
-    private val layout get() = runtime.layout.value
-    private var closed = 0
+    protected val ctx = ApplicationProvider.getApplicationContext<Context>()
+    protected val runtime get() = PanelRuntime.get(ctx)
+    protected val layout get() = runtime.layout.value
+    protected var closed = 0
 
-    private fun pages() = runtime.editor.state.value.tilePages
+    protected fun pages() = runtime.editor.state.value.tilePages
 
     @Before @After fun fresh() {
         runtime.setEditing(false)
@@ -74,7 +104,7 @@ class PanelEditorPageTest {
         runtime.showLedBrightnessSlider = true
     }
 
-    private fun panel() {
+    protected fun panel() {
         runtime.setEditing(true)
         rule.setContent {
             val ui by runtime.uiState.collectAsState()
@@ -83,7 +113,7 @@ class PanelEditorPageTest {
         rule.waitForIdle()
     }
 
-    private fun page(both: Boolean = true, tile: String? = null) {
+    protected fun page(both: Boolean = true, tile: String? = null) {
         val panel = PanelSettings(ctx)
         rule.setContent { VoimaTheme {
             Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
@@ -116,15 +146,7 @@ class PanelEditorPageTest {
         rule.waitForIdle()
     }
 
-    private fun shoot(name: String) {
-        val dir = System.getenv("VOIMA_SHOTS") ?: return
-        rule.mainClock.advanceTimeBy(800)
-        rule.waitForIdle()
-        val root = rule.activity.window.decorView
-        val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-        root.draw(Canvas(bmp))
-        File(dir, "edit").apply { mkdirs() }.resolve("$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-    }
+    protected open fun shoot(name: String) {}
 
     @Test fun draggingTheFpsCardToTheRightMovesTheTilesLeft() {
         panel()
@@ -259,37 +281,6 @@ class PanelEditorPageTest {
         assertEquals(hz, runtime.uiState.value.refreshRateHz)
     }
 
-    /** Every layout with the panel in use: nothing may be cut off or lie over something else. */
-    @Test fun everyLayoutShowsOnBothPages() {
-        var ui by mutableStateOf(runtime.uiState.value.copy(quickTiles = PanelTile.entries.take(12).map { QuickToggleTileUi(it) }, tilePages = null))
-        rule.setContent { ThorPanelScreen(ui) }
-        for (preset in PanelPreset.entries) for (page in 0..1) {
-            ui = ui.copy(layout = preset.layout, activeTab = page)
-            rule.waitForIdle()
-            if (preset.layout.parts[page].isNotEmpty()) shoot("layout_${preset.name.lowercase()}_$page")
-        }
-        val small = PanelLayout().withPages(listOf(
-            listOf(PlacedPart(PanelPart.SCREENS, 0, 0, 5, 3), PlacedPart(PanelPart.BRIGHTNESS, 5, 0, 2, 10), PlacedPart(PanelPart.VOLUME, 7, 0, 3, 5)),
-            listOf(
-                PlacedPart(PanelPart.FPS, 0, 0, 3, 2), PlacedPart(PanelPart.TEMP, 3, 0, 2, 2), PlacedPart(PanelPart.FAN, 5, 0, 2, 4),
-                PlacedPart(PanelPart.GAUGES, 0, 2, 4, 5), PlacedPart(PanelPart.TILES, 0, 7, 10, 3),
-            ),
-        ))
-        for (page in 0..1) {
-            ui = ui.copy(layout = small, activeTab = page)
-            shoot("layout_small_$page")
-        }
-    }
-
-    @Test fun aLowTileBoxKeepsItsPagesClearOfTheTiles() {
-        panel()
-        rule.runOnIdle {
-            runtime.editor.use(PanelPreset.GAMING)
-            runtime.editor.select(PanelPart.TILES)
-        }
-        shoot("7_low_tiles")
-    }
-
     @Test fun bothPagesOpenWhileEditingEvenWithoutParts() {
         runtime.setLayout(PanelLayout(displayModes = false, brightness = false, volume = false))
         panel()
@@ -401,6 +392,53 @@ class PanelEditorPageTest {
 
     @Test
     @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
+    fun manageSleepIsOfferedAndCanBeAdded() = offers("Manage sleep", "manage_sleep", "top_9_manage_sleep")
+
+    @Test
+    @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
+    fun tailscaleIsOfferedOnceItIsInstalledAndCanBeAdded() {
+        shadowOf(ctx.packageManager).installPackage(PackageInfo().apply {
+            packageName = "com.tailscale.ipn"
+            applicationInfo = ApplicationInfo().apply { packageName = "com.tailscale.ipn" }
+        })
+        offers("Tailscale", "tailscale", "top_10_tailscale")
+    }
+
+    private fun offers(name: String, key: String, shot: String) {
+        HostTilesContract.delegate = null
+        HostPanelTiles.install(ctx)
+        try {
+            page()
+            rule.runOnIdle { runtime.editor.select(PanelPart.TILES) }
+            rule.waitForIdle()
+            rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(name))
+            rule.waitForIdle()
+            shoot(shot)
+            rule.onNodeWithText(name).performClick()
+            rule.waitForIdle()
+            assertTrue(key in pages().flatten())
+        } finally {
+            HostTilesContract.delegate = null
+        }
+    }
+
+    @Test
+    @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
+    fun extraDimIsOfferedAndCanBeAdded() {
+        page()
+        rule.runOnIdle { runtime.editor.select(PanelPart.TILES) }
+        rule.waitForIdle()
+        assertFalse("off by default", "extra_dim" in pages().flatten())
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Extra Dim"))
+        rule.waitForIdle()
+        shoot("top_9_extra_dim")
+        rule.onNodeWithText("Extra Dim").performClick()
+        rule.waitForIdle()
+        assertTrue("extra_dim" in pages().flatten())
+    }
+
+    @Test
+    @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
     fun theLastReadingOfAPartStays() {
         page()
         rule.runOnIdle { runtime.editor.select(PanelPart.GAUGES) }
@@ -451,5 +489,54 @@ class PanelEditorPageTest {
         rule.runOnIdle { runtime.callbacks.onEditDone?.invoke() }
         rule.waitForIdle()
         assertEquals(1, closed)
+    }
+}
+
+/** Native-graphics screenshot pass for the panel editor; runs only when VOIMA_SHOTS is set. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [33], qualifiers = "w620dp-h540dp-land-xhdpi")
+class PanelEditorShotTest : PanelEditorPageTest() {
+    override val requiresShots: Boolean get() = true
+
+    override fun shoot(name: String) {
+        val dir = System.getenv("VOIMA_SHOTS") ?: return
+        rule.mainClock.advanceTimeBy(800)
+        rule.waitForIdle()
+        val root = rule.activity.window.decorView
+        val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bmp))
+        File(dir, "edit").apply { mkdirs() }.resolve("$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** Every layout with the panel in use: nothing may be cut off or lie over something else. */
+    @Test fun everyLayoutShowsOnBothPages() {
+        var ui by mutableStateOf(runtime.uiState.value.copy(quickTiles = PanelTile.entries.take(12).map { QuickToggleTileUi(it) }, tilePages = null))
+        rule.setContent { ThorPanelScreen(ui) }
+        for (preset in PanelPreset.entries) for (page in 0..1) {
+            ui = ui.copy(layout = preset.layout, activeTab = page)
+            rule.waitForIdle()
+            if (preset.layout.parts[page].isNotEmpty()) shoot("layout_${preset.name.lowercase()}_$page")
+        }
+        val small = PanelLayout().withPages(listOf(
+            listOf(PlacedPart(PanelPart.SCREENS, 0, 0, 5, 3), PlacedPart(PanelPart.BRIGHTNESS, 5, 0, 2, 10), PlacedPart(PanelPart.VOLUME, 7, 0, 3, 5)),
+            listOf(
+                PlacedPart(PanelPart.FPS, 0, 0, 3, 2), PlacedPart(PanelPart.TEMP, 3, 0, 2, 2), PlacedPart(PanelPart.FAN, 5, 0, 2, 4),
+                PlacedPart(PanelPart.GAUGES, 0, 2, 4, 5), PlacedPart(PanelPart.TILES, 0, 7, 10, 3),
+            ),
+        ))
+        for (page in 0..1) {
+            ui = ui.copy(layout = small, activeTab = page)
+            shoot("layout_small_$page")
+        }
+    }
+
+    @Test fun aLowTileBoxKeepsItsPagesClearOfTheTiles() {
+        panel()
+        rule.runOnIdle {
+            runtime.editor.use(PanelPreset.GAMING)
+            runtime.editor.select(PanelPart.TILES)
+        }
+        shoot("7_low_tiles")
     }
 }

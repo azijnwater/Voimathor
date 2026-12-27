@@ -19,6 +19,8 @@ import fi.voima.thor.panel.host.HostTilesContract
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.root.ScreenRecordState
 import fi.voima.thor.panel.theme.PanelThemeId
+import fi.voima.thor.sleep.VoimaSleep
+import fi.voima.thor.waitUntil
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -90,17 +92,20 @@ class TilesFollowTheThorTest {
         }
         PanelTile.NIGHT_LIGHT -> outside { on -> Settings.Secure.putInt(app.contentResolver, "night_display_activated", if (on) 1 else 0) }
         PanelTile.WIRELESS_DEBUGGING -> outside { on -> Settings.Global.putInt(app.contentResolver, "adb_wifi_enabled", if (on) 1 else 0) }
+        PanelTile.MANAGE_SLEEP -> outside { on -> VoimaSleep.setEnabled(app, on) }
         PanelTile.THEME_MODE -> outside { dark -> runtime.themeId = if (dark) PanelThemeId.STOCK_DARK else PanelThemeId.STOCK_LIGHT }
         PanelTile.SCREENSHOT -> outside { on -> runtime.screenshotTargetMode = if (on) 1 else 0 }
         PanelTile.SCREEN_RECORD -> outside { on -> runtime.updateRecordingState(ScreenRecordState(recording = on)) }
         PanelTile.DISPLAYS_OFF -> outside(runtime::onDisplaysOffChanged)
         PanelTile.SCREEN_CAST -> Follows.Elsewhere("the root worker tells; castingIsHeardOnlyWhileThePanelIsOpen checks the signal")
         PanelTile.ULTRA_BLACK -> Follows.Elsewhere("a file of the display driver, read on a timer; ThorSystemControlsTest reads it")
+        PanelTile.EXTRA_DIM -> outside(runtime.controls::setExtraDim)
         PanelTile.TOUCH_LOCK -> Follows.Elsewhere("an open panel lifts it, so its property says nothing; ThorSystemControlsTest")
         PanelTile.INSTANT_REPLAY -> Follows.Elsewhere("Voimathor's own replay state")
         PanelTile.PERF_OVERLAY -> Follows.Elsewhere("Voimathor's own power state; PowerCoreTest")
         PanelTile.FPS_TARGET -> Follows.Elsewhere("Voimathor's own power state, which follows the screen's rate; ScreenRateTest")
         PanelTile.CLOSE_GAME -> Follows.Elsewhere("asks for a second press; CloseGameTileTest")
+        PanelTile.TAILSCALE -> Follows.Elsewhere("offered only with Tailscale installed; TailscaleTileTest")
         PanelTile.CLEAR_MEMORY, PanelTile.SWAP_SCREENS, PanelTile.CLEAR_ALL_TASKS, PanelTile.SLEEP, PanelTile.KEYBOARD -> Follows.NoState
     }
 
@@ -165,13 +170,7 @@ class TilesFollowTheThorTest {
         return runtime.uiState.value.quickTiles.firstOrNull { it.tile == tile }?.let { it.label to it.active }
     }
 
-    private fun until(what: String, done: () -> Boolean) {
-        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        while (!done()) {
-            assertTrue(what, System.nanoTime() < end)
-            Thread.sleep(5)
-        }
-    }
+    private fun until(what: String, done: () -> Boolean) = waitUntil(what, seconds = 5, done = done)
 
     @Test fun everyTileFollowsAChangeFromOutsideBothWays() {
         val behind = mutableListOf<String>()
@@ -238,6 +237,7 @@ class TilesFollowTheThorTest {
             override fun connectivity() = Unit
             override fun microphone() = Unit
             override fun volume() = Unit
+            override fun vpn() = Unit
         })
         // Android's own MediaRouter hears it too and wants the status.
         val nothing = Class.forName("android.hardware.display.WifiDisplayStatus").getConstructor().newInstance() as Parcelable

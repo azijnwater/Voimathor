@@ -46,9 +46,56 @@ main { overflow-x: clip }
 }
 .coast::after { background: url(art/surf.svg) center / 100% 100% no-repeat }
 .floe { transform: translateX(calc(-27% * var(--travel))) }
+
+.whale { position: absolute; z-index: 1; left: 13%; bottom: 33%; width: clamp(120px, 12vw, 190px); height: auto; translate: calc(18% * var(--travel)) 0 }
+.water { position: absolute; inset: auto 0 0; height: var(--shore); z-index: -1; overflow: clip; pointer-events: none }
+.ripple, .drop { position: absolute }
+.ripple {
+  width: var(--size);
+  aspect-ratio: 2.9;
+  margin: calc(var(--size) / -5.8) 0 0 calc(var(--size) / -2);
+  border: 2px solid #ffffffd9;
+  border-radius: 50%;
+  opacity: 0;
+  animation: ripple 1.1s ease-out;
+}
+.drop { width: 7px; height: 7px; margin: -3px; border-radius: 50%; background: white; animation: drop .62s linear both, arc .62s both }
+@keyframes ripple { from { opacity: .95; transform: scale(.15) } to { opacity: 0; transform: scale(1) } }
+@keyframes drop {
+  45% { opacity: 1 }
+  to { transform: translateX(var(--x)) scale(.5); opacity: 0 }
+}
+/* Up it slows down, and from the top it falls faster and faster. */
+@keyframes arc {
+  from { animation-timing-function: cubic-bezier(.2,.6,.5,1) }
+  45% { translate: 0 var(--y); animation-timing-function: cubic-bezier(.5,0,.8,.4) }
+  to { translate: 0 6px }
+}
 footer { --shore: 185px; background: linear-gradient(var(--snow), #cef1ff) }
 [data-theme=dark] footer { background: linear-gradient(var(--snow), #4370a0 60%, var(--snow)) }
 footer .coast::before { transform: translate3d(0, calc(-19% * var(--travel)), 0) }
+
+.gift {
+  position: absolute;
+  z-index: 1;
+  left: 9%;
+  bottom: 7%;
+  width: 30%;
+  aspect-ratio: 340/190;
+  background: url(art/parcel.svg) center / contain no-repeat;
+  transform-origin: 50% 90%;
+  pointer-events: none;
+  animation: gift 3.4s linear both;
+}
+@keyframes gift {
+  0% { transform: translateY(-190%) rotate(-14deg); opacity: 0; animation-timing-function: cubic-bezier(.5,0,.9,.6) }
+  4% { opacity: 1 }
+  10% { transform: none; animation-timing-function: ease-out }
+  13% { transform: scale(1.16,.78); animation-timing-function: cubic-bezier(.3,.3,.4,1) }
+  17% { transform: translateY(-14%) rotate(4deg); animation-timing-function: ease-in }
+  21%, 88% { transform: none; opacity: 1; animation-timing-function: ease-in }
+  100% { transform: translateY(-10%); opacity: 0 }
+}
 
 .breeze, .panel, .parcel, .guide, .daylight, .starlight, .worksite { --travel: 0 }
 .breeze svg > path { translate: 0 calc(7% * var(--travel)) }
@@ -92,6 +139,8 @@ footer .coast::before { transform: translate3d(0, calc(-19% * var(--travel)), 0)
 .guide img { translate: 0 calc(-6% * var(--travel)) }
 
 @media (max-width: 760px) {
+  .water { inset-inline: -14% }
+  .whale { left: 60%; bottom: 36%; width: 104px }
   .bay::before, .bay::after { top: 39.9%; width: 109%; height: 43% }
   .night::before {
     background: url(art/aurora.svg) 66% top / 920px 408px no-repeat,

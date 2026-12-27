@@ -7,6 +7,7 @@ import fi.voima.thor.power.device.ProcMeminfo
 import fi.voima.thor.power.device.ProcStat
 import fi.voima.thor.power.device.SysFs
 import fi.voima.thor.power.device.ThorLayout
+import fi.voima.thor.power.engine.PowerLoop
 import fi.voima.thor.power.engine.Readings
 import fi.voima.thor.power.engine.Sensors
 import kotlinx.coroutines.flow.Flow
@@ -54,6 +55,8 @@ data class PowerSample(
     val plugged: Boolean = false,
     /** The `battery` thermal zone in °C, next to Android's reading in [batteryC]. */
     val batteryZoneC: Double? = null,
+    /** See [Readings.wholeDrawW]. */
+    val wholeDrawW: Double? = null,
 ) {
     fun readings() = Readings(
         cpuC, gpuC, thermalStatus, batteryC, skinC,
@@ -63,6 +66,7 @@ data class PowerSample(
         docked = docked,
         plugged = plugged,
         batteryZoneC = batteryZoneC,
+        wholeDrawW = wholeDrawW,
     )
 }
 
@@ -82,6 +86,9 @@ data class BatteryNow(
         return abs(ua.toLong() * mv) / 1e9 to (plugged && ua > 0)
     }
 
+    /** All the Thor draws, in watts. Null on a charger: whatever comes from there is missing in the battery's reading. */
+    val wholeDrawW: Double? get() = if (plugged || (currentUa ?: 0) >= 0) null else power().first
+
     /**
      * On direct (bypass) power: plugged in with no current through the battery (full on the charger), so the Thor runs
      * from USB and the battery shows no draw.
@@ -93,6 +100,12 @@ data class BatteryNow(
         const val BYPASS_MAX_UA = 50_000
     }
 }
+
+/** Minimal battery state needed for screen-off thermal checks: charger state and Android's battery temperature. */
+data class BatteryThermal(
+    val plugged: Boolean,
+    val tempC: Double? = null,
+)
 
 /** The USB input supply: on direct power its watts are the Thor's draw. */
 object UsbInput {
@@ -121,26 +134,44 @@ data class SamplePaths(
     /** True when CPU policies, CPU thermal zones, and GPU sysfs were all found. */
     internal val isComplete: Boolean get() = policies.isNotEmpty() && cpuZones.isNotEmpty() && gpuDir != null
 
-    val paths: List<String> = buildList {
-        policies.forEach {
-            add("${ThorLayout.CPUFREQ}/policy$it/scaling_cur_freq")
-            add(ThorLayout.dcvshLimit(it))
-        }
-        gpuDir?.let {
-            add("$it/gpuclk")
-            add("$it/devfreq/cur_freq")
-            add("$it/gpu_busy_percentage")
-        }
-        addAll(cpuZones)
-        addAll(gpuZones)
-        addAll(batteryZones)
-        addAll(skinZones)
-        add(FanNodes.DUTY)
-        add(FanNodes.PERIOD)
-        add(FanNodes.SPEED)
-        add(ProcMeminfo.PATH)
-        add(ProcStat.PATH)
+    private val uiPathsCache = arrayOfNulls<List<String>>(16)
+
+    /** Cached UI path list for the requested optional nodes. `/proc/stat` is always last. */
+    fun uiPaths(
+        hasRpm: Boolean = false,
+        hasMeminfo: Boolean = false,
+        hasFanPeriod: Boolean = false,
+        hasGpuCurFreq: Boolean = false,
+    ): List<String> {
+        val key = (if (hasRpm) 1 else 0) or
+            (if (hasMeminfo) 2 else 0) or
+            (if (hasFanPeriod) 4 else 0) or
+            (if (hasGpuCurFreq) 8 else 0)
+        uiPathsCache[key]?.let { return it }
+        return buildList {
+            policies.forEach {
+                add("${ThorLayout.CPUFREQ}/policy$it/scaling_cur_freq")
+                add(ThorLayout.dcvshLimit(it))
+            }
+            gpuDir?.let {
+                add("$it/gpuclk")
+                if (hasGpuCurFreq) add("$it/devfreq/cur_freq")
+                add("$it/gpu_busy_percentage")
+            }
+            addAll(cpuZones)
+            addAll(gpuZones)
+            addAll(batteryZones)
+            addAll(skinZones)
+            add(FanNodes.DUTY)
+            if (hasFanPeriod) add(FanNodes.PERIOD)
+            if (hasRpm) add(FanNodes.SPEED)
+            if (hasMeminfo) add(ProcMeminfo.PATH)
+            add(ProcStat.PATH)
+        }.also { uiPathsCache[key] = it }
     }
+
+    val paths: List<String>
+        get() = uiPaths(hasRpm = true, hasMeminfo = true, hasFanPeriod = true, hasGpuCurFreq = true)
 
     /** Minimal set read while no UI page is collecting: skips frequencies, meminfo, constant period, and the 115 ms tach node. */
     val corePaths: List<String> = buildList {
@@ -153,32 +184,39 @@ data class SamplePaths(
         add(ProcStat.PATH)
     }
 
-    /** Full UI set without [FanNodes.SPEED] (the Thor tach driver busy-waits ~115 ms per read). */
-    val uiPathsNoRpm: List<String> = buildList {
-        policies.forEach {
-            add("${ThorLayout.CPUFREQ}/policy$it/scaling_cur_freq")
-            add(ThorLayout.dcvshLimit(it))
-        }
-        gpuDir?.let {
-            add("$it/gpuclk")
-            add("$it/devfreq/cur_freq")
-            add("$it/gpu_busy_percentage")
-        }
+    /** Thermal zones only, for screen-off safety checks: skips GPU busy, fan duty, and `/proc/stat`. */
+    val thermalPaths: List<String> = buildList {
         addAll(cpuZones)
         addAll(gpuZones)
         addAll(batteryZones)
         addAll(skinZones)
-        add(FanNodes.DUTY)
-        add(FanNodes.PERIOD)
-        add(ProcMeminfo.PATH)
-        add(ProcStat.PATH)
     }
 
-    /** The `/proc/stat` text in [texts] (always the last path in every list). */
+    /** Full UI set without [FanNodes.SPEED] (the Thor tach driver busy-waits ~115 ms per read). */
+    val uiPathsNoRpm: List<String>
+        get() = uiPaths(hasRpm = false, hasMeminfo = true, hasFanPeriod = true, hasGpuCurFreq = true)
+
+    /** The `/proc/stat` text in [texts] (always the last path in [paths], [corePaths], and [uiPathsNoRpm]). */
     fun stat(texts: List<String>): String? = texts.lastOrNull()
 
+    /** Parses [thermalPaths] into a [PowerSample] containing only thermal zone temperatures. */
+    fun parseThermal(texts: List<String>): PowerSample {
+        var idx = 0
+        fun next(): String = if (idx < texts.size) texts[idx++].trim() else ""
+        val cpuC = hottest(cpuZones.size, ::next)
+        val gpuC = hottest(gpuZones.size, ::next)
+        val battC = hottestDouble(batteryZones.size, ::next)
+        val skinC = hottestDouble(skinZones.size, ::next)
+        return PowerSample(
+            cpuC = cpuC,
+            gpuC = gpuC,
+            batteryC = battC,
+            skinC = skinC,
+        )
+    }
+
     /** Parses [corePaths] into a [PowerSample] without intermediate list or regex allocations. */
-    fun parseCore(texts: List<String>): PowerSample {
+    fun parseCore(texts: List<String>, fanPeriodOverride: Int = fanPeriod): PowerSample {
         var idx = 0
         fun next(): String = if (idx < texts.size) texts[idx++].trim() else ""
         val gpuBusy = if (gpuDir != null) parseLeadingInt(next())?.coerceIn(0, 100) else null
@@ -191,14 +229,43 @@ data class SamplePaths(
             gpuBusy = gpuBusy,
             cpuC = cpuC,
             gpuC = gpuC,
-            fanPercent = duty?.let { FanNodes.percent(it, fanPeriod) },
+            fanPercent = duty?.let { FanNodes.percent(it, fanPeriodOverride) },
             batteryC = battC,
             skinC = skinC,
         )
     }
 
-    /** The file part of a sample from [texts], one per [paths] entry (empty when unreadable). */
-    fun parse(texts: List<String>, hasRpm: Boolean = true): PowerSample {
+    internal data class ParsedUi(
+        val sample: PowerSample,
+        val gpuClkOk: Boolean,
+        val readFanPeriod: Int?,
+    )
+
+    /** The file part of a sample from [texts], one per [uiPaths] entry matching the flags (empty when unreadable). */
+    fun parse(
+        texts: List<String>,
+        hasRpm: Boolean = true,
+        hasMeminfo: Boolean = true,
+        hasFanPeriod: Boolean = true,
+        hasGpuCurFreq: Boolean = true,
+        fanPeriodOverride: Int = fanPeriod,
+    ): PowerSample = parseUi(
+        texts = texts,
+        hasRpm = hasRpm,
+        hasMeminfo = hasMeminfo,
+        hasFanPeriod = hasFanPeriod,
+        hasGpuCurFreq = hasGpuCurFreq,
+        fanPeriodOverride = fanPeriodOverride,
+    ).sample
+
+    internal fun parseUi(
+        texts: List<String>,
+        hasRpm: Boolean = true,
+        hasMeminfo: Boolean = true,
+        hasFanPeriod: Boolean = true,
+        hasGpuCurFreq: Boolean = true,
+        fanPeriodOverride: Int = fanPeriod,
+    ): ParsedUi {
         var idx = 0
         fun next(): String = if (idx < texts.size) texts[idx++].trim() else ""
         val cpu = if (policies.isEmpty()) emptyMap() else HashMap<Int, Int>(policies.size).also { m ->
@@ -206,9 +273,11 @@ data class SamplePaths(
         }
         var gpuMhz: Int? = null
         var gpuBusy: Int? = null
+        var gpuClkOk = false
         if (gpuDir != null) {
             val clk = next().toLongOrNull()
-            val cur = next().toLongOrNull()
+            gpuClkOk = clk != null
+            val cur = if (hasGpuCurFreq) next().toLongOrNull() else null
             gpuMhz = (clk ?: cur)?.let { (it / 1_000_000).toInt() }
             gpuBusy = parseLeadingInt(next())?.coerceIn(0, 100)
         }
@@ -217,10 +286,11 @@ data class SamplePaths(
         val battC = hottestDouble(batteryZones.size, ::next)
         val skinC = hottestDouble(skinZones.size, ::next)
         val duty = next().toIntOrNull()
-        val period = next().toIntOrNull()?.takeIf { it > 0 } ?: fanPeriod
+        val readPeriod = if (hasFanPeriod) next().toIntOrNull()?.takeIf { it > 0 } else null
+        val period = readPeriod ?: fanPeriodOverride
         val rpm = if (hasRpm) next().toIntOrNull()?.takeIf { it > 0 } else null
-        val ram = ProcMeminfo.parse(next())
-        return PowerSample(
+        val ram = if (hasMeminfo) ProcMeminfo.parse(next()) else null
+        val sample = PowerSample(
             cpuMhz = cpu,
             gpuMhz = gpuMhz,
             gpuBusy = gpuBusy,
@@ -232,6 +302,7 @@ data class SamplePaths(
             skinC = skinC,
             fanRpm = rpm,
         )
+        return ParsedUi(sample, gpuClkOk, readPeriod)
     }
 
     companion object {
@@ -304,6 +375,11 @@ class Sampler(
     private val freshMs: Long = FRESH_MS,
     private val docked: () -> Boolean = { false },
     private val nativeCore: ((SamplePaths) -> NativeCoreReading?)? = null,
+    private val needRam: () -> Boolean = { false },
+    private val needChargeUah: () -> Boolean = { false },
+    private val chargeUah: (() -> Long?)? = null,
+    private val batteryThermal: (() -> BatteryThermal?)? = null,
+    private val nativeThermal: ((SamplePaths) -> PowerSample?)? = null,
 ) : Sensors {
     private val _sample = MutableStateFlow(PowerSample())
     private val _sampleWithRpm = MutableStateFlow(PowerSample())
@@ -324,10 +400,16 @@ class Sampler(
     val hasRpmCollectors: Boolean
         get() = _sampleWithRpm.subscriptionCount.value > 0
 
-    /** A page can stay subscribed while the display sleeps. */
-    internal fun needsTimer(screenOn: StateFlow<Boolean>): Flow<Boolean> =
-        combine(_sample.subscriptionCount, _sampleWithRpm.subscriptionCount, screenOn) { ui, rpm, on ->
-            on && (ui > 0 || rpm > 0)
+    /**
+     * A page can stay subscribed while the display sleeps, and [fi.voima.thor.power.engine.PowerEngine] already takes
+     * a sample every second while [engineTicking] is true.
+     */
+    internal fun needsTimer(
+        screenOn: StateFlow<Boolean>,
+        engineTicking: StateFlow<Boolean> = MutableStateFlow(false),
+    ): Flow<Boolean> =
+        combine(_sample.subscriptionCount, _sampleWithRpm.subscriptionCount, screenOn, engineTicking) { ui, rpm, on, ticking ->
+            on && !ticking && (ui > 0 || rpm > 0)
         }.distinctUntilChanged()
 
     private var resolved: SamplePaths? = null
@@ -335,6 +417,10 @@ class Sampler(
     private var lastResolveAt = Long.MIN_VALUE
     private var at: Long? = null
     private var lastWasUi = false
+    private var lastHadRam = false
+    private var lastHadChargeUah = false
+    private var resolvedFanPeriod: Int? = null
+    private var gpuClkConfirmed = false
     private var lastStat: Map<Int, CoreTimes>? = null
     private var lastRpm: Int? = null
     private var lastRpmAt: Long = Long.MIN_VALUE
@@ -348,14 +434,19 @@ class Sampler(
         resolveAttempts++
         lastResolveAt = t
         // A retry can find the GPU while missing a previously readable thermal directory. Keep paths, never readings.
-        val found = if (current == null) next else next.copy(
-            policies = next.policies.ifEmpty { current.policies },
-            gpuDir = next.gpuDir ?: current.gpuDir,
-            cpuZones = next.cpuZones.ifEmpty { current.cpuZones },
-            gpuZones = next.gpuZones.ifEmpty { current.gpuZones },
-            batteryZones = next.batteryZones.ifEmpty { current.batteryZones },
-            skinZones = next.skinZones.ifEmpty { current.skinZones },
-        )
+        val found = if (current == null) {
+            resolvedFanPeriod?.let { if (it != next.fanPeriod) next.copy(fanPeriod = it) else next } ?: next
+        } else {
+            next.copy(
+                policies = next.policies.ifEmpty { current.policies },
+                gpuDir = next.gpuDir ?: current.gpuDir,
+                cpuZones = next.cpuZones.ifEmpty { current.cpuZones },
+                gpuZones = next.gpuZones.ifEmpty { current.gpuZones },
+                batteryZones = next.batteryZones.ifEmpty { current.batteryZones },
+                skinZones = next.skinZones.ifEmpty { current.skinZones },
+                fanPeriod = resolvedFanPeriod ?: next.fanPeriod,
+            )
+        }
         resolved = found
         return found
     }
@@ -364,7 +455,17 @@ class Sampler(
         val t = now()
         val needUi = hasCollectors
         val needRpm = hasRpmCollectors
-        at?.let { if (t - it < freshMs && (!needUi || lastWasUi)) return _sample.value }
+        val readRam = needUi && needRam()
+        val readCharge = needUi && needChargeUah()
+        at?.let {
+            if (t - it < freshMs &&
+                (!needUi || lastWasUi) &&
+                (!readRam || lastHadRam) &&
+                (!readCharge || lastHadChargeUah)
+            ) {
+                return _sample.value
+            }
+        }
         val p = resolvePaths(t)
         // Reading /sys/class/gpio5_pwm2/speed busy-waits ~115 ms in kernel space on the Thor; never read it in the
         // background or for non-RPM UI (Home, Performance, Device, in-game overlay), and while FanPage is visible
@@ -377,16 +478,42 @@ class Sampler(
             parsed = native.sample
             stat = native.stat?.takeIf { it.isNotEmpty() }
         } else {
-            val reqPaths = when {
-                !needUi -> p.corePaths
-                readRpm -> p.paths
-                else -> p.uiPathsNoRpm
+            val readFanPeriod = needUi && resolvedFanPeriod == null
+            val readGpuCurFreq = needUi && p.gpuDir != null && !gpuClkConfirmed
+            val reqPaths = if (!needUi) {
+                p.corePaths
+            } else {
+                p.uiPaths(
+                    hasRpm = readRpm,
+                    hasMeminfo = readRam,
+                    hasFanPeriod = readFanPeriod,
+                    hasGpuCurFreq = readGpuCurFreq,
+                )
             }
             val texts = helper(reqPaths) ?: direct(reqPaths)
             stat = p.stat(texts)?.let { ProcStat.parse(it) }?.takeIf { it.isNotEmpty() }
-            parsed = if (needUi) p.parse(texts, hasRpm = readRpm) else p.parseCore(texts)
+            if (needUi) {
+                val ui = p.parseUi(
+                    texts = texts,
+                    hasRpm = readRpm,
+                    hasMeminfo = readRam,
+                    hasFanPeriod = readFanPeriod,
+                    hasGpuCurFreq = readGpuCurFreq,
+                    fanPeriodOverride = resolvedFanPeriod ?: p.fanPeriod,
+                )
+                // FanNodes.PERIOD is root-only and constant once read; cache the first valid privileged reading.
+                if (ui.readFanPeriod != null) {
+                    resolvedFanPeriod = ui.readFanPeriod
+                    if (p.fanPeriod != ui.readFanPeriod) resolved = p.copy(fanPeriod = ui.readFanPeriod)
+                }
+                if (p.gpuDir != null) gpuClkConfirmed = ui.gpuClkOk
+                parsed = ui.sample
+            } else {
+                parsed = p.parseCore(texts, fanPeriodOverride = resolvedFanPeriod ?: p.fanPeriod)
+            }
         }
         val b = battery()
+        val charge = if (readCharge) (chargeUah?.invoke() ?: b?.chargeUah) else null
         // On direct power the battery shows ~0 W whatever the load, so the draw is the USB input instead.
         val usbW = if (b?.bypass == true) UsbInput.watts(helper(UsbInput.PATHS) ?: direct(UsbInput.PATHS)) else null
         val (watts, charging) = usbW?.let { it to false } ?: b?.power() ?: (null to false)
@@ -405,28 +532,95 @@ class Sampler(
             fps = fps(),
             thermalStatus = thermal(),
             coreBusy = busy,
-            chargeUah = b?.chargeUah,
+            chargeUah = charge,
             voltageMv = b?.voltageMv,
             batteryC = b?.tempC ?: parsed.batteryC,
             fanRpm = fanRpm,
             docked = docked(),
             plugged = b?.plugged == true,
             batteryZoneC = parsed.batteryC,
+            wholeDrawW = usbW?.takeIf { it > 0 } ?: b?.wholeDrawW,
         )
         at = t
         lastWasUi = needUi
+        lastHadRam = readRam
+        lastHadChargeUah = readCharge
         _sample.value = s
         _sampleWithRpm.value = s
         _live.value = s
         return s
     }
 
+    /**
+     * Thermal-only read for screen-off safety checks. Reads all thermal zones, thermal status, and cached charger/battery
+     * temperature without `/proc/stat`, GPU load, fan duty, battery current IPC, or USB input reads. Does not overwrite the
+     * screen-on sample cache ([sample], [sampleWithRpm], [live]) and clears [lastStat] so the first wake tick computes a
+     * fresh CPU delta.
+     */
+    fun takeThermal(): Readings {
+        val t = now()
+        val p = resolvePaths(t)
+        val parsed = if (p.thermalPaths.isEmpty()) {
+            PowerSample()
+        } else {
+            nativeThermal?.invoke(p)
+                ?: p.parseThermal(helper(p.thermalPaths) ?: direct(p.thermalPaths))
+        }
+        val b = if (batteryThermal != null) {
+            batteryThermal.invoke()
+        } else {
+            battery()?.let { BatteryThermal(plugged = it.plugged, tempC = it.tempC) }
+        }
+        lastStat = null
+        return Readings(
+            cpuC = parsed.cpuC,
+            gpuC = parsed.gpuC,
+            thermalStatus = thermal(),
+            batteryC = b?.tempC ?: parsed.batteryC,
+            skinC = parsed.skinC,
+            plugged = b?.plugged == true,
+            batteryZoneC = parsed.batteryC,
+        )
+    }
+
     override fun read(): Readings = take().readings()
+
+    override fun readThermal(): Readings = takeThermal()
 
     companion object {
         const val FRESH_MS = 900L
         const val RPM_POLL_MS = 5_000L
         const val RESOLVE_RETRY_MS = 10_000L
         const val MAX_RESOLVE_ATTEMPTS = 3
+    }
+}
+
+/**
+ * Runs a 1 Hz sample timer on [loop] only while a UI collector needs readings and [fi.voima.thor.power.engine.PowerEngine]
+ * is not already ticking on the same loop.
+ */
+internal class SampleTimer(
+    private val loop: PowerLoop,
+    private val sampler: Sampler,
+    private val engineTicking: () -> Boolean,
+    private val periodMs: Long = PERIOD_MS,
+) {
+    private var cancel: (() -> Unit)? = null
+
+    fun setRunning(on: Boolean) {
+        cancel?.invoke()
+        cancel = null
+        if (on && !engineTicking()) tick()
+    }
+
+    private fun tick() {
+        cancel = null
+        if (engineTicking()) return
+        sampler.take()
+        cancel = loop.schedule(periodMs) { tick() }
+    }
+
+    companion object {
+        const val PERIOD_MS = 1_000L
     }
 }

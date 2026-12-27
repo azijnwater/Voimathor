@@ -2,10 +2,8 @@ package fi.voima.thor.panel.ui
 
 import fi.voima.thor.R
 import fi.voima.thor.core.str
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -31,23 +29,21 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -82,7 +78,6 @@ import fi.voima.thor.ui.percent
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 /** Every dialog the bottom-screen panel can open. */
 sealed interface PanelDialog {
@@ -142,12 +137,11 @@ private val RAINBOW_COLORS = listOf(
     Color(0xFFFF3B30),
 )
 
-@OptIn(ExperimentalComposeUiApi::class)
+@Composable
 private fun Modifier.dialogCard(background: Color) = this
+    .then(LocalDialogArrival.current)
     .clip(RoundedCornerShape(18.tdp))
     .background(background)
-    .focusProperties { exit = { FocusRequester.Cancel } }
-    .focusGroup()
     .pointerInput(Unit) { detectTapGestures { } }
 
 private const val OPTION_ROW_HEIGHT = 46
@@ -176,7 +170,8 @@ fun PanelOptionDialogFrame(
 ) {
     val palette = LocalPanelPalette.current
     val style = LocalPanelStyle.current
-    val startIndex = remember(options, selectedId) {
+    val answer = rememberAnswer(selectedId)
+    val startIndex = remember(options) {
         options.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 } ?: 0
     }
 
@@ -225,7 +220,7 @@ fun PanelOptionDialogFrame(
             }
 
             if (options.isNotEmpty()) {
-                // Opens with the row in use in the middle. No row takes the focus: it would look chosen.
+                // Opens with the row in use in the middle.
                 val rowsAbove = (OPTION_ROW_HEIGHT.tdp + 1.dp) * startIndex
                 val roomAbove = (OPTIONS_MAX_HEIGHT.tdp - OPTION_ROW_HEIGHT.tdp) / 2
                 val start = with(LocalDensity.current) { (rowsAbove - roomAbove).roundToPx() }
@@ -242,9 +237,9 @@ fun PanelOptionDialogFrame(
                         }
                         PanelOptionRow(
                             option = option,
-                            selected = showRadio && option.id == selectedId,
+                            selected = showRadio && option.id == answer.shown,
                             showRadio = showRadio,
-                            onClick = { onSelect(option.id) },
+                            onClick = { answer.give(option.id); onSelect(option.id) },
                         )
                     }
                 }
@@ -286,15 +281,12 @@ private fun PanelOptionRow(
 ) {
     val palette = LocalPanelPalette.current
     val style = LocalPanelStyle.current
-    var focused by remember { mutableStateOf(false) }
     val verticalPad = if (option.subtitle != null) 6.dp else 0.dp
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = OPTION_ROW_HEIGHT.tdp)
-            .background(if (focused) palette.panelBackgroundSelected else Color.Transparent)
-            .onFocusChanged { focused = it.isFocused }
             .semantics { this.selected = selected }
             .panelClick(role = if (showRadio) Role.RadioButton else Role.Button, onClick = onClick)
             .padding(horizontal = 20.tdp, vertical = verticalPad),
@@ -383,6 +375,7 @@ fun PanelDialogHost(
     state: ThorPanelUiState,
     callbacks: ThorPanelCallbacks,
     modifier: Modifier = Modifier,
+    sliders: State<PanelSliderState>? = null,
 ) {
     val scope = rememberCoroutineScope()
     var autoDismissJob by remember { mutableStateOf<Job?>(null) }
@@ -430,9 +423,13 @@ fun PanelDialogHost(
             val fanList = state.fanOptions.ifEmpty { PowerPanelContract.STOCK_FAN_OPTIONS }
             val isStockFan = fanList.all { it.thorsOwn }
             val minFanSpeed = if (isStockFan) 35 else 20
+            val currentFanSpeed by remember(sliders, state.customFanSpeed) {
+                derivedStateOf { sliders?.value?.customFanSpeed ?: state.customFanSpeed }
+            }
             var localFanMode by remember(state.fanMode) { mutableIntStateOf(state.fanMode) }
-            var localFanSpeed by remember(state.customFanSpeed, minFanSpeed) {
-                mutableIntStateOf(state.customFanSpeed.coerceIn(minFanSpeed, 100))
+            val shownFanMode by rememberUpdatedState(localFanMode)
+            var localFanSpeed by remember(currentFanSpeed, minFanSpeed) {
+                mutableIntStateOf(currentFanSpeed.coerceIn(minFanSpeed, 100))
             }
             val options = remember(state.performanceMode, fanList) {
                 // Max (id 2, stock and host alike) never lets the fan turn off.
@@ -478,9 +475,13 @@ fun PanelDialogHost(
                         ) {
                             PanelSlider(
                                 value = localFanSpeed,
+                                // Another mode, picked here or by a shortcut, takes the slider away from under a finger. It then
+                                // saves its speed, which would bring this mode back.
                                 onValueChange = { speed, temp ->
-                                    localFanSpeed = speed
-                                    callbacks.onCustomFanSpeedChange(speed, temp)
+                                    if (localFanMode == 6 && shownFanMode == 6) {
+                                        localFanSpeed = speed
+                                        callbacks.onCustomFanSpeedChange(speed, temp)
+                                    }
                                 },
                                 icon = PanelIcons.fanCustomProgress,
                                 minValue = minFanSpeed,
@@ -754,10 +755,17 @@ fun PanelDialogHost(
         }
 
         PanelDialog.Lights -> {
-            val lights = state.lightsState ?: LightsPanelState(
+            val lightsBrightness by remember(sliders, state.lightsState, state.stockLightsBrightness) {
+                derivedStateOf {
+                    sliders?.value?.let { s -> s.lightsBrightness ?: s.stockLightsBrightness }
+                        ?: state.lightsState?.brightness
+                        ?: state.stockLightsBrightness
+                }
+            }
+            val lights = state.lightsState?.copy(brightness = lightsBrightness) ?: LightsPanelState(
                 title = if (state.stockLightsOn) str(R.string.stick_lights_2) else str(R.string.lights_off),
                 sticksOn = state.stockLightsOn,
-                brightness = state.stockLightsBrightness,
+                brightness = lightsBrightness,
                 preview = LightDot(0xFFFFFF, 0xFFFFFF),
                 chips = emptyList(),
                 selectedId = null,
@@ -834,25 +842,18 @@ private fun AccentSwatchRow(
     ) {
         PanelThemes.ACCENT_PRESETS.forEach { preset ->
             val isSelected = (preset.argb and 0x00FFFFFF) == (selectedAccentArgb and 0x00FFFFFF)
-            var focused by remember { mutableStateOf(false) }
-            val borderColor = when {
-                isSelected -> palette.primary
-                focused -> palette.accent
-                else -> Color.Transparent
-            }
             Box(
                 modifier = Modifier
                     .size(26.tdp)
                     .clip(CircleShape)
                     .background(preset.color, CircleShape)
                     .then(
-                        if (borderColor != Color.Transparent) {
-                            Modifier.border(2.tdp, borderColor, CircleShape)
+                        if (isSelected) {
+                            Modifier.border(2.tdp, palette.primary, CircleShape)
                         } else {
                             Modifier
                         },
                     )
-                    .onFocusChanged { focused = it.isFocused }
                     .panelClick(role = Role.RadioButton, onClick = { onSelectAccent(preset.argb) })
                     .semantics { contentDescription = preset.name; selected = isSelected },
             )
@@ -873,15 +874,6 @@ private fun LightsPickerDialog(
 ) {
     val palette = LocalPanelPalette.current
     val chips = remember(lights.chips) { lights.chips.take(LightsPanelContract.MAX_CHIPS) }
-    val selectedChipIndex = remember(chips, lights.selectedId) {
-        chips.indexOfFirst { it.id == lights.selectedId }.takeIf { it >= 0 } ?: 0
-    }
-    val initialChipFocus = remember { FocusRequester() }
-    var moreFocused by remember { mutableStateOf(false) }
-
-    LaunchedEffect(chips.size) {
-        runCatching { initialChipFocus.requestFocus() }
-    }
 
     PanelOptionDialogFrame(
         title = str(R.string.lights),
@@ -936,7 +928,6 @@ private fun LightsPickerDialog(
                     label = str(R.string.sticks),
                     checked = lights.sticksOn,
                     onCheckedChange = onSetSticks,
-                    modifier = if (chips.isEmpty()) Modifier.focusRequester(initialChipFocus) else Modifier,
                 )
 
                 // 4. Brightness slider row
@@ -987,26 +978,17 @@ private fun LightsPickerDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         val rows = chips.chunked(2)
-                        rows.forEachIndexed { rowIdx, rowChips ->
+                        rows.forEach { rowChips ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                rowChips.forEachIndexed { colIdx, chip ->
-                                    val flatIndex = rowIdx * 2 + colIdx
+                                rowChips.forEach { chip ->
                                     LightsPresetChip(
                                         chip = chip,
                                         selected = chip.id == lights.selectedId,
                                         onClick = { onPickChip(chip.id) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .then(
-                                                if (flatIndex == selectedChipIndex) {
-                                                    Modifier.focusRequester(initialChipFocus)
-                                                } else {
-                                                    Modifier
-                                                },
-                                            ),
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
                                 if (rowChips.size == 1) {
@@ -1025,15 +1007,13 @@ private fun LightsPickerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(42.tdp)
-                        .background(if (moreFocused) palette.panelBackgroundSelected else Color.Transparent)
-                        .onFocusChanged { moreFocused = it.isFocused }
                         .panelClick(onClick = onOpenInApp)
                         .padding(horizontal = 20.tdp),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     Text(
                         text = str(R.string.open_lights_on_top_screen),
-                        color = palette.accent,
+                        color = palette.accentInk,
                         fontSize = 13.tsp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -1154,7 +1134,6 @@ private fun LightsPresetChip(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
-    var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
 
     val actionable = chip.id != "custom"
@@ -1162,7 +1141,7 @@ private fun LightsPresetChip(
         modifier = modifier
             .heightIn(min = 46.tdp)
             .clip(shape)
-            .background(if (focused) palette.panelBackgroundSelected else LocalPanelCardColor.current)
+            .background(LocalPanelCardColor.current)
             .then(
                 if (selected) {
                     Modifier.border(1.5.dp, palette.accent, shape)
@@ -1170,7 +1149,6 @@ private fun LightsPresetChip(
                     Modifier
                 },
             )
-            .onFocusChanged { focused = it.isFocused }
             .semantics { this.selected = selected }
             .then(if (actionable) Modifier.panelClick(role = Role.RadioButton, onClick = onClick) else Modifier)
             .padding(horizontal = 10.dp),
@@ -1197,7 +1175,7 @@ private fun LightsPresetChip(
  * - Header: `22` raw dp info icon + `"Tip"` (`17` raw sp Bold)
  * - Body text + `"Do not show again"` checkbox
  * - Horizontal & vertical gradient dividers (`Transparent -> #88E4E4ED -> Transparent`)
- * - `46` raw dp two-button footer: Cancel | Confirm (initial focus on Confirm)
+ * - `46` raw dp two-button footer: Cancel | Confirm
  */
 @Composable
 private fun CloseBottomScreenTipDialog(
@@ -1207,15 +1185,6 @@ private fun CloseBottomScreenTipDialog(
 ) {
     val palette = LocalPanelPalette.current
     var doNotShowAgain by remember { mutableStateOf(false) }
-    var cancelFocused by remember { mutableStateOf(false) }
-    var confirmFocused by remember { mutableStateOf(false) }
-    var checkboxFocused by remember { mutableStateOf(false) }
-    val confirmFocusRequester = remember { FocusRequester() }
-
-
-    LaunchedEffect(Unit) {
-        runCatching { confirmFocusRequester.requestFocus() }
-    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -1269,8 +1238,6 @@ private fun CloseBottomScreenTipDialog(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.tdp))
-                    .background(if (checkboxFocused) palette.panelBackgroundSelected else Color.Transparent)
-                    .onFocusChanged { checkboxFocused = it.isFocused }
                     .semantics {
                         toggleableState = if (doNotShowAgain) ToggleableState.On else ToggleableState.Off
                     }
@@ -1316,8 +1283,6 @@ private fun CloseBottomScreenTipDialog(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .background(if (cancelFocused) palette.panelBackgroundSelected else Color.Transparent)
-                        .onFocusChanged { cancelFocused = it.isFocused }
                         .panelClick(onClick = onCancel),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1349,15 +1314,12 @@ private fun CloseBottomScreenTipDialog(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .focusRequester(confirmFocusRequester)
-                        .background(if (confirmFocused) palette.panelBackgroundSelected else Color.Transparent)
-                        .onFocusChanged { confirmFocused = it.isFocused }
                         .panelClick(onClick = { onConfirm(doNotShowAgain) }),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = panelLabel(str(R.string.turn_off_2)),
-                        color = palette.accent,
+                        color = palette.accentInk,
                         fontSize = 15.tsp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -1460,7 +1422,7 @@ internal fun PanelConfirmDialog(
                 ) {
                     Text(
                         text = confirmLabel,
-                        color = palette.accent,
+                        color = palette.accentInk,
                         fontSize = 15.tsp,
                         fontWeight = FontWeight.Bold,
                     )

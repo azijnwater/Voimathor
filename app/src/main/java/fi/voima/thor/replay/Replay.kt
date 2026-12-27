@@ -32,7 +32,7 @@ import java.io.File
 sealed interface ReplayState {
     data object Off : ReplayState
     data object Starting : ReplayState
-    /** On, but the top screen is off: nothing is recorded and the buffer is gone. */
+    /** On, but the top screen is off: nothing is recorded. The buffer is gone, unless the screen is only covered. */
     data object Paused : ReplayState
     /** On in [ReplayMode.GAMES_ONLY], waiting for a game on the top screen: capture is stopped (0 CPU / 0 RAM). */
     data object WaitingForGame : ReplayState
@@ -56,6 +56,14 @@ class Replay private constructor(private val app: Context) {
     val settings = ReplaySettings.get(app)
     private val _status = MutableStateFlow(ReplayStatus())
     val status: StateFlow<ReplayStatus> = _status.asStateFlow()
+
+    /** Whether the top screen is being recorded for a clip, or is about to be. Null when it is on but hasn't started following the screen. */
+    val running: Boolean?
+        get() = when (_status.value.state) {
+            ReplayState.Recording, ReplayState.Starting -> true
+            ReplayState.Off -> if (settings.value.enabled) null else false
+            ReplayState.Paused, ReplayState.WaitingForGame, is ReplayState.Failed -> false
+        }
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     /** One-line feedback for whoever shows it (the panel toasts it): saved, failed and how to fix it. */
     val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -104,6 +112,8 @@ class Replay private constructor(private val app: Context) {
             override fun onDisplayAdded(id: Int) = Unit
             override fun onDisplayRemoved(id: Int) = Unit
         }, Handler(Looper.getMainLooper()))
+        // On the saver's one thread, so no save is writing one meanwhile.
+        saver.launch { ClipWriter.removeLeftOvers(app.cacheDir) }
         control.launch {
             cleanStaleDiskRings(File(app.cacheDir, "replay"), exclude = ring?.storageDir)
             settings.state.collect { reconcile() }
@@ -221,8 +231,7 @@ class Replay private constructor(private val app: Context) {
                 Log.i(TAG, "clip file opened in ${(System.nanoTime() - opened) / 1_000_000} ms")
                 val result = ClipWriter.save(app, plan, output)
                 notifyClipSaved(app)
-                val base = savedMessage(plan.durationUs, length) + if (result.audioOmitted) str(R.string.without_sound) else ""
-                say(base + if (output.missing) str(R.string.your_clip_folder_isnt_available_so_it_went, output.folder) else "")
+                say(savedMessage(plan.durationUs, length, result.audioOmitted, output.folder.takeIf { output.missing }))
             } catch (t: Throwable) {
                 Log.w(TAG, "save failed", t)
                 say(str(R.string.couldnt_save_the_clip_free_up_some_space))
@@ -280,6 +289,15 @@ class Replay private constructor(private val app: Context) {
                     sessionPrefs = null
                     setState(ReplayState.Paused)
                 }
+                topScreenCovered -> {
+                    stopSession()
+                    // What is recorded waits for the screen, unless the game is left or its sound is switched off meanwhile.
+                    if (!shouldRecord || (prevPrefs != null && prefs.audio < prevPrefs.audio)) {
+                        closeRing()
+                        sessionPrefs = null
+                    }
+                    setState(ReplayState.Paused)
+                }
                 !shouldRecord -> {
                     stopSession()
                     closeRing()
@@ -288,8 +306,8 @@ class Replay private constructor(private val app: Context) {
                 }
                 // Running with these settings, or failed with them: a failure waits for a press or a change.
                 prevPrefs == prefs && (session != null || _status.value.state is ReplayState.Failed) -> Unit
-                // Only the clip length or mode changed and storage mode is unchanged: update the ring window in place.
-                session != null && prevPrefs != null && prefs.sameCaptureAs(prevPrefs) && ring?.inMemory == shouldUseInMemory(prefs) -> {
+                // Only the clip length or mode changed and the ring can hold it: update its window in place.
+                session != null && prevPrefs != null && prefs.sameCaptureAs(prevPrefs) && ring?.canHold(prefs) == true -> {
                     ring?.setWindowUs(prefs.length.us)
                     sessionPrefs = prefs
                 }
@@ -315,17 +333,16 @@ class Replay private constructor(private val app: Context) {
     private fun startSession(prefs: ReplayPrefs) {
         stopSession()
         sessionPrefs = prefs
-        val wantInMemory = shouldUseInMemory(prefs)
         val existingRing = ring
-        val activeRing = if (existingRing != null && existingRing.inMemory == wantInMemory) {
+        val activeRing = if (existingRing != null && existingRing.canHold(prefs)) {
             existingRing.setWindowUs(prefs.length.us)
             existingRing.beginSession()
-            if (existingRing.bufferedUs <= 0L) setState(ReplayState.Starting)
+            if (existingRing.bufferedUs <= 0L || _status.value.state == ReplayState.Paused) setState(ReplayState.Starting)
             existingRing
         } else {
             closeRing()
             setState(ReplayState.Starting)
-            val created = if (wantInMemory) {
+            val created = if (shouldUseInMemory(prefs)) {
                 SegmentRing.inMemory(prefs.length.us)
             } else {
                 SegmentRing(newDiskRingDir(File(app.cacheDir, "replay")), prefs.length.us, deleteDirOnClose = true)
@@ -391,6 +408,9 @@ class Replay private constructor(private val app: Context) {
         session = s
         setState(ReplayState.Recording)
     }
+
+    /** Storage holds any length, so a shorter one keeps what is there. The next new ring is in memory again. */
+    private fun SegmentRing.canHold(prefs: ReplayPrefs) = !inMemory || shouldUseInMemory(prefs)
 
     private fun stopSession() {
         session?.stop()
@@ -459,6 +479,18 @@ class Replay private constructor(private val app: Context) {
             instance?.takeIf { instanceApp === context.applicationContext }?.setForegroundApp(pkg)
         }
 
+        @Volatile private var topScreenCovered = false
+
+        /**
+         * With only the bottom screen on, a black window covers the top one while Android still calls it on. Can come
+         * before the first unlock, when there is no [Replay] yet. A start under way ends first, so the buffer stays.
+         */
+        fun onTopScreenCovered(covered: Boolean) {
+            if (topScreenCovered == covered) return
+            topScreenCovered = covered
+            instance?.reconcile()
+        }
+
         /** Releases unused pooled RAM slabs under memory pressure. */
         fun onTrimMemory(context: Context, level: Int) {
             if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
@@ -489,8 +521,19 @@ class Replay private constructor(private val app: Context) {
         /** "Saving last 1 min…", or how much there is when less was buffered, as [savedMessage]. */
         fun savingMessage(durationUs: Long, asked: ClipLength): String = str(R.string.saving_last_x, clipLabel(durationUs, asked))
 
-        /** "Saved last 1 min" when the clip covers what was asked; otherwise how much there was, e.g. "Saved last 42 s". */
-        fun savedMessage(durationUs: Long, asked: ClipLength): String = str(R.string.saved_last_x, clipLabel(durationUs, asked))
+        /**
+         * "Saved last 1 min" when the clip covers what was asked; otherwise how much there was, e.g. "Saved last 42 s".
+         * [insteadIn] is the folder it went to because the player's own isn't there.
+         */
+        fun savedMessage(durationUs: Long, asked: ClipLength, withoutSound: Boolean = false, insteadIn: String? = null): String {
+            val length = clipLabel(durationUs, asked)
+            return when {
+                insteadIn != null && withoutSound -> str(R.string.saved_last_x_to_x_instead_without_sound, length, insteadIn)
+                insteadIn != null -> str(R.string.saved_last_x_to_x_instead, length, insteadIn)
+                withoutSound -> str(R.string.saved_last_x_without_sound, length)
+                else -> str(R.string.saved_last_x, length)
+            }
+        }
 
         private fun clipLabel(durationUs: Long, asked: ClipLength): String {
             if (durationUs >= asked.us) return asked.label

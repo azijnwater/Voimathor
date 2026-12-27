@@ -30,3 +30,20 @@ target_link_options(voima_panel_daemon PRIVATE
 
 find_library(LOG_LIB log REQUIRED)
 target_link_libraries(voima_panel_daemon PRIVATE ${LOG_LIB})
+
+add_library(voima_input SHARED voima_input.cpp)
+
+set_target_properties(voima_input PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    CXX_VISIBILITY_PRESET hidden
+)
+
+target_compile_options(voima_input PRIVATE
+    -O2
+    -Wall
+    -Wextra
+    -fno-exceptions
+    -fno-rtti
+)

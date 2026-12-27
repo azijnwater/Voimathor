@@ -33,7 +33,7 @@ class VoimaApp : Application() {
         VoimaSleep.onSleepStarted = { VoimaPower.onSleepStarted(it) }
         VoimaSleep.onRealWake = { VoimaPower.onRealWake(it) }
         // Smart stick lights and Games-only Instant Replay: follow foreground app state and clip saves.
-        VoimaPower.onForegroundGameChanged = { ctx, inGame -> VoimaLights.setInGame(ctx, inGame) }
+        VoimaPower.onForegroundGameChanged = { ctx, game -> VoimaLights.setGame(ctx, game) }
         VoimaPower.onForegroundAppChanged = { ctx, pkg -> Replay.onForegroundAppChanged(ctx, pkg) }
         Replay.onClipSaved = { ctx -> VoimaLights.onReplaySaved(ctx) }
         // One foreground service for the whole app: once ThorPanelService is up, sleep and power run under it.

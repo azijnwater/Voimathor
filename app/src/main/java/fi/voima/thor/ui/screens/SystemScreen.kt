@@ -11,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.painterResource
+import fi.voima.thor.core.LocalLanguage
 import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.components.focusClick
 import android.content.Intent
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FileOpen
@@ -28,17 +30,22 @@ import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import fi.voima.thor.core.Words
 import fi.voima.thor.core.AppLanguage
 import androidx.annotation.StringRes
 import fi.voima.thor.R
+import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
 import fi.voima.thor.core.Thor
+import fi.voima.thor.core.VendorFirmware
 import fi.voima.thor.core.readPickedText
 import fi.voima.thor.core.replaceText
+import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.overlay.Toasts
+import fi.voima.thor.panel.service.PanelRuntime
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.net.Uri
@@ -65,10 +72,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.BuildConfig
 import fi.voima.thor.core.priv.Grant
 import fi.voima.thor.core.priv.Privileges
@@ -84,6 +93,8 @@ import fi.voima.thor.ui.assistant.PanelSettings
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.advanced
 import fi.voima.thor.lights.VoimaLights
+import fi.voima.thor.sound.SpeakersState
+import fi.voima.thor.sound.VoimaSpeakers
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.ChoiceRow
@@ -126,13 +137,14 @@ enum class SystemPage(@StringRes private val labelRes: Int, val icon: ImageVecto
 }
 
 /**
- * "System": appearance, advanced settings, updates, this Thor's permissions and health, backup & reset, and about.
+ * "System": appearance, advanced settings, updates, the screens, this Thor's permissions and health, backup & reset, and about.
  * Diagnostics shows only with Advanced settings on.
  */
 @Composable
 fun SystemScreen(
     rerunSetup: () -> Unit,
     onResetAll: (() -> Unit)? = null,
+    hasUltraBlack: Boolean = rememberHasUltraBlack(),
 ) {
     val ctx = LocalContext.current
     var child by rememberChild()
@@ -171,7 +183,19 @@ fun SystemScreen(
         }
     }
     UpdatesSection()
+    val speakers by VoimaSpeakers.state.collectAsState()
+    if (hasUltraBlack) ScreensSection(remember { PanelRuntime.get(ctx) })
     Section(str(R.string.this_thor)) {
+        ToggleRow(
+            str(R.string.better_speakers),
+            app.betterSpeakers,
+            when (speakers) {
+                SpeakersState.OTHER_APP -> str(R.string.off_because_of_another_sound_app)
+                SpeakersState.FAILED -> str(R.string.not_working_turn_it_off_and_on)
+                else -> null
+            },
+            icon = Icons.Rounded.Speaker,
+        ) { on -> settings.update { it.copy(betterSpeakers = on) } }
         Open(SystemPage.ACCESS, value = status.takeIf { it.isNotEmpty() }?.let(::accessSummary))
         Open(SystemPage.HEALTH, str(R.string.battery_storage_charging_displays_and))
         if (advanced) Open(SystemPage.DIAGNOSTICS, str(R.string.reports_and_the_bottom_screen_panels))
@@ -186,20 +210,34 @@ fun SystemScreen(
         BugReportRow()
         Open(SystemPage.CHANGELOG)
         Open(SystemPage.CREDITS)
-        if (advanced) {
-            SettingRow(
-                str(R.string.debug_tools),
-                if (BuildConfig.DEBUG) str(R.string.this_is_a_debug_build_the_debug_receiver) else str(R.string.off_in_release_builds),
-                icon = Icons.Rounded.BugReport,
-            ) { StatusDot(if (BuildConfig.DEBUG) Status.WARN else Status.OK) }
-        }
+    }
+}
+
+@Composable
+private fun rememberHasUltraBlack(): Boolean {
+    val ctx = LocalContext.current
+    return remember { VendorFirmware.of(ctx).offers(PanelTile.ULTRA_BLACK) }
+}
+
+/** The Thor's own settings for its screens, written as the panel's tiles write them. */
+@Composable
+internal fun ScreensSection(runtime: PanelRuntime) {
+    val thor by runtime.controls.state.collectAsStateWithLifecycle()
+    // Nothing tells when AYN's settings change it. With them on the other screen this one stays resumed, and only the
+    // focus shows that the player came back.
+    LifecycleResumeEffect(runtime, LocalWindowInfo.current.isWindowFocused) {
+        runtime.prefs.writeAsync { runtime.controls.refreshUltraBlack() }
+        onPauseOrDispose {}
+    }
+    Section(str(R.string.screens)) {
+        ToggleRow(str(R.string.ultra_black), thor.ultraBlack, icon = Icons.Rounded.Contrast) { runtime.pressTile(PanelTile.ULTRA_BLACK) }
     }
 }
 
 @Composable
 private fun LanguageRows() {
     val ctx = LocalContext.current
-    var picked by remember { mutableStateOf(AppLanguage.picked(ctx)) }
+    var picked by remember(LocalLanguage.current) { mutableStateOf(AppLanguage.picked(ctx)) }
     LifecycleResumeEffect(Unit) {
         picked = AppLanguage.picked(ctx)
         onPauseOrDispose {}
@@ -208,12 +246,13 @@ private fun LanguageRows() {
         str(R.string.language), options = AppLanguage.entries, selected = picked,
         optionLabel = { it.label },
         icon = Icons.Rounded.Language,
+        inline = false, columns = if (compactWidth()) 1 else 2,
     ) { language ->
         picked = language
         AppLanguage.pick(ctx, language)
     }
     val inUse by Words.language.collectAsState()
-    if (AppLanguage.of(inUse) == AppLanguage.CHINESE) {
+    if (AppLanguage.shown(inUse) != AppLanguage.ENGLISH) {
         SettingRow(str(R.string.translation), str(R.string.tell_us_what_reads_wrong), onClick = {
             ctx.openOther(str(R.string.no_browser)) { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TRANSLATION_FEEDBACK))) }
         }, icon = Icons.Rounded.Translate) { ActionPill(str(R.string.report)) }
@@ -450,8 +489,8 @@ internal fun accessSummary(status: Map<Grant, Boolean>): String {
     val missing = Grant.entries.filter { status[it] != true }
     val required = missing.count { it in REQUIRED }
     return when {
-        required > 0 -> str(R.string.x_required_to_allow, required)
-        missing.isNotEmpty() -> str(R.string.x_optional_to_allow, missing.size)
+        required > 0 -> plural(R.plurals.permissions_required, required)
+        missing.isNotEmpty() -> plural(R.plurals.permissions_optional, missing.size)
         else -> str(R.string.everything_allowed)
     }
 }
@@ -472,10 +511,12 @@ private fun AccessPage() {
     else AccessContent(status) { status = it }
 }
 
-/** The Permissions page for a given [status]; the order is fixed when it opens. */
+/** The Permissions page for a given [status]. The order is fixed when it opens, until an allowed one is taken away. */
 @Composable
 internal fun AccessContent(status: Map<Grant, Boolean>, onStatus: (Map<Grant, Boolean>) -> Unit) {
-    val (missing, allowed) = remember { accessOrder(status) }
+    var order by remember { mutableStateOf(accessOrder(status)) }
+    if (order.second.any { status[it] != true }) order = accessOrder(status)
+    val (missing, allowed) = order
     var showAllowed by rememberSaveable { mutableStateOf(false) }
     if (missing.isEmpty()) {
         Section(str(R.string.access)) { SettingRow(str(R.string.everything_is_allowed), icon = Icons.Rounded.CheckCircle) { StatusDot(Status.OK) } }
@@ -484,7 +525,7 @@ internal fun AccessContent(status: Map<Grant, Boolean>, onStatus: (Map<Grant, Bo
     }
     if (allowed.isNotEmpty()) {
         Section(str(R.string.allowed)) {
-            SettingRow(str(R.string.x_allowed, allowed.size), onClick = { showAllowed = !showAllowed }, icon = Icons.Rounded.CheckCircle) {
+            SettingRow(plural(R.plurals.permissions_allowed, allowed.size), onClick = { showAllowed = !showAllowed }, icon = Icons.Rounded.CheckCircle) {
                 ActionPill(if (showAllowed) str(R.string.hide) else str(R.string.show))
             }
             if (showAllowed) AccessRows(status, allowed, summary = false, onStatus = onStatus)

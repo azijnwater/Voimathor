@@ -8,7 +8,7 @@ import android.os.IBinder
  */
 object WorkerProtocol {
     const val DESCRIPTOR: String = "fi.voima.thor.panel.root.IPanelWorker"
-    const val PROTOCOL_VERSION: Int = 7
+    const val PROTOCOL_VERSION: Int = 9
 
     const val TX_PING: Int = IBinder.FIRST_CALL_TRANSACTION + 0
     const val TX_REGISTER_CLIENT: Int = IBinder.FIRST_CALL_TRANSACTION + 1
@@ -30,7 +30,7 @@ object WorkerProtocol {
     const val TX_SET_FPS_TRACKING_ACTIVE: Int = IBinder.FIRST_CALL_TRANSACTION + 19
     const val TX_GET_GAME_FPS: Int = IBinder.FIRST_CALL_TRANSACTION + 20
 
-    /** Target mode, then three optional file descriptors (top, bottom, both stitched) to write PNGs into. */
+    /** The app's number for this screenshot and the target mode. The answer means that the pixels are in, not that they are saved. */
     const val TX_CAPTURE_SCREENSHOT: Int = IBinder.FIRST_CALL_TRANSACTION + 21
 
     const val TX_GET_SCREEN_CAST_STATE: Int = IBinder.FIRST_CALL_TRANSACTION + 22
@@ -59,6 +59,21 @@ object WorkerProtocol {
 
     /** The binder of a service that already runs, for one Android closes to other apps. Takes the action and the component. */
     const val TX_RUNNING_SERVICE: Int = IBinder.FIRST_CALL_TRANSACTION + 38
+
+    /** Closes the player's apps that nothing uses. Answers how many, or -1 when it couldn't tell which those are. */
+    const val TX_CLOSE_BACKGROUND_APPS: Int = IBinder.FIRST_CALL_TRANSACTION + 39
+
+    /**
+     * The number of a screenshot that was taken, then three optional file descriptors (top, bottom, both stitched) to write
+     * PNGs into. The worker lets go of the pixels, also when it gets no file. The answer is whether they were written, then
+     * whether something records or casts the screen ([RECORDING_YES], [RECORDING_NO] or [RECORDING_UNKNOWN]).
+     */
+    const val TX_SAVE_SCREENSHOT: Int = IBinder.FIRST_CALL_TRANSACTION + 40
+
+    /** 0, because that is what reading an answer that isn't there gives. */
+    const val RECORDING_UNKNOWN: Int = 0
+    const val RECORDING_YES: Int = 1
+    const val RECORDING_NO: Int = 2
 
     const val DISPLAY_WAKE_CALLBACK_DESCRIPTOR: String = "fi.voima.thor.panel.root.IDisplayWakeCallback"
     const val TX_ON_DISPLAY_WAKE_KEY: Int = IBinder.FIRST_CALL_TRANSACTION + 1

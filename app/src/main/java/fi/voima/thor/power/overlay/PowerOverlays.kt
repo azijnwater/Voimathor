@@ -3,6 +3,7 @@ package fi.voima.thor.power.overlay
 import android.content.Context
 import android.graphics.Point
 import android.hardware.display.DisplayManager
+import android.os.SystemClock
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.geometry.Offset
@@ -10,7 +11,6 @@ import androidx.compose.ui.unit.IntSize
 import fi.voima.thor.power.facade.PowerCore
 import fi.voima.thor.power.facade.PowerSample
 import fi.voima.thor.power.facade.PowerState
-import fi.voima.thor.core.helper.HelperStatus
 import fi.voima.thor.power.store.OverlayPosition
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -44,7 +43,8 @@ class PowerOverlays(
     /** 24 dp in px: the overlay's default inset. */
     private val insetPx: Int,
     private val gameName: (String) -> String,
-    private val clock: () -> Long = System::currentTimeMillis,
+    private val clock: () -> Long = SystemClock::elapsedRealtime,
+    private val onOverlayVisibleChanged: (Boolean) -> Unit = {},
 ) {
     private val tracker = OverlayTracker()
     private val preview = MutableStateFlow(false)
@@ -113,7 +113,10 @@ class PowerOverlays(
         jobs = emptyList()
         listOfNotNull(overlay, menu).forEach { it.remove() }
         overlay = null; menu = null
-        overlayShown = false
+        if (overlayShown) {
+            overlayShown = false
+            onOverlayVisibleChanged(false)
+        }
         lastSample = PowerSample()
         staleSample = null
         dragged = null
@@ -121,10 +124,10 @@ class PowerOverlays(
         _menuOpen.value = false
     }
 
-    /** The Overlay tab's Position preview: the overlay shows over Voimathor and can be dragged. */
     /** Whether the Overlay tab's position preview is showing. */
     val previewing: kotlinx.coroutines.flow.StateFlow<Boolean> get() = preview
 
+    /** The Overlay tab's Position preview: the overlay shows over Voimathor and can be dragged. */
     fun setPreview(on: Boolean) {
         // Closing takes the gesture away without an end, and a drag left open would keep the overlay from moving again.
         if (!on) dragEnd()
@@ -147,6 +150,7 @@ class PowerOverlays(
             lastSample = PowerSample()
         }
         overlayShown = on
+        onOverlayVisibleChanged(on)
         if (on) {
             render()
             val existing = overlay
@@ -255,11 +259,11 @@ class PowerOverlays(
     @androidx.compose.runtime.Composable
     private fun MenuContentView() {
         val open by menuOpen.collectAsState()
+        // The window stays after its first use, and the state changes about once a second.
+        if (!open) return
         val s by state.collectAsState()
-        val game = s.game
-        if (open && game != null) {
-            QuickMenuPanel(gameName(game), QuickMenu.rows(s.settings, game, s.screenHz), ::pick, ::closeMenu)
-        }
+        val game = s.game ?: return
+        QuickMenuPanel(gameName(game), QuickMenu.rows(s.settings, game, s.screenHz), ::pick, ::closeMenu)
     }
 
     companion object {
@@ -297,6 +301,7 @@ class PowerOverlays(
             sample: StateFlow<PowerSample>,
             banners: Flow<String>,
             gameName: (String) -> String,
+            onOverlayVisibleChanged: (Boolean) -> Unit = {},
         ): PowerOverlays {
             val app = context.applicationContext
             val density = ComposeWindowHost.windowContext(app)?.resources?.displayMetrics?.density ?: app.resources.displayMetrics.density
@@ -307,6 +312,7 @@ class PowerOverlays(
                 screen = { topScreen(app) },
                 insetPx = (24 * density).roundToInt(),
                 gameName = gameName,
+                onOverlayVisibleChanged = onOverlayVisibleChanged,
             )
         }
     }

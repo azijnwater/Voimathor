@@ -15,10 +15,12 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SportsEsports
 import fi.voima.thor.R
+import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
 import fi.voima.thor.core.ReportScrub
 import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.overlay.Toasts
+import fi.voima.thor.ui.components.dropsIn
 import fi.voima.thor.ui.percent
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -27,6 +29,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +62,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.lights.ChargingRule
 import fi.voima.thor.lights.Effect
 import fi.voima.thor.lights.InEffect
@@ -69,10 +74,18 @@ import fi.voima.thor.lights.Rgb
 import fi.voima.thor.lights.Speed
 import fi.voima.thor.lights.StickPair
 import fi.voima.thor.lights.VoimaLights
+import fi.voima.thor.power.facade.Blocked
+import fi.voima.thor.power.facade.Grant
+import fi.voima.thor.power.facade.PowerState
+import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.ui.AppRoute
+import fi.voima.thor.ui.Dest
+import fi.voima.thor.ui.LocalNav
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.getValue
 import fi.voima.thor.ui.setValue
 import fi.voima.thor.ui.components.ChoiceRow
+import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.SmallButton
@@ -81,6 +94,9 @@ import fi.voima.thor.ui.components.SubPageHeader
 import fi.voima.thor.ui.components.TextInputRow
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.power.openGrant
+import fi.voima.thor.ui.setup.EmptySpot
+import fi.voima.thor.ui.setup.SealMood
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.Dispatchers
@@ -178,7 +194,7 @@ private fun PreviewCard(lights: LightsCore, s: LightsState, manage: FocusRequest
     }
 }
 
-/** Stick brightness: 1 to 100 %, D-pad steps of 5; the sticks follow as it moves. */
+/** Stick brightness: 0 to 100 %, D-pad steps of 5; the sticks follow as it moves. */
 @Composable
 internal fun BrightnessSlider(percent: Int, onChange: (Int) -> Unit) =
     SliderRow(str(R.string.brightness), percent, 0..100, step = 5, valueText = { percent(it) }, onChange = onChange, icon = Icons.Rounded.Brightness6)
@@ -206,7 +222,7 @@ private fun PresetsSection(lights: LightsCore, s: LightsState, openPresets: () -
             }
         }
         if (selected == null) {
-            SettingRow(str(R.string.save_as_new), if (full) str(R.string.you_have_x_of_your_own_delete_one_under_all, Presets.MAX_OWN) else str(R.string.keeps_this_look_as_one_of_your_presets), onClick = {
+            SettingRow(str(R.string.save_as_new), if (full) plural(R.plurals.own_presets_full, Presets.MAX_OWN) else str(R.string.keeps_this_look_as_one_of_your_presets), onClick = {
                 if (!full) lights.saveAsPreset()?.let { toast(ctx, str(R.string.saved_as_x, it.name)) }
             }, icon = Icons.Rounded.Add) { Box(if (full) Modifier.alpha(0.4f) else Modifier) { ActionPill(str(R.string.save)) } }
         }
@@ -231,8 +247,44 @@ private fun LookSection(lights: LightsCore, s: LightsState) {
             ChoiceRow(str(R.string.speed), null, Speed.entries, look.speed, { it.label }, icon = Icons.Rounded.Speed) { v -> lights.setSpeed(v) }
         }
         ChoiceRow(str(R.string.while_charging), null, ChargingRule.entries, look.whileCharging, { it.label }, icon = Icons.Rounded.BatteryChargingFull) { v -> lights.setWhileCharging(v) }
-        ChoiceRow(str(R.string.while_gaming), null, InGameLights.entries, s.settings.inGame, { it.label }, icon = Icons.Rounded.SportsEsports) { v -> lights.setInGame(v) }
+        // A Lite's power never runs, so nothing there notices a game.
+        if (!Thor.isLite()) WhileGamingRow(lights, s)
         ToggleRow(str(R.string.flash_on_replay_save), s.settings.flashOnReplaySave, icon = Icons.Rounded.FlashOn) { v -> lights.setFlashOnReplaySave(v) }
+    }
+}
+
+/** What power still needs before it notices a game, as While gaming says it. */
+private enum class GamingNeeds(@StringRes val line: Int) {
+    NO_OTHER_POWER_APP(R.string.not_available_while_another_power_app_is),
+    MANAGE_POWER(R.string.needs_manage_power),
+    USAGE_ACCESS(R.string.needs_usage_access);
+
+    companion object {
+        fun of(power: PowerState): GamingNeeds? = when {
+            power.blocked == Blocked.STANDALONE -> NO_OTHER_POWER_APP
+            !power.settings.manage -> MANAGE_POWER
+            !power.grants.usageAccess -> USAGE_ACCESS
+            else -> null
+        }
+    }
+}
+
+/** The choice, or while no game can be noticed what is missing: the row then leads there and the choice stays as it is. */
+@Composable
+private fun WhileGamingRow(lights: LightsCore, s: LightsState) {
+    val ctx = LocalContext.current
+    val nav = LocalNav.current
+    val power = remember { VoimaPower.state(ctx) }.collectAsStateWithLifecycle()
+    // Power's state changes every second or so while it runs; the row only when this does.
+    val needs by remember { derivedStateOf { GamingNeeds.of(power.value) } }
+    val missing = needs
+    val rule = s.settings.inGame
+    if (missing == null) {
+        ChoiceRow(str(R.string.while_gaming), null, InGameLights.entries, rule, { it.label }, icon = Icons.Rounded.SportsEsports) { v -> lights.setInGame(v) }
+    } else {
+        NavRow(str(R.string.while_gaming), str(missing.line), icon = Icons.Rounded.SportsEsports, value = rule.label) {
+            if (missing == GamingNeeds.USAGE_ACCESS) ctx.openGrant(Grant.USAGE_ACCESS) else nav?.go(AppRoute(Dest.POWER))
+        }
     }
 }
 
@@ -259,9 +311,11 @@ private fun ColourRow(
             }
         }
         if (open) {
-            ColourPicker(colour, quick, onPick) {
-                runCatching { row.requestFocus() }
-                onClose()
+            Box(Modifier.dropsIn()) {
+                ColourPicker(colour, quick, onPick) {
+                    runCatching { row.requestFocus() }
+                    onClose()
+                }
             }
         }
     }
@@ -300,7 +354,7 @@ private fun PresetsPage(lights: LightsCore, s: LightsState, back: () -> Unit) {
     val own = s.settings.presets
     val inUse = s.selected?.id
     Section(str(R.string.yours_x_of_x, own.size, Presets.MAX_OWN)) {
-        if (own.isEmpty()) Txt(str(R.string.none_yet_change_the_look_on_the_lights_page), Modifier.padding(vertical = 12.dp), style = VoimaType.Muted)
+        if (own.isEmpty()) EmptySpot(SealMood.GLOWING, str(R.string.none_yet_change_the_look_on_the_lights_page))
         own.forEach { p ->
             if (renaming == p.id) {
                 TextInputRow(str(R.string.name), name, placeholder = p.name) { name = it }

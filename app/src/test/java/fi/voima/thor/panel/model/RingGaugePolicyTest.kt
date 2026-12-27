@@ -55,8 +55,6 @@ class RingGaugePolicyTest {
         assertEquals(1f, RingGaugePolicy.easeOutQuad(1f), 1e-6f)
         assertEquals(0f, RingGaugePolicy.easeOutQuad(-0.5f), 1e-6f)
         assertEquals(1f, RingGaugePolicy.easeOutQuad(2f), 1e-6f)
-
-        assertEquals(0.85f, RingGaugePolicy.interpolate(0.10f, 1.10f, 0.5f), 1e-5f)
     }
 
     @Test

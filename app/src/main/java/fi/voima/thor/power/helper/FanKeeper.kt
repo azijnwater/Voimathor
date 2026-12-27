@@ -22,7 +22,7 @@ class SysDutyNode(private val io: DeviceIo) : DutyNode {
  * Keeps the fan at a duty while Voima drives it. It ramps from where the duty is toward the target with
  * asymmetric rates — faster ramp-up ([RAMP_UP_PERCENT_PER_S] %/s) to catch heat surges, gentler ramp-down
  * ([RAMP_DOWN_PERCENT_PER_S] %/s) so spin-down never sounds nervous — stepping at most every 300 ms, and on every
- * [tick] (every 40 ms in the helper) restores `state = 1` and its last duty when the vendor has overwritten either node.
+ * [tick] (every 100 ms while it ramps, then every 500 ms) restores `state = 1` and its last duty when the vendor has overwritten either node.
  *
  * Zero-RPM: a target of 0 drops straight to `duty = 0, state = 0` once the ramp falls under the
  * [SPIN_PERCENT] stall floor, and the guard then holds `state = 0` instead of forcing `state = 1`. Spinning up from 0
@@ -126,7 +126,6 @@ class FanKeeper(private val node: DutyNode, private val period: Int, private val
     }
 
     companion object {
-        const val TICK_MS = 40L
         const val STEP_MS = 300L
         const val REWRITE_COOLDOWN_MS = 5_000L
         const val RAMP_UP_PERCENT_PER_S = 15

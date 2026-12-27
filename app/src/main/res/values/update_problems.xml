@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Why an update failed, in the app's own words. Android's words, as without a network, and those about a broken release stay English. -->
+    <string-array name="update_problems">
+        <item>GitHub answered %1$s.</item>
+        <item>Download answered %1$s.</item>
+        <item>Could not store the download.</item>
+        <item>Could not open Android\'s installer.</item>
+    </string-array>
+</resources>

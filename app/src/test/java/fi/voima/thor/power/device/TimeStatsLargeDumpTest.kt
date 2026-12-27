@@ -58,18 +58,4 @@ class TimeStatsLargeDumpTest {
         assertEquals(listOf(3600L, 118L), only.layers.map { it.totalFrames })
         assertEquals(gameOf(dump), TimeStats.gameLayer(only, game))
     }
-
-    /** A JVM proxy for the helper's cost, not the device number. Prints the time; asserts only the result. */
-    @Test fun parsingTheLargeDumpAThousandTimes() {
-        fun time(label: String, parse: () -> LayerStats?) {
-            repeat(200) { parse() }
-            val start = System.nanoTime()
-            repeat(1000) { parse() }
-            val ms = (System.nanoTime() - start) / 1e6
-            println("TimeStats JVM proxy, $label: ${dump.length} chars, 1000 parses in ${"%.1f".format(ms)} ms")
-            assertEquals(3600L, parse()!!.totalFrames)
-        }
-        time("all layers") { gameOf(dump) }
-        time("game only") { TimeStats.gameLayer(TimeStats.parse(dump, game), game) }
-    }
 }

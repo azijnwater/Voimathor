@@ -76,12 +76,12 @@ class GitHubReleases(private val api: String, private val repo: String, private 
             var done = 0L
             try {
                 it.inputStream.use { input ->
-                    part.outputStream().use { out ->
+                    storing { part.outputStream() }.use { out ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
                             val n = input.read(buf)
                             if (n < 0) break
-                            out.write(buf, 0, n)
+                            storing { out.write(buf, 0, n) }
                             digest.update(buf, 0, n)
                             done += n
                             if (done > apk.size) break
@@ -104,6 +104,13 @@ class GitHubReleases(private val api: String, private val repo: String, private 
             part.delete()
             throw UpdateFailure(UpdateProblem.BAD_DOWNLOAD, "Could not store the download.")
         }
+    }
+
+    /** Runs [block], which writes the file. Its errors are not the network's, which [use] takes every other one for. */
+    private inline fun <T> storing(block: () -> T): T = try {
+        block()
+    } catch (e: IOException) {
+        throw UpdateFailure(UpdateProblem.NO_SPACE, e.message)
     }
 
     private fun open(url: String, accept: String): HttpURLConnection =

@@ -1,5 +1,8 @@
 package fi.voima.thor.panel.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -128,7 +131,7 @@ class ThorPanelScreenUiTest {
             )
         }
 
-        rule.onNodeWithText("Stick lights").assertIsDisplayed()
+        rule.onNodeWithText("Stick Lights").assertIsDisplayed()
     }
 
     @Test
@@ -241,7 +244,6 @@ class ThorPanelScreenUiTest {
         rule.onAllNodesWithText("-2.57", useUnmergedTree = true).assertCountEquals(0)
         assertTrue(rule.onAllNodesWithText("2960", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(rule.onAllNodesWithText("Smart Mode", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-        rule.onAllNodesWithText("Thor's own", useUnmergedTree = true).assertCountEquals(0)
     }
 
     @Test
@@ -292,7 +294,6 @@ class ThorPanelScreenUiTest {
 
     @Test
     fun statusBarClockRecordingBadgeAndNetworkSpeedSuppression() {
-        var clockClicked = false
         var stopRecordingClicked = false
 
         rule.setContent {
@@ -319,7 +320,6 @@ class ThorPanelScreenUiTest {
         }
 
         rule.onNodeWithText("16:45").assertIsDisplayed().assertHasNoClickAction()
-        assertFalse(clockClicked)
 
         rule.onNodeWithText("01:23").assertIsDisplayed().performClick()
         assertTrue(stopRecordingClicked)
@@ -395,5 +395,24 @@ class ThorPanelScreenUiTest {
         rule.mainClock.advanceTimeBy(70_000)
         rule.waitForIdle()
         rule.onAllNodesWithTag(OLED_DIM_SCRIM_TAG).assertCountEquals(0)
+    }
+
+    /** Setup's part stays below the player's panel, so it is there at once when that closes. */
+    @Test
+    fun thePlayersPanelOpensOverSetupsPart() {
+        rule.mainClock.autoAdvance = false
+        val setup = SetupCompanionState(active = true, kind = SetupCompanionKind.SLEEP)
+        var state by mutableStateOf(ThorPanelUiState(activeTab = 1, quickTiles = sampleTiles(4), setupCompanion = setup))
+        rule.setContent { ThorPanelScreen(state = state) }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onAllNodesWithTag(OLED_SHIFT_CONTENT_TAG).assertCountEquals(0)
+
+        state = state.copy(panelOverSetup = true)
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithTag(OLED_SHIFT_CONTENT_TAG).assertIsDisplayed()
+
+        state = state.copy(panelOverSetup = false)
+        rule.mainClock.advanceTimeBy(500)
+        rule.onAllNodesWithTag(OLED_SHIFT_CONTENT_TAG).assertCountEquals(0)
     }
 }

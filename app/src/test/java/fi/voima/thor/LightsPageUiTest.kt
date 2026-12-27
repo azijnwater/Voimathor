@@ -75,7 +75,7 @@ class LightsPageUiTest {
         rule.waitForIdle()
     }
 
-    private fun field() = rule.onNodeWithContentDescription("Colour field")
+    private fun field() = rule.onNodeWithContentDescription("Color field")
     private fun left() = rule.runOnIdle { lights.settings.look.left }
     private lateinit var lights: LightsUiFakes.Installed
 
@@ -132,19 +132,6 @@ class LightsPageUiTest {
         field().assertDoesNotExist()
     }
 
-    @Test fun theQuickPicksAreTheOwnersColoursThenTheBasics() {
-        val picks = quickPicks(listOf(Preset("mine", Presets.MY_COLOURS, LightsUiFakes.MINE), Preset("b", "Rainbow", Look(effect = Effect.CYCLE))))
-        assertEquals(listOf("My colours left", "My colours right"), picks.take(2).map { it.first })
-        // Cyan and Blue are the owner's colours already; Rainbow has no colours of its own.
-        assertEquals(listOf("Red", "Orange", "Yellow", "Green", "Violet", "Magenta", "White", "Off"), picks.drop(2).map { it.first })
-    }
-
-    @Test fun offLightsAtTheFirstMove() {
-        assertEquals(Hsv(0, 0, 0), Hsv.of(Rgb.OFF))
-        assertEquals(Rgb.hsv(5.0, 1.0, 1.0), Hsv.of(Rgb.OFF).turn(5).rgb)
-        assertEquals(Hsv(355, 0, 100), Hsv(0, 0, 100).turn(-5))
-    }
-
     @Test fun theBrightnessSliderStepsByFiveAndTheSticksFollow() {
         val lights = LightsUiFakes.install(ctx)
         show()
@@ -177,10 +164,10 @@ class LightsPageUiTest {
     @Test fun presetChipsPickWithAAndMarkTheSelectedOne() {
         val lights = LightsUiFakes.install(ctx, manage = false)
         show()
-        rule.onNodeWithText(Presets.MY_COLOURS).assertIsSelected()
+        rule.onNodeWithText("My colors").assertIsSelected()
         rule.onNodeWithText("Custom").assertDoesNotExist()
 
-        rule.onNodeWithText(Presets.MY_COLOURS).requestFocus()
+        rule.onNodeWithText("My colors").requestFocus()
         key(Key.DirectionRight)
         rule.onNodeWithText("Thor blue").assertIsFocused()
         key(Key.DirectionRight)
@@ -192,10 +179,10 @@ class LightsPageUiTest {
             assertEquals(Presets.BUILT_INS.first { it.name == "Ice" }.look, lights.settings.look)
         }
         rule.onNodeWithText("Ice").assertIsSelected()
-        rule.onNodeWithText(Presets.MY_COLOURS).assertIsNotSelected()
+        rule.onNodeWithText("My colors").assertIsNotSelected()
 
         // A look no preset has leads with a selected Custom chip.
-        rule.onNodeWithText("Colour").requestFocus()
+        rule.onNodeWithText("Color").requestFocus()
         key(Key.DirectionCenter)
         rule.onNodeWithContentDescription("Violet").requestFocus()
         key(Key.DirectionCenter)
@@ -220,10 +207,10 @@ class LightsPageUiTest {
         rule.onNode(hasSetTextAction()).performTextReplacement("Night")
         rule.onNodeWithText("Save name").requestFocus()
         key(Key.DirectionCenter)
-        rule.runOnIdle { assertEquals(listOf(Presets.MY_COLOURS, "Night"), lights.settings.presets.map { it.name }) }
+        rule.runOnIdle { assertEquals(listOf("My colors", "Night"), lights.settings.presets.map { it.name }) }
         rule.onAllNodesWithText("Delete for good")[1].requestFocus()
         key(Key.DirectionCenter)
-        rule.runOnIdle { assertEquals(listOf(Presets.MY_COLOURS), lights.settings.presets.map { it.name }) }
+        rule.runOnIdle { assertEquals(listOf("My colors"), lights.settings.presets.map { it.name }) }
         // Built-ins are listed with no actions.
         rule.onNodeWithText("Temperature").assertExists()
         rule.onAllNodesWithText("Delete for good").assertCountEquals(1)
@@ -233,7 +220,7 @@ class LightsPageUiTest {
         LightsUiFakes.install(ctx)
         show()
         // The Lights page names the preset in use beside All presets, and says nothing about capacity.
-        rule.onNodeWithText("In use: ${Presets.MY_COLOURS}").assertExists()
+        rule.onNodeWithText("In use: My colors").assertExists()
         assertTrue(rule.onAllNodesWithText("of ${Presets.MAX_OWN}", substring = true).fetchSemanticsNodes().isEmpty())
         rule.onNodeWithText("All presets").requestFocus()
         key(Key.DirectionCenter)
@@ -263,5 +250,22 @@ class LightsPageUiTest {
         rule.waitForIdle()
         key(Key.DirectionRight)
         rule.onNodeWithText("Manage lights").assertIsFocused()
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class LightsQuickPicksTest {
+    @Test fun theQuickPicksAreTheOwnersColoursThenTheBasics() {
+        val picks = quickPicks(listOf(Preset("mine", Presets.MY_COLOURS, LightsUiFakes.MINE), Preset("b", "Rainbow", Look(effect = Effect.CYCLE))))
+        assertEquals(listOf("My colors left", "My colors right"), picks.take(2).map { it.first })
+        // Cyan and Blue are the owner's colours already; Rainbow has no colours of its own.
+        assertEquals(listOf("Red", "Orange", "Yellow", "Green", "Violet", "Magenta", "White", "Off"), picks.drop(2).map { it.first })
+    }
+
+    @Test fun offLightsAtTheFirstMove() {
+        assertEquals(Hsv(0, 0, 0), Hsv.of(Rgb.OFF))
+        assertEquals(Rgb.hsv(5.0, 1.0, 1.0), Hsv.of(Rgb.OFF).turn(5).rgb)
+        assertEquals(Hsv(355, 0, 100), Hsv(0, 0, 100).turn(-5))
     }
 }

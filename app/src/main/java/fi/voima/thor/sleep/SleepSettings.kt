@@ -8,8 +8,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Every setting on the Sleep page. Build one through [normalized] so values stay inside their allowed sets. The defaults here
- * change nothing on the device, so a backup without a field never turns something on; a new player starts from [SUGGESTED].
+ * Every setting on the Sleep page. Build one through [normalized] so values stay inside their allowed sets. The defaults
+ * leave all but location as it is, so settings or a backup without a field turn nothing else off; a new player starts from
+ * [SUGGESTED].
  */
 data class SleepSettings(
     val enabled: Boolean = false,

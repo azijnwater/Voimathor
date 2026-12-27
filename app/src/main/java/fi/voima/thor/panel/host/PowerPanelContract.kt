@@ -43,7 +43,9 @@ interface PowerPanelDelegate {
 
     fun setPerformanceMode(mode: Int)
     fun setFanMode(mode: Int)
-    fun setCustomFanSpeed(speed: Int)
+
+    /** A drag's steps are [temporary]: the fan follows them, and the last one comes again to be saved. */
+    fun setCustomFanSpeed(speed: Int, temporary: Boolean)
 
     /** Swap Screens moved the apps: another game may be in front now. */
     fun onScreensSwapped() {}

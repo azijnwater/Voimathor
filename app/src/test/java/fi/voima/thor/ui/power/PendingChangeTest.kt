@@ -21,7 +21,9 @@ import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.engine.FanProfiles
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.power.store.FanStyle
+import fi.voima.thor.timeToGoWrong
 import fi.voima.thor.ui.theme.VoimaTheme
+import fi.voima.thor.waitUntil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -89,12 +91,7 @@ class PendingChangeTest {
         // The core publishes its state from a thread of its own, with the curve rounded to its steps, so the curves
         // are told apart by where they start: Quiet at 0 %, Balanced at 20 %.
         fun startsAt() = core.state.value.settings.fanCurve.first().percent
-        fun comesToStartAt(percent: Int): Boolean {
-            val end = System.nanoTime() + 1_000_000_000L
-            while (startsAt() != percent && System.nanoTime() < end) Thread.sleep(10)
-            return startsAt() == percent
-        }
-        assertTrue(comesToStartAt(20))
+        waitUntil("Balanced") { startsAt() == 20 }
         rule.mainClock.autoAdvance = false
         rule.setContent {
             val st by core.state.collectAsState()
@@ -104,11 +101,11 @@ class PendingChangeTest {
         // The profile chip comes first, then the curve's starting point, then the panel's Fan menu.
         rule.onAllNodesWithText("Quiet")[1].performSemanticsAction(SemanticsActions.OnClick)
         change { }
-        Thread.sleep(100)
+        timeToGoWrong(100)
         assertEquals("still resting", 20, startsAt())
         leave()
 
-        assertTrue("the curve was dropped", comesToStartAt(0))
+        waitUntil("the curve that was picked") { startsAt() == 0 }
         assertEquals(FanMode.CUSTOM, core.state.value.settings.fanMode)
         core.setFanMode(null)
     }

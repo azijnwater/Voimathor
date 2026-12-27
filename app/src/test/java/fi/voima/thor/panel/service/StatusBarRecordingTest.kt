@@ -9,6 +9,7 @@ import android.os.BatteryManager
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.panel.root.ScreenRecordState
+import fi.voima.thor.waitUntil
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,11 +55,7 @@ class StatusBarRecordingTest {
 
         runtime.onOverlayVisibilityChanged(true)
         try {
-            val end = System.nanoTime() + 10_000_000_000L
-            while (bar().batteryPercent != 42) {
-                assertTrue("timed out waiting for a sample", System.nanoTime() < end)
-                Thread.sleep(10)
-            }
+            waitUntil("a sample") { bar().batteryPercent == 42 }
             assertFalse("the badge of a stopped recording", bar().isRecording)
         } finally {
             runtime.onOverlayVisibilityChanged(false)

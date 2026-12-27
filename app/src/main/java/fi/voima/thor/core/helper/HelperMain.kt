@@ -14,14 +14,15 @@ import android.view.KeyEvent
 import fi.voima.thor.lights.LightsPlayer
 import fi.voima.thor.lights.ProviderSettings
 import fi.voima.thor.panel.controls.ThorSystemControls
+import fi.voima.thor.panel.root.HelperWindowRelay
 import fi.voima.thor.power.device.ThorLayout
 import fi.voima.thor.power.helper.DumpsysProcess
-import fi.voima.thor.power.helper.FanKeeper
 import fi.voima.thor.power.helper.FirstOf
+import fi.voima.thor.power.helper.KeyMask
+import fi.voima.thor.power.helper.PadFiles
 import fi.voima.thor.power.helper.SurfaceDump
 import fi.voima.thor.power.helper.TracefsGpuProbe
 import java.io.File
-import java.io.FileInputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -29,7 +30,7 @@ import kotlin.system.exitProcess
 
 /**
  * The root helper, run as root through PServer:
- * `CLASSPATH=<apk> app_process /system/bin fi.voima.thor.core.helper.HelperMain <socket> <app uid>`.
+ * `CLASSPATH=<apk> app_process /system/bin fi.voima.thor.core.helper.HelperMain <socket> <app uid> <library folder>`.
  * It serves one connection from the app's uid and lives exactly as long as it. Runs without an
  * Application, like every root entry point.
  */
@@ -43,7 +44,7 @@ object HelperMain {
         val name = argv.getOrNull(0)
         val uid = argv.getOrNull(1)?.toIntOrNull()
         if (name == null || uid == null) {
-            Log.e(TAG, "usage: <socket> <uid>")
+            Log.e(TAG, "usage: <socket> <uid> <library folder>")
             exitProcess(2)
         }
         background()
@@ -72,15 +73,17 @@ object HelperMain {
         }
         // What the app asks meanwhile waits in the socket.
         if (!EarlierHelpers(uid, Process.myPid()).awaitGone()) Log.w(TAG, "an earlier helper is still handing back")
+        HelperWindowRelay.offer(uid)
 
         val io = RealDeviceIo({ path, mode -> Os.chmod(path, mode) })
         val settings = ProviderSettings()
         val zones by lazy { ThorLayout.zones(io) }
+        val pads = PadFiles(load = { KeyMask.load(argv[2]) }, mask = KeyMask::set, warn = { Log.w(TAG, it) })
         val helper = Helper(
             io = io,
             surface = FirstOf(BinderDump, DumpsysProcess(io::shellText)),
             now = { System.nanoTime() / 1_000_000 },
-            openInput = { FileInputStream(it) },
+            openInput = pads::open,
             lights = LightsPlayer(
                 settings = settings,
                 now = SystemClock::elapsedRealtime,
@@ -98,6 +101,7 @@ object HelperMain {
             gpuProbe = TracefsGpuProbe(),
             pressKey = ::pressKey,
             writeHomeLock = { settings.put(ThorSystemControls.KEY_PREVENT_PRESS_HOME_ACCIDENTALLY, if (it) "1" else "0") },
+            focusedDisplay = ::focusedDisplay,
             writeInput = { node, bytes -> runCatching { java.io.FileOutputStream(node).use { it.write(bytes) } }.isSuccess },
         )
         val ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "helper-tick").apply { isDaemon = true } }
@@ -148,6 +152,13 @@ object HelperMain {
             inject.invoke(manager, event, INJECT_ASYNC) as Boolean
         }
     }.onFailure { Log.w(TAG, "key $keyCode", it) }.getOrDefault(false)
+
+    /** Where Android's focus is, in one call: `dumpsys input` says the same but prints everything else too. */
+    private fun focusedDisplay(): Int? = runCatching {
+        val manager = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
+        val task = Class.forName("android.app.IActivityTaskManager").getMethod("getFocusedRootTaskInfo").invoke(manager)
+        task?.let { it.javaClass.getField("displayId").getInt(it) }
+    }.onFailure { Log.w(TAG, "display in use", it) }.getOrNull()
 
     /** Background priority in the background cpuset (cores 0 to 2), away from the game. */
     private fun background() {

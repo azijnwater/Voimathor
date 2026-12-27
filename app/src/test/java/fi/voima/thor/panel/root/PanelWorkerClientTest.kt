@@ -8,6 +8,8 @@ import android.os.Parcel
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.joinThreads
+import fi.voima.thor.waitUntil
 import java.time.Duration
 import java.util.concurrent.TimeUnit
 import org.junit.After
@@ -121,11 +123,7 @@ class PanelWorkerClientTest {
         })).also { client = it }
         passSpawnCooldown()
         assertFalse(c.setDisplayWakeOnKey(true) {})
-        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
-        while (spawned.none { it.displayWakeCallback != null } && System.nanoTime() < end) {
-            Thread.sleep(50)
-            passSpawnCooldown()
-        }
+        waitUntil("a worker with the wake callback", pollMs = 50, between = ::passSpawnCooldown) { spawned.any { it.displayWakeCallback != null } }
         assertEquals(1, spawned.count { it.displayWakeCallback != null })
         c.setDisplayWakeOnKey(false)
         assertNull(spawned.single().displayWakeCallback)
@@ -139,18 +137,14 @@ class PanelWorkerClientTest {
         assertTrue(c.setBottomScreenBlanked(blank = true, showCoverWindow = true))
         passSpawnCooldown()
         spawned.single().die()
-        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
-        while (spawned.size < 2 || spawned[1].covered.isEmpty()) {
-            assertTrue("no second worker took over the cover", System.nanoTime() < end)
-            Thread.sleep(20)
-        }
+        waitUntil("a second worker to take over the cover") { spawned.size >= 2 && spawned[1].covered.isNotEmpty() }
         assertEquals(mapOf(WorkerProtocol.TX_SET_BOTTOM_SCREEN_BLANKED to true), spawned[1].covered.toMap())
 
         assertTrue(c.setBottomScreenBlanked(blank = false, showCoverWindow = false))
         assertEquals(false, spawned[1].covered[WorkerProtocol.TX_SET_BOTTOM_SCREEN_BLANKED])
         passSpawnCooldown()
         spawned[1].die()
-        Thread.sleep(300)
+        joinThreads(NEEDED_WORKER)
         assertEquals("nothing left to cover", 2, spawned.size)
         assertTrue("and nothing to uncover", c.setBottomScreenBlanked(blank = false, showCoverWindow = false))
         assertEquals(2, spawned.size)
@@ -165,7 +159,7 @@ class PanelWorkerClientTest {
         c.shutdown()
         passSpawnCooldown()
         spawned.single().die()
-        Thread.sleep(300)
+        joinThreads(NEEDED_WORKER)
         assertEquals(1, spawned.size)
     }
 
@@ -220,6 +214,29 @@ class PanelWorkerClientTest {
         // Clearing watch unregisters callback on live worker so it can exit after 30 s idle.
         assertTrue(c.watchBrightness(null))
         assertNull(spawned[1].brightnessCallback)
+    }
+
+    @Test
+    fun aWorkerThatEndsIsToldUnlessTheScreenIsOff() {
+        val c = newSpawningClient()
+        var ends = 0
+        c.onEnded = { ends++ }
+        passSpawnCooldown()
+        assertTrue(c.watchBrightness {})
+
+        c.setInteractive(false)
+        spawned[0].die()
+        passSpawnCooldown()
+        c.setInteractive(true)
+        assertEquals("the next one took over", 2, spawned.size)
+        assertEquals(0, ends)
+
+        spawned[1].die()
+        assertEquals(1, ends)
+        // This soon after the last start none comes, so nothing tells about the brightness.
+        c.setInteractive(true)
+        assertEquals(2, spawned.size)
+        assertEquals(2, ends)
     }
 
     @Test
@@ -382,6 +399,22 @@ class PanelWorkerClientTest {
     }
 
     @Test
+    fun fpsPollSchedulerGoesOnAfterAFailedLook() {
+        val shadowLooper = shadowOf(Looper.getMainLooper())
+        var ticks = 0
+        val scheduler = FpsPollScheduler(
+            handler = Handler(Looper.getMainLooper()),
+            onTick = { if (++ticks == 1) error("the activity went away") },
+            onStop = {},
+        )
+        scheduler.setActive(true)
+        shadowLooper.idleFor(2_000, TimeUnit.MILLISECONDS)
+        assertEquals(3, ticks)
+        scheduler.setActive(false)
+        shadowLooper.idle()
+    }
+
+    @Test
     fun aWorkerThatEndsWhileThePanelShowsFpsIsReplacedAndMeasuresAgain() {
         val c = newSpawningClient()
         passSpawnCooldown()
@@ -427,8 +460,7 @@ class PanelWorkerClientTest {
 
         passSpawnCooldown()
         spawned[0].die()
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        while (spawned.getOrNull(1)?.displayWakeCallback == null && System.nanoTime() < deadline) Thread.sleep(10)
+        waitUntil("the next worker") { spawned.getOrNull(1)?.displayWakeCallback != null }
         val callback = spawned[1].displayWakeCallback!!
         val data = Parcel.obtain()
         try {
@@ -443,7 +475,12 @@ class PanelWorkerClientTest {
         assertTrue(c.setDisplayWakeOnKey(false))
         passSpawnCooldown()
         spawned[1].die()
-        Thread.sleep(100)
+        joinThreads(NEEDED_WORKER)
         assertEquals(2, spawned.size)
+    }
+
+    private companion object {
+        /** The thread [PanelWorkerClient] starts a worker on when one that is needed has ended. */
+        const val NEEDED_WORKER = "voima-needed-worker"
     }
 }

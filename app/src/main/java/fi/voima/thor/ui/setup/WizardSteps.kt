@@ -1,7 +1,10 @@
 package fi.voima.thor.ui.setup
 
+import fi.voima.thor.core.LocalLanguage
 import fi.voima.thor.core.AppLanguage
 import fi.voima.thor.core.Words
+import fi.voima.thor.core.listed
+import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.ThorModel
@@ -70,8 +73,8 @@ import fi.voima.thor.core.Conflict
 import fi.voima.thor.core.priv.Grant
 import fi.voima.thor.core.settings.AppTheme
 import fi.voima.thor.core.settings.VoimaSettings
+import fi.voima.thor.lights.Effects
 import fi.voima.thor.lights.LightsState
-import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.Preset
 import fi.voima.thor.lights.StickPair
 import fi.voima.thor.lights.VoimaLights
@@ -124,12 +127,17 @@ import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.lights.BrightnessSlider
 import fi.voima.thor.ui.lights.PresetChip
+import fi.voima.thor.ui.lights.previewInputs
+import fi.voima.thor.ui.lights.rememberBattery
 import fi.voima.thor.ui.power.rememberInstalledApps
 import fi.voima.thor.ui.screens.shownModes
 import fi.voima.thor.ui.screens.pickLabel
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlin.coroutines.resume
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -158,6 +166,7 @@ internal class StepUndo {
 
     /** Call before every change; only the first capture counts. */
     fun before(capture: () -> () -> Unit) {
+        SealStage.picks++
         if (restore == null) restore = capture()
     }
 
@@ -208,7 +217,7 @@ private fun AiryStep(
 
 // ---- Language (names and Voima's hello do the work: the player may not read the language it opens in) -------------
 
-/** [pickedFocus] is on the chosen card. Android rebuilds the window for a pick, and the focus goes back there. */
+/** [pickedFocus] is on the chosen card: where the first push of a direction puts the focus after a touch. */
 @Composable
 internal fun LanguageStep(undo: StepUndo, dualScreenLive: Boolean, pickedFocus: FocusRequester): StepActions {
     val ctx = LocalContext.current
@@ -411,6 +420,16 @@ internal fun MeetPanelStep(
     val prefs = remember(ctx) { PanelRuntime.get(ctx).prefs }
     var island by remember { mutableStateOf(prefs.getBoolean(MediaAccess.ENABLED, false)) }
     val otherPanel = remember { Conflict.PANEL.installed(ctx) }
+    // The panel is on the bottom screen already, so a press changes little there and Voima says it was the right button.
+    val presses = PanelRuntime.get(ctx).aynPressesInSetup
+    var aynPressed by remember { mutableStateOf(false) }
+    LaunchedEffect(presses) {
+        presses.drop(1).collectLatest {
+            aynPressed = true
+            delay(AYN_ANSWER_MS)
+            aynPressed = false
+        }
+    }
 
     // The media island is off until asked for and needs notification access, so setup offers it once, here.
     fun setIsland(v: Boolean) {
@@ -427,8 +446,9 @@ internal fun MeetPanelStep(
     AiryStep(maxWidthDp = 760) {
         PanelStepHeading(
             str(R.string.your_bottom_panel),
-            if (island) SealMood.PROUD else SealMood.PEEKING,
+            if (aynPressed) SealMood.CHEERING else if (island) SealMood.PROUD else SealMood.PEEKING,
             when {
+                aynPressed -> str(R.string.thats_the_one)
                 island -> str(R.string.what_are_we_listening_to)
                 !replaceStock -> str(R.string.keeping_the_stock_panel_got_it)
                 dualScreenLive -> str(R.string.psst_try_the_panel_down_below)
@@ -466,6 +486,9 @@ internal fun MeetPanelStep(
     }
     return StepActions()
 }
+
+/** How long Voima talks about a press of the AYN button. */
+private const val AYN_ANSWER_MS = 2_500L
 
 /** The panel's top with the media island open on a sample track: what Music controls turns on. */
 @Composable
@@ -593,7 +616,7 @@ internal fun CustomizeTilesStep(
             NavRow(
                 str(R.string.edit_panel),
                 str(R.string.drag_its_parts_and_tiles_where_you_want_them),
-                value = str(R.string.x_on, tiles.size),
+                value = plural(R.plurals.tiles_chosen, tiles.size),
                 onClick = edit,
             )
         }
@@ -906,13 +929,18 @@ internal fun LightsStep(
     val selected = s.selected
     val lead = if (s.manage && presets.none { it.id == selected?.id }) selected?.name ?: str(R.string.custom) else null
 
-    val activePair = if (s.manage) {
-        StickPair(s.look.left, s.look.right)
+    val batteryPercent = rememberBattery().first
+    val shown = if (s.look.effect.usesColours) {
+        s.look.colours
     } else {
-        own ?: StickPair(s.look.left, s.look.right)
+        // One still picture. As if charging, because a low battery off the charger breathes and starts almost dark.
+        Effects.frame(s.look, previewInputs(batteryPercent, charging = true), 0)
     }
+    val activePair = if (s.manage) shown else own ?: shown
     val leftArgb = Color(activePair.left.r, activePair.left.g, activePair.left.b).toArgb()
     val rightArgb = Color(activePair.right.r, activePair.right.g, activePair.right.b).toArgb()
+
+    LaunchedEffect(leftArgb, rightArgb, s.brightness) { SealStage.sky = skyFrom(Color(leftArgb), Color(rightArgb), s.brightness / 100f) }
 
     LifecycleStartEffect(dualScreenLive, leftArgb, rightArgb, s.brightness, s.manage, selected?.name) {
         if (dualScreenLive) {
@@ -1143,9 +1171,9 @@ internal fun FinishStep(
 ) {
     val ctx = LocalContext.current
     val runtime = remember(ctx) { PanelRuntime.get(ctx) }
-    // Another bottom-screen app may stay: the AYN button step says so at its switch.
-    val conflicts = remember { Conflict.installed(ctx) - Conflict.PANEL }
-    val shortcuts = remember(replaceStock) {
+    // Another bottom-screen app may stay: the AYN button step says so at its switch. Better speakers isn't in setup.
+    val conflicts = remember { Conflict.installed(ctx) - Conflict.PANEL - Conflict.SOUND }
+    val shortcuts = remember(replaceStock, LocalLanguage.current) {
         buildList {
             if (!replaceStock) add(ShortcutHint(str(R.string.tap_ayn), str(R.string.open_the_stock_panel)))
             if (replaceStock) runtime.hwPressAction?.let { add(ShortcutHint(str(R.string.tap_ayn), pickLabel(ctx, it))) }
@@ -1236,6 +1264,6 @@ internal fun FinishStep(
 /** "Also installed: another power app and another sleep app. Uninstall first, or both change the same settings." */
 internal fun conflictLine(conflicts: List<Conflict>): String {
     val names = conflicts.map { it.label }
-    val list = if (names.size < 2) names.joinToString() else names.dropLast(1).joinToString(str(R.string.list_separator)) + str(R.string.and) + names.last()
+    val list = if (names.size < 2) listed(names) else str(R.string.x_and_x, listed(names.dropLast(1)), names.last())
     return str(R.string.also_installed_x_uninstall_x_both_would, list)
 }

@@ -134,6 +134,29 @@ class ScreenOffFanTest {
         assertNull("nothing wakes it any more", alarm.at)
     }
 
+    @Test fun aFanThatGoesOnIsWatchedCloselyWhileAynSwitchesItOff() {
+        readings = cool.copy(batteryC = 44.0)
+        start(FanMode.QUIET)
+        screen(false)
+        val held = port.fans.last()
+        port.fans.clear()
+        loop.advance(2_000)
+        assertEquals("every 100 ms for 2 s", List(20) { held }, port.fans.toList())
+        loop.advance(2_000)
+        assertEquals("then the helper's own looks do", 20, port.fans.size)
+    }
+
+    @Test fun theCloseWatchEndsWhenTheScreenComesBack() {
+        readings = cool.copy(batteryC = 44.0)
+        start(FanMode.QUIET)
+        screen(false)
+        loop.advance(300)
+        screen(true)
+        port.fans.clear()
+        loop.advance(900)
+        assertTrue("no more than the screen-on control sends: ${port.fans}", port.fans.size <= 1)
+    }
+
     @Test fun afterAHotGameTheFanGoesOnUntilTheThorIsCool() {
         readings = cool.copy(cpuC = 80, skinC = 71.0)
         start(FanMode.BALANCED)
@@ -361,6 +384,60 @@ class ScreenOffFanTest {
         assertEquals(80, percent)
     }
 
+    @Test fun aHotThorOnTheChargerStaysAwakeWhileTheHelperIsMissing() {
+        start(FanMode.QUIET)
+        screen(false)
+        readings = cool.copy(batteryC = 44.0, plugged = true)
+        port.status(HelperStatus.Starting)
+        loop.advance(PowerEngine.CHECK_MS)
+        assertTrue("awake, or the next try waits", guardLock.held)
+        assertTrue("and woken if it does fall asleep", alarm.at != null)
+    }
+
+    @Test fun aFanLeftRunningKeepsWakingTheThorWhileTheHelperIsMissing() {
+        start(FanMode.QUIET)
+        screen(false)
+        readings = cool.copy(batteryC = 44.0)
+        nextCheck()
+        assertEquals(80, percent)
+        port.status(HelperStatus.Starting)
+        loop.runReady()
+        readings = cool
+        loop.advance(5 * PowerEngine.WAKE_MS)
+        assertTrue("nobody has stopped the fan yet", alarm.at.let { it != null && it > loop.now })
+    }
+
+    @Test fun aFanThatRanBeforeTheScreenCameOnDoesNotWakeACoolThorLater() {
+        start(FanMode.QUIET)
+        screen(false)
+        readings = cool.copy(batteryC = 44.0)
+        nextCheck()
+        readings = cool
+        screen(true)
+        port.status(HelperStatus.Starting)
+        loop.runReady()
+        screen(false)
+        loop.advance(PowerEngine.WAKE_MS)
+        assertNull(alarm.at)
+    }
+
+    @Test fun anAppThatStartsWithTheScreenOffAsksAgainForAHelperThatNeverCame() {
+        readings = cool.copy(plugged = true)
+        store.setFanMode(FanMode.QUIET)
+        engine.start(run = true, screenOn = false)
+        loop.runReady()
+        port.status(HelperStatus.Starting)
+        loop.runReady()
+        assertTrue("on the charger it wakes for the next try", alarm.at != null)
+        assertFalse("cool: it may fall asleep", guardLock.held)
+
+        port.status(HelperStatus.NotRunning("gone"))
+        loop.runReady()
+        val before = port.startCount
+        loop.advance(PowerEngine.WAKE_MS)
+        assertEquals(before + 1, port.startCount)
+    }
+
     @Test fun shouldTheAppGoAwayWhileItIsHotAynsOwnModeCools() {
         start(FanMode.QUIET)
         screen(false)
@@ -372,6 +449,25 @@ class ScreenOffFanTest {
         readings = cool
         nextCheck()
         assertFalse(port.pushes.last().fanDriven)
+    }
+
+    /** AYN sets Smart by itself when the charger goes in. */
+    @Test fun aRestartOnTheChargerKeepsTheModeThePlayerHad() {
+        store.editLedger { it.fan(5) }
+        readings = cool.copy(plugged = true)
+        start(FanMode.QUIET, screenOn = false)
+        assertEquals(5, store.ledger.fanBefore)
+        port.settings["fan_mode"] = "1"
+        port.up(2)
+        loop.runReady()
+        assertEquals("only the first connection looks", 5, store.ledger.fanBefore)
+    }
+
+    @Test fun anotherModeFoundWithTheScreenOffWasPicked() {
+        store.editLedger { it.fan(5) }
+        port.settings["fan_mode"] = "1"
+        start(FanMode.QUIET, screenOn = false)
+        assertEquals(1, store.ledger.fanBefore)
     }
 
     @Test fun managePowerOffEndsTheChecks() {

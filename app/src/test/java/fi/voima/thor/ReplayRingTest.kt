@@ -224,6 +224,11 @@ class ReplayTileTextTest {
         assertEquals("Saved last 1 min", fi.voima.thor.replay.Replay.savedMessage(60 * sec + 400_000, fi.voima.thor.replay.ClipLength.M1))
         assertEquals("Saved last 42 s", fi.voima.thor.replay.Replay.savedMessage(42 * sec, fi.voima.thor.replay.ClipLength.M1))
         assertEquals("Saved last 2 min 5 s", fi.voima.thor.replay.Replay.savedMessage(125 * sec, fi.voima.thor.replay.ClipLength.M5))
+        fun saved(withoutSound: Boolean, insteadIn: String?) =
+            fi.voima.thor.replay.Replay.savedMessage(60 * sec, fi.voima.thor.replay.ClipLength.M1, withoutSound, insteadIn)
+        assertEquals("Saved last 1 min (without sound)", saved(true, null))
+        assertEquals("Saved last 1 min. Your clip folder isn't available, so it went to Movies", saved(false, "Movies"))
+        assertEquals("Saved last 1 min (without sound). Your clip folder isn't available, so it went to Movies", saved(true, "Movies"))
     }
 }
 

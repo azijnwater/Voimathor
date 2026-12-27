@@ -220,6 +220,46 @@ class ReplayStartCancelTest {
         withTimeout(5_000) { replay.status.first { it.state == ReplayState.Off } }
     }
 
+    /** 5 min at 720p60 is on storage, and 1 min would start in memory. */
+    @Test fun aShorterLengthKeepsWhatWasRecorded() = runBlocking<Unit> {
+        val sec = 1_000_000L
+        val replay = Replay.get(ctx)
+        replay.start()
+        val rings = java.util.concurrent.LinkedBlockingQueue<SegmentRing>()
+        replay.sessionFactory = { _, ring, _ ->
+            rings += ring
+            object : SessionHandle {
+                override fun start(): ReplayProblem? = null
+                override fun stop() = Unit
+            }
+        }
+        try {
+            replay.settings.update {
+                it.copy(enabled = true, mode = ReplayMode.ALWAYS, length = ClipLength.M5, quality = ReplayQuality.P720_60)
+            }
+            val ring = rings.poll(5, TimeUnit.SECONDS)!!
+            withTimeout(5_000) { replay.status.first { it.state == ReplayState.Recording } }
+            assertFalse(ring.inMemory)
+            ring.setFormat(Track.VIDEO, TrackFormat("video/avc", 1280, 720))
+            for (s in 0L..100L) ring.append(Record.Sample(Track.VIDEO, s * sec, true, ByteArray(100)))
+
+            replay.settings.update { it.copy(length = ClipLength.M1) }
+            // The shorter window drops the oldest part. A buffer that was closed has nothing left.
+            withTimeout(5_000) { while (ring.bufferedUs == 100 * sec) kotlinx.coroutines.delay(10) }
+            assertTrue("kept ${ring.bufferedUs / sec} s", ring.bufferedUs >= 60 * sec)
+
+            replay.settings.update { it.copy(quality = ReplayQuality.P720_30) }
+            assertTrue("a new quality goes on in the same buffer", ring === rings.poll(5, TimeUnit.SECONDS))
+            val said = async(start = CoroutineStart.UNDISPATCHED) { withTimeout(5_000) { replay.messages.first() } }
+            replay.save(ClipLength.M1)
+            assertEquals("Saving last 1 min…", said.await())
+            withTimeout(30_000) { replay.status.first { !it.saving } }
+        } finally {
+            replay.setEnabled(false)
+            withTimeout(5_000) { replay.status.first { it.state == ReplayState.Off } }
+        }
+    }
+
     @Test fun removingTheOpenGameFromYourGamesMidStartCancelsIt() = runBlocking<Unit> {
         val replay = Replay.get(ctx)
         replay.start()

@@ -1,5 +1,7 @@
 package fi.voima.thor.power.overlay
 
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import fi.voima.thor.core.InLanguage
 import android.content.Context
 import android.graphics.PixelFormat
@@ -21,17 +23,13 @@ import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
-import androidx.savedstate.SavedStateRegistry
-import androidx.savedstate.SavedStateRegistryController
-import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import fi.voima.thor.panel.overlay.ExtraDimHost
+import fi.voima.thor.ui.WindowOwner
+import fi.voima.thor.ui.Motion
+import fi.voima.thor.ui.onFirstPicture
 import fi.voima.thor.ui.theme.VoimaTheme
 
 /** A window's layout on display 0, as plain values. */
@@ -72,10 +70,11 @@ data class WindowSpec(
         fun banner(y: Int) = WindowSpec(BANNER, gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL, y = y)
 
         /**
-         * Whether a window with this title shows in screenshots and replay clips. Notices don't: the panel's window
-         * session relay marks their surfaces skip-screenshot, so they show only on the screen itself.
+         * Whether a window with this title shows in screenshots and replay clips. Notices and Extra Dim
+         * don't: the panel's window session relay marks their surfaces skip-screenshot, so they show only on the screen
+         * itself.
          */
-        fun inCaptures(title: CharSequence?): Boolean = title?.toString() != BANNER
+        fun inCaptures(title: CharSequence?): Boolean = title?.toString().let { it != BANNER && it != ExtraDimHost.TITLE }
 
         val quickMenu = WindowSpec(
             "Voimathor quick menu", width = MATCH_PARENT, height = MATCH_PARENT,
@@ -111,24 +110,6 @@ fun interface PrivilegedAttach {
 
 fun interface WindowFactory {
     fun create(content: @Composable () -> Unit): WindowHost
-}
-
-private class WindowOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
-    private val registry = LifecycleRegistry(this)
-    private val saved = SavedStateRegistryController.create(this)
-    override val lifecycle: Lifecycle get() = registry
-    override val savedStateRegistry: SavedStateRegistry get() = saved.savedStateRegistry
-    override val viewModelStore = ViewModelStore()
-
-    fun start() {
-        saved.performRestore(null)
-        registry.currentState = Lifecycle.State.RESUMED
-    }
-
-    fun stop() {
-        registry.currentState = Lifecycle.State.DESTROYED
-        viewModelStore.clear()
-    }
 }
 
 /**
@@ -192,22 +173,45 @@ class ComposeWindowHost(
     }
 
     override fun show() {
+        val was = shown
         shown = true
         if (view == null) spec?.let(::attach)
-        view?.visibility = View.VISIBLE
+        if (!was || view?.visibility != View.VISIBLE) view?.let(::comeIn)
         relayout()
         if (spec?.focusable == true) view?.let { it.isFocusable = true; it.isFocusableInTouchMode = true; it.requestFocus() }
     }
 
     override fun hide() {
         shown = false
-        view?.visibility = View.GONE
         view?.let { it.isFocusable = false; it.isFocusableInTouchMode = false }
         relayout()
+        view?.let(::goOut)
     }
 
+    /** From nothing, or from where it is when it was on its way out. */
+    private fun comeIn(v: View) {
+        fun move() = v.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Motion.ENTER_MS.toLong()).setInterpolator(DecelerateInterpolator()).withLayer().start()
+        v.removeCallbacks(gone)
+        if (v.visibility == View.VISIBLE) return move()
+        v.alpha = 0f
+        v.scaleX = AWAY
+        v.scaleY = AWAY
+        v.visibility = View.VISIBLE
+        v.onFirstPicture { if (shown) move() }
+    }
+
+    private fun goOut(v: View) {
+        if (v.visibility != View.VISIBLE) return
+        v.animate().alpha(0f).scaleX(AWAY).scaleY(AWAY).setDuration(Motion.EXIT_MS.toLong()).setInterpolator(AccelerateInterpolator()).withLayer().start()
+        // Not at the end of the animation: a screen that is off draws no frames, so it would never end.
+        v.removeCallbacks(gone)
+        v.postDelayed(gone, Motion.EXIT_MS + 20L)
+    }
+
+    private val gone = Runnable { if (!shown) view?.visibility = View.GONE }
+
     override fun remove() {
-        view?.let { v -> runCatching { wm?.removeViewImmediate(v) } }
+        view?.let { v -> v.removeCallbacks(gone); v.animate().cancel(); runCatching { wm?.removeViewImmediate(v) } }
         owner?.stop()
         view = null; owner = null; wm = null; params = null; spec = null
     }
@@ -232,6 +236,8 @@ class ComposeWindowHost(
     }
 
     companion object {
+        private const val AWAY = 0.96f
+
         fun windowContext(context: Context, display: Int = WindowSpec.DISPLAY): Context? =
             displayContext(context, display)?.createWindowContext(WindowSpec.TYPE, null)
 

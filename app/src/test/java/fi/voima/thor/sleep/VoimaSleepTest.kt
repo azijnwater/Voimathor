@@ -3,14 +3,17 @@ package fi.voima.thor.sleep
 import android.content.Context
 import android.content.Intent
 import android.os.BatteryManager
+import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.root.BinderTransport
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.root.RootTransport
-import fi.voima.thor.core.root.RootExec
 import fi.voima.thor.core.settings.VoimaSettings
+import fi.voima.thor.waitUntil
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -65,7 +68,7 @@ class VoimaSleepTest {
         VoimaSleep.onSleepStarted = { calls += "sleep" to it }
         VoimaSleep.onRealWake = { calls += "wake" to it }
 
-        // With no root here a switch would wait out its confirm and outlast settle().
+        // With no root here a switch would wait out its confirm and outlast the wait.
         VoimaSleep.setLocationOff(ctx, false)
         VoimaSleep.setWifiOff(ctx, false)
         VoimaSleep.setBluetoothOff(ctx, false)
@@ -76,16 +79,16 @@ class VoimaSleepTest {
         VoimaSleep.start(ctx)
         screen(on = false)
         screen(on = true)
-        settle { false }
+        settle()
         assertTrue(calls.toString(), calls.isEmpty())
 
         VoimaSettings.get(ctx).update { it.copy(onboardingDone = true) }
         VoimaSleep.start(ctx)
-        settle { false }
+        settle()
         screen(on = false)
-        settle { calls.any { it.first == "sleep" } }
+        waitUntil("sleep", between = ::idle) { calls.any { it.first == "sleep" } }
         screen(on = true)
-        settle { calls.any { it.first == "wake" } }
+        waitUntil("the wake", between = ::idle) { calls.any { it.first == "wake" } }
 
         assertEquals(listOf("sleep", "wake"), calls.map { it.first })
         calls.forEach { assertSame(ctx.applicationContext, it.second) }
@@ -97,12 +100,15 @@ class VoimaSleepTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    /** Runs the main looper until [done] or about a second has passed; the cycle runs on its own threads. */
-    private fun settle(done: () -> Boolean) {
-        repeat(50) {
-            shadowOf(Looper.getMainLooper()).idle()
-            if (done()) return
-            Thread.sleep(20)
-        }
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** Waits until both sleep threads have handled everything posted so far, lid first. */
+    private fun settle() {
+        idle()
+        val host = VoimaSleep.host(ctx)
+        val done = CountDownLatch(1)
+        Handler(host.lidLooper).post { Handler(host.cycleLooper).post { done.countDown() } }
+        assertTrue("sleep threads stuck", done.await(10, TimeUnit.SECONDS))
+        idle()
     }
 }

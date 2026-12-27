@@ -11,6 +11,7 @@ class EmptyBatteryTest {
     private var screen = false
     private var falseWake = false
     private var offWorks = true
+    private var whileStoppingApps: () -> Unit = {}
     private val offAt = mutableListOf<Int>()
     /** When the next look is planned, or null. */
     private var next: Long? = null
@@ -39,7 +40,10 @@ class EmptyBatteryTest {
             override fun pluggedIn() = battery.charging
         },
         SleepSwitches(Stuck, Stuck, Stuck), CycleRecord(store), none, { _, steps -> log += steps }, {},
-        object : SleepSteps { override fun isFalseWake() = falseWake },
+        object : SleepSteps {
+            override fun isFalseWake() = falseWake
+            override fun stopApps(record: CycleRecord, log: MutableList<String>) = whileStoppingApps()
+        },
         emptyBattery = EmptyBattery({ settings }, { battery }, looks) { offAt += battery.percent!!; offWorks },
     )
 
@@ -92,6 +96,45 @@ class EmptyBatteryTest {
         battery = BatteryReading(1, false)
         c.batteryCheckDue()
         assertTrue(offAt.isEmpty())
+    }
+
+    @Test fun aFalseWakeOnTheWayToSleepStillPlansALook() {
+        settings = settings.copy(wifiOff = true)
+        whileStoppingApps = { screen = true; falseWake = true }
+        val c = cycle()
+        c.start()
+        assertEquals(null, next)
+        c.screenOn()
+        screen = false
+        c.screenOff()
+        assertEquals(135 * minute, next)
+    }
+
+    @Test fun unpluggingDuringAFalseWakePlansALook() {
+        battery = BatteryReading(20, true)
+        val c = cycle()
+        c.start()
+        assertEquals(null, next)
+        falseWake = true
+        screen = true
+        c.screenOn()
+        battery = BatteryReading(20, false)
+        c.powerDisconnected()
+        screen = false
+        c.screenOff()
+        assertEquals(45 * minute, next)
+    }
+
+    @Test fun falseWakesNeverPutOffALookThatIsPlanned() {
+        val c = cycle()
+        c.start()
+        battery = BatteryReading(40, false)
+        falseWake = true
+        screen = true
+        c.screenOn()
+        screen = false
+        c.screenOff()
+        assertEquals(135 * minute, next)
     }
 
     @Test fun aRestartInTheNightGoesOnLookingAndAFailedShutdownIsTriedAgain() {

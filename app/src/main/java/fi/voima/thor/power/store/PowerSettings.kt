@@ -49,12 +49,15 @@ data class GameSettings(
     val park: Boolean? = null,
     val priority: Priority? = null,
     val overlay: Boolean? = null,
+    /** Like [PowerSettings.wattLimit]: 0 is Off for this game. */
+    val wattLimit: Int? = null,
 ) : java.io.Serializable {
     val isDefault: Boolean get() = this == GameSettings(pkg)
 
     fun normalized(setupIds: Set<String>): GameSettings = copy(
         mode = mode.takeUnless { it is GameMode.Setup && it.id !in setupIds },
         fan = fan.takeUnless { it == FanMode.OFF },
+        wattLimit = wattLimit?.let(PowerSettings::cleanWattLimit),
     )
 }
 
@@ -65,6 +68,8 @@ data class PowerSettings(
     val frameShare: FrameShare = FrameShare.MATCH,
     val priority: Priority = Priority.EFFICIENT,
     val park: Boolean = true,
+    /** The most watts Auto may let the Thor draw, one of [WATT_LIMITS]; 0 is Off. */
+    val wattLimit: Int = 0,
     val customLimits: Limits = Limits(),
     val customGovernor: CustomGovernor = CustomGovernor.BALANCED,
     val selectedSetup: String? = null,
@@ -100,6 +105,7 @@ data class PowerSettings(
         val ids = setups.map { it.id }.toSet()
         return copy(
             selectedSetup = selectedSetup?.takeIf { it in ids },
+            wattLimit = cleanWattLimit(wattLimit),
             fanCurve = cleanCurve(fanCurve),
             fanShift = (stepped(fanShift.toDouble(), 5)).coerceIn(-30, 30),
             holdTempC = holdTempC.coerceIn(60, 88),
@@ -132,6 +138,9 @@ data class PowerSettings(
         val CURVE_TEMPS = 20..95
         val CURVE_SPEEDS = 20..100
         const val SHORTCUT_MAX = 3
+        val WATT_LIMITS = 4..15
+
+        fun cleanWattLimit(watts: Int): Int = if (watts <= 0) 0 else watts.coerceIn(WATT_LIMITS)
 
         /**
          * A curve point's speed: 0 (Zero-RPM, fan off) or 20..100 % in steps of 5. Under 10 % snaps to off, 10..19 %

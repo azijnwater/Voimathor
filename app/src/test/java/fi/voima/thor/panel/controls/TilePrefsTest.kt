@@ -1,22 +1,15 @@
 package fi.voima.thor.panel.controls
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.panel.model.InMemorySharedPreferences
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.model.TileOrder
 import org.junit.Assert.*
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
 class TilePrefsTest {
     @Test fun oneRevisionPerEditAcrossUnlock() {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val ce = ctx.getSharedPreferences("tiles-ce", 0)
-        val de = ctx.getSharedPreferences("tiles-de", 0)
+        val ce = InMemorySharedPreferences()
+        val de = InMemorySharedPreferences()
         var unlocked = false
         val prefs = PanelPrefs({ ce }, { de }, { unlocked })
         val supported = PanelTile.allKeys

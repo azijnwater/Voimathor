@@ -206,6 +206,13 @@ class AveragesTest {
         assertEquals(3_000L to 5_000L, v.chargeMah to v.capacityMah)
     }
 
+    @Test fun pageShowsAtMostOneHundredPercentHealth() {
+        val reading = BatteryNow(60, false, 3_000_000, fullUah = 6_354_000, designRawUah = 5_938_000)
+        assertEquals(107.0, reading.healthPercent!!, 0.01)
+        assertEquals(100.0, BatteryMath.view(emptyList(), reading).healthPercent!!, 0.0)
+        assertEquals(90.0, BatteryMath.view(emptyList(), reading.copy(fullUah = 4_500_000, designRawUah = 5_000_000)).healthPercent!!, 1e-9)
+    }
+
     @Test fun keepsSevenDaysAndAtMostOneHundredNewestFirst() {
         val now = 100 * DAY
         val fresh = (0 until 120).map { session(1.0, endedAt = now - it * 60_000L) }

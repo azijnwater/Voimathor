@@ -135,15 +135,4 @@ object Pcm {
         }
         return true
     }
-
-    /** Packs [samples] signed 16-bit PCM values into [dst] in little-endian byte order. Returns bytes written. */
-    fun packLittleEndian(src: ShortArray, samples: Int, dst: ByteArray): Int {
-        var bi = 0
-        for (i in 0 until samples) {
-            val s = src[i].toInt()
-            dst[bi++] = s.toByte()
-            dst[bi++] = (s ushr 8).toByte()
-        }
-        return bi
-    }
 }

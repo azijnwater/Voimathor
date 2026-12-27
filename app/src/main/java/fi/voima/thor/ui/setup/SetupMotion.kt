@@ -6,10 +6,8 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,6 +32,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -44,6 +44,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
+import fi.voima.thor.ui.Motion
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlin.math.PI
@@ -52,6 +53,8 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.sin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 /** How a place comes into view, with Voima along for the ride. */
 internal enum class Arrival {
@@ -81,25 +84,30 @@ internal val SetupScene.arrival: Arrival
 
 /** One move between two places. [from] is null where setup opened. */
 @Stable
-internal class SceneChange(val from: SetupScene?, val to: SetupScene, val forward: Boolean) {
+internal class SceneChange(val from: SetupScene?, val to: SetupScene, val forward: Boolean, before: SceneChange? = null) {
+    /** The change this one interrupts. It goes on underneath, so the picture never cuts to its end. */
+    var under: SceneChange? = before?.takeIf { it.from != null && it.progress < 1f }?.also { it.under = null }
+        private set
     private val clock = Animatable(if (from == null) 1f else 0f)
     val progress get() = clock.value
 
     /** Whether the header stands on a night sky: night reaches the top first, and light reaches it last. */
     val night get() = if (from == null || progress > (if (to.arrival == Arrival.LIGHT) 0.62f else 0.3f)) to.night else from.night
-    suspend fun run() { if (from != null) clock.animateTo(1f, tween(ARRIVAL_MS, easing = ARRIVAL_EASING)) }
+    suspend fun run(): Unit = coroutineScope {
+        under?.let { launch { it.run(); under = null } }
+        if (from != null) clock.animateTo(1f, tween((ARRIVAL_MS * (1f - clock.value)).toInt(), easing = ARRIVAL_EASING))
+    }
 }
 
 private const val ARRIVAL_MS = 860
 private val ARRIVAL_EASING = CubicBezierEasing(0.35f, 0.1f, 0.35f, 1f)
 
-/** A step that changes during a move starts the next one from where that would have ended. */
 @Composable
 internal fun rememberSceneChange(scene: SetupScene, position: Int): SceneChange {
     val last = remember { arrayOfNulls<Pair<SceneChange, Int>>(1) }
     val change = remember(scene) {
         val before = last[0]
-        SceneChange(before?.first?.to, scene, position >= (before?.second ?: 0)).also { last[0] = it to position }
+        SceneChange(before?.first?.to, scene, position >= (before?.second ?: 0), before?.first).also { last[0] = it to position }
     }
     LaunchedEffect(change) { change.run() }
     return change
@@ -145,12 +153,17 @@ internal class ArrivalPainter(private val d: DrawScope, private val change: Scen
         }
     }
 
+    private fun crest(across: Float, y: Float, shift: Float) = y + 16f * u * sin((across * 2.6f + p * 1.6f + shift) * 2 * PI).toFloat()
+
     private fun Path.crest(y: Float, shift: Float) {
-        for (i in 0..40) {
-            val x = w * i / 40f
-            val at = y + 16f * u * sin((i / 40f * 2.6f + p * 1.6f + shift) * 2 * PI).toFloat()
-            if (i == 0) moveTo(x, at) else lineTo(x, at)
-        }
+        for (i in 0..40) crest(i / 40f, y, shift).let { at -> if (i == 0) moveTo(0f, at) else lineTo(w * i / 40f, at) }
+    }
+
+    /** The water between two lines of the wave. */
+    private fun between(top: Float, topShift: Float, bottom: Float, bottomShift: Float) = Path().apply {
+        crest(top, topShift)
+        for (i in 40 downTo 0) lineTo(w * i / 40f, crest(i / 40f, bottom, bottomShift))
+        close()
     }
 
     /** What the edge is made of. It lies behind the step, like the places themselves. */
@@ -185,12 +198,28 @@ internal class ArrivalPainter(private val d: DrawScope, private val change: Scen
                 flurry(Color(0xFFA5DDB8), 16)
             }
             Arrival.WAVE -> {
-                drawPath(Path().apply { crest(rising, 0f) }, c(Color.White), style = Stroke(15f * u, cap = StrokeCap.Round))
-                drawPath(Path().apply { crest(rising + 26f * u, 0.18f) }, c(Color.White).copy(alpha = 0.55f), style = Stroke(6f * u))
-                repeat(18) { i ->
+                // Two swells run ahead of the wave, and the sun shines through its top.
+                drawPath(between(rising - 58f * u, 0.45f, rising, 0f), c(Color(0xFF7CCBF2)).copy(alpha = 0.38f))
+                drawPath(between(rising - 28f * u, 0.22f, rising, 0f), c(Color(0xFF4FAFEA)).copy(alpha = 0.50f))
+                drawPath(between(rising, 0f, rising + 74f * u, 0.1f), Brush.verticalGradient(
+                    listOf(c(Color(0xFFD9FBFF)).copy(alpha = 0.80f), c(Color(0xFF9BE4F7)).copy(alpha = 0f)), rising - 10f * u, rising + 78f * u))
+                // Foam curls along the edge, and tatters of it hang below.
+                drawPath(Path().apply { crest(rising + 3f * u, 0f) }, c(Color.White), style = Stroke(13f * u, cap = StrokeCap.Round))
+                repeat(56) { i ->
                     val seed = i * 0.618f % 1f
-                    drawCircle(c(Color.White).copy(alpha = 0.85f), (3f + 5f * seed) * u,
-                        Offset(w * (i + 0.5f) / 18f, rising - (18f + 46f * seed) * u * (0.6f + 0.4f * sin((p * 2 + seed) * 2 * PI).toFloat())))
+                    val across = (i + 0.8f * seed) / 56f
+                    val y = crest(across, rising, 0f) + 7f * u * sin(i * 2.4f)
+                    val r = (4f + 13f * seed * seed + 2f * sin((p * 3 + seed) * 2 * PI).toFloat()) * u
+                    drawCircle(c(Color.White), r, Offset(w * across, y))
+                    if (i % 2 == 0) drawCircle(c(Color.White).copy(alpha = 0.55f), r * 0.45f, Offset(w * across + 9f * u, y + (24f + 34f * seed) * u))
+                }
+                repeat(34) { i ->
+                    val seed = i * 0.618f % 1f
+                    // Each drop leaves the edge in its own time and falls back into it.
+                    val flight = (p * 2.4f + i * 0.37f) % 1f
+                    val across = (i + 0.5f) / 34f
+                    drawCircle(c(Color.White).copy(alpha = 0.95f), (2.2f + 4.6f * seed) * u * (1f - 0.4f * flight),
+                        Offset(w * across - side * 34f * flight * u, crest(across, rising, 0f) - (60f + 150f * seed) * u * 4f * flight * (1f - flight) * 0.6f))
                 }
             }
             Arrival.NIGHTFALL -> repeat(15) { i ->
@@ -292,7 +321,10 @@ internal class SealFlight(private val change: SceneChange?, before: SealFlight?,
     private val clock = Animatable(0f, Float.VectorConverter)
     private val crosses = change?.from != null
     private val touchdown = if (crosses) CROSSING else 0f
-    private val end = if (lands) touchdown + SETTLING else touchdown
+    private val leaps = crosses && change?.to == SetupScene.COAST
+    private val end = if (lands) touchdown + SETTLING else if (leaps) touchdown + FALLING_DROPS else touchdown
+    /** When Voima goes through the water and where, for a screen of that size. */
+    private var splashes: Pair<Size, List<Pair<Float, Float>>>? = null
 
     /** Where Voima was when this began: that high over its place on the bottom screen, or there on the top one. */
     private val fromBelow = before?.height
@@ -328,8 +360,44 @@ internal class SealFlight(private val change: SceneChange?, before: SealFlight?,
     fun draw(d: DrawScope) = with(d) {
         if (!crossing || change == null) return@with
         val t = clock.value
-        val painter = ArrivalPainter(this, change, false)
         val u = maxOf(size.width / 832f, size.height / 468f)
+        val painter = ArrivalPainter(this, change, false)
+        val pose = pose(t, size, u, painter)
+        seen = SealPose(Offset(pose.at.x / size.width, pose.at.y / size.height), pose.turn, pose.mood)
+        painter.behind(t / CROSSING)
+        drawVoima(pose.mood, 0.5f, pose.at, SEAL_SIZE * u, turn = pose.turn, wear = change.to.wear)
+    }
+
+    /** What Voima does to the water: a splash on the way out and back in, and under water a trail of bubbles. */
+    fun drawWater(d: DrawScope) = with(d) {
+        val u = maxOf(size.width / 832f, size.height / 468f)
+        if (leaps) splashes(size, u).forEach { (time, x) -> splash(Offset(x, size.height * SURFACE), clock.value - time, 1f, u) }
+        if (crossing && change?.to == SetupScene.UNDERWATER) {
+            val t = clock.value
+            bubbles(u) { ago -> (t - ago).takeIf { it > sets }?.let { pose(it, size, u).at } }
+        }
+    }
+
+    /** When Voima comes onto the top screen. */
+    private val sets = if (fromBelow != null) LEAP else 0f
+
+    private fun DrawScope.splashes(size: Size, u: Float): List<Pair<Float, Float>> {
+        splashes?.let { (at, list) -> if (at == size) return list }
+        val list = mutableListOf<Pair<Float, Float>>()
+        var before: Offset? = null
+        var t = sets
+        while (t < CROSSING) {
+            val at = pose(t, size, u).at
+            val surface = size.height * SURFACE
+            if (before != null && (before.y > surface) != (at.y > surface)) list += t to at.x
+            before = at
+            t += 1f / 60f
+        }
+        return list.also { splashes = size to it }
+    }
+
+    /** Where Voima is on the top screen at [t]. */
+    private fun DrawScope.pose(t: Float, size: Size, u: Float, painter: ArrivalPainter = ArrivalPainter(this, change!!, false)): SealPose {
         val seal = SEAL_SIZE * u
         val hinge = Offset(size.width / 2f, size.height + seal * 0.6f)
         val ride = painter.ride(t / CROSSING)
@@ -347,9 +415,7 @@ internal class SealFlight(private val change: SceneChange?, before: SealFlight?,
             at = lerp(at, hinge, k) - Offset(0f, size.height * 0.16f * sin(k * PI).toFloat())
             turn *= 1f - k
         }
-        seen = SealPose(Offset(at.x / size.width, at.y / size.height), turn, ride.mood)
-        painter.behind(t / CROSSING)
-        drawVoima(ride.mood, 0.5f, at, seal, turn = turn)
+        return SealPose(at, turn, ride.mood)
     }
 
     private fun leap(x: Float, from: Float): Float = when {
@@ -376,6 +442,10 @@ internal class SealFlight(private val change: SceneChange?, before: SealFlight?,
         const val HOME = 0.8f
         const val FALL = 0.3f
         const val SETTLING = 1.3f
+        /** How long the last splash goes on where Voima stays off the bottom screen. */
+        const val FALLING_DROPS = 0.9f
+        /** The height of the water in front, as a share of the screen. */
+        const val SURFACE = 0.93f
     }
 }
 
@@ -385,27 +455,37 @@ private const val SEAL_SIZE = 148f
 /** Where the bottom screen reads the flight that the top one leads. Null: Voima sits in its place. */
 internal object SealStage {
     var flight by mutableStateOf<SealFlight?>(null)
+
+    /** Counts what the player chooses in setup, so the place around it can answer. */
+    var picks by mutableIntStateOf(0)
+
+    /** The colours the sky of the Stick lights step takes. */
+    var sky by mutableStateOf<Pair<Color, Color>?>(null)
 }
 
 /** Voima on the way to the next step, over the steps themselves. It takes no touches. */
 @Composable
 internal fun SetupTraveller(flight: SealFlight, modifier: Modifier = Modifier) = Canvas(modifier) { flight.draw(this) }
 
+/** What Voima leaves in the water on the way, behind the steps so that no drop is in front of their text. */
+@Composable
+internal fun SetupWake(flight: SealFlight, modifier: Modifier = Modifier) = Canvas(modifier) { flight.drawWater(this) }
+
 /** A step comes in the way its place does. */
 internal fun AnimatedContentTransitionScope<*>.arrivalTransform(arrival: Arrival, forward: Boolean): ContentTransform {
     val way = if (forward) 1 else -1
-    val slide = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold)
-    val shown = fadeIn(tween(240, delayMillis = 110))
-    val gone = fadeOut(tween(150))
+    val slide = Motion.travel(IntOffset.VisibilityThreshold)
+    val shown = fadeIn(tween(Motion.ENTER_MS, delayMillis = Motion.EXIT_MS / 2))
+    val gone = fadeOut(Motion.exit())
     val transform = when (arrival) {
         Arrival.CLOUDS, Arrival.SNOW, Arrival.GUST ->
-            (slideInHorizontally(slide) { way * it / 3 } + shown) togetherWith (slideOutHorizontally(tween(220)) { -way * it / 5 } + gone)
+            (slideInHorizontally(slide) { way * it / 3 } + shown) togetherWith (slideOutHorizontally(Motion.enter()) { -way * it / 5 } + gone)
         Arrival.WAVE ->
-            (slideInVertically(slide) { it / 2 } + shown) togetherWith (slideOutVertically(tween(220)) { -it / 5 } + gone)
+            (slideInVertically(slide) { it / 2 } + shown) togetherWith (slideOutVertically(Motion.enter()) { -it / 5 } + gone)
         Arrival.NIGHTFALL ->
-            (slideInVertically(slide) { -it / 2 } + shown) togetherWith (slideOutVertically(tween(220)) { it / 5 } + gone)
+            (slideInVertically(slide) { -it / 2 } + shown) togetherWith (slideOutVertically(Motion.enter()) { it / 5 } + gone)
         Arrival.LIGHT ->
-            (scaleIn(spring(0.62f, Spring.StiffnessMediumLow), 0.72f) + shown) togetherWith (scaleOut(tween(200), 1.08f) + gone)
+            (scaleIn(Motion.travel(), 0.72f) + shown) togetherWith (scaleOut(Motion.enter(), 1.08f) + gone)
     }
     return transform.using(SizeTransform(clip = false))
 }
@@ -486,7 +566,7 @@ internal fun SetupIntroScene(intro: SetupIntro, modifier: Modifier = Modifier) {
         }
         if (y < h + seal) {
             val mood = if (jump > 0f) SealMood.CHEERING else if (t < ROLL) SealMood.PLAYING else SealMood.WAVING
-            drawVoima(mood, ((t - ROLL) / 1.3f).coerceIn(0f, 1f), Offset(x, y), seal, turn = -540f * (1f - eased), stretch = stretch)
+            drawVoima(mood, soft(((t - ROLL) / 1.3f).coerceIn(0f, 1f)), Offset(x, y), seal, turn = -540f * (1f - eased), stretch = stretch)
         }
         if (t in ROLL..ROLL + 0.55f) puffs((t - ROLL) / 0.55f, Offset(x, ground + seal * 0.33f), u)
     }

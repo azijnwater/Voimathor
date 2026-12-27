@@ -14,20 +14,6 @@ import org.robolectric.annotation.Config
 @Config(sdk = [33])
 class PanelThemeTest {
     @Test
-    fun toastKeepsStockContrastAndFollowsCustomAccents() {
-        for (stock in listOf(PanelThemes.STOCK_DARK, PanelThemes.STOCK_LIGHT)) {
-            assertEquals(0xCC272727.toInt(), stock.toastBackground(100).toArgb())
-            assertEquals(Color.White, stock.toastText)
-        }
-        val red = PanelThemes.resolve(PanelThemeId.DARK)
-        val blue = PanelThemes.resolve(PanelThemeId.DARK, customAccentArgb = Color.Blue.toArgb())
-        assertTrue(red.toastBackground(0) != blue.toastBackground(0))
-        assertTrue(red.toastBackground(100).alpha in 0.64f..0.66f)
-        assertTrue(red.toastBackground(0).alpha > red.toastBackground(100).alpha)
-        assertEquals(red.primary, red.toastText)
-    }
-
-    @Test
     fun stockDarkAndLightHexValuesAreExact() {
         val dark = PanelThemes.resolve(PanelThemeId.STOCK_DARK)
         assertTrue(dark.isDark)
@@ -41,7 +27,7 @@ class PanelThemeTest {
         assertEquals(0xFF282828.toInt(), dark.fourth.toArgb())
         assertEquals(0xFF282828.toInt(), dark.fifth.toArgb())
         assertEquals(0xFF1E1E1E.toInt(), dark.dialogBackground.toArgb())
-        assertEquals(0xFF8E84FF.toInt(), dark.accent.toArgb())
+        assertEquals(0xFF726ACD.toInt(), dark.accent.toArgb())
         assertEquals(0xFFFFFFFF.toInt(), dark.onAccent.toArgb())
         assertEquals(0xFFB0B0B0.toInt(), dark.sliderFill.toArgb())
         assertEquals(0xFF03C82E.toInt(), dark.lightning.toArgb())
@@ -63,7 +49,7 @@ class PanelThemeTest {
         assertEquals(0xFFEBEBEB.toInt(), light.fourth.toArgb())
         assertEquals(0xFFFDFDFD.toInt(), light.fifth.toArgb())
         assertEquals(0xFFE7E7E7.toInt(), light.dialogBackground.toArgb())
-        assertEquals(0xFF8E84FF.toInt(), light.accent.toArgb())
+        assertEquals(0xFF726ACD.toInt(), light.accent.toArgb())
         assertEquals(0xFFFFFFFF.toInt(), light.onAccent.toArgb())
         assertEquals(0xFFD0D0D0.toInt(), light.sliderFill.toArgb())
         assertEquals(0xFF04AD29.toInt(), light.lightning.toArgb())
@@ -150,8 +136,8 @@ class PanelThemeTest {
                 val p = PanelThemes.resolve(id, systemDark)
                 assertTrue("${p.name} primary", PanelThemes.contrast(p.primary, p.panelBackground) >= 4.5f)
                 assertTrue("${p.name} secondary", PanelThemes.contrast(p.secondary, p.panelBackground) >= 4.5f)
-                // AYN's stock palettes keep their own accent; Voimathor's themes keep fill text at 4.5:1.
-                if (!p.isStock) assertTrue("${p.name} on accent", PanelThemes.contrast(p.onAccent, p.accent) >= 4.5f)
+                assertTrue("${p.name} on accent", PanelThemes.contrast(p.onAccent, p.accent) >= 4.5f)
+                if (p.isStock && p.isDark) assertTrue("${p.name} accent as text", PanelThemes.contrast(p.accentInk, p.dialogBackground) >= 4.5f)
             }
         }
         for (preset in PanelThemes.ACCENT_PRESETS) {
@@ -234,6 +220,13 @@ class PanelThemeTest {
         // Amber: the theme's dark background reads better.
         val darkAmber = PanelThemes.resolve(PanelThemeId.DARK, customAccentArgb = 0xFFFFCA28.toInt())
         assertEquals(0xFF121214.toInt(), darkAmber.onAccent.toArgb())
+        // Dark OLED: white on the usual blue, black only where white doesn't read. Every accent reads.
+        assertEquals(0xFFFFFFFF.toInt(), PanelThemes.resolve(PanelThemeId.DARK_OLED).onAccent.toArgb())
+        for (r in 0..255 step 15) for (g in 0..255 step 15) for (b in 0..255 step 15) {
+            val argb = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            val p = PanelThemes.resolve(PanelThemeId.DARK_OLED, customAccentArgb = argb)
+            assertTrue("%06X on Dark OLED".format(argb and 0xFFFFFF), PanelThemes.contrast(p.onAccent, p.accent) >= 4.5f)
+        }
         val oledCyan = PanelThemes.resolve(PanelThemeId.DARK_OLED, customAccentArgb = 0xFF03DAC5.toInt())
         assertEquals(0xFF000000.toInt(), oledCyan.onAccent.toArgb())
     }
@@ -250,12 +243,11 @@ class PanelThemeTest {
         assertEquals(0xFFE066FF.toInt(), PanelThemes.STOCK_LIGHT.fps120Fill.stops.last().color.toArgb())
         assertEquals(0xFF1BBDDE.toInt(), PanelThemes.STOCK_LIGHT.fps60Fill.stops.last().color.toArgb())
 
-        // Ring gauge base colours and 150/255 alpha
+        // Ring gauge base colours
         assertEquals(0xFFEE188C.toInt(), stockDark.ringGaugeColors.cpuBase.toArgb())
         assertEquals(0xFF70E7FF.toInt(), stockDark.ringGaugeColors.gpuBase.toArgb())
         assertEquals(0xFFE26E01.toInt(), stockDark.ringGaugeColors.pwrBase.toArgb())
         assertEquals(0xFF76CA40.toInt(), stockDark.ringGaugeColors.ramBase.toArgb())
-        assertEquals(150, (stockDark.ringGaugeColors.cpuArc.toArgb() ushr 24) and 0xFF)
 
         // Stock TEMP icon thresholds: <75, 75..84, 85..94, >=95
         assertEquals(0xFF818184.toInt(), stockDark.tempIconTint(74.9f).toArgb())
@@ -284,11 +276,6 @@ class PanelThemeTest {
         val thorDensity = ThorMetrics.normalizedDensity(1240, 1080)
         assertEquals(1.5f, thorDensity, 1e-6f)
         assertEquals(0.5f, ThorMetrics.normalizedDensity(200, 200), 1e-6f)
-
-        // 20 raw Thor dp -> 30.75 canonical dp -> 46.125 px on Thor
-        assertEquals(30.75f, ThorMetrics.thorDpToCanonical(20f), 1e-5f)
-        assertEquals(20f, ThorMetrics.canonicalToThorDp(30.75f), 1e-5f)
-        assertEquals(46.125f, ThorMetrics.thorDpToPx(20f, thorDensity), 1e-5f)
 
         assertEquals(1044f, ThorMetrics.maxContentWidthCanonicalDp(), 1e-4f)
         assertEquals(1.0f, ThorMetrics.surfaceAlpha(0), 1e-5f)

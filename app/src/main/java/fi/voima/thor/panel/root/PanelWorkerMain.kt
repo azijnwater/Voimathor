@@ -1,6 +1,7 @@
 package fi.voima.thor.panel.root
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.AttributionSource
 import android.content.ComponentName
 import android.content.Context
@@ -9,12 +10,11 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.hardware.display.DisplayManager
+import android.media.AudioPlaybackConfiguration
 import android.media.MediaRoute2Info
 import android.media.session.MediaSession
 import android.os.Binder
@@ -35,15 +35,15 @@ import android.view.Gravity
 import android.view.SurfaceControl
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.InputMethod
 import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.media.RemoteRoutes
 import fi.voima.thor.panel.media.SPOTIFY
 import fi.voima.thor.panel.media.mediaOutputs
 import fi.voima.thor.panel.media.spotifyDevice
-import java.io.ByteArrayOutputStream
+import fi.voima.thor.replay.capture.AndroidAudioPlatform
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.File
 import java.io.FileOutputStream
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
@@ -67,6 +67,8 @@ object PanelWorkerMain {
     private const val IDLE_TIMEOUT_MS = 30_000L
     /** A worker whose client never registered (late or rejected handoff) exits after this. */
     private const val REGISTRATION_TIMEOUT_MS = 10_000L
+    /** Short, because `screencap -p` gets its own 5 s after it. */
+    private const val RAW_SCREENCAP_TIMEOUT_MS = 2_000L
     private const val STATUS_BAR_DISABLE_FLAGS = 0x00970000
     private const val TYPE_BOOT_PROGRESS = 2021
     private const val PRIVATE_FLAG_TRUSTED_OVERLAY = 0x20000000
@@ -103,7 +105,9 @@ object PanelWorkerMain {
     private var activeFpsListener: IBinder? = null
     private var activeWmFpsCallback: Any? = null
 
-    private val recorder = ManualScreenRecorder { getOrCreateSystemContext() }
+    private val recorder = ManualScreenRecorder { AndroidAudioPlatform(getOrCreateSystemContext()) }
+    internal val shots = HeldShots()
+    @Volatile private var rawRefused = false
     private val displayWakeCallback = AtomicReference<IBinder?>(null)
     private val displayWakeWatcher = DisplayWakeInputWatcher(onWake = ::notifyDisplayWakeKey)
     private val brightnessCallback = AtomicReference<IBinder?>(null)
@@ -191,6 +195,13 @@ object PanelWorkerMain {
         IBinder::class.java,
         String::class.java,
     )
+    private val amGetRunningAppProcesses = CachedMethod("getRunningAppProcesses")
+    private val amGetServices = CachedMethod("getServices", Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!)
+    private val amKillBackgroundProcesses =
+        CachedMethod("killBackgroundProcesses", String::class.java, Int::class.javaPrimitiveType!!)
+    private val audioGetPlaybacks = CachedMethod("getActivePlaybackConfigurations")
+    private val playbackGetClientUid = CachedMethod("getClientUid")
+    private val playbackGetState = CachedMethod("getPlayerState")
     private val amPeekService = CachedMethod("peekService", Intent::class.java, String::class.java, String::class.java)
     private val amRemoveContentProviderExternalAsUser = CachedMethod(
         "removeContentProviderExternalAsUser",
@@ -245,6 +256,7 @@ object PanelWorkerMain {
     private val winCfgGetActivityType = CachedMethod("getActivityType")
     private val winCfgGetWindowingMode = CachedMethod("getWindowingMode")
     private val taskTopActivityField = CachedField("topActivity")
+    private val taskBaseActivityField = CachedField("baseActivity")
     private val componentGetPackageName = CachedMethod("getPackageName")
     private val taskIdField = CachedField("taskId")
     private val parceledListGetList = CachedMethod("getList")
@@ -317,20 +329,6 @@ object PanelWorkerMain {
         Int::class.javaPrimitiveType!!,
         Boolean::class.javaPrimitiveType!!,
     )
-
-    private val allowedWindowSessionCodes: Set<Int> by lazy {
-        val codes = mutableSetOf<Int>()
-        runCatching {
-            val stubClass = Class.forName("android.view.IWindowSession\$Stub")
-            for (field in stubClass.declaredFields) {
-                if (field.name.startsWith("TRANSACTION_addToDisplay")) {
-                    field.isAccessible = true
-                    codes += field.getInt(null)
-                }
-            }
-        }
-        codes
-    }
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -434,45 +432,16 @@ object PanelWorkerMain {
         }
     }.getOrDefault(-1)
 
-    private fun deliverBinderToApp(serviceBinder: IBinder): Boolean {
-        return runCatching {
-            val am = getServiceInterface("activity", "android.app.IActivityManager")
-                ?: error("activity service unavailable")
-            val token = Binder()
-            val holder = amGetContentProviderExternal.require(am.javaClass)
-                .invoke(am, PanelBinderProvider.AUTHORITY, 0, token, "*voima*")
-                ?: error("ContentProviderHolder was null")
+    private fun deliverBinderToApp(serviceBinder: IBinder): Boolean =
+        runCatching { BinderHandoff.deliver(serviceBinder, PanelBinderProvider.METHOD_REGISTER_BINDER) }
+            .onFailure { Log.e(TAG, "Binder handoff failed", it) }
+            .getOrDefault(false)
 
-            try {
-                val provider = holderProviderField.require(holder.javaClass).get(holder)
-                    ?: error("IContentProvider was null")
-                val extras = Bundle().apply { putBinder(PanelBinderProvider.EXTRA_BINDER, serviceBinder) }
-                val attrSource = AttributionSource.Builder(0).setPackageName("com.android.shell").build()
-                val result = providerCallMethod.require(provider.javaClass).invoke(
-                    provider,
-                    attrSource,
-                    PanelBinderProvider.AUTHORITY,
-                    PanelBinderProvider.METHOD_REGISTER_BINDER,
-                    null,
-                    extras,
-                ) as? Bundle
-                result?.getBoolean(PanelBinderProvider.EXTRA_ACCEPTED, false) == true
-            } finally {
-                runCatching {
-                    amRemoveContentProviderExternalAsUser.resolve(am.javaClass)
-                        ?.invoke(am, PanelBinderProvider.AUTHORITY, token, 0)
-                }
-            }
-        }.onFailure {
-            Log.e(TAG, "Binder handoff failed", it)
-        }.getOrDefault(false)
-    }
-
-    private fun isPinned(): Boolean {
+    internal fun isPinned(): Boolean {
         val fpsPinned = fpsTrackingActive.get() && interactive
         val coverPinned = topCoverView != null || bottomCoverView != null
         val brightnessPinned = brightnessCallback.get() != null && interactive
-        return fpsPinned || coverPinned || recorder.isRecording || displayWakeWatcher.isActive || brightnessPinned
+        return fpsPinned || coverPinned || recorder.isRecording || shots.needWorker || displayWakeWatcher.isActive || brightnessPinned
     }
 
     private fun touchActivity() {
@@ -527,10 +496,10 @@ object PanelWorkerMain {
                 latch.countDown()
             }
         }
-        latch.await(3, TimeUnit.SECONDS)
+        if (!latch.await(3, TimeUnit.SECONDS)) Log.w(TAG, "The main thread is busy; not waiting for it any longer")
     }
 
-    private class WorkerBinder : Binder() {
+    internal class WorkerBinder : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (code == INTERFACE_TRANSACTION) {
                 reply?.writeString(WorkerProtocol.DESCRIPTOR)
@@ -625,24 +594,26 @@ object PanelWorkerMain {
                 WorkerProtocol.TX_SET_TOP_SCREEN_BLANKED -> {
                     val blank = data.readInt() != 0
                     val showCover = data.readInt() != 0
-                    runOnMainSync { setTopScreenBlankedOnMain(blank, showCover) }
+                    var done = false
+                    runOnMainSync { done = setTopScreenBlankedOnMain(blank, showCover) }
                     reply?.writeNoException()
-                    reply?.writeInt(1)
+                    reply?.writeInt(if (done) 1 else 0)
                     return true
                 }
                 WorkerProtocol.TX_SET_BOTTOM_SCREEN_BLANKED -> {
                     val blank = data.readInt() != 0
                     val showCover = data.readInt() != 0
-                    runOnMainSync { setBottomScreenBlankedOnMain(blank, showCover) }
+                    var done = false
+                    runOnMainSync { done = setBottomScreenBlankedOnMain(blank, showCover) }
                     reply?.writeNoException()
-                    reply?.writeInt(1)
+                    reply?.writeInt(if (done) 1 else 0)
                     return true
                 }
                 WorkerProtocol.TX_WINDOW_SESSION_TRANSACT -> {
                     val sessionBinder = data.readStrongBinder()
                     val txCode = data.readInt()
                     val txFlags = data.readInt()
-                    WindowSessionRelay.forward(sessionBinder, txCode, txFlags, data, reply, allowedWindowSessionCodes)
+                    WindowSessionRelay.forward(sessionBinder, txCode, txFlags, data, reply, WindowSessionRelay.addCodes)
                     return true
                 }
                 WorkerProtocol.TX_SWAP_DISPLAY_TASKS -> {
@@ -669,6 +640,12 @@ object PanelWorkerMain {
                     reply?.writeInt(cleared)
                     return true
                 }
+                WorkerProtocol.TX_CLOSE_BACKGROUND_APPS -> {
+                    val closed = closeBackgroundApps()
+                    reply?.writeNoException()
+                    reply?.writeInt(closed)
+                    return true
+                }
                 WorkerProtocol.TX_SET_FPS_TRACKING_ACTIVE -> {
                     val active = data.readInt() != 0
                     setFpsTrackingActive(active)
@@ -683,15 +660,24 @@ object PanelWorkerMain {
                     return true
                 }
                 WorkerProtocol.TX_CAPTURE_SCREENSHOT -> {
-                    val targetMode = data.readInt()
+                    val id = data.readInt()
+                    val ok = takeScreenshot(id, targetMode = data.readInt())
+                    reply?.writeNoException()
+                    reply?.writeInt(if (ok) 1 else 0)
+                    return true
+                }
+                WorkerProtocol.TX_SAVE_SCREENSHOT -> {
+                    val id = data.readInt()
                     val files = List(3) { if (data.readInt() != 0) data.readFileDescriptor() else null }
                     val ok = try {
-                        captureScreenshot(targetMode, files[0], files[1], files[2])
+                        saveScreenshot(id, files[0], files[1], files[2])
                     } finally {
                         files.forEach { runCatching { it?.close() } }
                     }
+                    val recording = if (ok) screenRecorded() else WorkerProtocol.RECORDING_UNKNOWN
                     reply?.writeNoException()
                     reply?.writeInt(if (ok) 1 else 0)
+                    reply?.writeInt(recording)
                     return true
                 }
                 WorkerProtocol.TX_GET_SCREEN_CAST_STATE -> {
@@ -1014,7 +1000,13 @@ object PanelWorkerMain {
 
     // ---- Screen blanking cover windows ----
 
-    private fun setTopScreenBlankedOnMain(blank: Boolean, showCover: Boolean) {
+    private fun coverNotShown(screen: String, why: String, error: Throwable? = null): Boolean {
+        Log.w(TAG, "The cover of the $screen screen is not shown: $why", error)
+        return false
+    }
+
+    /** False when a cover was asked for and isn't there. */
+    private fun setTopScreenBlankedOnMain(blank: Boolean, showCover: Boolean): Boolean {
         // Hide/restore status bar expand, notification icons/alerts, system info, and clock.
         runCatching {
             val sb = getServiceInterface("statusbar", "com.android.internal.statusbar.IStatusBarService")
@@ -1025,12 +1017,12 @@ object PanelWorkerMain {
         }
 
         if (blank && showCover) {
-            if (topCoverView != null) return
-            val ctx = getOrCreateSystemContext() ?: return
-            val dm = ctx.getSystemService(DisplayManager::class.java) ?: return
-            val display = dm.getDisplay(Thor.TOP_DISPLAY) ?: return
+            if (topCoverView != null) return true
+            val ctx = getOrCreateSystemContext() ?: return coverNotShown("top", "no system context")
+            val dm = ctx.getSystemService(DisplayManager::class.java) ?: return coverNotShown("top", "no display service")
+            val display = dm.getDisplay(Thor.TOP_DISPLAY) ?: return coverNotShown("top", "the screen is not there")
             val displayCtx = ctx.createDisplayContext(display)
-            val wm = displayCtx.getSystemService(WindowManager::class.java) ?: return
+            val wm = displayCtx.getSystemService(WindowManager::class.java) ?: return coverNotShown("top", "no window service")
             val view = View(displayCtx).apply { setBackgroundColor(Color.BLACK) }
             @Suppress("DEPRECATION")
             val lp = WindowManager.LayoutParams(
@@ -1053,7 +1045,7 @@ object PanelWorkerMain {
                 wm.addView(view, lp)
                 topCoverView = view
                 topCoverWm = wm
-            }
+            }.onFailure { return coverNotShown("top", "the window was refused", it) }
         } else {
             val v = topCoverView
             val wm = topCoverWm
@@ -1063,17 +1055,18 @@ object PanelWorkerMain {
                 runCatching { wm.removeViewImmediate(v) }
             }
         }
+        return true
     }
 
     @Suppress("DEPRECATION")
-    private fun setBottomScreenBlankedOnMain(blank: Boolean, showCover: Boolean) {
+    private fun setBottomScreenBlankedOnMain(blank: Boolean, showCover: Boolean): Boolean {
         if (blank && showCover) {
-            if (bottomCoverView != null) return
-            val ctx = getOrCreateSystemContext() ?: return
-            val dm = ctx.getSystemService(DisplayManager::class.java) ?: return
-            val display = dm.getDisplay(Thor.BOTTOM_DISPLAY) ?: return
+            if (bottomCoverView != null) return true
+            val ctx = getOrCreateSystemContext() ?: return coverNotShown("bottom", "no system context")
+            val dm = ctx.getSystemService(DisplayManager::class.java) ?: return coverNotShown("bottom", "no display service")
+            val display = dm.getDisplay(Thor.BOTTOM_DISPLAY) ?: return coverNotShown("bottom", "the screen is not there")
             val displayCtx = ctx.createDisplayContext(display)
-            val wm = displayCtx.getSystemService(WindowManager::class.java) ?: return
+            val wm = displayCtx.getSystemService(WindowManager::class.java) ?: return coverNotShown("bottom", "no window service")
             val size = Point(1240, 1080)
             runCatching { display.getRealSize(size) }
             val w = if (size.x > 0) size.x else 1240
@@ -1101,7 +1094,7 @@ object PanelWorkerMain {
                 wm.addView(view, lp)
                 bottomCoverView = view
                 bottomCoverWm = wm
-            }
+            }.onFailure { return coverNotShown("bottom", "the window was refused", it) }
         } else {
             val v = bottomCoverView
             val wm = bottomCoverWm
@@ -1111,6 +1104,7 @@ object PanelWorkerMain {
                 runCatching { wm.removeViewImmediate(v) }
             }
         }
+        return true
     }
 
     // ---- IWindowSession relay for type 2021 overlays ----
@@ -1276,6 +1270,68 @@ object PanelWorkerMain {
         return result
     }
 
+    // ---- Clean Memory ----
+
+    /**
+     * Android tells an app only about its own processes; root gets all of them. Whatever can't be read ends this before
+     * anything is closed, as an app missing from one of these lists could be the game.
+     *
+     * killBackgroundProcesses and not a force-stop: Android then looks once more and leaves a process that is in use by
+     * now, or that has the closed app's code loaded. A force-stopped app also gets no alarms or messages until it is opened.
+     */
+    private fun closeBackgroundApps(): Int = runCatching {
+        val am = getServiceInterface("activity", "android.app.IActivityManager") ?: error("activity service unavailable")
+        val pm = (getOrCreateSystemContext() ?: error("no system context")).packageManager
+        fun running() = (amGetRunningAppProcesses.require(am.javaClass).invoke(am) as List<*>)
+            .map { it as ActivityManager.RunningAppProcessInfo }
+        val processes = running()
+        check(processes.any { APP_PACKAGE in it.pkgList.orEmpty() }) { "not the whole list of processes" }
+        val services = (amGetServices.require(am.javaClass).invoke(am, Int.MAX_VALUE, 0) as List<*>)
+            .map { (it as ActivityManager.RunningServiceInfo).service.packageName }
+        val launchers = resolveLauncherPackages().ifEmpty { error("no launcher found") }
+        val keyboards = pm.queryIntentServices(Intent(InputMethod.SERVICE_INTERFACE), PackageManager.MATCH_DISABLED_COMPONENTS)
+            .map { it.serviceInfo.packageName }.ifEmpty { error("no keyboard found") }
+
+        val apps = appsToClose(
+            processes = processes,
+            spare = PROTECTED_PACKAGES + services + launchers + keyboards + packagesOnScreens(),
+            spareUids = playingUids(),
+            isPlayersApp = { isPlayersApp(runCatching { pm.getApplicationInfo(it, 0) }.getOrNull()) },
+        )
+        if (apps.isEmpty()) return 0
+        val close = amKillBackgroundProcesses.require(am.javaClass)
+        apps.forEach { close.invoke(am, it, USER_ALL) }
+        closedApps(apps, before = processes, after = running())
+    }.onFailure { Log.w(TAG, "closeBackgroundApps failed", it) }.getOrDefault(-1)
+
+    private fun packagesOnScreens(): Set<String> {
+        val atm = getServiceInterface("activity_task", "android.app.IActivityTaskManager") ?: error("task service unavailable")
+        return listOf(Thor.TOP_DISPLAY, Thor.BOTTOM_DISPLAY).flatMap { display ->
+            val tasks = atmGetAllRootTaskInfosOnDisplay.require(atm.javaClass).invoke(atm, display) as List<*>
+            appsInSight(tasks.map { task ->
+                val type = task!!.javaClass
+                val configuration = taskConfigurationField.require(type).get(task)!!
+                val window = cfgWindowConfigurationField.require(configuration.javaClass).get(configuration)!!
+                ScreenTask(
+                    packages = listOf(taskTopActivityField, taskBaseActivityField)
+                        .mapNotNull { (it.require(type).get(task) as ComponentName?)?.packageName },
+                    visible = taskVisibleField.require(type).getBoolean(task),
+                    floating = winCfgGetWindowingMode.require(window.javaClass).invoke(window) == WINDOWING_MODE_PINNED,
+                )
+            })
+        }.toSet()
+    }
+
+    private fun playingUids(): Set<Int> {
+        val audio = getServiceInterface("audio", "android.media.IAudioService") ?: error("audio service unavailable")
+        return (audioGetPlaybacks.require(audio.javaClass).invoke(audio) as List<*>)
+            .map { it as AudioPlaybackConfiguration }
+            .filter { playbackGetState.require(it.javaClass).invoke(it) == PLAYER_STATE_STARTED }
+            .map { playbackGetClientUid.require(it.javaClass).invoke(it) as Int }
+            .onEach { check(it >= 0) { "Android doesn't say who plays" } }
+            .toSet()
+    }
+
     // ---- FPS Tracking ----
 
     private fun setFpsTrackingActive(active: Boolean) {
@@ -1407,41 +1463,74 @@ object PanelWorkerMain {
     // ---- Screenshot capture ----
 
     /**
-     * Writes PNGs into the files the app opened (its default folder or one the user picked): [top] and/or [bottom]
-     * for each screen, or both screens stitched into [both]. The worker never picks a path itself.
+     * Takes the pixels of the wanted screens and keeps them under [id] for [saveScreenshot]. No PNG is made here: the panel
+     * is away for this, and with both screens the second picture is from the moment the first one is done.
      */
-    private fun captureScreenshot(
-        targetMode: Int,
+    private fun takeScreenshot(id: Int, targetMode: Int): Boolean {
+        val startedMs = SystemClock.elapsedRealtime()
+        val displays = when (targetMode) {
+            0 -> listOf(Thor.TOP_DISPLAY)
+            1 -> listOf(Thor.BOTTOM_DISPLAY)
+            else -> listOf(Thor.TOP_DISPLAY, Thor.BOTTOM_DISPLAY)
+        }
+        val pictures = mutableListOf<ScreenPicture>()
+        for (display in displays) {
+            pictures += screenPicture(display) ?: run { pictures.forEach { it.recycle() }; return false }
+        }
+        shots.keep(id, pictures)
+        val kinds = pictures.joinToString { if (it.isRaw) "raw" else "png" }
+        Log.i(TAG, "Screenshot $id taken in ${SystemClock.elapsedRealtime() - startedMs} ms ($kinds)")
+        return true
+    }
+
+    /**
+     * Writes PNGs into the files the app opened (its default folder or one the user picked): [top] and/or [bottom]
+     * for each screen, or both screens stitched into [both]. The worker never picks a path itself. Lets go of the
+     * pictures in any case, so without files it only does that.
+     */
+    private fun saveScreenshot(
+        id: Int,
         top: ParcelFileDescriptor?,
         bottom: ParcelFileDescriptor?,
         both: ParcelFileDescriptor?,
     ): Boolean {
-        if (targetMode == 2 && both != null) {
-            val topBmp = displayBitmap(Thor.TOP_DISPLAY) ?: return false
-            val botBmp = displayBitmap(Thor.BOTTOM_DISPLAY) ?: run { topBmp.recycle(); return false }
-            return stitchInto(topBmp, botBmp, both)
+        val pictures = shots[id] ?: return false
+        val startedMs = SystemClock.elapsedRealtime()
+        val single = listOfNotNull(top, bottom)
+        return try {
+            when {
+                both != null && pictures.size == 2 ->
+                    FileOutputStream(both.fileDescriptor).use { ScreenPicture.writeBoth(pictures[0], pictures[1], it) }
+                both == null && single.size == pictures.size ->
+                    pictures.zip(single).all { (picture, file) -> FileOutputStream(file.fileDescriptor).use(picture::writePng) }
+                else -> false
+            }.also { Log.i(TAG, "Screenshot $id saved=$it in ${SystemClock.elapsedRealtime() - startedMs} ms") }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Screenshot $id was not saved", t)
+            false
+        } finally {
+            shots.remove(id)
+            pictures.forEach { it.recycle() }
         }
-        val needTop = targetMode == 0 || targetMode == 2
-        val needBottom = targetMode == 1 || targetMode == 2
-        if (needTop && top == null || needBottom && bottom == null) return false
-        if (needTop && !writePng(Thor.TOP_DISPLAY, top!!)) return false
-        if (needBottom && !writePng(Thor.BOTTOM_DISPLAY, bottom!!)) return false
-        return true
     }
 
-    private fun writePng(displayId: Int, out: ParcelFileDescriptor): Boolean {
-        val png = screencapPng(displayId) ?: surfaceControlBitmap(displayId)?.let { bmp ->
-            try {
-                ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-            } finally {
-                bmp.recycle()
-            }
-        } ?: return false
-        return runCatching { FileOutputStream(out.fileDescriptor).use { it.write(png) } }.isSuccess
-    }
+    private fun screenPicture(displayId: Int): ScreenPicture? =
+        rawScreencap(displayId)?.let { ScreenPicture(it) }
+            ?: screencapPng(displayId)?.let { ScreenPicture(it) }
+            ?: surfaceControlBitmap(displayId)?.let { ScreenPicture(it) }
 
-    private fun displayBitmap(displayId: Int): Bitmap? =
-        screencapPng(displayId)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } ?: surfaceControlBitmap(displayId)
+    /** `screencap` without a PNG. After one answer that isn't as expected this worker doesn't ask for it again. */
+    private fun rawScreencap(displayId: Int): Bitmap? {
+        if (rawRefused) return null
+        val physId = resolvePhysicalDisplayId(displayId) ?: return null
+        return runCatching {
+            ProcessBuilder("/system/bin/screencap", "-d", physId.toString()).start()
+                .readWithin(RAW_SCREENCAP_TIMEOUT_MS, RawScreencap::read).getOrThrow()
+        }.onFailure {
+            rawRefused = true
+            Log.w(TAG, "Raw screencap can't be used, taking PNGs", it)
+        }.getOrNull()
+    }
 
     /** `screencap -p` of one display, read whole, so a failed run never leaves half a file. */
     private fun screencapPng(displayId: Int): ByteArray? {
@@ -1491,25 +1580,14 @@ object PanelWorkerMain {
         }
     }.getOrNull()
 
-    private fun stitchInto(topBmp: Bitmap, botBmp: Bitmap, out: ParcelFileDescriptor): Boolean {
-        val width = maxOf(topBmp.width, botBmp.width)
-        val height = topBmp.height + botBmp.height
-        val combined = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        return try {
-            val canvas = Canvas(combined)
-            canvas.drawColor(Color.BLACK)
-            canvas.drawBitmap(topBmp, ((width - topBmp.width) / 2f), 0f, null)
-            canvas.drawBitmap(botBmp, ((width - botBmp.width) / 2f), topBmp.height.toFloat(), null)
-            FileOutputStream(out.fileDescriptor).use { combined.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed to stitch combined screenshot", t)
-            false
-        } finally {
-            combined.recycle()
-            topBmp.recycle()
-            botBmp.recycle()
-        }
-    }
+    /** Our own recording, or another app that takes the screen through Android: its recorder, a recorder app, a cast. */
+    private fun screenRecorded(): Int = runCatching {
+        if (recorder.isRecording) return WorkerProtocol.RECORDING_YES
+        val mp = getServiceInterface("media_projection", "android.media.projection.IMediaProjectionManager")
+            ?: return WorkerProtocol.RECORDING_UNKNOWN
+        val info = mpGetActiveProjectionInfo.require(mp.javaClass).invoke(mp)
+        if (info != null) WorkerProtocol.RECORDING_YES else WorkerProtocol.RECORDING_NO
+    }.getOrDefault(WorkerProtocol.RECORDING_UNKNOWN)
 
     // ---- Screen Cast state & disconnect ----
 
@@ -1584,6 +1662,8 @@ object PanelWorkerMain {
         }
     }.getOrNull()
 
+    // Android 13 has MediaRoute2Info.getType too, but hidden, and this process may call hidden methods.
+    @SuppressLint("NewApi")
     private fun remoteRoutes(player: String, target: String?): RemoteRoutes? = runCatching {
         val context = getOrCreateSystemContext() ?: return null
         val type = mediaRouter2ManagerClass ?: return null
@@ -1612,7 +1692,7 @@ object PanelWorkerMain {
             type.getMethod("transfer", sessionType, MediaRoute2Info::class.java).invoke(manager, session, route)
         }
         RemoteRoutes(name?.toString()?.takeIf { it.isNotBlank() }, local.associate {
-            it.id to if (it.type == MediaRoute2Info.TYPE_BUILTIN_SPEAKER) "Thor speakers" else it.name.toString()
+            it.id to if (it.type == MediaRoute2Info.TYPE_BUILTIN_SPEAKER) "" else it.name.toString()
         })
     }.onFailure { Log.w(TAG, "Remote routes unavailable", it) }.getOrNull()
 
@@ -1792,111 +1872,13 @@ object PanelWorkerMain {
     private const val ACTIVITY_TYPE_STANDARD = 1
     private const val WINDOWING_MODE_PINNED = 2
 
+    // android.os.UserHandle and android.media.AudioPlaybackConfiguration
+    private const val USER_ALL = -1
+    private const val PLAYER_STATE_STARTED = 2
+
     private val EXCLUDED_TASK_PACKAGES = setOf(
         APP_PACKAGE,
         Thor.STOCK_ASSISTANT,
         "com.android.systemui",
     )
-}
-
-/**
- * All a command wrote, or null when it failed or is still running after [timeoutMs]; then it is killed. The read itself has
- * no time limit, and a stuck one would hold the app's queue behind every panel button.
- */
-internal fun java.lang.Process.outputWithin(timeoutMs: Long): ByteArray? {
-    val watch = Thread({ if (!waitFor(timeoutMs, TimeUnit.MILLISECONDS)) destroyForcibly() }, "voima-command-watch")
-        .apply { isDaemon = true; start() }
-    val output = runCatching { inputStream.use { it.readBytes() } }.getOrNull()
-    watch.join()
-    return output?.takeIf { waitFor(1, TimeUnit.SECONDS) && exitValue() == 0 }
-}
-
-/** The followed task's own fps. SurfaceFlinger can still report for the task before it, after that listener is removed. */
-internal class TaskFps(private val nowMs: () -> Long = SystemClock::elapsedRealtime) {
-    var task: Int = -1
-        @Synchronized get
-        private set
-    private var fps = -1f
-    private var atMs: Long? = null
-
-    /** Starts over for [taskId]; -1 follows none. */
-    @Synchronized fun follow(taskId: Int) {
-        task = taskId
-        fps = -1f
-        atMs = null
-    }
-
-    @Synchronized fun report(taskId: Int, value: Float) {
-        if (taskId != task) return
-        fps = value
-        atMs = nowMs()
-    }
-
-    /** -1 without a task, and 0 while the task draws nothing: reports then stop coming. */
-    @Synchronized fun read(): Float {
-        if (task < 0) return -1f
-        val at = atMs ?: return 0f
-        return if (nowMs() - at > STALE_MS) 0f else fps
-    }
-
-    private companion object {
-        const val STALE_MS = 1_600L
-    }
-}
-
-/**
- * Single-chain FPS task-poll scheduler on [handler].
- *
- * Serializes start, stop, and interactive transitions onto [handler] and reuses a single [Runnable]
- * so rapid off/on switches or repeated wake notifications can never leave duplicate 1 Hz task-scan
- * chains running in parallel.
- */
-internal class FpsPollScheduler(
-    private val handler: Handler,
-    private val intervalMs: Long = 1_000L,
-    private val onTick: () -> Unit,
-    private val onStop: () -> Unit,
-) {
-    @Volatile private var active = false
-    @Volatile private var interactive = true
-
-    private val tickRunnable: Runnable = object : Runnable {
-        override fun run() {
-            if (!active || !interactive) return
-            onTick()
-            if (active && interactive) {
-                handler.removeCallbacks(this)
-                handler.postDelayed(this, intervalMs)
-            }
-        }
-    }
-
-    fun setActive(want: Boolean) {
-        active = want
-        handler.post { reconcileOnMain() }
-    }
-
-    fun setInteractive(isInteractive: Boolean) {
-        interactive = isInteractive
-        handler.post { reconcileOnMain() }
-    }
-
-    fun stopNow() {
-        active = false
-        handler.removeCallbacks(tickRunnable)
-        if (Looper.myLooper() == handler.looper) {
-            onStop()
-        } else {
-            handler.post { if (!active) onStop() }
-        }
-    }
-
-    private fun reconcileOnMain() {
-        handler.removeCallbacks(tickRunnable)
-        if (active && interactive) {
-            handler.post(tickRunnable)
-        } else {
-            onStop()
-        }
-    }
 }

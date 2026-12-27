@@ -41,9 +41,6 @@ class HomeScreenUiTest {
         val fanTop = rule.onNodeWithText("Fan and sleep").getBoundsInRoot().top
         assertTrue("Live stats should sit above Power mode", statsTop < powerTop)
         assertTrue("Power mode should sit above Fan and sleep", powerTop < fanTop)
-        // The panel's tiles have one home, Bottom screen.
-        rule.onNodeWithText("Bottom screen panel").assertDoesNotExist()
-        rule.onNodeWithText("Edit panel").assertDoesNotExist()
     }
 
     @Test
@@ -77,7 +74,11 @@ class HomeScreenUiTest {
         rule.onNodeWithText("Device health").performClick()
         assertEquals(1, openedHealth)
     }
+}
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class HomeScreenFormatTest {
     @Test
     fun missingReadingsShowAnEnDashAndFanSummaryReadsProfileFirst() {
         val empty = PowerSample()

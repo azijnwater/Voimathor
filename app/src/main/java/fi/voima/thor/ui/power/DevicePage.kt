@@ -119,7 +119,7 @@ private fun ValueRow(label: String, value: String) {
 internal fun PowerDiagnosticsRow() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-        SettingRow(str(R.string.copy_power_diagnostics), str(R.string.powers_settings_and_what_the_thor_reads_now), onClick = {
+    SettingRow(str(R.string.copy_power_diagnostics), str(R.string.powers_settings_and_what_the_thor_reads_now), onClick = {
         scope.launch {
             val text = withContext(Dispatchers.IO) { ReportScrub.diagnostics { VoimaPower.diagnosticsText(ctx) } }
             ctx.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Voimathor power", text))

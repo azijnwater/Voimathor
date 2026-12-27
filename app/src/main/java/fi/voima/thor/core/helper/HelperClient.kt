@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Process
+import android.os.SystemClock
 import fi.voima.thor.core.hangUp
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.lights.LightsLedger
@@ -44,53 +45,112 @@ sealed interface HelperStatus {
     data object Stopped : HelperStatus
     data object Starting : HelperStatus
 
-    /** Connected. [connection] counts up with every new helper, so a reconnect is a new value: apply the state again. */
+    /** Connected, and it answers. [connection] counts up with every new helper, so a reconnect is a new value: apply the state again. */
     data class Up(val connection: Int) : HelperStatus
 
+    /** Given up until an owner asks again. While power holds the helper, tries go on behind this status. */
     data class NotRunning(val message: String) : HelperStatus
 }
 
-/** Restart rule for the helper: try again 2 s after a failure, but give up after 3 failures within a minute. */
+/**
+ * Restart rule for the helper: try again 2 s after a failure, but give up after 3 failures within a minute, or after 3
+ * helpers in a row that never answered, however long that took.
+ */
 class ReconnectRule(private val now: () -> Long) {
     private val failures = ArrayDeque<Long>()
+    private var silent = 0
+    private var gaveUp = false
+    private var answeredAt: Long? = null
+    private var rarerMs = AGAIN_MS
 
-    /** Records a failure; true when another try should follow. */
-    fun failed(): Boolean {
+    /** How long a new helper gets for its first answer. Longer once three were too slow, so one that is only slow gets in. */
+    val firstReplyMs: Long get() = if (silent < MAX_FAILURES) FIRST_REPLY_MS else PATIENT_REPLY_MS
+
+    /** Records a failure, [silent] when the helper took the connection and never answered; true when another try should follow. */
+    fun failed(silent: Boolean): Boolean {
         val t = now()
-        failures.addLast(t)
+        // One that ends soon after its first answer still counts as a failure in a row, or a crashing helper would start all the time.
+        if (answeredAt.let { it != null && t - it >= WINDOW_MS }) rarerMs = AGAIN_MS
+        answeredAt = null
+        if (silent) this.silent++ else failures.addLast(t)
         while (failures.isNotEmpty() && t - failures.first() >= WINDOW_MS) failures.removeFirst()
-        return failures.size < MAX_FAILURES
+        if (failures.size >= MAX_FAILURES || this.silent >= MAX_FAILURES) gaveUp = true
+        return !gaveUp
     }
 
-    fun reset() = failures.clear()
+    /** A new helper answered. */
+    fun answered() {
+        silent = 0
+        gaveUp = false
+        answeredAt = now()
+    }
+
+    /** From one try to the next after giving up, with the screen on: longer after every failure. */
+    fun nextRarerMs(): Long = rarerMs.also { rarerMs = (2 * it).coerceAtMost(RAREST_MS) }
+
+    /**
+     * An owner asked again. Silent helpers still count: with the screen off power asks every minute, and a helper that needs
+     * [PATIENT_REPLY_MS] would never get it.
+     */
+    fun reset() {
+        failures.clear()
+        gaveUp = false
+        rarerMs = AGAIN_MS
+    }
 
     companion object {
         const val RETRY_MS = 2_000L
         const val WINDOW_MS = 60_000L
         const val MAX_FAILURES = 3
+
+        /** A healthy helper may first wait [EarlierHelpers.LIMIT_MS] for an older one, and starts in the background on a busy Thor. */
+        const val FIRST_REPLY_MS = 12_000L
+        const val PATIENT_REPLY_MS = 30_000L
+
+        /** From one try to the next after giving up, while power needs the helper for the fan with the screen off. */
+        const val AGAIN_MS = 32_000L
+
+        /** The most it grows to with the screen on: each try is a new root process, often during a game. */
+        const val RAREST_MS = 300_000L
     }
 }
 
 /**
  * The app side of the root helper. Each owner (power, lights) asks for it with [start] and lets go with [stop]: the
  * helper launches and connects in the background when the first owner asks, and the connection closes (the helper
- * hands back and exits) when the last lets go. An owner that lets go sends `release` first, so the helper hands
- * back that owner alone and once. Requests block the calling thread (call them from the owner's loop), one at a time,
- * and fail when no helper is connected or when they change the state of an owner that doesn't hold the helper.
+ * hands back and exits) when the last lets go. A new helper has to answer a ping before the owners see it, so one that
+ * never answers holds up only the thread that starts helpers, not their loops. An owner that lets go sends `release`
+ * first, so the helper hands back that owner alone and once. Requests block the calling thread (call them from the
+ * owner's loop), one at a time, and fail when no helper is connected or when they change the state of an owner that
+ * doesn't hold the helper.
  */
 class HelperClient(
     private val connector: HelperConnector,
-    now: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val now: () -> Long = { System.nanoTime() / 1_000_000 },
     private val schedule: (delayMs: Long, task: () -> Unit) -> Unit = defaultScheduler(),
     private val replyTimeoutMs: Long = REPLY_TIMEOUT_MS,
+    /** Waits for the next reply; null when none came in time. Tests let simulated time pass here. */
+    private val awaitReply: (replies: LinkedBlockingQueue<String>, timeoutMs: Long) -> String? = { q, ms -> q.poll(ms, TimeUnit.MILLISECONDS) },
 ) {
     private val rule = ReconnectRule(now)
     private val lock = Any()
     private val callLock = Any()
     private val owners = mutableSetOf<HelperOwner>()
     private var shared: HelperStatus = HelperStatus.Stopped
-    private var pending = false
+
+    /** Counts the scheduled tries: only the last one runs. */
+    private var ticket = 0
+    private var triedAt = 0L
+
+    /** Off until power says otherwise: that keeps the tries close together. */
+    private var screenOn = false
+
+    /** The scheduled try waits longer than [ReconnectRule.AGAIN_MS] would, because the screen is on. */
+    private var rare = false
     private var current: Connection? = null
+
+    /** Connected, and not answered yet. */
+    private var fresh: Connection? = null
     private var connections = 0
 
     private val views = HelperOwner.entries.associateWith { MutableStateFlow<HelperStatus>(HelperStatus.Stopped) }
@@ -110,10 +170,19 @@ class HelperClient(
             owners += owner
             if (first || gaveUp) {
                 rule.reset()
+                publish(HelperStatus.Starting)
                 attemptLater(0)
             } else {
                 publish(shared)
             }
+        }
+    }
+
+    /** Power says whether the screen is on. Tries after a give-up get rarer only then: with it off the fan needs the helper. */
+    fun screen(on: Boolean) {
+        synchronized(lock) {
+            screenOn = on
+            if (!on && rare) tryAgain(ReconnectRule.AGAIN_MS)
         }
     }
 
@@ -126,7 +195,12 @@ class HelperClient(
             if (!owners.remove(owner)) return Result.failure(IOException("$owner doesn't hold the root helper"))
             views.getValue(owner).value = HelperStatus.Stopped
             val last = owners.isEmpty()
-            if (last) publish(HelperStatus.Stopped)
+            if (last) {
+                publish(HelperStatus.Stopped)
+                // Nobody has asked it for anything yet, so there is nothing to release.
+                fresh?.close()
+                fresh = null
+            }
             (if (last) current.also { current = null } else current) to last
         }
         if (c == null) return Result.failure(IOException(NOT_RUNNING))
@@ -149,6 +223,7 @@ class HelperClient(
     fun heard(codes: Set<Int>): Result<Unit> = call(Request.Heard(codes)).map { }
     fun pass(code: Int, down: Boolean): Result<Unit> = call(Request.Pass(code, down)).map { }
     fun key(keyCode: Int): Result<Unit> = call(Request.Key(keyCode)).map { }
+    fun focusedDisplay(): Result<Int> = call(Request.FocusedDisplay).mapCatching { checkNotNull(it.firstOrNull()?.toIntOrNull()) { "no display" } }
     fun press(code: Int, down: Boolean): Result<Unit> = call(Request.Press(code, down)).map { }
     fun holds(combos: List<HoldCombo>): Result<Unit> = call(Request.Holds(combos)).map { }
     fun live(on: Boolean): Result<Unit> = call(Request.Live(on)).map { }
@@ -158,7 +233,8 @@ class HelperClient(
     fun framesStop(): Result<Unit> = call(Request.FramesStop).map { }
 
     fun lightsLook(look: Look, startMs: Long, beat: Boolean): Result<Unit> = call(Request.LightsLook(look, startMs, beat)).map { }
-    fun lightsInputs(batteryPercent: Int, charging: Boolean): Result<Unit> = call(Request.LightsInputs(batteryPercent, charging)).map { }
+    fun lightsInputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?): Result<Unit> =
+        call(Request.LightsInputs(batteryPercent, charging, brightness, sticks)).map { }
     fun lightsStop(): Result<Unit> = call(Request.LightsStop).map { }
     fun lightsPut(key: String, value: String?): Result<Unit> = call(Request.LightsPut(key, value)).map { }
     fun lightsLedger(ledger: LightsLedger): Result<Unit> = call(Request.LightsLedger(ledger)).map { }
@@ -193,31 +269,46 @@ class HelperClient(
     }
 
     private fun attemptLater(delayMs: Long) {
-        publish(HelperStatus.Starting)
-        if (pending) return
-        pending = true
-        schedule(delayMs) { attempt() }
+        val mine = ++ticket
+        rare = false
+        schedule(delayMs) { attempt(mine) }
     }
 
-    private fun attempt() {
+    private fun attempt(mine: Int) {
         synchronized(lock) {
-            pending = false
-            if (owners.isEmpty() || current != null) return
+            if (mine != ticket || owners.isEmpty() || current != null || fresh != null) return
+            triedAt = now()
+            rare = false
         }
         val link = runCatching { connector.connect() }.getOrNull()
-        synchronized(lock) {
+        val (c, waitMs) = synchronized(lock) {
             if (link == null) {
-                if (current == null) failed()
+                if (current == null && fresh == null) failed(silent = false)
                 return
             }
-            if (owners.isEmpty() || current != null) {
+            if (owners.isEmpty() || current != null || fresh != null) {
                 runCatching { link.close() }
                 return
             }
             val c = Connection(link)
-            current = c
-            publish(HelperStatus.Up(++connections))
+            fresh = c
             Thread({ c.readLoop() }, "helper-reader").apply { isDaemon = true; start() }
+            c to rule.firstReplyMs
+        }
+        val answered = c.exchange(Request.Ping.encode(), waitMs) != null
+        synchronized(lock) {
+            // Every owner let go meanwhile.
+            if (fresh !== c) return
+            fresh = null
+            if (answered) rule.answered()
+            // The reader only reports the end of [current], so a helper that ended just now is seen here.
+            if (answered && c.open) {
+                current = c
+                publish(HelperStatus.Up(++connections))
+            } else {
+                c.close()
+                failed(silent = !answered)
+            }
         }
     }
 
@@ -225,21 +316,34 @@ class HelperClient(
         synchronized(lock) {
             if (current !== c) return
             current = null
-            failed()
+            failed(silent = false)
         }
     }
 
-    private fun failed() {
+    private fun failed(silent: Boolean) {
         if (owners.isEmpty()) return
-        if (rule.failed()) attemptLater(ReconnectRule.RETRY_MS) else publish(HelperStatus.NotRunning(NOT_RUNNING))
+        if (rule.failed(silent)) {
+            publish(HelperStatus.Starting)
+            attemptLater(ReconnectRule.RETRY_MS)
+            return
+        }
+        publish(HelperStatus.NotRunning(NOT_RUNNING))
+        // The fan and its heat guards run through the helper, so power never stops trying.
+        if (HelperOwner.POWER !in owners) return
+        tryAgain(if (screenOn) rule.nextRarerMs() else ReconnectRule.AGAIN_MS)
+        rare = screenOn
     }
+
+    /** The next try, [afterMs] after the last one began. */
+    private fun tryAgain(afterMs: Long) = attemptLater((afterMs - (now() - triedAt)).coerceAtLeast(ReconnectRule.RETRY_MS))
 
     private inner class Connection(private val link: HelperLink) {
         private val replies = LinkedBlockingQueue<String>()
         private val writer = link.output.bufferedWriter()
         private var abandoned = 0
         private var consecutiveTimeouts = 0
-        @Volatile private var open = true
+        @Volatile var open = true
+            private set
 
         fun readLoop() {
             runCatching {
@@ -267,18 +371,16 @@ class HelperClient(
                 writer.write("\n")
                 writer.flush()
             }.onFailure {
-                open = false
                 close()
                 closed(this)
                 return null
             }
             // A reply too slow to wait for still comes later: count it so the reader drops it and order holds.
-            val r = replies.poll(timeoutMs, TimeUnit.MILLISECONDS)
+            val r = awaitReply(replies, timeoutMs)
                 ?: synchronized(this) { replies.poll().also { if (it == null) abandoned++ } }
             if (r == CLOSED) replies.offer(CLOSED)
             if (r == null) {
                 if (++consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS) {
-                    open = false
                     close()
                     closed(this)
                 }
@@ -288,7 +390,12 @@ class HelperClient(
             return r.takeIf { it != CLOSED }
         }
 
-        fun close() = runCatching { link.close() }
+        /** Also ends a wait for a reply. */
+        fun close() {
+            open = false
+            replies.offer(CLOSED)
+            runCatching { link.close() }
+        }
     }
 
     companion object {
@@ -320,10 +427,11 @@ class RootHelperConnector(
     override fun connect(): HelperLink? {
         val name = "voima_helper_" + ByteArray(6).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val apk = RootClient.quote(context.applicationInfo.sourceDir)
-        val line = "CLASSPATH=$apk /system/bin/app_process /system/bin ${HelperMain::class.java.name} $name ${Process.myUid()} >/dev/null 2>&1 &\n"
+        val libraries = RootClient.quote(context.applicationInfo.nativeLibraryDir)
+        val line = "CLASSPATH=$apk /system/bin/app_process /system/bin ${HelperMain::class.java.name} $name ${Process.myUid()} $libraries >/dev/null 2>&1 &\n"
         if (root.runScript(context.filesDir, "helper.sh", line).isFailure) return null
-        val deadline = System.currentTimeMillis() + connectWaitMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadline = SystemClock.elapsedRealtime() + connectWaitMs
+        while (SystemClock.elapsedRealtime() < deadline) {
             val s = LocalSocket()
             try {
                 s.connect(LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT))

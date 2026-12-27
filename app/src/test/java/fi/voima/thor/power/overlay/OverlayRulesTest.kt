@@ -78,6 +78,7 @@ class OverlayRulesTest {
         assertFalse(WindowSpec.inCaptures(WindowSpec.banner(60).title))
         assertTrue(WindowSpec.inCaptures(WindowSpec.overlay(10, 20, preview = false).title))
         assertTrue(WindowSpec.inCaptures(WindowSpec.quickMenu.title))
+        assertFalse(WindowSpec.inCaptures(fi.voima.thor.panel.overlay.ExtraDimHost.TITLE))
         assertTrue(WindowSpec.inCaptures(null))
     }
 }

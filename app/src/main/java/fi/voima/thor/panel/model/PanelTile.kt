@@ -275,6 +275,14 @@ enum class PanelTile(
         isHostTile = true,
         supportsLongPress = true,
     ),
+    MANAGE_SLEEP(
+        key = "manage_sleep",
+        defaultLabelRes = R.string.manage_sleep,
+        defaultOn = false,
+        category = TileCategory.POWER,
+        isHostTile = true,
+        supportsLongPress = true,
+    ),
     DISPLAYS_OFF(
         key = "displays_off",
         defaultLabelRes = R.string.turn_off_displays,
@@ -294,9 +302,23 @@ enum class PanelTile(
         defaultOn = false,
         category = TileCategory.CONTROLS,
     ),
+    TAILSCALE(
+        key = "tailscale",
+        defaultLabelRes = R.string.tailscale,
+        defaultOn = false,
+        category = TileCategory.CONNECTIVITY,
+        isHostTile = true,
+        supportsLongPress = true,
+    ),
     ULTRA_BLACK(
         key = "ultra_black",
         defaultLabelRes = R.string.ultra_black,
+        defaultOn = false,
+        category = TileCategory.DISPLAY,
+    ),
+    EXTRA_DIM(
+        key = "extra_dim",
+        defaultLabelRes = R.string.extra_dim,
         defaultOn = false,
         category = TileCategory.DISPLAY,
     ),

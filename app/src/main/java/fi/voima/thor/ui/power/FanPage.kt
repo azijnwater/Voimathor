@@ -6,6 +6,7 @@ import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Thermostat
+import fi.voima.thor.core.LocalLanguage
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import androidx.compose.foundation.Canvas
@@ -20,22 +21,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,9 +44,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -89,8 +90,10 @@ import fi.voima.thor.ui.theme.Mono
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.delay
+import kotlin.math.PI
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * The Fan tab: the five profiles, live multi-sensor readings (SoC, Battery, Board, Fan), the curve the profile runs
@@ -257,9 +260,9 @@ private fun PresetCurve(
                     batteryGuard = battGuard,
                     skinGuard = skinGuard,
                 ).percent
-                val guardNote = if (boostedByBatt) str(R.string.cooling_the_battery) else ""
                 val targetText = if (target == 0) str(R.string.off_2) else percent(target)
-                Txt(str(R.string.now_x_target_x_running_x_x, socC?.let { celsius(it) } ?: "-", targetText, sample.fanPercent?.let { percent(it) } ?: "-", guardNote), style = VoimaType.Muted)
+                val now = if (boostedByBatt) R.string.now_x_target_x_running_x_cooling_the_battery else R.string.now_x_target_x_running_x
+                Txt(str(now, socC?.let { celsius(it) } ?: "-", targetText, sample.fanPercent?.let { percent(it) } ?: "-"), style = VoimaType.Muted)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -429,12 +432,19 @@ private fun InteractiveCurveEditor(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val effectivePct = (selPoint.percent + shift).coerceIn(PowerSettings.CURVE_SPEEDS)
-                val shiftTag = if (shift != 0) str(R.string.shifted_x, effectivePct) else ""
-                Txt(str(R.string.point_x_x_x_x, selIndex + 1, celsius(selPoint.tempC), percent(selPoint.percent), shiftTag), style = VoimaType.BodyStrong)
+                val effectivePct = FanSpeed.curve(points, selPoint.tempC.toDouble(), shift)
+                val at = celsius(selPoint.tempC)
+                val speed = percent(selPoint.percent)
+                Txt(
+                    if (shift != 0 && effectivePct > 0) str(R.string.point_x_x_x_shifted_x, selIndex + 1, at, speed, effectivePct)
+                    else str(R.string.point_x_x_x, selIndex + 1, at, speed),
+                    style = VoimaType.BodyStrong,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SmallButton(
                         text = if (testPercent != null) str(R.string.stop_x_s, testSecondsLeft) else str(R.string.test_x, percent(effectivePct)),
+                        // The engine's test runs at 20 % or more, so it has nothing to play for a point at Off.
+                        enabled = testPercent != null || effectivePct > 0,
                         onClick = { onToggleTest(effectivePct) },
                     )
                     if (points.size > PowerSettings.CURVE_MIN_POINTS) {
@@ -564,6 +574,9 @@ internal object FanCurveEdit {
         return points.toMutableList().also { it[i] = p }
     }
 
+    /** The speed to store for a place at [drawn] % on the graph of a curve with [shift]. Off isn't shifted. */
+    fun unshifted(drawn: Int, shift: Int): Int = if (PowerSettings.pointPercent(drawn) == 0) 0 else drawn - shift
+
     fun remove(points: List<FanPoint>, i: Int): List<FanPoint> =
         if (points.size <= PowerSettings.CURVE_MIN_POINTS || i !in points.indices) points
         else points.filterIndexed { k, _ -> k != i }
@@ -593,6 +606,12 @@ private const val GRAPH_MIN_C = 25
 private const val GRAPH_MAX_C = 95
 private const val GRAPH_MIN_PCT = 0
 private const val GRAPH_MAX_PCT = 100
+/** How long the air under the curve takes to die down. */
+private const val BLOW_MS = 3200f
+
+/** The graph's temperatures: wider when a point lies outside, as the presets' last ones do, so each gets its own place. */
+private fun graphTemps(points: List<FanPoint>): IntRange =
+    minOf(GRAPH_MIN_C, points.minOf { it.tempC })..maxOf(GRAPH_MAX_C, points.maxOf { it.tempC })
 
 /**
  * Interactive touch + D-pad fan curve graph:
@@ -620,20 +639,36 @@ internal fun InteractiveCurveGraph(
     var draggingIndex by remember { mutableIntStateOf(-1) }
     val latestPoints by rememberUpdatedState(points)
     val latestShift by rememberUpdatedState(shift)
+    val temps = graphTemps(points)
+    val latestTemps by rememberUpdatedState(temps)
 
     val axisStyle = VoimaType.Muted.copy(fontSize = 10.sp, fontFamily = Mono)
     val pillStyle = VoimaType.BodyStrong.copy(fontSize = 11.sp, color = Voima.OnAccent, fontFamily = Mono)
     val badgeStyle = VoimaType.Label.copy(fontSize = 10.sp, color = Voima.Warn)
-    val yAxisLabels = remember(textMeasurer, axisStyle) {
+    val yAxisLabels = remember(textMeasurer, axisStyle, LocalLanguage.current) {
         intArrayOf(20, 40, 60, 80, 100).map { pct -> pct to textMeasurer.measure(percent(pct), axisStyle) }
     }
     val xAxisLabels = remember(textMeasurer, axisStyle) {
         intArrayOf(30, 45, 60, 75, 90).map { t -> t to textMeasurer.measure("${t}°", axisStyle) }
     }
-    val batteryBadge = remember(textMeasurer, badgeStyle) { textMeasurer.measure(str(R.string.battery_guard), badgeStyle) }
+    val batteryBadge = remember(textMeasurer, badgeStyle, LocalLanguage.current) { textMeasurer.measure(str(R.string.battery_guard), badgeStyle) }
     val linePath = remember { Path() }
     val fillPath = remember { Path() }
     val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f) }
+    // The air the curve moves. It blows when the page opens and with every change, and dies down, so an open page draws nothing.
+    var air by remember { mutableFloatStateOf(0f) }
+    var gust by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(points, shift) {
+        val from = air
+        val start = withFrameMillis { it }
+        var x = 0f
+        while (x < 1f) withFrameMillis {
+            x = ((it - start) / BLOW_MS).coerceAtMost(1f)
+            air = from + (x - x * x / 2f) * BLOW_MS / 1000f
+            gust += ((1f - x) - gust) * 0.2f
+        }
+        gust = 0f
+    }
 
     Canvas(
         modifier = Modifier
@@ -658,7 +693,7 @@ internal fun InteractiveCurveGraph(
 
                 fun toOffset(t: Int, pct: Int): Offset {
                     val (o, s) = plotRect()
-                    val x = o.x + ((t - GRAPH_MIN_C).toFloat() / (GRAPH_MAX_C - GRAPH_MIN_C)) * s.width
+                    val x = o.x + ((t - latestTemps.first).toFloat() / (latestTemps.last - latestTemps.first)) * s.width
                     val y = o.y + (1f - pct / 100f) * s.height
                     return Offset(x, y)
                 }
@@ -667,8 +702,8 @@ internal fun InteractiveCurveGraph(
                     val (o, s) = plotRect()
                     val tFrac = ((pos.x - o.x) / s.width).coerceIn(0f, 1f)
                     val pFrac = (1f - (pos.y - o.y) / s.height).coerceIn(0f, 1f)
-                    val t = (GRAPH_MIN_C + tFrac * (GRAPH_MAX_C - GRAPH_MIN_C)).roundToInt()
-                    val pct = (pFrac * 100f).roundToInt() - latestShift
+                    val t = (latestTemps.first + tFrac * (latestTemps.last - latestTemps.first)).roundToInt()
+                    val pct = FanCurveEdit.unshifted((pFrac * 100f).roundToInt(), latestShift)
                     return t to pct
                 }
 
@@ -677,12 +712,12 @@ internal fun InteractiveCurveGraph(
                     val pts = latestPoints
                     val hitIdx = pts.indices.minByOrNull { i ->
                         val p = pts[i]
-                        val effPct = (p.percent + latestShift).coerceIn(PowerSettings.CURVE_SPEEDS)
+                        val effPct = FanSpeed.curve(pts, p.tempC.toDouble(), latestShift)
                         val nodePos = toOffset(p.tempC, effPct)
                         hypot(down.position.x - nodePos.x, down.position.y - nodePos.y)
                     }?.takeIf { i ->
                         val p = pts[i]
-                        val effPct = (p.percent + latestShift).coerceIn(PowerSettings.CURVE_SPEEDS)
+                        val effPct = FanSpeed.curve(pts, p.tempC.toDouble(), latestShift)
                         val nodePos = toOffset(p.tempC, effPct)
                         hypot(down.position.x - nodePos.x, down.position.y - nodePos.y) <= hitRadius
                     }
@@ -726,16 +761,16 @@ internal fun InteractiveCurveGraph(
         val padB = 26.dp.toPx()
         val w = (size.width - padL - padR).coerceAtLeast(1f)
         val h = (size.height - padT - padB).coerceAtLeast(1f)
-        val span = (GRAPH_MAX_C - GRAPH_MIN_C).toFloat()
+        val span = (temps.last - temps.first).toFloat()
 
         fun at(t: Float, pct: Float) = Offset(
-            x = padL + ((t - GRAPH_MIN_C) / span).coerceIn(0f, 1f) * w,
+            x = padL + ((t - temps.first) / span).coerceIn(0f, 1f) * w,
             y = padT + (1f - (pct - GRAPH_MIN_PCT) / (GRAPH_MAX_PCT - GRAPH_MIN_PCT)).coerceIn(0f, 1f) * h,
         )
 
         // Subtle zone shading: Quiet (≤50%), Audible/Whine (≥65%), Throttle (≥85 °C)
-        val y50 = at(GRAPH_MIN_C.toFloat(), 50f).y
-        val y65 = at(GRAPH_MIN_C.toFloat(), 65f).y
+        val y50 = at(temps.first.toFloat(), 50f).y
+        val y65 = at(temps.first.toFloat(), 65f).y
         val x85 = at(85f, 0f).x
         drawRect(colors.ok.copy(alpha = 0.08f), Offset(padL, y50), Size(w, padT + h - y50))
         drawRect(colors.warn.copy(alpha = 0.08f), Offset(padL, padT), Size(w, y65 - padT))
@@ -743,7 +778,7 @@ internal fun InteractiveCurveGraph(
 
         // Grid + Y-axis labels (20%, 40%, 60%, 80%, 100%)
         for ((pct, m) in yAxisLabels) {
-            val y = at(GRAPH_MIN_C.toFloat(), pct.toFloat()).y
+            val y = at(temps.first.toFloat(), pct.toFloat()).y
             drawLine(colors.border.copy(alpha = 0.7f), Offset(padL, y), Offset(padL + w, y), 1f)
             drawText(m, topLeft = Offset((padL - m.size.width - 6.dp.toPx()).coerceAtLeast(2f), y - m.size.height / 2f))
         }
@@ -758,9 +793,9 @@ internal fun InteractiveCurveGraph(
         // Filled area under curve + crisp 3 dp stroke
         linePath.reset()
         fillPath.reset()
-        for (t in GRAPH_MIN_C..GRAPH_MAX_C) {
+        for (t in temps) {
             val o = at(t.toFloat(), FanSpeed.curve(points, t.toDouble(), shift).toFloat())
-            if (t == GRAPH_MIN_C) {
+            if (t == temps.first) {
                 linePath.moveTo(o.x, o.y)
                 fillPath.moveTo(o.x, padT + h)
                 fillPath.lineTo(o.x, o.y)
@@ -779,6 +814,26 @@ internal fun InteractiveCurveGraph(
                 endY = padT + h,
             ),
         )
+        // Streams that follow the curve above them, faster and longer where the fan is faster.
+        if (gust > 0.01f) {
+            fun height(x: Float) = FanSpeed.curve(points, (GRAPH_MIN_C + x.coerceIn(0f, 1f) * span).toDouble(), shift) / 100f
+            repeat(12) { i ->
+                val seat = (i * 0.618034f + 0.05f) % 1f
+                val deep = 0.16f + 0.70f * ((i + 0.5f) / 12f)
+                val speed = height(seat)
+                val way = (air * (0.16f + 0.62f * speed) + (i * 0.569840f) % 1f) % 1f
+                val head = seat + (way - 0.5f) * (0.14f + 0.42f * speed)
+                val long = 0.05f + 0.17f * speed
+                val seen = gust.coerceAtMost(1f) * sin(way * PI).toFloat()
+                fun spot(x: Float) = Offset(padL + x * w, padT + h - (height(x) * deep + 0.012f * sin(x * 34f + i * 2f)) * h)
+                // Thin and faint at the tail.
+                for (k in 0 until 9) {
+                    val from = head - long * (1f - k / 9f)
+                    val to = head - long * (1f - (k + 1) / 9f)
+                    if (from >= 0f && to <= 1f) drawLine(colors.accent.copy(alpha = 0.90f * seen * (k + 1) / 9f), spot(from), spot(to), (0.8f + 2.2f * k / 8f).dp.toPx(), if (k == 8) StrokeCap.Round else StrokeCap.Butt)
+                }
+            }
+        }
         drawPath(linePath, colors.accent, style = Stroke(width = 3.dp.toPx()))
 
         // Live operating crosshair (SoC °C, live fan %)
@@ -798,7 +853,7 @@ internal fun InteractiveCurveGraph(
 
         // Control nodes
         points.forEachIndexed { i, p ->
-            val effPct = (p.percent + shift).coerceIn(PowerSettings.CURVE_SPEEDS)
+            val effPct = FanSpeed.curve(points, p.tempC.toDouble(), shift)
             val o = at(p.tempC.toFloat(), effPct.toFloat())
             val isSelected = interactive && (i == selectedIndex || i == draggingIndex)
             if (isSelected) {
@@ -811,7 +866,7 @@ internal fun InteractiveCurveGraph(
         // Floating callout pill while dragging
         if (draggingIndex in points.indices) {
             val p = points[draggingIndex]
-            val effPct = (p.percent + shift).coerceIn(PowerSettings.CURVE_SPEEDS)
+            val effPct = FanSpeed.curve(points, p.tempC.toDouble(), shift)
             val o = at(p.tempC.toFloat(), effPct.toFloat())
             val label = textMeasurer.measure("${celsius(p.tempC)} · ${percent(effPct)}", pillStyle)
             val pillW = label.size.width + 16.dp.toPx()

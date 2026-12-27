@@ -95,7 +95,16 @@ class ChargeLimiter internal constructor(
 
     @Volatile private var state = LimitState(prefs.getBoolean(KEY_ENGAGED, false), prefs.getBoolean(KEY_ARMED, true))
     private var registered = false
-    private var pendingReleaseAfterLid = false
+    /**
+     * The closed lid will turn back on what the limit turned on, and the limit has to turn it off then. Stored, because
+     * the Thor can turn off or restart before the lid opens. It goes once the lid gave it back and it is off.
+     */
+    @Volatile private var pendingReleaseAfterLid = prefs.getBoolean(KEY_RELEASE_AFTER_LID, false)
+    /**
+     * The lid already held it off when the limit turned it on, so what the lid gives back is the player's. Taken as so
+     * after a restart, until a reading finds that the lid holds nothing.
+     */
+    private var lidHeldFirst = state.engaged
     private val writeGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val runtime get() = PanelRuntime.get(app)
 
@@ -106,6 +115,8 @@ class ChargeLimiter internal constructor(
     @Synchronized fun start() {
         if (!supported) return
         showOnTile()
+        // The process ended after the lid gave it back. With a limit on, the battery reading in follow() sees to it.
+        if (_cap.value == ChargeCap.OFF && pendingReleaseAfterLid && !lidHoldsOff()) releaseAfterLid()
         follow()
     }
 
@@ -113,12 +124,29 @@ class ChargeLimiter internal constructor(
         val before = _cap.value
         if (next == before || !supported) return
         _cap.value = next
-        prefs.edit().putInt(KEY_CAP, next.percent ?: 0).apply { if (next != ChargeCap.OFF) putInt(KEY_LAST, next.percent!!) }.apply()
+        // What the limit turned on comes back with the lid, also when the limit is gone by then. Once it is back and
+        // still on, its release failed or is on its way.
+        if (next == ChargeCap.OFF) {
+            pendingReleaseAfterLid =
+                if (lidHoldsOff()) pendingReleaseAfterLid || state.engaged else pendingReleaseAfterLid && readDirectPower()
+        }
+        prefs.edit().putInt(KEY_CAP, next.percent ?: 0).apply { if (next != ChargeCap.OFF) putInt(KEY_LAST, next.percent!!) }
+            .putBoolean(KEY_RELEASE_AFTER_LID, pendingReleaseAfterLid).apply()
         if (next != ChargeCap.OFF) clearVendor80()
-        // What the limit turned on comes back with the lid, also when the limit is gone by then.
-        if (next == ChargeCap.OFF) pendingReleaseAfterLid = (pendingReleaseAfterLid || state.engaged) && lidHoldsOff()
         showOnTile()
         follow(raised = before.percent != null && next.percent != null && next.percent > before.percent)
+        // No battery reading tries it again with the limit off.
+        if (next == ChargeCap.OFF && pendingReleaseAfterLid && !lidHoldsOff()) releaseAfterLid()
+    }
+
+    /**
+     * The player pressed the Direct Power Supply tile: once the lid has given it back, what it is now is theirs and no
+     * later start may turn it off. Runs on the writer, so it takes no lock, as in [releaseAfterLid].
+     */
+    fun onSetByHand() {
+        if (!pendingReleaseAfterLid || lidHoldsOff()) return
+        pendingReleaseAfterLid = false
+        prefs.edit().remove(KEY_RELEASE_AFTER_LID).apply()
     }
 
     /** The panel tile's tap: any limit on (this one or the Thor's own 80%) goes off, else the last limit comes back. */
@@ -139,8 +167,9 @@ class ChargeLimiter internal constructor(
      */
     @Synchronized fun releaseForReset() {
         val wasCap = _cap.value
-        val wasEngaged = state.engaged
-        pendingReleaseAfterLid = false
+        val wasEngaged = state.engaged || pendingReleaseAfterLid
+        // Sleep is reset after this and gives back what the lid still holds.
+        pendingReleaseAfterLid = wasEngaged && lidHoldsOff()
         writeGen.incrementAndGet()
         _cap.value = ChargeCap.OFF
         if (registered) {
@@ -171,13 +200,25 @@ class ChargeLimiter internal constructor(
      * it if the charger was unplugged or the cap dropped while the lid held Direct Power off.
      */
     @Synchronized fun onLidSeparationRestored() {
-        if (pendingReleaseAfterLid) {
-            pendingReleaseAfterLid = false
-            enqueueWrite { writeSeparation(false) }
+        if (pendingReleaseAfterLid && !state.engaged) {
+            releaseAfterLid()
             return
         }
         if (_cap.value != ChargeCap.OFF) {
             readBatterySticky()?.let { onBattery(it) }
+        }
+    }
+
+    /**
+     * The note stays until the setting reads off, so a failed write or a process that ends first is made up for, and
+     * while the lid still holds it: a give-back that failed is tried again later. Takes no lock in the write, because
+     * [releaseForReset] waits for the writer.
+     */
+    private fun releaseAfterLid() = enqueueWrite {
+        writeSeparation(false)
+        if (!readDirectPower() && !lidHoldsOff()) {
+            pendingReleaseAfterLid = false
+            prefs.edit().remove(KEY_RELEASE_AFTER_LID).apply()
         }
     }
 
@@ -220,18 +261,27 @@ class ChargeLimiter internal constructor(
         val wasEngaged = state.engaged
         val limit = _cap.value.percent
         val (next, action) = if (raised && limit != null) LimitRule.raised(limit, state, now) else LimitRule.step(limit, state, now)
-        if (wasEngaged && !next.engaged && action == LimitAction.NONE && !now.directPower && lidHoldsOff()) {
-            // The lid turns it back on when it opens, and the limiter no longer owns it then. Off for any other reason,
-            // the player turned it off, and what they turn on later is theirs.
-            pendingReleaseAfterLid = true
-        }
-        if (next != state) {
+        val noted = pendingReleaseAfterLid
+        if (lidHeldFirst) lidHeldFirst = lidHoldsOff()
+        // The lid turns it back on when it opens, and the limiter no longer owns it then. Off for any other reason,
+        // the player turned it off, and what they turn on later is theirs. Still on, the lid is about to turn it off:
+        // it stores what it gives back before it writes.
+        val givesUp = wasEngaged && !next.engaged && (!now.directPower || !lidHeldFirst)
+        val lidOwes = (noted || givesUp) && lidHoldsOff()
+        // The lid gave it back, and nothing has turned it off since.
+        val releaseNow = noted && !lidOwes && !wasEngaged && !next.engaged
+        val note = lidOwes || releaseNow
+        if (next != state || note != noted) {
             state = next
-            prefs.edit().putBoolean(KEY_ENGAGED, next.engaged).putBoolean(KEY_ARMED, next.armed).apply()
+            pendingReleaseAfterLid = note
+            // In one edit: a process that ends here leaves either the limit or the note as the owner of the release.
+            prefs.edit().putBoolean(KEY_ENGAGED, next.engaged).putBoolean(KEY_ARMED, next.armed)
+                .putBoolean(KEY_RELEASE_AFTER_LID, note).apply()
         }
+        if (releaseNow) releaseAfterLid()
         when (action) {
             LimitAction.ENGAGE -> {
-                pendingReleaseAfterLid = false
+                lidHeldFirst = !noted && lidHoldsOff()
                 val gen = writeGen.incrementAndGet()
                 enqueueWrite {
                     if (writeGen.get() == gen && state.engaged && _cap.value != ChargeCap.OFF) {
@@ -258,6 +308,7 @@ class ChargeLimiter internal constructor(
         private const val KEY_LAST = "last"
         private const val KEY_ENGAGED = "engaged"
         private const val KEY_ARMED = "armed"
+        internal const val KEY_RELEASE_AFTER_LID = "release_after_lid"
         private const val KEY_SEPARATION = "is_charging_separation"
 
         @Volatile private var instance: ChargeLimiter? = null

@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.net.Uri
 import android.util.AtomicFile
 import androidx.annotation.StringRes
+import androidx.annotation.WorkerThread
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -41,6 +42,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.lang.ref.WeakReference
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.zip.CRC32
 import kotlin.math.ceil
 
 /** Voimathor's own wallpapers. They are drawn when needed, so no file is kept. [id] is what the settings store. */
@@ -67,6 +71,7 @@ internal object PanelWallpaper {
     private const val HEIGHT = 1080
 
     private fun file(context: Context) = File(context.noBackupFilesDir, "panel-wallpaper.jpg")
+    private fun keptFile(context: Context) = File(context.noBackupFilesDir, "panel-wallpaper-before.jpg")
 
     /**
      * The last photo shown, for a panel that is opened again soon. Weak: a closed panel must not hold on to 5 MB, and until
@@ -95,15 +100,40 @@ internal object PanelWallpaper {
         AtomicFile(file(context)).delete()
     }
 
-    suspend fun replace(context: Context, prefs: PanelPrefs, uri: Uri?) = withContext(prefs.writeDispatcher) {
+    fun remove(context: Context, prefs: PanelPrefs) {
         // A removed photo gives its version to the next one.
         recent = null
-        val target = AtomicFile(file(context))
+        AtomicFile(file(context)).delete()
+        prefs.putLong(VERSION, 0)
+    }
+
+    /** Tells the photo from any other, null without one. [VERSION] can't: it starts again after [remove] and [pick]. */
+    @WorkerThread
+    fun photoId(context: Context, prefs: PanelPrefs): Long? =
+        file(context).takeIf { prefs.getLong(VERSION, 0) > 0 && it.exists() }?.let { CRC32().apply { update(it.readBytes()) }.value }
+
+    /** Keeps a copy of the photo for [bringBackPhoto], as [pick] and [remove] delete it. */
+    fun keepPhoto(context: Context) {
+        val photo = file(context)
+        if (photo.exists()) photo.copyTo(keptFile(context), overwrite = true)
+    }
+
+    /** Shows the kept photo again, under a new version so that no picture held in memory passes for it. */
+    fun bringBackPhoto(context: Context, prefs: PanelPrefs) {
+        val kept = keptFile(context)
+        if (!kept.exists()) return
+        Files.move(kept.toPath(), file(context).toPath(), StandardCopyOption.REPLACE_EXISTING)
+        recent = null
+        prefs.putLong(VERSION, prefs.getLong(VERSION, 0).coerceAtLeast(0) + 1)
+    }
+
+    suspend fun replace(context: Context, prefs: PanelPrefs, uri: Uri?) = withContext(prefs.writeDispatcher) {
         if (uri == null) {
-            target.delete()
-            prefs.putLong(VERSION, 0)
+            remove(context, prefs)
             return@withContext
         }
+        recent = null
+        val target = AtomicFile(file(context))
         val source = ImageDecoder.createSource(context.contentResolver, uri)
         val image = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             val w = info.size.width

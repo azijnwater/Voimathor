@@ -41,12 +41,12 @@ class LightsPanelTest {
 
     @Test fun aMatchingPresetIsTheTitleAndTheMarkedChip() {
         val p = LightsPanel.panelOf(state())
-        assertEquals("My colours", p.title)
+        assertEquals("My colors", p.title)
         assertEquals("mine", p.selectedId)
         assertTrue(p.sticksOn)
         assertEquals(60, p.brightness)
         assertEquals(LightDot(0x00E6FF, 0x3F6BFF), p.preview)
-        assertEquals(listOf("My colours", "Thor blue", "Ice", "Ember", "White", "Breathe", "Rainbow", "Battery"), p.chipNames)
+        assertEquals(listOf("My colors", "Thor blue", "Ice", "Ember", "White", "Breathe", "Rainbow", "Battery"), p.chipNames)
     }
 
     @Test fun noMatchIsCustomLeadingAndMarked() {
@@ -56,12 +56,12 @@ class LightsPanelTest {
         assertEquals(LightsPanel.CUSTOM_ID, p.selectedId)
         assertEquals(LightChip(LightsPanel.CUSTOM_ID, "Custom", LightDot(0x123456, 0x123456)), p.chips.first())
         assertEquals(LightsPanelContract.MAX_CHIPS, p.chips.size)
-        assertEquals("My colours", p.chips[1].label)
+        assertEquals("My colors", p.chips[1].label)
     }
 
     @Test fun manageOffShowsTheThorsOwnColoursAndMarksNothing() {
         val p = LightsPanel.panelOf(state(manage = false))
-        assertEquals("Thor's own colours", p.title)
+        assertEquals("Thor's own colors", p.title)
         assertNull(p.selectedId)
         assertEquals(LightDot(0x112233, 0x445566), p.preview)
         assertFalse(p.chips.any { it.id == LightsPanel.CUSTOM_ID })

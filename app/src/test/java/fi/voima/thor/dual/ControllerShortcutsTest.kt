@@ -42,6 +42,31 @@ class ControllerShortcutsTest {
         assertEquals(0, liveCalls)
     }
 
+    /** The helper looks for gamepads it hasn't opened when it gets the combos. */
+    @Test fun aNewInputDeviceSendsTheHoldsAgainOnce() {
+        val sync = ShortcutSync()
+        val combo = listOf(HoldCombo(1, setOf(312), 0L))
+        val sent = mutableListOf<List<HoldCombo>>()
+        var works = true
+        fun tell(conn: Int?, combos: List<HoldCombo>, live: Boolean, devices: Int) = sync.sync(
+            conn, InputWants(combos, live, devices = devices),
+            sendHeard = { true }, sendHolds = { sent += it; works }, sendLive = { true },
+        )
+        tell(1, combo, live = false, devices = 2)
+        assertEquals("a new helper reads the list anyway", listOf(combo), sent)
+        tell(1, combo, live = false, devices = 3)
+        tell(1, combo, live = false, devices = 3)
+        assertEquals(listOf(combo, combo), sent)
+        tell(1, emptyList(), live = true, devices = 3)
+        tell(1, emptyList(), live = true, devices = 4)
+        assertEquals("while a binding is recorded too", listOf(combo, combo, emptyList<HoldCombo>(), emptyList()), sent)
+        works = false
+        tell(1, emptyList(), live = true, devices = 5)
+        works = true
+        tell(1, emptyList(), live = true, devices = 5)
+        assertEquals("a failed one is sent again", 6, sent.size)
+    }
+
     /** With AYN's lock off, a helper that died can't have switched it on again, so the next one is told either way. */
     @Test fun theHomeLockIsSentOnChangeAndAgainToANewHelper() {
         val sync = ShortcutSync()

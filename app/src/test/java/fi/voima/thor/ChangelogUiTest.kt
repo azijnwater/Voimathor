@@ -42,9 +42,9 @@ class ChangelogUiTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val nav = AppNav(AppRoute(Dest.HOME))
 
-    private fun show() {
+    private fun show(change: Change = Change(ChangeKind.SETTINGS, "Choose wallpaper", "wallpaper")) {
         var visible by mutableStateOf(true)
-        val changes = listOf(Change(ChangeKind.SETTINGS, "Choose wallpaper", "wallpaper"))
+        val changes = listOf(change)
         rule.setContent {
             VoimaTheme {
                 AppShell(VoimaCore.get(rule.activity), nav = nav) {}
@@ -71,9 +71,10 @@ class ChangelogUiTest {
         rule.onNodeWithContentDescription("Coast").assertIsDisplayed().assertIsFocused()
     }
 
-    @Test fun appThemeAndPanelAppearanceOpenDifferentSettings() {
-        assertEquals(AppRoute(Dest.SYSTEM, key = "app-theme"), changeRoute("app-theme"))
-        assertEquals(Dest.BOTTOM_SCREEN, changeRoute("appearance").dest)
+    @Test fun homeAppLinkRevealsItsRow() {
+        show(Change(ChangeKind.SETTINGS, "Pick a Home app", "home-apps"))
+        rule.onNodeWithText("Pick a Home app").performClick()
+        rule.onNodeWithText("Home app on the top screen").assertIsDisplayed().assertIsFocused()
     }
 
     @Test fun fullHistoryScrollsWithTheDpad() {
@@ -90,5 +91,12 @@ class ChangelogUiTest {
             rule.waitForIdle()
         }
         assertTrue(nav.scrolls.getValue(nav.route.scrollKey).value > 0)
+    }
+}
+
+class ChangelogRouteTest {
+    @Test fun appThemeAndPanelAppearanceOpenDifferentSettings() {
+        assertEquals(AppRoute(Dest.SYSTEM, key = "app-theme"), changeRoute("app-theme"))
+        assertEquals(Dest.BOTTOM_SCREEN, changeRoute("appearance").dest)
     }
 }

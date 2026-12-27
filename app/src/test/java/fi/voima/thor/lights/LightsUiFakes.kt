@@ -29,10 +29,12 @@ object LightsUiFakes {
         val store = LightsStore(prefs)
         store.update { it.copy(manage = manage, look = MINE, presets = listOf(Preset("mine", Presets.MY_COLOURS, MINE))) }
         val helper = FakeLightsHelper(sys).apply { connected = true }
+        // Moves with each look at it, so no brightness step has to wait for its turn on a loop that can't wait.
+        var clock = 10_000L
         val core = LightsCore(
             store, FakeLightsDevice(sys), helper,
             root = { key, value -> sys.write("root", key, value); true },
-            loop = Immediate, now = { 10_000L }, supported = true, setupDone = { setupDone },
+            loop = Immediate, now = { clock.also { clock += LightsCore.BRIGHTNESS_GAP_MS } }, supported = true, setupDone = { setupDone },
         )
         if (started) {
             core.start()

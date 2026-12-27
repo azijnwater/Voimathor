@@ -36,7 +36,7 @@ class QuickMenuTest {
     }
 
     @Test fun autoRowsFollowTheModeInTheScope() {
-        val gameMax = thisGame.copy(games = mapOf(GAME to GameSettings(GAME, mode = GameMode.Of(PowerMode.MAX))))
+        val gameMax = thisGame.copy(perGame = true, games = mapOf(GAME to GameSettings(GAME, mode = GameMode.Of(PowerMode.MAX))))
         assertEquals(4, rows(gameMax).size)
         assertEquals(7, rows(gameMax.copy(quickMenuScope = QuickMenuScope.ALL_GAMES)).size)
     }
@@ -64,6 +64,7 @@ class QuickMenuTest {
 
     @Test fun modeInThisGameShowsTheGamesSavedSetup() {
         val s = thisGame.copy(
+            perGame = true,
             setups = listOf(SavedSetup("q", "Quiet", emptyMap(), null)),
             games = mapOf(GAME to GameSettings(GAME, mode = GameMode.Setup("q"))),
         )
@@ -125,8 +126,20 @@ class QuickMenuTest {
             writes(thisGame, QuickRowId.OVERLAY, "Show"),
         )
         assertEquals(listOf(PowerWrite.Overlay(true)), writes(allGames, QuickRowId.OVERLAY, "Show"))
-        val own = thisGame.copy(overlay = true, games = mapOf(GAME to GameSettings(GAME, overlay = false)))
+        val own = thisGame.copy(perGame = true, overlay = true, games = mapOf(GAME to GameSettings(GAME, overlay = false)))
         assertEquals("Hide", row(own, QuickRowId.OVERLAY).value)
+    }
+
+    @Test fun aGamesOwnEntryShowsOnlyWhilePerGameSettingsAreOn() {
+        val own = GameSettings(
+            GAME, mode = GameMode.Of(PowerMode.MAX), share = FrameShare.HALF, priority = Priority.SMOOTH, park = false, overlay = true,
+        )
+        val s = thisGame.copy(games = mapOf(GAME to own))
+        assertEquals(rows(thisGame).map { it.value }, rows(s).map { it.value })
+        assertEquals(
+            listOf(PowerWrite.Game(own.copy(mode = GameMode.Of(PowerMode.BALANCED))), PowerWrite.PerGameOn),
+            writes(s, QuickRowId.MODE, "Balanced"),
+        )
     }
 
     @Test fun stepStopsAtTheEndsAndCycleWraps() {

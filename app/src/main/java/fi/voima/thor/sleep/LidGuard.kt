@@ -6,6 +6,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.root.RootExec
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 /** Puts the Thor to sleep. Returns whether the key was sent. */
 fun interface SleepKey {
@@ -164,7 +166,7 @@ class LidGuard(
 
     /** Docked use: the power button with the lid closed while awake puts it to sleep. */
     @Synchronized fun powerPressed() {
-        if (protecting && closed && awake) sleep("Power button with the lid closed, put to sleep")
+        if (protecting && closed && awake) sleep("Power button with the lid closed, put to sleep", dockedToo = true)
     }
 
     @Synchronized fun screenOn() {
@@ -208,14 +210,14 @@ class LidGuard(
         }
     }
 
-    /** Sends the sleep key now, or once [KEY_SPACING_MS] has passed since the last one. One key at a time. */
-    private fun sleep(line: String) {
+    /** Sends the sleep key now, or once [KEY_SPACING_MS] has passed since the last one. One key at a time. Docked, only the power button sends one. */
+    private fun sleep(line: String, dockedToo: Boolean = false) {
         if (deferredKey != null) return
         val wait = lastKeyAt?.let { it + KEY_SPACING_MS - clock.now() } ?: 0
         if (wait <= 0) return pressKey(line)
         deferredKey = later(wait) {
             deferredKey = null
-            if (running && closed && awake) pressKey(line)
+            if (awake && (belongsAsleep || dockedToo && protecting && closed)) pressKey(line)
         }
     }
 
@@ -223,7 +225,11 @@ class LidGuard(
     private fun pressKey(line: String) {
         keysThisWake++
         lastKeyAt = clock.now()
-        logLid(listOf(if (sleepKey.press()) line else "$line: sleep key failed"))
+        // Written first: the press takes a while and can't be taken back, so a lid that opens meanwhile is heard too late.
+        // A log that can't be written must not keep a closed Thor awake.
+        // The reason comes first: the Activity page shows an entry's first line.
+        runCatching { logLid(listOf(line, "Sleep key at " + LocalTime.now().format(KEY_TIME))) }
+        if (!sleepKey.press()) logLid(listOf("Sleep key failed"))
         recheckTimer?.cancel()
         recheckTimer = later(RECHECK_MS) {
             recheckTimer = null
@@ -292,5 +298,6 @@ class LidGuard(
         const val RECHECK_MS = 500L
         const val KEY_SPACING_MS = 900L
         const val MAX_KEYS = 5
+        private val KEY_TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", java.util.Locale.US)
     }
 }

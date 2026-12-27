@@ -5,33 +5,31 @@ on:
     branches: [main]
     paths:
       - "site/**"
-      - "docs/images/**"
       - "docs/releases/highlights.json"
       - "app/src/main/assets/changelog.json"
       - "scripts/site-releases.py"
       - "scripts/site_languages.py"
       - "scripts/build-site.sh"
       - ".github/workflows/pages.yml"
-  release:
-    types: [published, edited, unpublished, deleted]
+  # No release trigger: it runs on the tag, and only main may deploy. scripts/publish-public.sh starts a build on main instead.
   # The star and download counts are written into the page when it is built.
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
+permissions: {}
 
 jobs:
   deploy:
     if: github.repository == 'azijnwater/Voimathor'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: true
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

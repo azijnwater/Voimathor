@@ -2,6 +2,11 @@
 
 package fi.voima.thor.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.rememberCoroutineScope
@@ -9,6 +14,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.unit.IntSize
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import android.os.SystemClock
@@ -22,6 +30,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
+import fi.voima.thor.ui.Motion
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import androidx.compose.foundation.background
@@ -50,7 +59,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
-import androidx.compose.material.icons.rounded.ArrowDropUp
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
@@ -62,6 +70,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -180,6 +189,7 @@ fun Modifier.focusClick(
     val sound = LocalPressSound.current
     return this
         .focusMark(focused || FocusMarkPreview.showAll, shape, outset)
+        .then(if (enabled) PressMark(source, shape, outset, Voima.Text) else Modifier)
         .clickable(interactionSource = source, indication = null, enabled = enabled, role = role) { if (pressSound) sound?.press?.invoke(); onClick() }
 }
 
@@ -207,7 +217,8 @@ fun Modifier.holdsFocus(land: () -> Unit): Modifier {
         if (pressed) taken = null
         if (!alone || e.key !in PressKeys && e.key !in MoveKeys && e.key != Key.ButtonY) return@onPreviewKeyEvent false
         if (pressed) {
-            taken = e.key
+            // Held on, a direction moves on from there.
+            taken = e.key.takeIf { it !in MoveKeys }
             if (e.key != Key.ButtonY) {
                 // Android leaves touch mode for the D-pad but not for A, and in touch mode no control takes the focus.
                 runCatching { input.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard) }
@@ -225,7 +236,7 @@ fun Modifier.holdsFocus(land: () -> Unit): Modifier {
 private val PressKeys = setOf(
     Key.ButtonA, Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.ButtonStart, Key.ButtonThumbLeft, Key.ButtonThumbRight,
 )
-private val MoveKeys = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
+internal val MoveKeys = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
 
 /**
  * A titled card. Children stack with a hairline between each, like Cocoon's settings list. Rows ([SettingRow] and
@@ -381,10 +392,19 @@ fun NavRow(
 
 @Composable
 fun Switch(on: Boolean) {
+    val lit = animateFloatAsState(if (on) 1f else 0f, Motion.slide(), label = "switch")
+    val off = Voima.Sunken
+    val accent = Voima.Accent
     Box(
-        Modifier.size(width = 48.dp, height = 28.dp).background(if (on) Voima.Accent else Voima.Sunken, ChipShape).padding(3.dp),
-        contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart,
-    ) { Box(Modifier.size(22.dp).shadow(2.dp, CircleShape).background(Color.White, CircleShape)) }
+        Modifier.size(width = 48.dp, height = 28.dp)
+            .drawBehind { drawRoundRect(lerp(off, accent, lit.value.coerceIn(0f, 1f)), cornerRadius = CornerRadius(size.height / 2)) }.padding(3.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier.graphicsLayer { translationX = 20.dp.toPx() * lit.value.coerceIn(-0.05f, 1.05f) }
+                .size(22.dp).shadow(2.dp, CircleShape).background(Color.White, CircleShape),
+        )
+    }
 }
 
 @Composable
@@ -457,12 +477,19 @@ private val WrappedChipsShape = RoundedCornerShape(23.dp)
 /** One segment of a [ChoiceChips] pill. */
 @Composable
 fun Chip(text: String, selected: Boolean, minHeight: Dp = 36.dp, onClick: () -> Unit) {
-    val base = Modifier.defaultMinSize(minHeight = minHeight).focusClick(ChipShape, role = Role.RadioButton, onClick = onClick)
+    val lift = animateFloatAsState(if (selected) 1f else 0f, Motion.answer(), label = "chip")
+    val ink by animateColorAsState(if (selected) Voima.Text else Voima.Muted, Motion.answer(), label = "chip text")
+    val fill = Voima.Lift
     Box(
-        (if (selected) base.shadow(2.dp, ChipShape).background(Voima.Lift, ChipShape) else base)
+        Modifier.defaultMinSize(minHeight = minHeight).focusClick(ChipShape, role = Role.RadioButton, onClick = onClick)
+            .graphicsLayer {
+                shadowElevation = 2.dp.toPx() * lift.value
+                shape = ChipShape
+            }
+            .drawBehind { if (lift.value > 0f) drawRoundRect(fill, cornerRadius = CornerRadius(size.height / 2), alpha = lift.value) }
             .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
-    ) { Txt(text, style = VoimaType.BodyStrong.copy(color = if (selected) Voima.Text else Voima.Muted), maxLines = 1) }
+    ) { Txt(text, style = VoimaType.BodyStrong.copy(color = ink), maxLines = 1) }
 }
 
 /**
@@ -471,12 +498,14 @@ fun Chip(text: String, selected: Boolean, minHeight: Dp = 36.dp, onClick: () -> 
  */
 @Composable
 fun CheckChip(text: String, checked: Boolean, icon: ImageVector? = null, onClick: () -> Unit) {
-    val fg = if (checked) Voima.OnAccent else Voima.Text
+    val fg by animateColorAsState(if (checked) Voima.OnAccent else Voima.Text, Motion.answer(), label = "check chip text")
+    val fill by animateColorAsState(if (checked) Voima.AccentFill else Voima.Sunken, Motion.answer(), label = "check chip")
     Row(
         Modifier.defaultMinSize(minHeight = 40.dp)
             .focusClick(ChipShape, role = Role.Checkbox, outset = if (checked) FilledFocusOutset else DpSize.Zero, onClick = onClick)
             .semantics { toggleableState = androidx.compose.ui.state.ToggleableState(checked) }
-            .background(if (checked) Voima.AccentFill else Voima.Sunken, ChipShape)
+            .background(fill, ChipShape)
+            .animateContentSize(Motion.slide(IntSize.VisibilityThreshold))
             .padding(start = if (checked || icon != null) 10.dp else 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -491,7 +520,8 @@ fun CheckChip(text: String, checked: Boolean, icon: ImageVector? = null, onClick
 
 /**
  * A choice row. A few short options show as a segmented pill on the right; longer lists show the current value in a
- * dropdown pill that opens the options inline under the row (pad-friendly: no popup to trap focus).
+ * dropdown pill that opens the options inline under the row (pad-friendly: no popup to trap focus), in [columns] when
+ * there is room for more than one.
  */
 @Composable
 fun <T> ChoiceRow(
@@ -501,10 +531,10 @@ fun <T> ChoiceRow(
     selected: T?,
     optionLabel: (T) -> String,
     icon: ImageVector? = null,
+    inline: Boolean = options.size <= 4 && options.sumOf { optionLabel(it).length } <= 26,
+    columns: Int = 1,
     onSelect: (T) -> Unit,
 ) {
-    val labels = options.map(optionLabel)
-    val inline = options.size <= 4 && labels.sumOf { it.length } <= 26
     if (inline) {
         SettingRow(label, detail, icon = icon) { ChoiceChips(options, selected, optionLabel, onSelect = onSelect) }
         return
@@ -525,22 +555,39 @@ fun <T> ChoiceRow(
             DropPill(if (selected in options) optionLabel(selected as T) else str(R.string.choose), open)
         }
         if (open) {
-            Column(Modifier.fillMaxWidth().padding(start = if (icon != null) 38.dp else 0.dp, top = 2.dp)) {
-                options.forEachIndexed { i, o ->
-                    val isSel = o == selected
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 40.dp)
-                            .focusClick { onSelect(o); open = false }
-                            .background(if (isSel) Voima.Accent.copy(alpha = 0.12f) else Color.Transparent, RowShape)
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Txt(labels[i], Modifier.weight(1f), style = if (isSel) VoimaType.BodyStrong.copy(color = Voima.Accent) else VoimaType.Body)
-                        if (isSel) RowIcon(Icons.Rounded.Check, tint = Voima.Accent, size = 22.dp)
+            Column(Modifier.fillMaxWidth().dropsIn().padding(start = if (icon != null) 38.dp else 0.dp, top = 2.dp)) {
+                options.chunked(columns).forEach { line ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        line.forEach { o ->
+                            val isSel = o == selected
+                            Row(
+                                Modifier.weight(1f).heightIn(min = 40.dp)
+                                    .focusClick { onSelect(o); open = false }
+                                    .background(if (isSel) Voima.Accent.copy(alpha = 0.12f) else Color.Transparent, RowShape)
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Txt(optionLabel(o), Modifier.weight(1f), style = if (isSel) VoimaType.BodyStrong.copy(color = Voima.Accent) else VoimaType.Body)
+                                if (isSel) RowIcon(Icons.Rounded.Check, tint = Voima.Accent, size = 22.dp)
+                            }
+                        }
+                        // The last line keeps its columns' width.
+                        repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
         }
+    }
+}
+
+/** A list that opens under its row: there at once, and settling the last few pixels. */
+@Composable
+internal fun Modifier.dropsIn(): Modifier {
+    val open = remember { Animatable(0.25f) }
+    LaunchedEffect(open) { open.animateTo(1f, Motion.enter()) }
+    return graphicsLayer {
+        alpha = open.value
+        translationY = -10.dp.toPx() * (1f - open.value)
     }
 }
 
@@ -552,7 +599,8 @@ internal fun DropPill(text: String, open: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Txt(text, Modifier.weight(1f, fill = false), style = VoimaType.BodyStrong, maxLines = 1)
-        RowIcon(if (open) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown, size = 24.dp)
+        val turn = animateFloatAsState(if (open) 180f else 0f, Motion.slide(), label = "arrow")
+        Box(Modifier.graphicsLayer { rotationZ = turn.value }) { RowIcon(Icons.Rounded.ArrowDropDown, size = 24.dp) }
     }
 }
 
@@ -634,12 +682,14 @@ fun SliderRow(
         delay((movedAt + SliderSettleMs - SystemClock.uptimeMillis()).coerceAtLeast(0))
         shown = value
     }
+    // A touch keeps the callback it started with.
+    val change by rememberUpdatedState(onChange)
     fun set(v: Int) {
         movedAt = SystemClock.uptimeMillis()
         val next = v.coerceIn(range)
         if (next == shown) return
         shown = next
-        onChange(next)
+        change(next)
     }
     val keys = Modifier.onKeyEvent { e ->
         if (e.type != KeyEventType.KeyDown) return@onKeyEvent false

@@ -47,10 +47,10 @@ interface LightsHelper {
     fun start()
     fun stop()
 
-    /** A helper is connected, whichever owner holds it: shared writes may go through it. */
+    /** A helper is connected, whichever owner holds it. It takes writes from lights only between [start] and [stop]. */
     fun connected(): Boolean
     fun look(look: Look, startMs: Long, beat: Boolean): Result<Unit>
-    fun inputs(batteryPercent: Int, charging: Boolean): Result<Unit>
+    fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?): Result<Unit>
     fun stopPlaying(): Result<Unit>
     fun put(key: String, value: String?): Result<Unit>
     fun ledger(ledger: LightsLedger): Result<Unit>
@@ -119,6 +119,8 @@ class LightsCore(
     private val supported: Boolean,
     private val setupDone: () -> Boolean,
     private val wallClock: () -> Long = System::currentTimeMillis,
+    /** Tells one run of an app from the next: its process ids now, or null when it doesn't run or can't be read. */
+    private val runOf: (pkg: String) -> String? = { null },
 ) {
     private val _state = MutableStateFlow(LightsState(supported, store.value, Hardware(), InEffect.ThorsOwn, HelperStatus.Stopped, null))
     val state: StateFlow<LightsState> = _state.asStateFlow()
@@ -133,7 +135,16 @@ class LightsCore(
     private var holding = false
     private var helperStatus: HelperStatus = HelperStatus.Stopped
     private var screenOn = true
-    private var inGame = false
+    private var game: String? = null
+    private val inGame: Boolean get() = game != null
+
+    /** What the player set during a game that has the While gaming rule Dim or Turn off, as key values; null: untouched. */
+    private data class Picked(val game: String, val run: String?, val sticks: Boolean? = null, val brightness: String? = null)
+    private var picked: Picked? = null
+
+    /** What was last asked of the sticks. [picked] is asked once, so a change from AYN's own controls after it stays. */
+    private var askedSticks: Boolean? = null
+    private var askedBrightness: String? = null
     private var flashing = false
     private var cancelFlash: (() -> Unit)? = null
     private var battery = 100
@@ -142,10 +153,20 @@ class LightsCore(
     private var inEffect: InEffect = InEffect.ThorsOwn
     private var problem: String? = null
 
+    /** The [LightSettings] key [problem] is about; null: the helper or its look. */
+    private var problemKey: String? = null
+
     /** What the player plays now; null while it plays nothing. */
     private data class Sent(val look: Look, val beat: Boolean, val startMs: Long)
     private var sent: Sent? = null
-    private var sentInputs: Pair<Int, Boolean>? = null
+
+    /**
+     * The colour the helper last drew for Temperature, as the colour key showed it; Pause animation holds it. Only the
+     * helper reads the temperature, and it stops when the picture does. Null: none seen yet.
+     */
+    private var heatShown: StickPair? = null
+    private data class SentInputs(val battery: Int, val charging: Boolean, val brightness: String?, val sticks: String?)
+    private var sentInputs: SentInputs? = null
     private var sentLedger: LightsLedger? = null
     private var watchingColour = false
     private var cancelRewrite: (() -> Unit)? = null
@@ -198,7 +219,14 @@ class LightsCore(
     fun setRight(rgb: Rgb) = stored { store.setRight(rgb) }
     fun setSpeed(speed: Speed) = stored { store.setSpeed(speed) }
     fun setWhileCharging(rule: ChargingRule) = stored { store.setWhileCharging(rule) }
-    fun setInGame(rule: InGameLights) = stored { store.setInGame(rule) }
+    fun setInGame(rule: InGameLights) {
+        store.setInGame(rule)
+        loop.post {
+            // The new rule starts from the player's normal values, not from what they set under the old one.
+            forgetPicked()
+            apply(retryHelper = true)
+        }
+    }
     fun setFlashOnReplaySave(on: Boolean) = stored { store.setFlashOnReplaySave(on) }
 
     /** Copies the preset's look and turns Manage lights on; false when [id] isn't a preset. */
@@ -210,7 +238,13 @@ class LightsCore(
     fun delete(id: String) = stored { store.delete(id) }
 
     /** Replaces all lights settings at once (e.g. config import) and applies them on the loop. */
-    fun replaceSettings(next: LightsSettings) = stored { store.update { next } }
+    fun replaceSettings(next: LightsSettings) {
+        store.update { next }
+        loop.post {
+            forgetPicked()
+            apply(retryHelper = true)
+        }
+    }
 
     /** Resets lights settings to defaults, emits defaults immediately, and hands back active control on the loop. */
     fun reset() {
@@ -223,13 +257,15 @@ class LightsCore(
         )
         loop.post {
             forSetup = false
-            inGame = false
+            game = null
+            picked = null
             cancelFlash?.invoke()
             cancelFlash = null
             flashing = false
             cancelBrightness?.invoke()
             cancelBrightness = null
             pendingBrightness = null
+            problem = null
             apply()
         }
     }
@@ -253,17 +289,65 @@ class LightsCore(
         loop.post { apply(retryHelper = true) }
     }
 
-    /** Shared hardware value; works in every state, Manage lights or not. */
-    fun setSticks(on: Boolean) = loop.post {
-        store.editLedger { it.clearOffInGame() }
+    /**
+     * Shared hardware value; works in every state, Manage lights or not. While the While gaming rule dims the sticks or turns
+     * them off, [forThisGame] keeps the change to the game in front. Without it, it becomes the player's normal setting, and
+     * the rule leaves it alone until the game goes away.
+     */
+    fun setSticks(on: Boolean, forThisGame: Boolean = false) = loop.post {
+        if (ruled && forThisGame) {
+            hardware = device.read()
+            val normal = store.ledger.sticksOwed ?: hardware.sticksOn
+            store.editLedger { it.oweSticks(normal.takeIf { n -> n != on }) }
+        } else {
+            store.editLedger { it.oweSticks(null) }
+        }
+        if (ruled) {
+            pickForGame(forThisGame) { it.copy(sticks = on) }
+            askedSticks = on
+        }
         put(LightSettings.KEY_ENABLED, if (on) Hardware.STICKS_ON else Hardware.STICKS_OFF)
         apply()
     }
 
-    /** Shared hardware value. Without a helper, at most [BRIGHTNESS_PER_S] writes a second, and the last value always lands. */
-    fun setBrightness(percent: Int) = loop.post {
-        store.editLedger { it.clearDim() }
-        brightness(Hardware.brightnessValue(percent))
+    /**
+     * Shared hardware value, with [forThisGame] as for [setSticks]. Without a helper, at most [BRIGHTNESS_PER_S] writes a
+     * second, and the last value always lands.
+     */
+    fun setBrightness(percent: Int, forThisGame: Boolean = false) = loop.post {
+        val value = Hardware.brightnessValue(percent)
+        if (ruled && forThisGame) {
+            val before = device.read().normalBrightness
+            store.editLedger { it.dim(before, picked = true) }
+        } else {
+            store.editLedger { it.clearDim() }
+        }
+        if (ruled) {
+            pickForGame(forThisGame) { it.copy(brightness = value) }
+            askedBrightness = value
+        }
+        brightness(value)
+    }
+
+    /** The While gaming rule holds the sticks now. */
+    private val ruled: Boolean
+        get() = runnable && inGame && store.value.let { it.manage && (it.inGame == InGameLights.DIM || it.inGame == InGameLights.OFF) }
+
+    /** With [keep] the choice comes back with the game; without, it lasts while the game stays in front. */
+    private fun pickForGame(keep: Boolean, change: (Picked) -> Picked) {
+        val now = game ?: return
+        val before = picked?.takeIf { it.game == now } ?: Picked(now, run = null)
+        picked = change(before.copy(run = if (keep) before.run ?: runOf(now) else null))
+    }
+
+    /** Puts the player's normal values back over what they set for the game, and forgets that. */
+    private fun forgetPicked() {
+        if (picked == null) return
+        val front = game
+        game = null
+        apply()
+        picked = null
+        game = front
     }
 
     /**
@@ -291,10 +375,17 @@ class LightsCore(
 
     fun setScreen(on: Boolean) = loop.post { screen(on) }
 
-    /** Updates whether a game is currently in the foreground (from `VoimaPower`). */
-    fun setInGame(active: Boolean) = loop.post {
-        if (active == inGame) return@post
-        inGame = active
+    /**
+     * The game in front (from `VoimaPower`), or null. What the player set for a game waits while that game is away, as on
+     * Home or with the screen off, and ends when it was closed meanwhile or another game comes in front.
+     */
+    fun setGame(pkg: String?) = loop.post {
+        if (pkg == game) return@post
+        picked?.let { p ->
+            val same = p.run != null && (pkg == null || pkg == p.game && runOf(pkg) == p.run)
+            if (!same) forgetPicked()
+        }
+        game = pkg
         apply()
     }
 
@@ -358,6 +449,7 @@ class LightsCore(
         reconcileInGame(want, s)
         if (!want) {
             if (holding) handBack()
+            solved(null)
             inEffect = InEffect.of(hardware.sticksOn, manage = false, charging, s.look)
             return publish()
         }
@@ -374,45 +466,59 @@ class LightsCore(
     }
 
     private fun reconcileInGame(want: Boolean, s: LightsSettings) {
-        val activeRule = if (want && inGame) s.inGame else InGameLights.KEEP
-        if (activeRule == InGameLights.OFF) {
-            if (!store.ledger.sticksOffInGame && hardware.sticksOn) {
-                store.editLedger { it.offInGame() }
-                put(LightSettings.KEY_ENABLED, Hardware.STICKS_OFF)
-                hardware = device.read()
-            }
-        } else if (store.ledger.sticksOffInGame) {
-            restoreInGameOff()
-        }
+        val rule = if (want && inGame) s.inGame else InGameLights.KEEP
+        val own = picked?.takeIf { it.game == game && (rule == InGameLights.DIM || rule == InGameLights.OFF) }
 
-        if (activeRule == InGameLights.DIM) {
-            if (store.ledger.brightnessBeforeDim == null && hardware.brightnessPercent > IN_GAME_DIM_PERCENT) {
-                val before = hardware.brightness ?: Hardware.brightnessValue(hardware.brightnessPercent)
-                store.editLedger { it.dim(before) }
-                put(LightSettings.KEY_BRIGHTNESS, Hardware.brightnessValue(IN_GAME_DIM_PERCENT))
-                hardware = device.read()
-            }
-        } else if (store.ledger.brightnessBeforeDim != null) {
-            restoreInGameDim()
+        val sticks = own?.sticks ?: if (rule == InGameLights.OFF) false else null
+        if (sticks == null) {
+            restoreSticks()
+        } else if (sticks != hardware.sticksOn && (sticks != askedSticks || own?.sticks == null && store.ledger.sticksOwed == null)) {
+            val normal = store.ledger.sticksOwed ?: hardware.sticksOn
+            store.editLedger { it.oweSticks(normal.takeIf { n -> n != sticks }) }
+            put(LightSettings.KEY_ENABLED, if (sticks) Hardware.STICKS_ON else Hardware.STICKS_OFF)
+            hardware = device.read()
         }
+        askedSticks = sticks
+
+        val brightness = own?.brightness ?: DIMMED.takeIf { rule == InGameLights.DIM }
+        if (brightness == null) {
+            restoreBrightness()
+        } else if (
+            brightness != askedBrightness && (own?.brightness != null || hardware.brightnessPercent > IN_GAME_DIM_PERCENT)
+        ) {
+            val before = hardware.normalBrightness
+            store.editLedger { it.dim(before, picked = own?.brightness != null) }
+            put(LightSettings.KEY_BRIGHTNESS, brightness)
+            hardware = device.read()
+        }
+        askedBrightness = brightness
+        // Manage lights off ends the rule, and with it what was set under it.
+        if (!want) picked = null
     }
 
-    private fun restoreInGameOff() {
-        if (!store.ledger.sticksOffInGame) return
-        if (hardware.sticksOn) {
-            // The owner already turned sticks back on externally.
-            store.editLedger { it.clearOffInGame() }
-        } else if (put(LightSettings.KEY_ENABLED, Hardware.STICKS_ON)) {
-            store.editLedger { it.clearOffInGame() }
+    private val Hardware.normalBrightness: String get() = brightness ?: Hardware.brightnessValue(brightnessPercent)
+
+    private fun restoreSticks() {
+        val owed = store.ledger.sticksOwed ?: return
+        // Already there when the player switched them on AYN's own controls.
+        if (hardware.sticksOn == owed) {
+            store.editLedger { it.oweSticks(null) }
+        } else if (put(LightSettings.KEY_ENABLED, if (owed) Hardware.STICKS_ON else Hardware.STICKS_OFF)) {
+            store.editLedger { it.oweSticks(null) }
             hardware = device.read()
         }
     }
 
-    private fun restoreInGameDim() {
+    private fun restoreBrightness() {
         val restore = store.ledger.brightnessBeforeDim ?: return
-        val dimmed = Hardware.brightnessValue(IN_GAME_DIM_PERCENT)
-        if (!LightsMigration.sameNumber(hardware.brightness, dimmed)) {
-            // Something else changed brightness since Dim ran: keep that choice.
+        // A step of the slider that still waits for its turn must not land over the normal value.
+        val waiting = cancelBrightness != null
+        cancelBrightness?.invoke()
+        cancelBrightness = null
+        pendingBrightness = null
+        val ours = if (store.ledger.brightnessPickedInGame) picked?.brightness else DIMMED
+        if (!waiting && ours != null && !LightsMigration.sameNumber(hardware.brightness, ours)) {
+            // Something else changed brightness since: keep that choice.
             store.editLedger { it.clearDim() }
         } else if (put(LightSettings.KEY_BRIGHTNESS, restore)) {
             store.editLedger { it.clearDim() }
@@ -422,9 +528,14 @@ class LightsCore(
 
     /** Sends the ledger, the inputs and the look in effect, each only when it changed unless [force]. */
     private fun play(force: Boolean) {
+        // Until the helper's first frame the key still holds the colour from before lights.
+        if (sent?.let { it.look.effect == Effect.TEMPERATURE && !it.beat } == true && !sameColour(hardware.colour, store.ledger.colourBefore)) {
+            StickPair.parse(hardware.colour)?.let { heatShown = it }
+        }
         sendLedger()
-        if (sentInputs != battery to charging) {
-            if (helper.inputs(battery, charging).isSuccess) sentInputs = battery to charging
+        val inputs = SentInputs(battery, charging, hardware.brightness, hardware.sticks)
+        if (sentInputs != inputs) {
+            if (helper.inputs(battery, charging, hardware.brightness, hardware.sticks).isSuccess) sentInputs = inputs
         }
         val e = inEffect
         // Screen off: a moving look stops on its frame, so nothing ticks; a still one stays as written.
@@ -434,6 +545,7 @@ class LightsCore(
                 sent = null
             }
             watchColour(false)
+            solved(null)
             return
         }
         // The colour before the first colour write of this managed period, saved before the write.
@@ -451,10 +563,12 @@ class LightsCore(
             }
             inGame && store.value.inGame == InGameLights.PAUSE && fixedColour() == null -> {
                 // Freeze animated effects to a single static frame while gaming (0% system_server CPU, 0 flash writes).
-                val frozenPair = if (e.look.effect.usesColours) {
-                    e.look.colours
-                } else {
-                    Effects.frame(e.look, Inputs(battery, charging, Heat.steady(35.0)), 0L, beat = false)
+                val frozenPair = when (e.look.effect) {
+                    Effect.STATIC, Effect.BREATHE -> e.look.colours
+                    // Its colour at full: the breathing starts at its darkest.
+                    Effect.BATTERY -> StickPair.both(Scales.battery(battery))
+                    Effect.TEMPERATURE -> heatShown ?: StickPair.both(Scales.BLUE)
+                    Effect.CYCLE -> Effects.frame(e.look, Inputs(battery, charging, Heat.steady(0.0)), 0L)
                 }
                 targetLook = Look.staticOf(frozenPair)
                 targetBeat = false
@@ -475,9 +589,9 @@ class LightsCore(
         watchColour(!flashing && fixedColour() != null)
     }
 
-    /** The colour key's value Lights keeps while [effect] holds still and the app knows it; null while it moves. */
-    private fun fixedColour(effect: InEffect = inEffect): String? {
-        val e = effect as? InEffect.Playing ?: return null
+    /** The colour key's value Lights keeps while the look in effect holds still and the app knows it; null while it moves. */
+    private fun fixedColour(): String? {
+        val e = inEffect as? InEffect.Playing ?: return null
         if (e.beat) return null
         val inputs = Inputs(battery, charging, Heat.steady(0.0))
         return when (e.look.effect) {
@@ -514,23 +628,36 @@ class LightsCore(
 
     /**
      * What to do at start with a ledger a dead process left. The colour key says what happened while Voimathor was
-     * stopped: it shows the ledger's colour (the helper handed back), the still look's colour (nobody handed back), or
+     * stopped: it shows the ledger's colour (the helper handed back), one the look may have left (nobody handed back), or
      * something else (the owner or the vendor changed it since). Only the second is put back; the others clear the
-     * ledger, so the owner's colour stands and the next managed period records it. A moving look's last frame is
-     * unknown, so with one the colour is put back unless the key shows the ledger's colour.
+     * ledger, so the owner's colour stands and the next managed period records it.
      */
     private fun settleLeftLedger() {
         hardware = device.read()
-        restoreInGameOff()
-        restoreInGameDim()
+        restoreSticks()
+        restoreBrightness()
         val l = store.ledger
         if (!l.colourRecorded) return
         val key = hardware.colour
-        val ours = fixedColour(InEffect.of(sticksOn = true, manage = true, charging, store.value.look))
         when {
             sameColour(key, l.colourBefore) -> store.editLedger { it.clearColour() }
-            ours != null && !sameColour(key, ours) -> store.editLedger { it.clearColour() }
+            !mayHaveLeft(store.value.look, key) -> store.editLedger { it.clearColour() }
             else -> handBack()
+        }
+    }
+
+    /**
+     * Whether [look] may have left [key] on the sticks. The battery level it was drawn at isn't known any more, but no
+     * battery colour has blue in it, at any level or breath, and both sticks show the same one. The frames of the other
+     * moving looks aren't told from a picked colour. A key without two colours is nobody's pick.
+     */
+    private fun mayHaveLeft(look: Look, key: String?): Boolean {
+        val shown = StickPair.parse(key) ?: return true
+        val battery = shown.left == shown.right && shown.left.b == 0
+        return when (look.effect) {
+            Effect.STATIC -> shown == look.colours || look.whileCharging == ChargingRule.BEAT && battery
+            Effect.BATTERY -> battery
+            Effect.BREATHE, Effect.CYCLE, Effect.TEMPERATURE -> true
         }
     }
 
@@ -580,7 +707,7 @@ class LightsCore(
             store.editLedger { it.clearColour() }
             sendLedger()
         } else {
-            problem(str(R.string.could_not_put_back_the_thors_colours))
+            problem(str(R.string.could_not_put_back_the_thors_colours), LightSettings.KEY_COLOR)
         }
         if (holding) {
             holding = false
@@ -594,12 +721,13 @@ class LightsCore(
     /** Through the helper when one is connected, else (or when it fails) one `RootClient` call. */
     private fun put(key: String, value: String?): Boolean {
         val ok = helper.connected() && helper.put(key, value).isSuccess || root.put(key, value)
-        if (!ok) problem(str(R.string.could_not_write_x, key))
+        if (ok) solved(key) else problem(str(R.string.could_not_write_x, key), key)
         return ok
     }
 
     private fun brightness(value: String) {
-        if (helper.connected()) {
+        // A helper only power holds takes no write from lights, so each step would be a root command.
+        if (holding && helper.connected()) {
             cancelBrightness?.invoke()
             cancelBrightness = null
             put(LightSettings.KEY_BRIGHTNESS, value)
@@ -623,9 +751,21 @@ class LightsCore(
         }
     }
 
-    private fun problem(text: String) {
+    private fun problem(text: String, key: String? = null) {
         problem = text
+        problemKey = key
         problems.add(Problem(wallClock(), text))
+    }
+
+    /** What [problem] was about works now, or nothing needs it any more. */
+    private fun solved(key: String?) {
+        if (problemKey != key) return
+        problem = null
+        // A failed write takes the place of the missing helper's error, and the look still doesn't play.
+        if (key != null && holding && helperStatus is HelperStatus.NotRunning) {
+            problem = str(R.string.lights_need_root)
+            problemKey = null
+        }
     }
 
     private fun publish() {
@@ -644,6 +784,7 @@ class LightsCore(
         const val BRIGHTNESS_PER_S = 4
         const val BRIGHTNESS_GAP_MS = 1_000L / BRIGHTNESS_PER_S
         const val IN_GAME_DIM_PERCENT = 20
+        private val DIMMED = Hardware.brightnessValue(IN_GAME_DIM_PERCENT)
         const val REPLAY_FLASH_MS = 400L
         val REPLAY_FLASH_GREEN = Rgb(0x2E, 0xCC, 0x71)
         val REPLAY_FLASH_LOOK = Look(effect = Effect.STATIC, same = true, left = REPLAY_FLASH_GREEN, right = REPLAY_FLASH_GREEN)

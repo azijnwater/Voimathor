@@ -99,6 +99,7 @@ constexpr int64_t kPlainBroadcastMs = 350;
 constexpr int64_t kBootBroadcastMs = 180'000;
 constexpr int64_t kBootCheckIntervalMs = 2'000;
 constexpr int64_t kStockMonitorIntervalMs = 5'000;
+constexpr int64_t kVerifiedCleanTtlMs = 2'000;
 constexpr int64_t kEscapeBackoffMs[] = {3'000, 3'000, 15'000, 60'000, 300'000};
 constexpr int64_t kEscapeResetMs = 60'000;
 
@@ -839,6 +840,10 @@ bool isStockTccServicesRunning(DaemonContext& ctx);
 bool doesBroadcastWaitForStock(DaemonContext& ctx);
 ReadFileResult readAllowedCachedFile(DaemonContext& ctx, const std::string& path, std::string& out, size_t maxBytes);
 
+int defaultKillPid(pid_t pid, int sig) {
+    return kill(pid, sig);
+}
+
 struct DaemonContext {
     // Stock operations run by the stock worker; a host test swaps them for fakes.
     bool (*suppressOp)(DaemonContext&, uint64_t) = suppressStockAssistant;
@@ -847,6 +852,11 @@ struct DaemonContext {
     bool (*tccRunningOp)(DaemonContext&) = isStockTccServicesRunning;
     bool (*broadcastWaitsOp)(DaemonContext&) = doesBroadcastWaitForStock;
     ReadFileResult (*readFileOp)(DaemonContext&, const std::string&, std::string&, size_t) = readAllowedCachedFile;
+    int64_t (*clockOp)() = nowMonotonicMs;
+    std::string (*readProcCmdlineOp)(pid_t) = readProcCmdline;
+    char (*readProcStateOp)(pid_t) = readProcState;
+    std::vector<pid_t> (*findPidsOp)(const std::string&) = findPidsByCmdline;
+    int (*killOp)(pid_t, int) = defaultKillPid;
 
     CachedFdReader fileCache;
 
@@ -873,6 +883,9 @@ struct DaemonContext {
     bool suppressionActive = false;
 
     pid_t cachedStockPid = -1;
+    pid_t verifiedCleanPid = -1;
+    int64_t verifiedCleanAtMs = 0;
+    uint64_t stockVerifyGeneration = 0;
     bool broadcastThawed = false;
     int64_t broadcastThawedAtMs = 0;
     int64_t broadcastRefreezeAtMs = 0;
@@ -903,6 +916,7 @@ struct DaemonContext {
     uint64_t resumeDone = 0;
     bool resumeResult = false;
     bool verifyRequested = false;
+    uint64_t verifyDone = 0;
     bool bootCheckRequested = false;
     bool restoreRequested = false;
     bool restoreDone = false;
@@ -928,6 +942,12 @@ ReadFileResult readAllowedCachedFile(DaemonContext& ctx, const std::string& path
     return ctx.fileCache.readAllowed(path, out, maxBytes);
 }
 
+void clearVerifiedCleanLocked(DaemonContext& ctx) {
+    ctx.verifiedCleanPid = -1;
+    ctx.verifiedCleanAtMs = 0;
+    ctx.stockVerifyGeneration++;
+}
+
 void releaseBroadcastWakeLock() {
     writeTextFile("/sys/power/wake_unlock", kWakeLockTag);
 }
@@ -950,6 +970,7 @@ bool suppressStockAssistantOnce(DaemonContext& ctx, uint64_t epoch) {
     {
         std::lock_guard<std::mutex> lock(ctx.mu);
         stockPkg = ctx.stockPkg;
+        clearVerifiedCleanLocked(ctx);
     }
     if (cancelled()) return false;
 
@@ -979,6 +1000,7 @@ bool suppressStockAssistantOnce(DaemonContext& ctx, uint64_t epoch) {
     }
 
     bool stopped = false;
+    uint64_t stopGen = 0;
     if (newPid > 0 && !cancelled()) {
         // Wait for Application.onCreate() to finish registering its dynamic receiver.
         std::string marker = " " + std::to_string(newPid) + " " + stockPkg + "/";
@@ -998,8 +1020,10 @@ bool suppressStockAssistantOnce(DaemonContext& ctx, uint64_t epoch) {
         }
         sleepMs(receiverReady ? 200 : (dumpsysOk ? 350 : 600));
         if (!cancelled()) {
-            kill(newPid, SIGSTOP);
+            ctx.killOp(newPid, SIGSTOP);
             stopped = true;
+            std::lock_guard<std::mutex> lock(ctx.mu);
+            stopGen = ctx.stockVerifyGeneration;
         }
     }
 
@@ -1013,14 +1037,19 @@ bool suppressStockAssistantOnce(DaemonContext& ctx, uint64_t epoch) {
         return false;
     }
     sleepMs(50);
-    auto currentPids = findPidsByCmdline(stockPkg);
+    auto currentPids = ctx.findPidsOp(stockPkg);
     if (currentPids.size() == 1 && currentPids[0] == newPid &&
-        readProcState(newPid) == 'T' &&
-        !isTccServicesRunning(stockPkg)) {
+        ctx.readProcStateOp(newPid) == 'T' &&
+        !ctx.tccRunningOp(ctx)) {
+        int64_t verifiedAt = ctx.clockOp();
         std::lock_guard<std::mutex> lock(ctx.mu);
         ctx.cachedStockPid = newPid;
         ctx.broadcastThawed = false;
         ctx.broadcastRefreezeAtMs = 0;
+        if (!cancelled() && ctx.suppressionActive && ctx.stockVerifyGeneration == stopGen) {
+            ctx.verifiedCleanPid = newPid;
+            ctx.verifiedCleanAtMs = verifiedAt;
+        }
         return true;
     }
     return false;
@@ -1050,6 +1079,7 @@ bool resumeStockAssistant(DaemonContext& ctx) {
         stockPkg = ctx.stockPkg;
         ctx.broadcastThawed = false;
         ctx.broadcastRefreezeAtMs = 0;
+        clearVerifiedCleanLocked(ctx);
     }
     releaseBroadcastWakeLock();
     reenableStockOnDisk(stockPkg);
@@ -1083,6 +1113,7 @@ void requestStockVerify(DaemonContext& ctx) {
 
 uint64_t requestStockResume(DaemonContext& ctx) {
     std::lock_guard<std::mutex> lock(ctx.mu);
+    clearVerifiedCleanLocked(ctx);
     ctx.stockEpoch.fetch_add(1);
     ctx.cv.notify_all();
     return ++ctx.resumeRequested;
@@ -1093,6 +1124,7 @@ void requestStockRestore(DaemonContext& ctx, const char* reason) {
     if (ctx.restoreRequested) return;
     ctx.restoreRequested = true;
     ctx.restoreReason = reason;
+    clearVerifiedCleanLocked(ctx);
     ctx.stockEpoch.fetch_add(1);
     ctx.cv.notify_all();
 }
@@ -1118,25 +1150,66 @@ bool isStockAssistantActive(DaemonContext& ctx) {
     std::string stockPkg;
     pid_t cachedPid = -1;
     bool thawed = false;
+    pid_t cleanPid = -1;
+    int64_t cleanAtMs = 0;
     {
         std::lock_guard<std::mutex> lock(ctx.mu);
         stockPkg = ctx.stockPkg;
         cachedPid = ctx.cachedStockPid;
         thawed = ctx.broadcastThawed;
+        cleanPid = ctx.verifiedCleanPid;
+        cleanAtMs = ctx.verifiedCleanAtMs;
     }
     if (thawed) return false;
-    if (isTccServicesRunning(stockPkg)) return true;
 
-    auto pids = findPidsByCmdline(stockPkg);
-    if (pids.empty()) return false;
-    for (pid_t p : pids) {
-        if (readProcState(p) != 'T') {
+    // Inspect the cached PID directly before scanning /proc or forking dumpsys.
+    if (cachedPid > 0 && ctx.readProcCmdlineOp(cachedPid) == stockPkg) {
+        char state = ctx.readProcStateOp(cachedPid);
+        if (state != '\0' && state != 'T') {
+            return true;
+        }
+        // TccServices can stay registered across SIGSTOP, so only skip dumpsys when this exact
+        // stopped PID was recently confirmed free of it.
+        if (state == 'T' && cleanPid > 0 && cleanPid == cachedPid) {
+            int64_t now = ctx.clockOp();
+            if (now >= cleanAtMs && (now - cleanAtMs) < kVerifiedCleanTtlMs) {
+                return false;
+            }
+        }
+    }
+
+    // Check /proc before forking dumpsys: any running process proves stock is active.
+    auto pids = ctx.findPidsOp(stockPkg);
+    if (!pids.empty()) {
+        pid_t runningPid = -1;
+        for (pid_t p : pids) {
+            char state = ctx.readProcStateOp(p);
+            if (state != '\0' && state != 'T') {
+                runningPid = p;
+                break;
+            }
+        }
+        pid_t toCache = (runningPid > 0) ? runningPid : pids[0];
+        {
+            std::lock_guard<std::mutex> lock(ctx.mu);
+            if (ctx.stockPkg == stockPkg && ctx.cachedStockPid != toCache) {
+                ctx.cachedStockPid = toCache;
+                if (ctx.verifiedCleanPid != toCache) {
+                    ctx.verifiedCleanPid = -1;
+                    ctx.verifiedCleanAtMs = 0;
+                }
+            }
+        }
+        if (runningPid > 0) {
             return true;
         }
     }
-    if (cachedPid <= 0 && !pids.empty()) {
+
+    if (ctx.tccRunningOp(ctx)) {
         std::lock_guard<std::mutex> lock(ctx.mu);
-        ctx.cachedStockPid = pids[0];
+        ctx.verifiedCleanPid = -1;
+        ctx.verifiedCleanAtMs = 0;
+        return true;
     }
     return false;
 }
@@ -1154,12 +1227,15 @@ bool setStockFrozenForBroadcast(DaemonContext& ctx, bool frozen, bool ordered = 
         targetPid = ctx.cachedStockPid;
         suppressionOn = ctx.suppressionActive;
     }
-    if (targetPid <= 0 || readProcCmdline(targetPid) != stockPkg) {
-        auto pids = findPidsByCmdline(stockPkg);
+    if (targetPid <= 0 || ctx.readProcCmdlineOp(targetPid) != stockPkg) {
+        auto pids = ctx.findPidsOp(stockPkg);
         if (!pids.empty()) {
             targetPid = pids[0];
             std::lock_guard<std::mutex> lock(ctx.mu);
-            ctx.cachedStockPid = targetPid;
+            if (ctx.cachedStockPid != targetPid) {
+                ctx.cachedStockPid = targetPid;
+                clearVerifiedCleanLocked(ctx);
+            }
         } else {
             targetPid = -1;
         }
@@ -1169,16 +1245,17 @@ bool setStockFrozenForBroadcast(DaemonContext& ctx, bool frozen, bool ordered = 
         // Thaw for Android 13 ordered broadcast delivery.
         acquireBroadcastWakeLock();
         if (targetPid > 0) {
-            kill(targetPid, SIGCONT);
+            ctx.killOp(targetPid, SIGCONT);
         }
         {
             std::lock_guard<std::mutex> lock(ctx.mu);
-            int64_t now = nowMonotonicMs();
+            int64_t now = ctx.clockOp();
             if (!ctx.broadcastThawed) ctx.broadcastThawedAtMs = now;
             // A short one may come while a long one still runs, and must not cut it off.
             ctx.broadcastRefreezeAtMs = std::max(
                 ctx.broadcastThawed ? ctx.broadcastRefreezeAtMs : 0, now + (ordered ? kOrderedBroadcastMs : kPlainBroadcastMs));
             ctx.broadcastThawed = true;
+            clearVerifiedCleanLocked(ctx);
         }
         ctx.wakeLoop();
         return true;
@@ -1186,7 +1263,7 @@ bool setStockFrozenForBroadcast(DaemonContext& ctx, bool frozen, bool ordered = 
     // Refreeze immediately after low-priority receiver or safety timer, but only a panel that is taken over: before
     // setup is finished, and with the takeover off, stock is the one the AYN button opens.
     if (targetPid > 0 && suppressionOn) {
-        kill(targetPid, SIGSTOP);
+        ctx.killOp(targetPid, SIGSTOP);
     }
     releaseBroadcastWakeLock();
     {
@@ -1232,6 +1309,7 @@ void performStockRestore(DaemonContext& ctx, const char* reason) {
         ctx.broadcastThawed = false;
         ctx.broadcastRefreezeAtMs = 0;
         ctx.suppressionActive = false;
+        clearVerifiedCleanLocked(ctx);
     }
     LOGW("Executing ordered stock-restore checklist (reason=%s)", reason);
 
@@ -1376,13 +1454,41 @@ void runStockWorker(DaemonContext& ctx) {
         if (ctx.verifyRequested) {
             ctx.verifyRequested = false;
             uint64_t epoch = ctx.stockEpoch.load();
+            uint64_t gen = ctx.stockVerifyGeneration;
+            pid_t checkPid = ctx.cachedStockPid;
+            std::string stockPkg = ctx.stockPkg;
             bool allowed = ctx.suppressionActive && ctx.replaceStockPreferred && !ctx.broadcastThawed;
             lock.unlock();
-            if (allowed && ctx.tccRunningOp(ctx)) {
+            bool tccRunning = allowed && ctx.tccRunningOp(ctx);
+            if (tccRunning) {
+                {
+                    std::lock_guard<std::mutex> clearLock(ctx.mu);
+                    clearVerifiedCleanLocked(ctx);
+                }
                 LOGW("TccServices reappeared after broadcast refreeze; re-suppressing");
                 ctx.suppressOp(ctx, epoch);
+                lock.lock();
+            } else if (allowed) {
+                bool pidStopped = checkPid > 0 &&
+                                  ctx.readProcCmdlineOp(checkPid) == stockPkg &&
+                                  ctx.readProcStateOp(checkPid) == 'T';
+                int64_t verifiedAt = pidStopped ? ctx.clockOp() : 0;
+                lock.lock();
+                if (pidStopped &&
+                    ctx.stockVerifyGeneration == gen &&
+                    ctx.stockEpoch.load() == epoch &&
+                    ctx.suppressionActive && ctx.replaceStockPreferred && !ctx.broadcastThawed &&
+                    ctx.cachedStockPid == checkPid) {
+                    ctx.verifiedCleanPid = checkPid;
+                    ctx.verifiedCleanAtMs = verifiedAt;
+                } else if (!pidStopped && ctx.stockVerifyGeneration == gen) {
+                    clearVerifiedCleanLocked(ctx);
+                }
+            } else {
+                lock.lock();
             }
-            lock.lock();
+            ctx.verifyDone++;
+            ctx.cv.notify_all();
         }
 
         if (ctx.bootCheckRequested) {
@@ -1418,6 +1524,7 @@ void setSuppressionActive(DaemonContext& ctx, bool active) {
         if (!active) {
             ctx.broadcastThawed = false;
             ctx.broadcastRefreezeAtMs = 0;
+            clearVerifiedCleanLocked(ctx);
         }
     }
     if (!active) {
@@ -1471,8 +1578,15 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
                 ctx.connectedAtMs = nowMonotonicMs();
                 ctx.disconnectedAtMs = 0;
                 ctx.appPkg = appPkg;
-                ctx.stockPkg = stockPkg;
+                if (ctx.stockPkg != stockPkg) {
+                    ctx.stockPkg = stockPkg;
+                    ctx.cachedStockPid = -1;
+                    clearVerifiedCleanLocked(ctx);
+                }
                 ctx.replaceStockPreferred = replaceStock;
+                if (!replaceStock) {
+                    clearVerifiedCleanLocked(ctx);
+                }
                 ctx.unregisteredRespawnAttempts = 0;
                 ctx.nextRespawnAtMs = 0;
                 ctx.sleepBackoffIndex = 0;
@@ -1507,6 +1621,9 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
             {
                 std::lock_guard<std::mutex> lock(ctx.mu);
                 ctx.replaceStockPreferred = replaceStock;
+                if (!replaceStock) {
+                    clearVerifiedCleanLocked(ctx);
+                }
             }
             sendResponse(fd, reqId, kStatusOk, reply);
             return;
@@ -2005,13 +2122,14 @@ void tickTimers(DaemonContext& ctx, int64_t now) {
     }
     if (runStockCheck) {
         bool escaped = false;
-        if (cachedPid <= 0 || readProcCmdline(cachedPid) != stockPkg || readProcState(cachedPid) != 'T') {
+        if (cachedPid <= 0 || ctx.readProcCmdlineOp(cachedPid) != stockPkg || ctx.readProcStateOp(cachedPid) != 'T') {
             escaped = true;
         }
         if (escaped) {
             int64_t backoffMs = kEscapeBackoffMs[0];
             {
                 std::lock_guard<std::mutex> lock(ctx.mu);
+                clearVerifiedCleanLocked(ctx);
                 if (ctx.lastEscapeAtMs > 0 && (now - ctx.lastEscapeAtMs) >= kEscapeResetMs) {
                     ctx.escapeBackoffIndex = 0;
                 }

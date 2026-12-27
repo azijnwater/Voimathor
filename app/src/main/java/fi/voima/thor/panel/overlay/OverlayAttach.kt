@@ -5,7 +5,7 @@ import android.view.View
 import android.view.WindowManager
 
 /**
- * Adds [view] with its privileged type (2021, relayed through the UID 0 worker by `WindowSessionProxy`),
+ * Adds [view] with its privileged type (2021, relayed through a root process by `WindowSessionProxy`),
  * falling back to `TYPE_APPLICATION_OVERLAY` (2038). The fallback is always logged with its cause: a 2038
  * window is hidden over apps that hide non-system overlays, so it is a visible degradation, not a detail.
  */

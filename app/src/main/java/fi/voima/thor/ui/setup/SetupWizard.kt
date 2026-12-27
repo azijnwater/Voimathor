@@ -1,6 +1,9 @@
 package fi.voima.thor.ui.setup
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -9,11 +12,14 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.ui.unit.Constraints
+import fi.voima.thor.ui.Motion
 import fi.voima.thor.ui.components.LocalPressSound
 import fi.voima.thor.ui.components.PressSounds
 import fi.voima.thor.ui.components.RowIcon
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.widthIn
+import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
 import android.app.Activity
 import android.content.Context
@@ -21,9 +27,7 @@ import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -87,6 +91,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import fi.voima.thor.R
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.VoimaCore
@@ -107,6 +112,7 @@ import fi.voima.thor.panel.ui.SETUP_POINTS_AT_EDIT
 import fi.voima.thor.panel.ui.SetupCompanionKind
 import fi.voima.thor.panel.ui.SetupCompanionState
 import fi.voima.thor.panel.ui.ThorPanelUiState
+import fi.voima.thor.ui.components.MoveKeys
 import fi.voima.thor.ui.components.holdsFocus
 import fi.voima.thor.ui.NO_SETTINGS_PAGE
 import fi.voima.thor.ui.assistant.PanelSettings
@@ -126,6 +132,8 @@ import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaTheme
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -220,6 +228,12 @@ private fun startEverything(ctx: Context, core: VoimaCore, replaceStock: Boolean
     core.io { PanelRuntime.get(ctx.applicationContext).applyReplaceStock(replaceStock) }
 }
 
+/** On a first run the stock panel keeps the AYN button until setup is finished, whatever is picked. */
+private fun applyReplaceStock(ctx: Context, replaceStock: Boolean) {
+    val runtime = PanelRuntime.get(ctx)
+    if (DirectBootOnboarding.isDone(ctx)) runtime.prefs.writeAsync { runtime.applyReplaceStock(replaceStock) }
+}
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -233,7 +247,10 @@ fun SetupWizard(core: VoimaCore, exit: (() -> Unit)? = null, finished: () -> Uni
     if (!Thor.supported()) NotThorStep()
     else {
         val ctx = LocalContext.current
-        SetupWizard(core, { withContext(Dispatchers.IO) { Privileges.status(it) } }, { startEverything(ctx, core, it) }, exit, null, intro = exit == null, finished)
+        SetupWizard(
+            core, { withContext(Dispatchers.IO) { Privileges.status(it) } }, { startEverything(ctx, core, it) }, exit, null,
+            intro = exit == null, applyReplaceStock = { applyReplaceStock(ctx, it) }, finished = finished,
+        )
     }
 }
 
@@ -246,6 +263,9 @@ internal fun SetupWizard(
     exit: (() -> Unit)? = null,
     dualScreenOverride: Boolean? = null,
     intro: Boolean = false,
+    /** Gives the AYN button to the panel that was picked; the choice itself is saved already. */
+    applyReplaceStock: (Boolean) -> Unit = {},
+    initialStep: Step = Step.LANGUAGE,
     finished: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -289,8 +309,8 @@ internal fun SetupWizard(
 
     var suggestReplay by rememberSaveable { mutableStateOf(exit == null) }
     var replaceStock by rememberSaveable { mutableStateOf(runtime.replaceStockPreferred) }
-    var stepName by rememberSaveable { mutableStateOf(Step.LANGUAGE.name) }
-    var lastIndex by rememberSaveable { mutableIntStateOf(0) }
+    var stepName by rememberSaveable { mutableStateOf(initialStep.name) }
+    var lastIndex by rememberSaveable { mutableIntStateOf(initialStep.ordinal) }
     // Once: not again when Android rebuilds the window for a language.
     var introPlayed by rememberSaveable { mutableStateOf(!intro) }
     val opening = remember { SetupIntro(playing = !introPlayed) }
@@ -322,11 +342,16 @@ internal fun SetupWizard(
     val index = steps.indexOf(step).coerceAtLeast(0)
     val power = Step.COOLING in steps && accessReady
     val undo = rememberSaveable(step, saver = StepUndo.Saver) { StepUndo() }
-    // Setup's own state until it is finished, so the wizard puts it back and not the step's undo.
+    // Later steps show it too, so the wizard holds it and puts it back, not the step's undo.
     val replaceStockBefore = rememberSaveable(step) { replaceStock }
+    fun pickReplaceStock(replace: Boolean) {
+        replaceStock = replace
+        runtime.replaceStockPreferred = replace
+        applyReplaceStock(replace)
+    }
     fun putBack() {
         undo.undo()
-        replaceStock = replaceStockBefore
+        if (replaceStock != replaceStockBefore) pickReplaceStock(replaceStockBefore)
     }
 
     val dualScreenLive = dualScreenOverride ?: remember(ctx, displayMode) {
@@ -357,7 +382,7 @@ internal fun SetupWizard(
     }
 
     val powerPage by remember(runtime) { runtime.uiState.map(::powerTilesPage).distinctUntilChanged() }
-        .collectAsState(powerTilesPage(runtime.uiState.value))
+        .collectAsState(remember(runtime) { powerTilesPage(runtime.uiState.value) })
     val powerManaged = remember(step) { fi.voima.thor.power.facade.VoimaPower.of(ctx).state.value.settings.manage }
     // Null while the panel can't show both tiles together, or its modes wouldn't be Voimathor's: the step has them itself then.
     val powerOnPanel = powerPage.takeIf { dualScreenLive && powerManaged }
@@ -404,15 +429,24 @@ internal fun SetupWizard(
         if (view.context.findActivity()?.isChangingConfigurations != true) teardownDisplay4()
     }
     DisposableEffect(runtime) {
-        onDispose { leftDisplay4() }
+        onDispose {
+            runtime.setupInFront = false
+            leftDisplay4()
+        }
     }
     DisposableEffect(lifecycleOwner, runtime, step, dualScreenLive) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 // Android's own page for a permission covers setup on the top screen, and Voima waits below.
-                Lifecycle.Event.ON_STOP -> if (step != Step.ACCESS) leftDisplay4()
+                Lifecycle.Event.ON_STOP -> {
+                    runtime.setupInFront = false
+                    if (step != Step.ACCESS) leftDisplay4()
+                }
                 Lifecycle.Event.ON_DESTROY -> leftDisplay4()
-                Lifecycle.Event.ON_START -> syncDisplay4For(step)
+                Lifecycle.Event.ON_START -> {
+                    runtime.setupInFront = true
+                    syncDisplay4For(step)
+                }
                 else -> Unit
             }
         }
@@ -422,6 +456,23 @@ internal fun SetupWizard(
     DisposableEffect(runtime, step, dualScreenLive, powerOnPanel != null) {
         syncDisplay4For(step)
         onDispose {}
+    }
+
+    // Setup is being left: from here the bottom screen isn't its own any more.
+    val over = remember { booleanArrayOf(false) }
+    // Whatever closed the panel meanwhile, setup needs its bottom screen, once the keyboard or dark screens are gone from it.
+    LaunchedEffect(lifecycleOwner, runtime, step, dualScreenLive) {
+        if (!dualScreenLive) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            combine(runtime.setupPreviewActive, runtime.keyboardOpen, runtime.displaysOff) { active, keyboard, off ->
+                active || keyboard || off
+            }.collectLatest { taken ->
+                if (taken) return@collectLatest
+                // Out of the way of what closed it.
+                delay(300)
+                if (!over[0]) syncDisplay4For(step)
+            }
+        }
     }
 
     fun go(delta: Int) {
@@ -448,6 +499,7 @@ internal fun SetupWizard(
         activeActions.onPrimary()
         if (step == Step.FINISH) {
             sound.play(SetupSound.Effect.SELECT)
+            over[0] = true
             teardownDisplay4()
             core.settings.update { it.copy(onboardingDone = true) }
             DirectBootOnboarding.setDone(ctx, true)
@@ -483,6 +535,7 @@ internal fun SetupWizard(
 
     // A rerun can be left at any step: the open step's changes are put back, earlier steps keep theirs.
     fun leave() {
+        over[0] = true
         teardownDisplay4()
         putBack()
         exit?.invoke()
@@ -525,6 +578,7 @@ internal fun SetupWizard(
     // The key setup itself answered when it went down. The step it opened has the focus by the time the player lets go, and
     // would take that for a press.
     var taken by remember { mutableStateOf<Key?>(null) }
+    var held by remember { mutableStateOf(false) }
     fun useButtons() { runCatching { input.requestInputMode(InputMode.Keyboard) } }
 
     // B / Back goes one step back; on the first step a rerun exits, a first run leaves the app as usual.
@@ -580,7 +634,8 @@ internal fun SetupWizard(
         return true
     }
     Box(Modifier.fillMaxSize()) {
-        SetupScenery(change, dark, Modifier.fillMaxSize())
+        SetupScenery(change, dark, Modifier.fillMaxSize(), SealStage.sky)
+        SetupWake(flight, Modifier.fillMaxSize())
         val night by remember(change) { derivedStateOf { change.night } }
         VoimaTheme(dark || night) {
             Column(
@@ -593,6 +648,7 @@ internal fun SetupWizard(
                     .displayCutoutPadding()
                     .soundsOnMove(sound)
                     .onPreviewKeyEvent { e ->
+                        held = e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount > 0
                         if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0 && endIntro()) {
                             taken = e.key
                             return@onPreviewKeyEvent true
@@ -602,7 +658,8 @@ internal fun SetupWizard(
                             if (e.type == KeyEventType.KeyUp) taken = null
                             return@onPreviewKeyEvent true
                         }
-                        if (pressed) taken = e.key.takeIf { wholeFocused && it != Key.ButtonB }
+                        // Held on, a direction moves on from where it put the focus.
+                        if (pressed) taken = e.key.takeIf { wholeFocused && it != Key.ButtonB && it !in MoveKeys }
                         when (e.key) {
                             Key.ButtonA, Key.DirectionCenter, Key.Enter ->
                                 if (wholeFocused) { if (pressed) { useButtons(); if (activeActions.enabled) next() else land() }; true } else false
@@ -640,25 +697,27 @@ internal fun SetupWizard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         steps.forEachIndexed { i, _ ->
-                            val pillWidth by animateDpAsState(
+                            val pillWidth = animateDpAsState(
                                 targetValue = if (i == index) 26.dp else 8.dp,
-                                animationSpec = tween(280, easing = FastOutSlowInEasing),
+                                animationSpec = Motion.travel(),
                                 label = "pill_w_$i",
                             )
-                            val pillColor by animateColorAsState(
+                            val pillColor = animateColorAsState(
                                 targetValue = when {
                                     i < index -> Voima.Accent.copy(alpha = 0.72f)
                                     i == index -> Voima.Accent
                                     else -> Voima.Border
                                 },
-                                animationSpec = tween(260),
+                                animationSpec = Motion.enter(),
                                 label = "pill_c_$i",
                             )
                             Box(
                                 Modifier
-                                    .width(pillWidth)
-                                    .height(7.dp)
-                                    .background(pillColor, CircleShape),
+                                    .layout { m, _ ->
+                                        val p = m.measure(Constraints.fixed(pillWidth.value.roundToPx().coerceAtLeast(0), 7.dp.roundToPx()))
+                                        layout(p.width, p.height) { p.place(0, 0) }
+                                    }
+                                    .drawBehind { drawRoundRect(pillColor.value, cornerRadius = CornerRadius(size.height / 2)) },
                             )
                         }
                     }
@@ -677,7 +736,14 @@ internal fun SetupWizard(
                     Modifier.weight(1f).fillMaxWidth()
                         // Down from the last row goes on to A, also where Skip is nearer: Skip would undo what was just picked.
                         .focusProperties {
-                            this.exit = { if (it == FocusDirection.Down && activeActions.enabled) primary else FocusRequester.Default }
+                            // Held sideways it stops at the last choice, not on a button of setup's own.
+                            this.exit = {
+                                when {
+                                    it == FocusDirection.Down && activeActions.enabled -> primary
+                                    held && (it == FocusDirection.Left || it == FocusDirection.Right) -> FocusRequester.Cancel
+                                    else -> FocusRequester.Default
+                                }
+                            }
                         }
                         .focusGroup(),
                 ) {
@@ -690,7 +756,7 @@ internal fun SetupWizard(
                     ) { target ->
                         val isCurrent = target == step
                         // The step that slides away keeps its controls for a moment, and must not get the focus.
-                        Box(if (isCurrent) Modifier.focusRequester(content).focusGroup() else Modifier) { VoimaTheme(dark || target.scene.night) { CompositionLocalProvider(LocalPressSound provides presses) {
+                        Box(if (isCurrent) Modifier.focusRequester(content).focusGroup() else Modifier) { VoimaTheme(dark || target.scene.night) { CompositionLocalProvider(LocalPressSound provides presses, LocalSealWear provides target.scene.wear) {
                             val computed = when (target) {
                                 Step.LANGUAGE -> LanguageStep(undo, dualScreenLive, languageFocus)
                                 Step.WELCOME -> {
@@ -701,7 +767,7 @@ internal fun SetupWizard(
                                     AccessStep(status, dualScreenLive, firstFocus = accessFocus) { status = it }
                                     StepActions(str(R.string.t_continue), enabled = accessReady, skippable = false)
                                 }
-                                Step.MEET_PANEL -> MeetPanelStep(undo, dualScreenLive, replaceStock) { replaceStock = it }
+                                Step.MEET_PANEL -> MeetPanelStep(undo, dualScreenLive, replaceStock, ::pickReplaceStock)
                                 Step.PICK_LOOK -> PickLookStep(undo, dualScreenLive)
                                 Step.CUSTOMIZE_TILES -> CustomizeTilesStep(undo, dualScreenLive) { pageOpen = true }
                                 Step.BOTH_SCREENS -> BothScreensStep(undo, replaceStock) { pageOpen = true }
@@ -850,7 +916,7 @@ fun AccessRows(
     val showSummary = summary && status[Grant.PSERVER] == true
     if (showSummary) {
         SettingRow(
-            if (missing == 0) str(R.string.everything_is_allowed) else str(R.string.x_still_to_allow, missing),
+            if (missing == 0) str(R.string.everything_is_allowed) else plural(R.plurals.permissions_still_to_allow, missing),
             modifier = if (firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier,
             onClick = {
                 if (missing > 0 && !busy) {
@@ -866,7 +932,7 @@ fun AccessRows(
     grants.forEachIndexed { idx, g ->
         val ok = status[g] == true
         val manual = if (ok) null else Privileges.manualIntent(ctx, g)
-        val title = g.title + if (g in REQUIRED) "" else str(R.string.optional)
+        val title = if (g in REQUIRED) g.title else str(R.string.x_optional, g.title)
         val rowMod = if (!showSummary && idx == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier
         SettingRow(title, g.why, modifier = rowMod, onClick = {
             when {

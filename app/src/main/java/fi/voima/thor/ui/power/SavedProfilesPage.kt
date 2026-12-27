@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import fi.voima.thor.R
+import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -43,6 +44,9 @@ import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.khzAsMhz
 import fi.voima.thor.ui.openOther
 import fi.voima.thor.ui.rememberDraftGate
+import fi.voima.thor.ui.setup.EmptySpot
+import fi.voima.thor.ui.setup.SealMood
+import fi.voima.thor.ui.setup.SealWear
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -86,13 +90,13 @@ internal fun SavedProfilesPage(core: PowerCore, st: PowerState, tables: Tables?)
             val games = gamesUsing(setup.id, s)
             val detail = listOfNotNull(
                 tables?.let { limitsPreview(setup.limits, it) },
-                if (games == 1) str(R.string.t_1_game) else if (games > 1) str(R.string.x_games, games) else null,
+                if (games > 0) plural(R.plurals.games, games) else null,
             ).joinToString(" · ")
             SettingRow(setup.name, detail.ifEmpty { null }, onClick = { editing = setup.id }) {
                 if (inUse) Txt(str(R.string.in_use), style = VoimaType.BodyStrong) else SmallButton(str(R.string.use)) { core.applySetup(setup.id) }
             }
         }
-        if (s.setups.isEmpty()) Txt(str(R.string.no_saved_profiles_yet), style = VoimaType.Muted)
+        if (s.setups.isEmpty()) EmptySpot(SealMood.BREEZY, str(R.string.no_saved_profiles_yet), SealWear.SCARF)
         Row { SecondaryButton(str(R.string.new_profile)) { editing = NEW_PROFILE } }
     }
     ProfilesBackup(core)

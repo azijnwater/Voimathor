@@ -38,6 +38,7 @@ class Helper(
     private val pressKey: (Int) -> Boolean = { false },
     writeInput: (node: String, bytes: ByteArray) -> Boolean = { _, _ -> false },
     private val writeHomeLock: (on: Boolean) -> Boolean = { false },
+    private val focusedDisplay: () -> Int? = { null },
 ) {
     constructor(
         io: DeviceIo,
@@ -50,7 +51,7 @@ class Helper(
     private val keeper = FanKeeper(SysDutyNode(io), FanNodes.period(io), now)
     private val holds = ComboHolds(now)
     private val pad = PadWriter({ io.read(InputDeviceList.PATH).orEmpty() }, writeInput)
-    private val buttons = ButtonWatcher(io, openInput, { holds.active }, { r -> if (r.code in heard) emptyList() else onButton(r) }) { p -> out?.send(p.encode()) }
+    private val buttons = ButtonWatcher(io, openInput, { holds.active }, { r -> if (r.code in heard) emptyList() else onButton(r) }, { onButtonsGone() }) { p -> out?.send(p.encode()) }
     /** These come from the app, which hears of them first. The gamepad node has only what it let through. */
     @Volatile private var heard = emptySet<Int>()
     /** AYN's Home lock was on, and is off because the app asked. */
@@ -101,6 +102,12 @@ class Helper(
         val pushes = holds.onRecord(r)
         if (holds.pending || was) updateTicker()
         return pushes
+    }
+
+    /** A gamepad went away, and what was held on it may never be let go. Buttons held elsewhere count again from their next press. */
+    private fun onButtonsGone() {
+        holds.forget()
+        updateTicker()
     }
 
     @Synchronized private fun updateTicker() {
@@ -156,6 +163,7 @@ class Helper(
             is Request.Ledger -> { ledger = r.state; Wire.ok() }
             is Request.Holds -> { holds.watch(r.combos); buttons.update(); updateTicker(); Wire.ok() }
             is Request.Key -> if (pressKey(r.keyCode)) Wire.ok() else Wire.err("could not press ${r.keyCode}")
+            Request.FocusedDisplay -> focusedDisplay()?.let { Wire.ok("$it") } ?: Wire.err("no display in use")
             is Request.Heard -> { heard = r.codes; Wire.ok() }
             is Request.Press -> { onButton(InputRecord.key(r.code, r.down)).forEach { out?.send(it.encode()) }; Wire.ok() }
             is Request.Pass -> if (pad.pass(r.code, r.down)) Wire.ok() else Wire.err("could not pass ${r.code} on")
@@ -164,7 +172,7 @@ class Helper(
             is Request.Frames -> Wire.ok(FrameCodec.fields(frames.read(r.pkg, r.targetFps, r.refreshHz, r.probe, r.overlay, r.gpuSweep)))
             Request.FramesStop -> { frames.stop(); Wire.ok() }
             is Request.LightsLook -> { lights.play(r.look, r.startMs, r.beat); Wire.ok() }
-            is Request.LightsInputs -> { lights.inputs(r.batteryPercent, r.charging); Wire.ok() }
+            is Request.LightsInputs -> { lights.inputs(r.batteryPercent, r.charging, r.brightness, r.sticks); Wire.ok() }
             Request.LightsStop -> { lights.stop(); Wire.ok() }
             is Request.LightsPut -> if (lights.put(r.key, r.value)) Wire.ok() else Wire.err("could not write ${r.key}")
             is Request.LightsLedger -> { lights.ledger(r.ledger); Wire.ok() }

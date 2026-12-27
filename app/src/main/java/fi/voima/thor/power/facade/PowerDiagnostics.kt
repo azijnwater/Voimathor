@@ -105,6 +105,7 @@ object PowerDiagnostics {
         line("Frame target", s.frameShare.name)
         line("Priority", s.priority.name)
         line("Park big cores", onOff(s.park))
+        line("Power limit", wattLimit(s.wattLimit))
         line("Custom limits", limits(s.customLimits))
         line("Custom governor", s.customGovernor.name)
         line("Selected setup", s.selectedSetup?.let { id -> s.setups.firstOrNull { it.id == id }?.name ?: id } ?: "none")
@@ -174,6 +175,7 @@ object PowerDiagnostics {
             line("Big core parked", yesNo(a.parked))
             line("Cooling", yesNo(a.cooling))
             line("Not rendering", yesNo(a.notRendering))
+            line("Held by the power limit", yesNo(a.powerLimited))
             line("Frame generation", frameGen(a, hideOverlay = onlySaved))
             line("Frame cap", if (a.capLifted) "off for frame generation" else "${a.target.fps} fps")
         }
@@ -232,8 +234,10 @@ object PowerDiagnostics {
         g.park?.let { "park ${onOff(it)}" },
         g.priority?.let { "priority ${it.name}" },
         g.overlay?.let { "overlay ${if (it) "show" else "hide"}" },
+        g.wattLimit?.let { "power limit ${wattLimit(it)}" },
     ).joinToString(", ")
 
+    private fun wattLimit(watts: Int) = if (watts == 0) "off" else "$watts W"
     private fun onOff(on: Boolean) = if (on) "on" else "off"
     private fun yesNo(yes: Boolean) = if (yes) "yes" else "no"
     private fun time(ms: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ms))

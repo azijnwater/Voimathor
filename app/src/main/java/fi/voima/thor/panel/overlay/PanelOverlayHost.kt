@@ -1,7 +1,5 @@
 package fi.voima.thor.panel.overlay
 
-import fi.voima.thor.core.InLanguage
-import fi.voima.thor.core.Words
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
@@ -21,9 +19,9 @@ import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
@@ -37,17 +35,20 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import fi.voima.thor.core.InLanguage
 import fi.voima.thor.core.Thor
+import fi.voima.thor.core.Words
 import fi.voima.thor.panel.controls.ThorSystemControls
-import fi.voima.thor.panel.root.PanelPrivilegedBridge
 import fi.voima.thor.panel.media.PanelMedia
+import fi.voima.thor.panel.root.PanelPrivilegedBridge
 import fi.voima.thor.panel.theme.ThorMetrics
 import fi.voima.thor.panel.ui.ThorPanelCallbacks
 import fi.voima.thor.panel.ui.ThorPanelScreen
 import fi.voima.thor.panel.ui.ThorPanelUiState
-import kotlinx.coroutines.flow.StateFlow
+import fi.voima.thor.ui.onFirstPicture
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Display 4 (`1240×1080`) `WindowManager` host for the Voimathor bottom-screen Compose panel.
@@ -81,21 +82,38 @@ class PanelOverlayHost(
     private var displayHeightPx: Int = ThorMetrics.THOR_BOTTOM_HEIGHT_PX
     private var touchLockBypassed: Boolean = false
     private val sizeWatch = DisplaySizeWatch(displayManager, Thor.BOTTOM_DISPLAY, THOR_SIZE, ::onDisplaySize)
+    @Volatile
     private var isHiding: Boolean = false
+
+    /** [ExtraDim] of the bottom screen, whose layer is under this window. */
+    var extraDim: Float = 0f
+        set(value) {
+            field = value
+            rootView?.let { ExtraDim.cover(it, value) }
+        }
 
     @Volatile
     var isShowing: Boolean = false
         private set
+
+    /** Open, and not on its way out: what the next press of the button closes. */
+    val staysOpen: Boolean get() = isShowing && !isHiding
 
     fun show(
         blurPercent: Int,
         backgroundTransparencyPercent: Int,
         dualModeTouchLocked: Boolean,
         immediate: Boolean = false,
+        onFailed: (() -> Unit)? = null,
     ) {
         runOnMain {
             if (isShowing && !isHiding) {
                 updateBackdropBlur(blurPercent, backgroundTransparencyPercent)
+                return@runOnMain
+            }
+            val leaving = rootView.takeIf { isHiding && !immediate }
+            if (leaving != null) {
+                turnAround(leaving, blurPercent, backgroundTransparencyPercent, dualModeTouchLocked)
                 return@runOnMain
             }
             Words.recheck()
@@ -104,8 +122,13 @@ class PanelOverlayHost(
                 detachImmediatelyInternal(restoreTouchLock = false)
             }
 
+            // First, because the keyboard leaves a lock it lifted to the panel: every way out below puts it back.
+            bypassTouchLock(dualModeTouchLocked)
+
             val display4 = resolveBottomDisplay() ?: run {
                 Log.w(TAG, "Display ${Thor.BOTTOM_DISPLAY} unavailable; cannot show panel overlay")
+                restoreTouchLockIfBypassed(dualModeTouchLocked)
+                onFailed?.invoke()
                 return@runOnMain
             }
             val size = realSize(display4, THOR_SIZE)
@@ -113,25 +136,15 @@ class PanelOverlayHost(
             displayHeightPx = size.second
 
             val displayContext = context.applicationContext.createDisplayContext(display4)
-            val wm = displayContext.getSystemService(WindowManager::class.java) ?: return@runOnMain
+            val wm = displayContext.getSystemService(WindowManager::class.java) ?: run {
+                restoreTouchLockIfBypassed(dualModeTouchLocked)
+                onFailed?.invoke()
+                return@runOnMain
+            }
             windowManager = wm
 
             // Ensure privileged window session proxy is installed before attaching type 2021.
             bridge.installWindowSessionProxy()
-
-            if (dualModeTouchLocked) {
-                touchLockBypassed = true
-                onTouchLockBypassChanged(true)
-                ipcExecutor.execute {
-                    bridge.setSystemProperty(
-                        ThorSystemControls.PROP_TEMP_DISABLED_TOUCH,
-                        ThorSystemControls.TOUCH_ENABLE_BOTH,
-                    )
-                }
-            } else {
-                touchLockBypassed = false
-                onTouchLockBypassChanged(false)
-            }
 
             val normalizedDensity = ThorMetrics.normalizedDensity(displayWidthPx, displayHeightPx)
             val targetBlurPx = ThorMetrics.effectiveBlurRadiusPx(
@@ -180,10 +193,13 @@ class PanelOverlayHost(
                 }
             }
 
+            ExtraDim.cover(composeView, extraDim)
+
             val attached = attachPreferringPrivilegedType(wm, composeView, lp, TAG, "Panel overlay")
             if (!attached) {
                 owner.onDestroy()
                 restoreTouchLockIfBypassed(dualModeTouchLocked)
+                onFailed?.invoke()
                 return@runOnMain
             }
 
@@ -206,18 +222,50 @@ class PanelOverlayHost(
                 val startTranslationY = displayHeightPx * SLIDE_FRACTION
                 composeView.translationY = startTranslationY
                 composeView.alpha = 0f
-                composeView.animate()
-                    .translationY(0f)
-                    .alpha(1f)
-                    .setDuration(TRANSITION_DURATION_MS)
-                    .setInterpolator(DecelerateInterpolator())
-                    .withLayer()
-                    .start()
-
-                if (targetBlurPx > 0) {
-                    animateBlur(fromPx = 0, toPx = targetBlurPx, opening = true)
+                composeView.onFirstPicture {
+                    // It can be on its way out again by now.
+                    if (rootView === composeView && !isHiding) slideIn(composeView, targetBlurPx)
                 }
             }
+        }
+    }
+
+    private fun slideIn(view: View, targetBlurPx: Int) {
+        view.animate()
+            .translationY(0f)
+            .alpha(1f)
+            .setDuration(TRANSITION_DURATION_MS)
+            .setInterpolator(DecelerateInterpolator())
+            .withLayer()
+            .start()
+        if (targetBlurPx != currentBlurPx) animateBlur(fromPx = currentBlurPx, toPx = targetBlurPx, opening = true)
+    }
+
+    /** Asked for again on its way out: it comes back from where it is, as it was. */
+    private fun turnAround(view: View, blurPercent: Int, backgroundTransparencyPercent: Int, dualModeTouchLocked: Boolean) {
+        cancelAnimations()
+        isHiding = false
+        if (dualModeTouchLocked != touchLockBypassed) bypassTouchLock(dualModeTouchLocked)
+        slideIn(
+            view,
+            ThorMetrics.effectiveBlurRadiusPx(
+                blurPercent = blurPercent,
+                backgroundTransparencyPercent = backgroundTransparencyPercent,
+                normalizedDensity = ThorMetrics.normalizedDensity(displayWidthPx, displayHeightPx),
+            ),
+        )
+    }
+
+    /** While the panel is open the bottom screen takes touches, also with the touch lock on. */
+    private fun bypassTouchLock(locked: Boolean) {
+        touchLockBypassed = locked
+        onTouchLockBypassChanged(locked)
+        if (!locked) return
+        ipcExecutor.execute {
+            bridge.setSystemProperty(
+                ThorSystemControls.PROP_TEMP_DISABLED_TOUCH,
+                ThorSystemControls.TOUCH_ENABLE_BOTH,
+            )
         }
     }
 

@@ -72,11 +72,9 @@ class RefreshRateControllerTest {
         val controller = RefreshRateController(io, scheduler)
 
         assertEquals(60, controller.currentRefreshRateHz.value)
-        assertFalse(controller.isHighRefreshRate)
 
         controller.requestRefreshRate(120f)
         assertEquals(120, controller.currentRefreshRateHz.value)
-        assertTrue(controller.isHighRefreshRate)
 
         scheduler.advanceBy(219L)
         assertTrue("Write must not happen before 220 ms", io.writes.isEmpty())

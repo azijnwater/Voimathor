@@ -1,5 +1,6 @@
 package fi.voima.thor.panel.theme
 
+import fi.voima.thor.core.Words
 import fi.voima.thor.core.str
 import androidx.annotation.StringRes
 import fi.voima.thor.R
@@ -21,8 +22,11 @@ enum class PanelStyle(val id: Int, @StringRes private val titleRes: Int) {
     val title: String get() = str(titleRes)
 
 
-    /** [ayn] as written (Title Case) in AYN Style, sentence case in Voima Style. */
-    fun label(ayn: String): String = if (this == VOIMA) sentenceCase(ayn) else ayn
+    /**
+     * [ayn] as written (Title Case) in AYN Style, sentence case in Voima Style. Only English is written in Title Case:
+     * other languages show their text as it is, as German has capitals inside a sentence.
+     */
+    fun label(ayn: String): String = if (this == VOIMA && Words.showsEnglish) sentenceCase(ayn) else ayn
 
     /** [ayn] in AYN Style, [voima] in Voima Style, for words that differ by more than case. */
     fun pick(ayn: String, voima: String): String = if (this == VOIMA) voima else ayn
@@ -54,8 +58,8 @@ enum class PanelStyle(val id: Int, @StringRes private val titleRes: Int) {
             }
         }
 
-        /** "Stock dark" to "Stock Dark", for app names shown on the panel; [label] turns them back in Voima Style. */
-        fun titleCase(text: String): String = text.split(' ').joinToString(" ") { it.replaceFirstChar(Char::uppercaseChar) }
+        /** "Stock dark" to "Stock Dark", for app names shown on the panel; [label] turns them back in Voima Style. English only. */
+        fun titleCase(text: String): String = if (!Words.showsEnglish) text else text.split(' ').joinToString(" ") { it.replaceFirstChar(Char::uppercaseChar) }
 
         private fun String.isPlainCapitalised(): Boolean =
             length >= 2 && this[0].isUpperCase() && drop(1).all { it.isLowerCase() || it == '\'' || it == '’' }

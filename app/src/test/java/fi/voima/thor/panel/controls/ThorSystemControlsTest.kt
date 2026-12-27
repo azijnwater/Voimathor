@@ -1,6 +1,5 @@
 package fi.voima.thor.panel.controls
 
-import android.app.ActivityManager
 import android.content.SharedPreferences
 import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
@@ -19,6 +18,7 @@ import fi.voima.thor.panel.host.ReplayPanelContract
 import fi.voima.thor.panel.host.ReplayPanelDelegate
 import fi.voima.thor.panel.host.ReplaySaveOption
 import fi.voima.thor.panel.host.ReplayTileState
+import fi.voima.thor.waitUntil
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -86,14 +86,11 @@ class ThorSystemControlsTest {
         var btDirectSuccess = false
         var micMutedDirect: Boolean? = false
         var micMutedDirectWrites = mutableListOf<Boolean>()
-        var processes = listOf<RunningAppProcess>()
-        var currentHomePackage: String? = "com.custom.launcher"
         var availRamBytes = 6_400_000_000L
         var mediaRouterCast: ScreenCastInfo? = null
         var mediaRouterUnselected = false
 
         val broadcasts = mutableListOf<Triple<String, String, Pair<String, Boolean>>>()
-        val killedBgPackages = mutableListOf<String>()
         val reflectionBrightnessWrites = mutableListOf<Triple<Int, Float, Boolean>>()
 
         override fun getIntSetting(namespace: SettingsNamespace, key: String, defaultValue: Int): Int =
@@ -108,9 +105,11 @@ class ThorSystemControlsTest {
         var refused = emptySet<String>()
         override fun putIntSettingDirect(namespace: SettingsNamespace, key: String, value: Int): Boolean {
             if (key in refused) return false
+            beforeIntWrite(key)
             settings[namespace to key] = value.toString()
             return true
         }
+        var beforeIntWrite: (String) -> Unit = {}
 
         override fun putFloatSettingDirect(namespace: SettingsNamespace, key: String, value: Float): Boolean {
             settings[namespace to key] = value.toString()
@@ -135,7 +134,17 @@ class ThorSystemControlsTest {
         }
         override fun getMusicVolumeRange(): Pair<Int, Int> = musicMin to musicMax
         override fun getMusicVolume(): Int = currentMusicVolume
-        override fun setMusicVolume(step: Int) { currentMusicVolume = step }
+        /** Like Android's: a volume of 0 counts as muted, with nothing kept. */
+        override fun setMusicVolume(step: Int) {
+            currentMusicVolume = step
+            mutedByAndroid = if (step == 0) 0 else null
+        }
+        var mutedByAndroid: Int? = null
+        override fun unmuteMusic(): Boolean {
+            currentMusicVolume = mutedByAndroid ?: return false
+            mutedByAndroid = null
+            return true
+        }
         override fun sendTargetedBroadcast(action: String, targetPackage: String, extraKey: String, extraValue: Boolean) {
             broadcasts += Triple(action, targetPackage, extraKey to extraValue)
         }
@@ -146,7 +155,8 @@ class ThorSystemControlsTest {
         }
         override fun setWifiEnabledDirect(enabled: Boolean): Boolean = wifiDirectSuccess
         override fun isBluetoothEnabledDirect(): Boolean? = null
-        override fun setBluetoothEnabledDirect(enabled: Boolean): Boolean = btDirectSuccess
+        override fun setBluetoothEnabledDirect(enabled: Boolean): Boolean { btDirectAsked = true; return btDirectSuccess }
+        var btDirectAsked = false
         override fun isDndEnabledDirect(): Boolean? = null
         var ultraBlack: Boolean? = false
         override fun isUltraBlackDirect(): Boolean? = ultraBlack
@@ -158,9 +168,6 @@ class ThorSystemControlsTest {
         }
         override fun getMediaRouterCastInfo(): ScreenCastInfo? = mediaRouterCast
         override fun unselectMediaRouterCast() { mediaRouterUnselected = true }
-        override fun getRunningProcesses(): List<RunningAppProcess> = processes
-        override fun getHomePackage(): String? = currentHomePackage
-        override fun killBackgroundProcesses(packageName: String) { killedBgPackages += packageName }
         override fun getAvailableRamBytes(): Long = availRamBytes
     }
 
@@ -169,7 +176,7 @@ class ThorSystemControlsTest {
         // displayId, linear, temporary
         val brightnessWrites: MutableList<Triple<Int, Float, Boolean>> = Collections.synchronizedList(mutableListOf())
         var brightnessInfoReads = 0
-        val forceStopped = mutableListOf<String>()
+        var backgroundApps = 0
         var currentImePinMode = 0
         var swapCalled = false
         var swapStay = emptySet<String>()
@@ -206,10 +213,11 @@ class ThorSystemControlsTest {
         override fun getImePinMode(): Int = currentImePinMode
         var pinModeReady = true
         override fun getImePinModeIfReady(): Int = if (pinModeReady) currentImePinMode else -1
-        override fun setImePinMode(mode: Int): Boolean { currentImePinMode = mode; return true }
+        var onPin: (Int) -> Unit = {}
+        override fun setImePinMode(mode: Int): Boolean { currentImePinMode = mode; onPin(mode); return true }
         override fun swapDisplayTasks(stay: Set<String>): Int { swapCalled = true; swapStay = stay; return 1 }
         override fun clearRecentTasks(): Int { clearRecentCalled = true; return 3 }
-        override fun forceStopPackage(packageName: String): Boolean { forceStopped += packageName; return true }
+        override fun closeBackgroundApps(): Int = backgroundApps
         override fun lockScreen(): Boolean = true
         override fun setWifiEnabled(enabled: Boolean): Boolean { wifiBackendValue = enabled; return true }
         override fun setBluetoothEnabled(enabled: Boolean): Boolean { btBackendValue = enabled; return true }
@@ -234,7 +242,7 @@ class ThorSystemControlsTest {
             return castInfo
         }
         override fun disconnectScreenCast(): Boolean { castDisconnected = true; return true }
-        override fun captureScreenshot(target: ScreenshotTarget, combineBoth: Boolean): Result<String> = Result.success("/tmp/shot.png")
+        override fun captureScreenshot(target: ScreenshotTarget, combineBoth: Boolean, onSaved: (Result<SavedScreenshot>) -> Unit) = Unit
         override fun sendInputKeyEvent(displayId: Int, keyCode: Int): Boolean = true
         var onShell: (String) -> Unit = {}
         override fun runShellCommand(command: String): Result<String?> { onShell(command); return Result.success(null) }
@@ -291,10 +299,74 @@ class ThorSystemControlsTest {
     }
 
     @Test
-    fun `stock restore focus lock helper preserves Dual mode and resets single screen modes`() {
-        assertFalse(ThorSystemControls.shouldResetFocusLockOnStockRestore(ThorSystemControls.DISPLAY_MODE_DUAL))
-        assertTrue(ThorSystemControls.shouldResetFocusLockOnStockRestore(ThorSystemControls.DISPLAY_MODE_TOP_ONLY))
-        assertTrue(ThorSystemControls.shouldResetFocusLockOnStockRestore(ThorSystemControls.DISPLAY_MODE_BOTTOM_ONLY))
+    fun `the controls go to the other screen, from Auto to the one not in use`() {
+        val (controls, platform, _) = newFixture()
+        fun lock() = platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK]
+        assertEquals(ThorSystemControls.FOCUS_LOCK_BOTTOM, controls.switchFocus { Thor.TOP_DISPLAY })
+        assertEquals("2", lock())
+        assertEquals(ThorSystemControls.FOCUS_LOCK_TOP, controls.switchFocus { error("not on Auto") })
+        assertEquals("1", lock())
+
+        // AYN's own panel put it back on Auto with ours closed.
+        platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK] = "0"
+        assertEquals(ThorSystemControls.FOCUS_LOCK_TOP, controls.switchFocus { Thor.BOTTOM_DISPLAY })
+
+        controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_TOP_ONLY)
+        assertNull("one screen has no other", controls.switchFocus { Thor.TOP_DISPLAY })
+    }
+
+    @Test
+    fun `back on both screens the keyboard is pinned once the display mode says so`() {
+        // Firmware 492 pins it only while both screens are on.
+        val mode = ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE
+        val order = mutableListOf<String>()
+        val backend = FakeBackend().apply { currentImePinMode = 2 }
+        val platform = FakePlatform()
+        val controls = ThorSystemControls(platform, backend, newPrefs(), clockMs = { 1000L })
+        controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_TOP_ONLY)
+        platform.beforeIntWrite = { if (it == mode) order += "mode" }
+        backend.onPin = { order += "pin $it" }
+
+        platform.refused = setOf(mode)
+        backend.refused = setOf(mode)
+        assertFalse(controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_DUAL))
+        assertEquals("Nothing to pin while one screen is still off", emptyList<String>(), order)
+
+        platform.refused = emptySet()
+        backend.refused = emptySet()
+        assertTrue(controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_DUAL))
+        assertEquals(listOf("mode", "pin 2"), order)
+    }
+
+    @Test
+    fun `a wipe with one screen on still gives back focus lock, key focus and IME pin mode`() {
+        val backend = FakeBackend().apply { currentImePinMode = 2 }
+        val prefs = newPrefs()
+        val controls = ThorSystemControls(FakePlatform(), backend, prefs, clockMs = { 1000L })
+        controls.setFocusLock(ThorSystemControls.FOCUS_LOCK_TOP, systemKeyFocusLock = 1)
+        controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_BOTTOM_ONLY)
+        assertEquals(0, backend.currentImePinMode)
+
+        prefs.clearAll()
+
+        assertTrue(controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_DUAL))
+        assertEquals(ThorSystemControls.FOCUS_LOCK_TOP, controls.state.value.focusLock)
+        assertEquals(1, controls.state.value.systemKeyFocusLock)
+        assertEquals(2, backend.currentImePinMode)
+    }
+
+    @Test
+    fun `a wipe before the keyboard pin came back after unlock still gives it back`() {
+        val backend = FakeBackend().apply { currentImePinMode = 1 }
+        val prefs = newPrefs()
+        val controls = ThorSystemControls(FakePlatform(), backend, prefs, clockMs = { 1000L })
+        controls.saveAndClearImePinForLockOrShutdown(bootCount = 5)
+        assertEquals(0, backend.currentImePinMode)
+
+        prefs.clearAll()
+
+        controls.restoreImePinOnUnlock(bootCount = 5)
+        assertEquals(1, backend.currentImePinMode)
     }
 
     @Test
@@ -490,8 +562,7 @@ class ThorSystemControlsTest {
 
             controls.setTopBrightness(65, temporary = false)
 
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (backend.brightnessWrites.size < 2 && System.nanoTime() < deadline) Thread.sleep(5)
+            waitUntil("both writes", seconds = 5) { backend.brightnessWrites.size >= 2 }
             assertEquals(1L, releaseRefresh.count)
             assertEquals(listOf(Triple(Thor.TOP_DISPLAY, 0.65f, true), Triple(Thor.TOP_DISPLAY, 0.65f, false)), backend.brightnessWrites.toList())
         } finally {
@@ -649,6 +720,66 @@ class ThorSystemControlsTest {
         assertFalse(controls.readStockLightsEnabled())
     }
 
+    private val directPowerKey = SettingsNamespace.SYSTEM to ThorSystemControls.KEY_IS_CHARGING_SEPARATION
+    private val powerLevelKey = SettingsNamespace.SYSTEM to ThorSystemControls.KEY_CHARGING_LIMIT_POWER_LIMIT
+
+    @Test
+    fun `9V picked after the switch went off outside is kept`() {
+        val (controls, platform, _) = newFixture()
+        platform.settings[powerLevelKey] = "1"
+        controls.setChargingSeparation(true)
+
+        // In AYN's settings: off, another level, then 9V.
+        platform.settings[directPowerKey] = "0"
+        controls.refreshThorSettings()
+        for (level in listOf("2", "0")) {
+            platform.settings[powerLevelKey] = level
+            controls.onExternalChargingPowerLimitChanged()
+        }
+
+        controls.setChargingSeparation(true)
+        controls.setChargingSeparation(false)
+        assertEquals("0", platform.settings[powerLevelKey])
+    }
+
+    @Test
+    fun `a power level picked while nothing listened is kept`() {
+        val (controls, platform, _) = newFixture()
+        platform.settings[powerLevelKey] = "1"
+        controls.setChargingSeparation(true)
+        platform.settings[powerLevelKey] = "2"
+
+        controls.setChargingSeparation(false)
+        assertEquals("2", platform.settings[powerLevelKey])
+    }
+
+    @Test
+    fun `the power level comes back when the lid had the switch off in between`() {
+        val (controls, platform, _) = newFixture()
+        platform.settings[powerLevelKey] = "1"
+        controls.setChargingSeparation(true)
+        platform.settings[directPowerKey] = "0"
+        controls.refreshThorSettings()
+
+        controls.setChargingSeparation(true)
+        controls.setChargingSeparation(false)
+        assertEquals("1", platform.settings[powerLevelKey])
+    }
+
+    @Test
+    fun `the saved power level and its flag are stored in one edit`() {
+        val platform = FakePlatform()
+        val prefs = newPrefs()
+        val controls = ThorSystemControls(platform, FakeBackend(), prefs, clockMs = { 1000L })
+        platform.settings[powerLevelKey] = "1"
+        val before = prefs.revision.value
+
+        controls.setChargingSeparation(true)
+        assertEquals(1, prefs.savedChargingPowerLimit)
+        assertTrue(prefs.chargingSeparation9vOverrideActive)
+        assertEquals(before + 1, prefs.revision.value)
+    }
+
     @Test
     fun `charging separation saves and restores 9V power limit unless manually overridden`() {
         val (controls, platform, _) = newFixture()
@@ -688,24 +819,12 @@ class ThorSystemControlsTest {
     }
 
     @Test
-    fun `clearMemory skips foreground, system, home, and protected packages`() {
-        val (controls, platform, backend) = newFixture()
-        platform.processes = listOf(
-            RunningAppProcess("com.game.active", ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND, false),
-            RunningAppProcess("com.android.systemui", ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED, false),
-            RunningAppProcess("fi.voima.thor", ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED, false),
-            RunningAppProcess("com.custom.launcher", ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED, false),
-            RunningAppProcess("com.odin.mapping", ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED, false),
-            RunningAppProcess("com.sys.service", ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED, true),
-            RunningAppProcess("com.user.background1", ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED, false),
-            RunningAppProcess("com.user.background2", ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE, false),
-        )
-
-        val result = controls.clearMemory()
-        assertEquals(2, result.killedCount)
-        assertEquals("6.4 GB", result.availableRamGbFormatted)
-        assertEquals(listOf("com.user.background1", "com.user.background2"), platform.killedBgPackages)
-        assertEquals(listOf("com.user.background1", "com.user.background2"), backend.forceStopped)
+    fun `clearMemory reports the closed apps, and a failure as one`() {
+        val (controls, _, backend) = newFixture()
+        backend.backgroundApps = 2
+        assertEquals(ClearMemoryResult(killedCount = 2, availableRamGbFormatted = "6.4 GB"), controls.clearMemory())
+        backend.backgroundApps = -1
+        assertEquals(-1, controls.clearMemory().killedCount)
     }
 
     @Test
@@ -792,63 +911,6 @@ class ThorSystemControlsTest {
         backend.onShell = {}
         assertFalse(controls.setUltraBlack(true))
         assertFalse(controls.state.value.ultraBlack)
-    }
-
-    @Test
-    fun `host panel contracts install and uninstall cleanly`() {
-        val power = object : PowerPanelDelegate {
-            override val performanceOptions = listOf(PerformanceOption(1, "Auto"))
-            override val performanceMode = MutableStateFlow(1)
-            override val fanMode = MutableStateFlow(4)
-            override val fanSpeed = MutableStateFlow(50)
-            override fun setPerformanceMode(mode: Int) { performanceMode.value = mode }
-            override fun setFanMode(mode: Int) { fanMode.value = mode }
-            override fun setCustomFanSpeed(speed: Int) { fanSpeed.value = speed }
-        }
-        PowerPanelContract.install(power)
-        assertSame(power, PowerPanelContract.delegate)
-        PowerPanelContract.uninstall(power)
-        assertNull(PowerPanelContract.delegate)
-
-        val replay = object : ReplayPanelDelegate {
-            override val tile = MutableStateFlow(ReplayTileState("Instant Replay", false))
-            override val enabled = MutableStateFlow(false)
-            override val saveOptions = MutableStateFlow(listOf(ReplaySaveOption(0, "Save last 30 s")))
-            override val defaultOption = MutableStateFlow(0)
-            override val messages: Flow<String> = emptyFlow()
-            override fun press() = Unit
-            override fun save(optionId: Int) = Unit
-            override fun setEnabled(enabled: Boolean) { this.enabled.value = enabled }
-        }
-        ReplayPanelContract.install(replay)
-        assertSame(replay, ReplayPanelContract.delegate)
-        ReplayPanelContract.uninstall(replay)
-        assertNull(ReplayPanelContract.delegate)
-
-        val lights = object : LightsPanelDelegate {
-            override val state = MutableStateFlow(LightsPanelState("Lights off", false, 50, LightDot(0, 0), emptyList(), null))
-            override val messages: Flow<String> = emptyFlow()
-            override fun setSticks(on: Boolean) = Unit
-            override fun setBrightness(percent: Int) = Unit
-            override fun pick(chipId: String) = Unit
-            override fun openApp() = false
-            override fun refresh() = Unit
-        }
-        LightsPanelContract.install(lights)
-        assertSame(lights, LightsPanelContract.delegate)
-        LightsPanelContract.uninstall(lights)
-        assertNull(LightsPanelContract.delegate)
-
-        val hostTiles = object : HostTilesDelegate {
-            override val tiles = MutableStateFlow(mapOf(HostTileId.SLEEP to HostTileState(false, "Sleep now")))
-            override val messages: Flow<String> = emptyFlow()
-            override fun press(id: HostTileId) = Unit
-            override fun refresh() = Unit
-        }
-        HostTilesContract.install(hostTiles)
-        assertSame(hostTiles, HostTilesContract.delegate)
-        HostTilesContract.uninstall(hostTiles)
-        assertNull(HostTilesContract.delegate)
     }
 
     @Test
@@ -1018,7 +1080,7 @@ class ThorSystemControlsTest {
             platform.onWifiQuery = {}
             controls.setTopBrightness(80)
             controls.setPrimaryVolume(100)
-            controls.setTouchLockOptimistic(true)
+            controls.setTouchLock(true)
         }
 
         controls.refreshAll()
@@ -1039,5 +1101,262 @@ class ThorSystemControlsTest {
 
         assertEquals(100, controls.state.value.primaryVolume)
         assertTrue(controls.state.value.keepScreenOn)
+    }
+
+    private fun ThorSystemControls.volumes() = state.value.let { Triple(it.primaryVolume, it.secondaryVolume, it.isDualVolumeActive) }
+
+    @Test
+    fun `a tap on a speaker mutes that slider and the next one gives its volume back`() {
+        val (controls, platform, _) = newFixture()
+        controls.setPrimaryVolume(40)
+        controls.setSecondaryVolume(80)
+
+        controls.toggleMute(VolumeStep.TOP)
+        assertEquals(0 to 12, platform.currentMusicVolume to platform.bottomVolume())
+        controls.toggleMute(VolumeStep.BOTTOM)
+        assertEquals(0 to 0, platform.currentMusicVolume to platform.bottomVolume())
+        controls.toggleMute(VolumeStep.TOP)
+        assertEquals(6 to 0, platform.currentMusicVolume to platform.bottomVolume())
+        controls.toggleMute(VolumeStep.BOTTOM)
+        assertEquals(Triple(40, 80, false), controls.volumes())
+    }
+
+    @Test
+    fun `the speaker of both screens gives each its own volume back`() {
+        val (controls, platform, _) = newFixture()
+        controls.setDualVolume(60)
+        controls.toggleMute(VolumeStep.BOTH)
+        controls.onExternalVolumeChanged()
+        assertEquals(0 to 0, platform.currentMusicVolume to platform.bottomVolume())
+        controls.toggleMute(VolumeStep.BOTH)
+        assertEquals("still together", Triple(60, 60, true), controls.volumes())
+
+        controls.setPrimaryVolume(40)
+        controls.setSecondaryVolume(80)
+        controls.toggleMute(VolumeStep.BOTH)
+        controls.toggleMute(VolumeStep.BOTH)
+        assertEquals(Triple(40, 80, false), controls.volumes())
+        assertEquals(60, controls.state.value.dualVolume)
+
+        controls.toggleMute(VolumeStep.BOTH)
+        controls.toggleMute(VolumeStep.BOTTOM)
+        assertEquals("one half by its own speaker", Triple(0, 80, false), controls.volumes())
+    }
+
+    @Test
+    fun `hearing the top screen's volume before the bottom one is written keeps both`() {
+        val (controls, platform, _) = newFixture()
+        controls.setDualVolume(60)
+        platform.beforeIntWrite = { controls.onExternalVolumeChanged() }
+        controls.toggleMute(VolumeStep.BOTH)
+        controls.toggleMute(VolumeStep.BOTH)
+        assertEquals(Triple(60, 60, true), controls.volumes())
+    }
+
+    @Test
+    fun `screens that went together do so again after one was muted`() {
+        val (controls, _, _) = newFixture()
+        controls.setDualVolume(60)
+        controls.toggleMute(VolumeStep.BOTTOM)
+        assertEquals(Triple(60, 0, false), controls.volumes())
+        controls.toggleMute(VolumeStep.BOTTOM)
+        assertEquals(Triple(60, 60, true), controls.volumes())
+    }
+
+    @Test
+    fun `an old volume never comes back after the slider was used`() {
+        val (controls, platform, _) = newFixture()
+        controls.setPrimaryVolume(100)
+        controls.toggleMute(VolumeStep.TOP)
+        controls.setPrimaryVolume(30)
+        controls.setPrimaryVolume(0)
+        controls.toggleMute(VolumeStep.TOP)
+        assertEquals("the quietest step", 1, platform.currentMusicVolume)
+
+        controls.setPrimaryVolume(100)
+        controls.toggleMute(VolumeStep.TOP)
+        platform.currentMusicVolume = 3
+        controls.onExternalVolumeChanged()
+        controls.setPrimaryVolume(0)
+        controls.toggleMute(VolumeStep.TOP)
+        assertEquals("a volume key counts too", 1, platform.currentMusicVolume)
+    }
+
+    @Test
+    fun `an old volume never comes back after a change with the panel closed`() {
+        val (controls, platform, _) = newFixture()
+        val bottom = SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SECONDARY_SCREEN_VOLUME_LEVEL
+        controls.setDualVolume(100)
+        controls.toggleMute(VolumeStep.BOTH)
+        platform.currentMusicVolume = 8
+        platform.settings[bottom] = "8"
+        controls.refreshAll()
+        platform.currentMusicVolume = 0
+        platform.settings[bottom] = "0"
+        controls.refreshAll()
+        controls.toggleMute(VolumeStep.TOP)
+        controls.toggleMute(VolumeStep.BOTTOM)
+        assertEquals(1 to 1, platform.currentMusicVolume to platform.bottomVolume())
+    }
+
+    @Test
+    fun `opening the panel while a mute is written keeps the volume to go back to`() {
+        val (controls, platform, _) = newFixture()
+        controls.setDualVolume(60)
+        platform.beforeIntWrite = { controls.refreshAll() }
+        controls.toggleMute(VolumeStep.BOTH)
+        platform.beforeIntWrite = {}
+        controls.onExternalVolumeChanged()
+        controls.toggleMute(VolumeStep.BOTH)
+        assertEquals(Triple(60, 60, true), controls.volumes())
+    }
+
+    @Test
+    fun `the speaker ends the mute of the Media Mute tile`() {
+        val (controls, platform, _) = newFixture()
+        controls.setPrimaryVolume(40)
+        platform.mutedByAndroid = 6
+        platform.currentMusicVolume = 0
+        controls.onExternalVolumeChanged()
+        controls.toggleMute(VolumeStep.TOP)
+        assertEquals(6, platform.currentMusicVolume)
+        assertEquals(40, controls.state.value.primaryVolume)
+    }
+
+    private fun FakePlatform.brightness(display: Int, linear: Float) {
+        brightnessInfo[display] = DisplayBrightnessInfo(linear, 0f, 1f, linear)
+    }
+
+    private fun ThorSystemControls.dim() {
+        setExtraDim(true)
+        limitExtraDim()
+    }
+
+    @Test
+    fun `extra dim stays while the screens go down and ends when one is turned up`() {
+        val (controls, _, _) = newFixture()
+        val on = { controls.state.value.extraDim }
+        controls.setTopBrightness(60)
+        controls.setBottomBrightness(30)
+        controls.dim()
+
+        controls.setTopBrightness(50, temporary = true)
+        controls.setTopBrightness(40, temporary = true)
+        controls.setTopBrightness(45, temporary = true)
+        assertTrue("a finger that shakes on the way down", on())
+        controls.setTopBrightness(40)
+        controls.setTopBrightness(0)
+        assertTrue(on())
+        controls.setTopBrightness(1)
+        assertFalse("up from where it was left", on())
+
+        controls.dim()
+        controls.setBottomBrightness(31, temporary = true)
+        assertFalse("at once, not when the finger lets go", on())
+
+        controls.dim()
+        controls.setDualBrightness(10)
+        assertFalse("the top one went up", on())
+
+        controls.setTopBrightness(100)
+        controls.dim()
+        controls.setTopBrightness(110)
+        assertFalse("the brightness shortcut at the top of the range", on())
+        controls.dim()
+        controls.setBottomBrightness(0)
+        controls.setBottomBrightness(-10)
+        assertTrue("and at the bottom", on())
+    }
+
+    @Test
+    fun `extra dim ends when something else turns a screen up`() {
+        val platform = FakePlatform()
+        var now = 1_000L
+        val controls = ThorSystemControls(platform, FakeBackend(), newPrefs(), clockMs = { now }, brightnessExecutor = Executor { it.run() })
+        val on = { controls.state.value.extraDim }
+        fun screens(top: Float, bottom: Float) {
+            platform.brightness(Thor.TOP_DISPLAY, top)
+            platform.brightness(Thor.BOTTOM_DISPLAY, bottom)
+            now += 5_000L
+        }
+        screens(0.6f, 0.5f)
+        controls.setExtraDim(true)
+        controls.refreshAll()
+        assertTrue("what the panel first reads is no change", on())
+        controls.limitExtraDim()
+
+        controls.refreshAll()
+        controls.refreshDisplayAndBrightness()
+        assertTrue("reading the same again keeps it", on())
+        screens(0.2f, 0.5f)
+        controls.onExternalDisplayBrightnessChanged(Thor.TOP_DISPLAY)
+        assertTrue("down", on())
+        screens(0.3f, 0.5f)
+        controls.onExternalDisplayBrightnessChanged(Thor.TOP_DISPLAY)
+        assertFalse("up, with Android's own slider", on())
+
+        controls.dim()
+        screens(0.3f, 0.6f)
+        controls.onExternalDisplayBrightnessChanged(Thor.BOTTOM_DISPLAY)
+        assertFalse("the bottom screen", on())
+
+        controls.dim()
+        screens(0.3f, 0.7f)
+        controls.refreshAll()
+        assertFalse("read when the panel opens", on())
+
+        controls.dim()
+        screens(0.4f, 0.7f)
+        controls.refreshDisplayAndBrightness()
+        assertFalse("read for a shortcut", on())
+    }
+
+    @Test
+    fun `extra dim stays when Android dims the top screen before the timeout and brings it back`() {
+        val platform = FakePlatform()
+        var now = 1_000L
+        val controls = ThorSystemControls(platform, FakeBackend(), newPrefs(), clockMs = { now }, brightnessExecutor = Executor { it.run() })
+        val on = { controls.state.value.extraDim }
+        fun top(adjusted: Float) {
+            platform.brightnessInfo[Thor.TOP_DISPLAY] = DisplayBrightnessInfo(0.6f, 0f, 1f, adjusted)
+            now += 5_000L
+            controls.onExternalDisplayBrightnessChanged(Thor.TOP_DISPLAY)
+        }
+        platform.brightness(Thor.BOTTOM_DISPLAY, 0.6f)
+        controls.setDualBrightness(60)
+        top(0.6f)
+        controls.dim()
+
+        top(0.05f)
+        assertTrue("dimmed by Android", on())
+        top(0.6f)
+        assertTrue("back to what was set", on())
+        assertTrue("the slider for both still moves both", controls.state.value.isDualBrightnessActive)
+
+        top(0.05f)
+        platform.interactive = false
+        top(0f)
+        platform.interactive = true
+        top(0.6f)
+        assertTrue("asleep by the timeout and awake again", on())
+
+        top(0.7f)
+        assertFalse("up, with the finger still on Android's slider", on())
+
+        top(0.05f)
+        controls.dim()
+        top(0.6f)
+        assertTrue("pressed before the screen was back", on())
+    }
+
+    /** Android's enable() says yes and does nothing while Bluetooth is still going off. */
+    @Test
+    fun `bluetooth is switched through root and not through the app's own call`() {
+        val platform = FakePlatform().apply { btDirectSuccess = true }
+        val backend = FakeBackend()
+        val controls = ThorSystemControls(platform, backend, newPrefs(), clockMs = { 1000L })
+        assertTrue(controls.setBluetoothEnabled(true))
+        assertEquals(true, backend.btBackendValue)
+        assertFalse(platform.btDirectAsked)
     }
 }

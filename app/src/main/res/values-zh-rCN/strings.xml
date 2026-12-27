@@ -2,7 +2,6 @@
 <resources>
     <string name="a_button_or_a_combination">按键或组合键</string>
     <string name="a_charge_limit_isnt_available_voimathor">无法使用充电限制：Voimathor 找不到这台 Thor 的充电开关。</string>
-    <string name="a_copy_of_them_is_saved_first">会先保存一份设置副本。</string>
     <string name="a_custom_look">自定义外观</string>
     <string name="a_games_own_settings_apply_until_it_closes">正在使用此游戏的专属设置，关闭游戏后恢复。</string>
     <string name="a_newer_release_replaces_it_check_again">更新的版本会将其替换。请稍后再检查。</string>
@@ -40,11 +39,13 @@
     <string name="always">始终</string>
     <string name="amber">琥珀</string>
     <string name="an_older_version">较旧的版本</string>
+    <string name="analog">模拟</string>
     <string name="analog_only">仅模拟</string>
-    <string name="and">和</string>
     <string name="android_only_installs_updates_signed_with">Android 只安装与现有应用签名密钥相同的更新。请在“系统 &gt; 备份与重置”中备份设置，卸载此应用，然后安装新版本。</string>
     <string name="android_settings">Android 设置</string>
     <string name="androids_files_app_is_missing_or_turned_off">Android 的“文件”应用缺失或已停用。请启用后再选择文件或文件夹。</string>
+    <string name="androids_own">Android 默认</string>
+    <string name="androids_battery_saver">省电模式</string>
     <string name="another_bottom_screen_app">其他下屏应用</string>
     <string name="another_bottom_screen_app_is_installed_let">已安装其他下屏应用。请只让其中一个使用 AYN 键。</string>
     <string name="another_device">其他设备</string>
@@ -52,6 +53,8 @@
     <string name="another_power_app_is_installed_uninstall_it">已安装其他电源应用。卸载后才能使用这些控制。</string>
     <string name="another_sleep_app">其他睡眠应用</string>
     <string name="another_sleep_app_is_installed">已安装其他睡眠应用</string>
+    <string name="another_sound_app">其他音效应用</string>
+    <string name="better_speakers">扬声器增强</string>
     <string name="app_name_hint">应用名称</string>
     <string name="app_theme">应用主题</string>
     <string name="app_version">应用版本</string>
@@ -72,7 +75,7 @@
     <string name="audio_output">音频输出</string>
     <string name="aurora">极光</string>
     <string name="auto">自动</string>
-    <string name="auto_2">"自动 "</string>
+    <string name="auto_favours_x">“自动”偏向 %1$s</string>
     <string name="auto_is_on_unless_you_pick_another">默认使用“自动”，也可以选别的。</string>
     <string name="auto_lock">触摸切换</string>
     <string name="auto_mode">自动模式</string>
@@ -90,9 +93,9 @@
     <string name="ayns_own_panel_replaced_while_this_panel">Voimathor 使用 AYN 键时停用。</string>
     <string name="back">返回</string>
     <string name="back_from_the_editor_love_the_layout">编辑好啦！这布局真不错。</string>
-    <string name="back_to">"恢复为 "</string>
     <string name="back_to_controls">返回控制</string>
     <string name="back_to_stable_x">返回稳定版 %1$s</string>
+    <string name="back_to_x">恢复为 %1$s</string>
     <string name="back_up">备份</string>
     <string name="back_up_or_restore">备份或恢复</string>
     <string name="background">背景</string>
@@ -140,7 +143,7 @@
     <string name="both_analog_digital">双模（模拟 + 数字）</string>
     <string name="both_screens">双屏</string>
     <string name="both_screens_off">关闭两个屏幕</string>
-    <string name="both_screens_x">双屏：%1$s</string>
+    <string name="both_triggers">双模</string>
     <string name="bottom">下屏</string>
     <string name="bottom_landscape">下屏横屏</string>
     <string name="bottom_only">仅下屏</string>
@@ -211,8 +214,6 @@
     <string name="clear_all_tasks">清空后台</string>
     <string name="clear_battery_history">清除电池记录</string>
     <string name="clear_it">清除</string>
-    <string name="cleared_1_background_task">已清除 1 个后台任务</string>
-    <string name="cleared_x_background_tasks">已清除 %1$s 个后台任务</string>
     <string name="clips">视频片段</string>
     <string name="clock">频率</string>
     <string name="clock_limits">频率上限</string>
@@ -227,9 +228,7 @@
     <string name="close_window_services_keep_running">关闭。Voimathor 会继续运行。</string>
     <string name="close_x">关闭%1$s？</string>
     <string name="close_x_tap_again_to_close">关闭%1$s？再次点按以关闭</string>
-    <string name="closed_1_background_app_x_free">已关闭 1 个后台应用（可用 %1$s）</string>
     <string name="closed_x">已关闭%1$s</string>
-    <string name="closed_x_background_apps_x_free">已关闭 %1$s 个后台应用（可用 %2$s）</string>
     <string name="colour">颜色</string>
     <string name="colour_field">选色区</string>
     <string name="colours">颜色</string>
@@ -243,9 +242,10 @@
     <string name="controller">手柄</string>
     <string name="controller_layout">手柄风格</string>
     <string name="controller_shortcuts_work_on_the_ayn_thor">手柄快捷键只能在 AYN Thor 上使用。</string>
+    <string name="controls_to_the_other_screen">操控切换到另一块屏幕</string>
+    <string name="controls_x">操控：%1$s</string>
     <string name="cooling">降温中</string>
     <string name="cooling_2">散热</string>
-    <string name="cooling_the_battery">" · 正在为电池降温"</string>
     <string name="copy">复制</string>
     <string name="copy_diagnostics">复制诊断信息</string>
     <string name="copy_lights_diagnostics">复制灯光诊断信息</string>
@@ -270,6 +270,7 @@
     <string name="couldnt_change_bypass_charging">无法更改充电分离</string>
     <string name="couldnt_change_controller_layout">无法更改手柄风格</string>
     <string name="couldnt_change_do_not_disturb">无法更改勿扰模式</string>
+    <string name="couldnt_change_extra_dim">无法更改极暗</string>
     <string name="couldnt_change_fan_mode">无法更改风扇模式</string>
     <string name="couldnt_change_focus_mode">无法更改焦点模式</string>
     <string name="couldnt_change_home_lock">无法更改 Home 键防误按</string>
@@ -286,7 +287,9 @@
     <string name="couldnt_change_ultra_black">无法更改极黑模式</string>
     <string name="couldnt_change_wi_fi">无法更改 Wi-Fi</string>
     <string name="couldnt_clear_background_tasks">无法清除后台任务</string>
+    <string name="couldnt_close_background_apps">无法关闭后台应用。请查看“系统 &gt; 权限”。</string>
     <string name="couldnt_disconnect_screen_cast">无法断开投屏</string>
+    <string name="couldnt_disconnect_tailscale">无法断开 Tailscale</string>
     <string name="couldnt_open_recent_apps">无法打开最近应用</string>
     <string name="couldnt_open_the_keyboard">无法打开键盘</string>
     <string name="couldnt_open_x">无法打开%1$s</string>
@@ -330,7 +333,6 @@
     <string name="dark_stock">深色（原厂）</string>
     <string name="dark_theme">深色主题</string>
     <string name="dark_theme_with_battery_saver">省电模式的深色主题</string>
-    <string name="debug_tools">调试工具</string>
     <string name="decrease_remote_volume">降低远程音量</string>
     <string name="deep_orange">深橙</string>
     <string name="deep_purple">深紫</string>
@@ -347,6 +349,7 @@
     <string name="diagnostics">诊断</string>
     <string name="diagnostics_copied">诊断信息已复制。</string>
     <string name="diagnostics_copied_2">诊断信息已复制</string>
+    <string name="digital">数字</string>
     <string name="digital_only">仅数字</string>
     <string name="dim">变暗</string>
     <string name="dim_and_blur">变暗和模糊</string>
@@ -408,14 +411,15 @@
     <string name="export">导出</string>
     <string name="export_your_voimathor_settings_to_a_json">将所有设置保存到文件</string>
     <string name="exported_your_profiles">已导出你的配置</string>
+    <string name="extra_dim">极暗</string>
     <string name="fahrenheit">华氏度</string>
     <string name="fan">风扇</string>
     <string name="fan_2">风扇</string>
-    <string name="fan_3">风扇：</string>
     <string name="fan_and_sleep">风扇和睡眠</string>
     <string name="fan_control">风扇控制</string>
     <string name="fan_curve">风扇曲线</string>
     <string name="fan_stays_off_unless_the_thor_gets_hot_then">Thor 变热之前保持停转。</string>
+    <string name="fan_x">风扇：%1$s</string>
     <string name="fast">快</string>
     <string name="fill_the_gaps">填满空位</string>
     <string name="finding_audio_outputs">正在查找音频输出…</string>
@@ -443,10 +447,10 @@
     <string name="frame_time_graph">帧时间图</string>
     <string name="fredoka">Fredoka</string>
     <string name="free_software_under_the_gnu_gpl_version_3">自由软件，采用 GNU GPL 第 3 版许可</string>
+    <string name="free_up_space_then_check_now">请释放存储空间，然后点“立即检查”。</string>
     <string name="free_up_space_to_record">请先释放存储空间再录制</string>
     <string name="freezes_the_game_in_front_so_it_cant_keep">冻结前台游戏，使其无法让 Thor 保持唤醒。部分游戏可能不兼容。</string>
     <string name="from">开始时间</string>
-    <string name="from_x_x_of_3_hours_or_more_without">基于 %1$s 次未充电且超过 3 小时的睡眠，仅为估算。</string>
     <string name="full">已充满</string>
     <string name="full_changelog">完整更新日志</string>
     <string name="full_releases_only">仅完整版本。</string>
@@ -478,9 +482,17 @@
     <string name="hold_ayn">长按 AYN</string>
     <string name="hold_for">按住时长</string>
     <string name="hold_temp">温度</string>
+    <string name="hold_x">长按 %1$s</string>
     <string name="home">主屏幕键</string>
     <string name="home_2">主页</string>
+    <string name="home_app_on_the_bottom_screen">下屏主屏幕应用</string>
+    <string name="home_app_on_the_top_screen">上屏主屏幕应用</string>
+    <string name="home_screen">主屏幕</string>
     <string name="home_lock">Home 键防误按</string>
+    <string name="home_on_both_screens">双屏回到主屏幕</string>
+    <string name="home_on_the_bottom_screen">下屏回到主屏幕</string>
+    <string name="home_on_the_top_screen">上屏回到主屏幕</string>
+    <string name="home_shortcuts_open_it">由主屏幕键和主屏幕快捷方式打开。</string>
     <string name="how_does_the_breeze_feel">这风感觉怎么样？</string>
     <string name="hue">色相</string>
     <string name="ice">冰蓝</string>
@@ -488,8 +500,6 @@
     <string name="ill_take_the_bottom_bunk_you_take_the_top">我睡下铺，上铺归你！</string>
     <string name="ill_wait_right_here">我就在这儿等着。</string>
     <string name="im_waiting_for_root_if_its_stuck_restart">我在等 root。如果一直没反应，请重启 Thor。</string>
-    <string name="imported_1_setup">已导入 1 个配置</string>
-    <string name="imported_x_setups">已导入 %1$s 个配置</string>
     <string name="in_game_overlay">游戏内悬浮窗</string>
     <string name="in_game_quick_menu">游戏内快捷菜单</string>
     <string name="in_place_of_androids_keyboard">代替 Android 的键盘</string>
@@ -561,7 +571,7 @@
     <string name="lights">灯光</string>
     <string name="lights_need_root">无法更改灯光。请查看“系统 &gt; 权限”。</string>
     <string name="lights_off">灯光已关闭</string>
-    <string name="list_separator">、</string>
+    <string name="list_x_x">%1$s、%2$s</string>
     <string name="live_stats">实时数据</string>
     <string name="live_stream">直播</string>
     <string name="load">负载</string>
@@ -618,14 +628,16 @@
     <string name="needs_basicsync_3_19_or_newer_which_is_not">需要 BasicSync 3.19 或更高版本，目前未安装。</string>
     <string name="needs_basicsync_3_19_or_newer_x_is_installed">需要 BasicSync 3.19 或更高版本；目前安装的是%1$s。</string>
     <string name="needs_key_mapper_4_7_or_newer">需要 Key Mapper 4.7 或更高版本。</string>
+    <string name="needs_manage_power">需要开启“管理电源”</string>
     <string name="needs_root">需要 root</string>
     <string name="needs_system_access_see_system_permissions">需要系统权限，见“系统 &gt; 权限”</string>
+    <string name="needs_usage_access">需要使用情况访问权限</string>
     <string name="network_speed">网速</string>
     <string name="never">从不</string>
     <string name="new_profile">新建配置</string>
     <string name="next">下一首</string>
     <string name="next_fan_mode">下一个风扇模式</string>
-    <string name="next_power_mode">下一个性能模式</string>
+    <string name="next_power_mode">下一个电源模式</string>
     <string name="next_track">下一首</string>
     <string name="night_light">护眼模式</string>
     <string name="night_light_settings">护眼模式设置</string>
@@ -658,7 +670,7 @@
     <string name="not_checked_yet">尚未检查</string>
     <string name="not_connected">未连接</string>
     <string name="not_enough_data_yet">数据还不够</string>
-    <string name="not_in_the_7_day_average">" · 未计入 7 天平均值"</string>
+    <string name="not_enough_space">存储空间不足</string>
     <string name="not_installed">未安装</string>
     <string name="not_on_the_panel">不在面板上</string>
     <string name="not_plugged_in">未接电源</string>
@@ -666,6 +678,7 @@
     <string name="not_reported">未提供</string>
     <string name="not_saved_as_a_preset">未保存为预设</string>
     <string name="not_set">未设置</string>
+    <string name="not_while_charging_some_games_can_still">充电时无效。部分游戏仍可能超出上限。</string>
     <string name="nothing">无操作</string>
     <string name="nothing_to_import">没有可导入的内容</string>
     <string name="nothing_to_swap">没有可交换的内容</string>
@@ -674,14 +687,16 @@
     <string name="notifications">通知</string>
     <string name="now">当前</string>
     <string name="now_x_2">当前 %1$s</string>
-    <string name="now_x_target_x_running_x_x">当前 %1$s → 目标 %2$s，实际 %3$s%4$s</string>
+    <string name="now_x_target_x_running_x">当前 %1$s → 目标 %2$s，实际 %3$s</string>
+    <string name="now_x_target_x_running_x_cooling_the_battery">当前 %1$s → 目标 %2$s，实际 %3$s · 正在为电池降温</string>
     <string name="nunito">Nunito</string>
     <string name="off">关闭</string>
     <string name="off_2">关闭</string>
     <string name="off_another_sleep_app_is_installed">已关闭：安装了其他睡眠应用</string>
+    <string name="off_because_of_another_sound_app">已关闭：有其他音效应用</string>
+    <string name="not_working_turn_it_off_and_on">未能生效。请关闭后重新打开。</string>
     <string name="off_counts_every_frame_the_screen_draws">关闭后，游戏上方显示的内容也会计入。</string>
     <string name="off_in_debug_builds">调试版本中已关闭</string>
-    <string name="off_in_release_builds">正式版本中已关闭</string>
     <string name="off_the_thors_own_colours_apply">已关闭：使用 Thor 默认颜色</string>
     <string name="off_the_thors_own_settings_apply">关闭时使用 Thor 自带的设置</string>
     <string name="older_basicsync_stops_it_then_switches_to">这个旧版 BasicSync 会在睡眠时停止，之后切换为自动</string>
@@ -692,8 +707,6 @@
     <string name="on_shows_while_music_plays_only_spotifys">播放音乐时显示。通知中只会读取 Spotify 的，用于显示播放设备名称。</string>
     <string name="on_the_charger">已连接充电器</string>
     <string name="on_the_panel">已在面板上</string>
-    <string name="one_app">1 个应用</string>
-    <string name="one_app_stays">1 个应用留在原处</string>
     <string name="one_image_instead_of_two_when_capturing">截取两块屏幕时保存为一张图片，而不是两张。</string>
     <string name="one_line">单行</string>
     <string name="one_little_nap_ill_put_things_back_when_you">叫醒我时，我会把一切恢复原样。</string>
@@ -715,7 +728,6 @@
     <string name="opens_edit_panel_from_the_panel">在面板上显示打开“编辑面板”的按钮。</string>
     <string name="opens_on">打开时显示</string>
     <string name="opens_on_settings">打开时显示“设置”</string>
-    <string name="optional">（可选）</string>
     <string name="orange">橙</string>
     <string name="original">原始</string>
     <string name="other_device">其他设备</string>
@@ -727,7 +739,6 @@
     <string name="palettes">配色</string>
     <string name="panel_buttons">面板按钮</string>
     <string name="panel_helper">面板辅助程序</string>
-    <string name="panel_not_connected">，面板未连接</string>
     <string name="panel_photo">面板照片</string>
     <string name="paper">纸张</string>
     <string name="park_big_cores">让最快的核心休息</string>
@@ -759,15 +770,18 @@
     <string name="play">播放</string>
     <string name="play_or_pause">播放或暂停</string>
     <string name="playing_on_x">正在 %1$s 上播放</string>
-    <string name="point_x_x_x_x">第 %1$s 点：%2$s → %3$s%4$s</string>
+    <string name="point_x_x_x">第 %1$s 点：%2$s → %3$s</string>
+    <string name="point_x_x_x_shifted_x">第 %1$s 点：%2$s → %3$s（偏移后 %4$s%%）</string>
     <string name="port">接口</string>
     <string name="position">位置</string>
     <string name="position_preview">移动</string>
     <string name="power">功耗</string>
     <string name="power_2">电源</string>
     <string name="power_and_fan">电源和风扇</string>
-    <string name="power_and_lights">性能与灯光</string>
+    <string name="power_and_lights">电源与灯光</string>
     <string name="power_draw">功耗</string>
+    <string name="power_limit">功耗上限</string>
+    <string name="power_limit_x">功耗上限 %1$s</string>
     <string name="power_mode">电源模式</string>
     <string name="power_save">省电</string>
     <string name="power_works_on_the_ayn_thor_only_so_these">电源功能只能在 AYN Thor 上使用，这些控制在此设备上无效。</string>
@@ -776,6 +790,8 @@
     <string name="press">短按</string>
     <string name="press_a_button_or_several_together">按下一个或同时按下多个按键</string>
     <string name="press_ayn_twice">短按两次 AYN</string>
+    <string name="press_home_again">再按一次 Home 键</string>
+    <string name="press_home_twice_to_go_home">按两次 Home 键返回主屏幕</string>
     <string name="press_twice">短按两次</string>
     <string name="previous">上一首</string>
     <string name="previous_track">上一首</string>
@@ -855,6 +871,7 @@
     <string name="reset">重置</string>
     <string name="reset_all_settings">重置所有设置？</string>
     <string name="reset_start_fresh">重置并重新开始</string>
+    <string name="rest_the_fastest_core_x">让最快的核心休息 %1$s</string>
     <string name="restore_settings_from_a_saved_json_backup">从保存的文件恢复设置</string>
     <string name="retry">重试</string>
     <string name="right">右</string>
@@ -862,6 +879,8 @@
     <string name="roboto">Roboto</string>
     <string name="root_access">Root 权限</string>
     <string name="rows">行数</string>
+    <string name="switching_the_controls_needs_both_screens">切换操控需要两块屏幕都开启</string>
+    <string name="thats_the_one">就是这个键！</string>
     <string name="your_settings_stay_as_they_are">现有设置保持不变</string>
     <string name="start">开始</string>
     <string name="run_setup_again">重新运行设置向导</string>
@@ -881,6 +900,9 @@
     <string name="save_x">保存 %1$s</string>
     <string name="saved_as_x">已保存为“%1$s”</string>
     <string name="saved_last_x">已保存最近 %1$s</string>
+    <string name="saved_last_x_to_x_instead">已保存最近 %1$s。你的片段文件夹不可用，已保存到 %2$s</string>
+    <string name="saved_last_x_to_x_instead_without_sound">已保存最近 %1$s（没有声音）。你的片段文件夹不可用，已保存到 %2$s</string>
+    <string name="saved_last_x_without_sound">已保存最近 %1$s（没有声音）</string>
     <string name="saved_profile">已存配置</string>
     <string name="saved_profiles">已存配置</string>
     <string name="saves_1_gb_h_of_firmware_flash_writes">Thor 每小时会写入约 1 GB 这种日志，游戏用不到它。</string>
@@ -906,12 +928,11 @@
     <string name="search">搜索</string>
     <string name="set_up_both_screens_now_you_can_change_your">现在来设置两块屏幕。之后随时可以更改。</string>
     <string name="settings">设置</string>
-    <string name="settings_restored_save_folders_and_the">设置已恢复。备份不包含保存文件夹和面板壁纸。如果它们丢失，请在“截图录制”和“下屏 &gt; 外观”中重新选择。</string>
+    <string name="settings_restored_save_folders_and_the">设置已恢复。备份不包含保存文件夹和壁纸照片。如果它们丢失，请在“截图录制”和“下屏 &gt; 外观”中重新选择。</string>
     <string name="settings_this_thors_state_and_recent_events">包含设置、这台 Thor 的状态和最近的事件，不含个人数据</string>
     <string name="shade">明度</string>
     <string name="shh_i_can_hear_my_whiskers">嘘……我能听见自己的胡须声。</string>
     <string name="shift_curve">整条曲线调快或调慢</string>
-    <string name="shifted_x">（偏移后 %1$s%%）</string>
     <string name="shortcuts">快捷方式</string>
     <string name="shortcuts_need_root_access_and_the_root">快捷方式暂时无法使用。请查看“系统 &gt; 权限”。</string>
     <string name="shorter_than_3_hours_so_it_does_not_count">不足 3 小时，因此不计入平均值。</string>
@@ -1013,12 +1034,8 @@
     <string name="system_theme">系统主题</string>
     <string name="system_vibration">系统振动</string>
     <string name="system_vibration_2">系统振动</string>
-    <string name="t_1_game">1 个游戏</string>
-    <string name="t_1_game_has_its_own_settings">1 个游戏有专属设置。</string>
     <string name="t_1_hour">1 小时</string>
     <string name="t_1_low" formatted="false">1% 低帧</string>
-    <string name="t_1_page">1 页</string>
-    <string name="t_1_saved">已保存 1 个</string>
     <string name="t_60_hz">60 Hz</string>
     <string name="t_60_hz_mode">60 Hz 模式</string>
     <string name="t_80_charge_limit" formatted="false">80% 充电限制</string>
@@ -1029,7 +1046,10 @@
     <string name="t_static">常亮</string>
     <string name="t_switch">切换</string>
     <string name="t_when">时间</string>
+    <string name="tailscale">Tailscale</string>
+    <string name="tailscale_didnt_connect">Tailscale 未能连接。请打开它，看看是否需要登录。</string>
     <string name="tailscale_is_not_installed">未安装 Tailscale。</string>
+    <string name="tailscale_needs_root_which_is_not">无法更改 Tailscale。请查看“系统 &gt; 权限”。</string>
     <string name="take_a_screenshot">截图</string>
     <string name="tap_a_text_field">点按文本框</string>
     <string name="tap_a_tile_to_add_it_to_page">点按磁贴，添加到页面</string>
@@ -1070,7 +1090,7 @@
     <string name="the_quick_menu_opens_in_a_game">快捷菜单只能在游戏中打开</string>
     <string name="the_recording_could_not_be_finished_and_may">录制未能正常完成，可能无法播放</string>
     <string name="the_release_is_signed_with_a_different_key">此版本使用了不同的签名密钥</string>
-    <string name="the_root_helper_is_not_running">性能控制已停止</string>
+    <string name="the_root_helper_is_not_running">电源控制已停止</string>
     <string name="the_screen_recorder_didnt_start_turn_replay">屏幕录制器未启动。请关闭回放再重新开启；如果仍然失败，请重启 Thor。</string>
     <string name="the_stick_lights_settings_and_what_the">摇杆灯的设置和硬件报告的状态</string>
     <string name="the_switch_didnt_go_through_try_again">切换未成功，请重试。</string>
@@ -1093,7 +1113,6 @@
     <string name="this_file_is_too_large_to_hold_profiles">文件太大，不可能是配置文件</string>
     <string name="this_file_isnt_a_valid_voimathor_backup">此文件不是有效的 Voimathor 备份。</string>
     <string name="this_game">此游戏</string>
-    <string name="this_is_a_debug_build_the_debug_receiver">这是调试版本：调试接收器会响应 adb 广播</string>
     <string name="this_is_the_test_version_for_the_thor_lite">这是 Thor Lite 的测试版本</string>
     <string name="this_profile">此配置</string>
     <string name="this_resets_your_panel_layout_look_power">这会重置面板布局和外观、电源、风扇和各游戏的配置、睡眠、灯光以及回放设置，然后回到设置向导。</string>
@@ -1143,7 +1162,7 @@
     <string name="turn_off_bottom_screen">关闭下屏</string>
     <string name="turn_off_displays">关闭屏幕</string>
     <string name="turn_off_force_selinux_in_the_thors_settings">请在 Thor 的设置中关闭“强制 SELinux”</string>
-    <string name="turn_off_location">关闭定位</string>
+    <string name="turn_off_location">关闭位置信息</string>
     <string name="turn_off_the_built_in_controller">关闭内置手柄？</string>
     <string name="turn_off_wi_fi">关闭 Wi-Fi</string>
     <string name="turn_on_allow_remote_control_in_basicsync">请先在 BasicSync 中开启“Allow remote control”。</string>
@@ -1163,6 +1182,7 @@
     <string name="ultra_black">极黑模式</string>
     <string name="unavailable">不可用</string>
     <string name="undo">撤销</string>
+    <string name="unmute">取消静音</string>
     <string name="uninstall_it_to_let_voimathor_manage_sleep">卸载后才能让 Voimathor 管理睡眠</string>
     <string name="unknown">未知</string>
     <string name="unknown_folder">未知文件夹</string>
@@ -1184,9 +1204,7 @@
     <string name="use_the_d_pad_to_move_and_a_to_choose_or">用方向键移动，按 %1$s 选择，按 Start 继续，也可以直接触摸屏幕。</string>
     <string name="use_this_panel_for_the_ayn_button">用 AYN 键打开此面板</string>
     <string name="use_this_panel_for_the_ayn_button_first">请先开启“用 AYN 键打开此面板”。</string>
-    <string name="use_up_to_x_buttons">最多使用 %1$s 个按键。</string>
     <string name="use_voimathor_for_the_ayn_button">用 AYN 键打开 Voimathor</string>
-    <string name="used_x">，消耗 %1$s</string>
     <string name="version">版本</string>
     <string name="version_x">版本 %1$s</string>
     <string name="version_x_available">版本 %1$s 可用</string>
@@ -1199,6 +1217,7 @@
     <string name="voimathor_blue">Voimathor 蓝</string>
     <string name="voimathor_cant_save_to_that_folder_pick">Voimathor 无法保存到该文件夹，请选择其他文件夹。</string>
     <string name="voimathor_closes_and_opens_again_in_a_few">Voimathor 会关闭，几秒后重新打开。你的设置会保留。</string>
+    <string name="voimathor_closes_and_opens_again_with_a_copy">Voimathor 会关闭，几秒后重新打开。你的设置会保留。会先保存一份设置副本。</string>
     <string name="voimathor_couldnt_find_this_thors_light">Voimathor 找不到这台 Thor 的灯光设置。请先在 Thor 自带的设置中更改一次摇杆灯的颜色和亮度，然后重启 Voimathor。</string>
     <string name="voimathor_doesnt_change_the_thor_lites">Voimathor 不会更改 Thor Lite 的电源和风扇。这些功能尚未在 Lite 上测试过，请使用 Thor 自带的模式和风扇设置。</string>
     <string name="voimathor_keyboard">Voimathor 键盘</string>
@@ -1209,7 +1228,7 @@
     <string name="volume">音量</string>
     <string name="volume_down">降低音量</string>
     <string name="volume_up">提高音量</string>
-    <string name="waiting_for_notification_access_only">需要通知访问权限。只会读取 Spotify 的通知，用于显示播放设备名称。</string>
+    <string name="waiting_for_notification_access_only">需要通知使用权。只会读取 Spotify 的通知，用于显示播放设备名称。</string>
     <string name="wake">唤醒</string>
     <string name="wallpaper">壁纸</string>
     <string name="wallpaper_coast">海岸</string>
@@ -1252,7 +1271,6 @@
     <string name="wireless_debugging_on">无线调试已开启</string>
     <string name="wireless_debugging_on_port_x">无线调试已开启：端口 %1$s</string>
     <string name="wireless_debugging_on_x_x">无线调试已开启：%1$s:%2$s</string>
-    <string name="without_sound">（没有声音）</string>
     <string name="woke_with_the_lid_closed">合盖时被唤醒</string>
     <string name="woken_by_a_button">由按键唤醒</string>
     <string name="woken_by_opening_the_lid">打开盖子时唤醒</string>
@@ -1262,19 +1280,15 @@
     <string name="worn">损耗较大</string>
     <string name="write_secure_settings">写入安全设置</string>
     <string name="written_since_setup">累计写入量</string>
-    <string name="x_allowed">已允许 %1$s 项</string>
     <string name="x_an_hour">每小时 %1$s</string>
-    <string name="x_apps">%1$d 个应用</string>
-    <string name="x_apps_stay">%1$s 个应用留在原处</string>
+    <string name="x_an_hour_not_in_the_7_day_average">每小时 %1$s · 未计入 7 天平均值</string>
+    <string name="x_and_x">%1$s和%2$s</string>
     <string name="x_curve">%1$s曲线</string>
     <string name="x_d_x_h">%1$s 天 %2$s 小时</string>
-    <string name="x_days_ago">%1$s 天前</string>
     <string name="x_dropped">丢弃 %1$s</string>
     <string name="x_for_x">%1$s，持续 %2$s</string>
     <string name="x_from_full">满电可待机 %1$s</string>
     <string name="x_from_now">当前可待机 %1$s</string>
-    <string name="x_games">%1$s 个游戏</string>
-    <string name="x_games_have_their_own_settings">%1$s 个游戏有专属设置。</string>
     <string name="x_h_ago">%1$s 小时前</string>
     <string name="x_h_x_min">%1$s 小时 %2$s 分钟</string>
     <string name="x_how_do_i_look">%1$s！我看起来怎么样？</string>
@@ -1285,7 +1299,6 @@
     <string name="x_is_on">%1$s：开</string>
     <string name="x_left">剩余 %1$s</string>
     <string name="x_left_2">%1$s（左）</string>
-    <string name="x_mah">（%1$s mAh）</string>
     <string name="x_mah_an_hour">每小时 %1$s mAh</string>
     <string name="x_min">%1$s 分钟</string>
     <string name="x_min_ago">%1$s 分钟前</string>
@@ -1296,32 +1309,27 @@
     <string name="x_of_its_design_capacity">设计容量的 %1$s</string>
     <string name="x_of_the_time">占 %1$s 的时间</string>
     <string name="x_of_x">%1$s / %2$s</string>
-    <string name="x_on">已启用 %1$s 个</string>
-    <string name="x_optional_to_allow">还可允许 %1$s 项可选权限</string>
-    <string name="x_pages">%1$s 页</string>
+    <string name="x_on_x">%1$s，共 %2$s</string>
+    <string name="x_on_x_panel_not_connected">%1$s，共 %2$s，面板未连接</string>
+    <string name="x_optional">%1$s（可选）</string>
     <string name="x_rendered">实际渲染 %1$s</string>
-    <string name="x_required_to_allow">%1$s 项待允许</string>
     <string name="x_right">%1$s（右）</string>
     <string name="x_s">%1$s 秒</string>
-    <string name="x_saved">已保存 %1$s 个</string>
     <string name="x_stick_x">%1$s摇杆%2$s</string>
-    <string name="x_still_to_allow">还有 %1$s 项未允许</string>
     <string name="x_tile">%1$s磁贴</string>
-    <string name="x_tiles_on">"%1$s 个磁贴，共 "</string>
-    <string name="x_times_sent_back_to_sleep">%1$s 次，已重新进入睡眠</string>
     <string name="x_to_x">%1$s 至 %2$s</string>
     <string name="x_to_x_an_hour">每小时 %1$s 至 %2$s</string>
     <string name="x_to_x_used">已使用 %1$s%% 至 %2$s</string>
+    <string name="x_to_x_used_x">%1$s 至 %2$s，消耗 %3$s</string>
+    <string name="x_to_x_used_x_x_mah">%1$s 至 %2$s，消耗 %3$s（%4$s mAh）</string>
+    <string name="x_to_x_x_mah">%1$s 至 %2$s（%3$s mAh）</string>
     <string name="x_used">耗电 %1$s</string>
-    <string name="x_x_more_press_to_show_all">%1$s\n还有 %2$s 项，点按显示全部。</string>
     <string name="xbox_abxy">Xbox（ABXY）</string>
     <string name="yellow">黄</string>
     <string name="you_can_turn_it_back_on_by_tapping">点按下屏上的“手柄风格”可重新开启。</string>
-    <string name="you_have_x_of_your_own_delete_one_under_all">你已有 %1$s 个自己的预设。请先在“所有预设”中删除一个。</string>
     <string name="you_may_lose_unsaved_work_apps_playing">未保存的内容可能会丢失。正在播放音乐或下载文件的应用如果使用前台服务，则会保持打开。</string>
     <string name="your_android_permissions_and_saved">Android 权限和已保存的截图、回放会保留。</string>
     <string name="your_bottom_panel">你的下屏面板</string>
-    <string name="your_clip_folder_isnt_available_so_it_went">。你的片段文件夹不可用，已保存到 %1$s</string>
     <string name="your_games">你的游戏</string>
     <string name="your_own_speed">自选转速</string>
     <string name="your_panel">你的面板</string>
@@ -1330,4 +1338,67 @@
     <string name="your_sticks_change_as_you_pick">摇杆灯会随你的选择即时变化。</string>
     <string name="youre_all_set">全部就绪！</string>
     <string name="yours_x_of_x">我的预设 · %1$s / %2$s</string>
+    <plurals name="apps">
+        <item quantity="other">%1$d 个应用</item>
+    </plurals>
+    <plurals name="apps_stay">
+        <item quantity="other">%1$d 个应用留在原处</item>
+    </plurals>
+    <plurals name="background_apps_closed">
+        <item quantity="other">已关闭 %1$d 个后台应用（可用 %2$s）</item>
+    </plurals>
+    <plurals name="background_tasks_cleared">
+        <item quantity="other">已清除 %1$d 个后台任务</item>
+    </plurals>
+    <plurals name="days_ago">
+        <item quantity="other">%1$d 天前</item>
+    </plurals>
+    <plurals name="from_sleeps_of_3_hours_or_more">
+        <item quantity="other">基于 %1$d 次未充电且超过 3 小时的睡眠，仅为估算。</item>
+    </plurals>
+    <plurals name="games">
+        <item quantity="other">%1$d 个游戏</item>
+    </plurals>
+    <plurals name="games_have_their_own_settings">
+        <item quantity="other">%1$d 个游戏有专属设置。</item>
+    </plurals>
+    <plurals name="more_steps">
+        <item quantity="other">%2$s\n还有 %1$d 项，点按显示全部。</item>
+    </plurals>
+    <plurals name="own_presets_full">
+        <item quantity="other">你已有 %1$d 个自己的预设。请先在“所有预设”中删除一个。</item>
+    </plurals>
+    <plurals name="pages">
+        <item quantity="other">%1$d 页</item>
+    </plurals>
+    <plurals name="permissions_allowed">
+        <item quantity="other">已允许 %1$d 项</item>
+    </plurals>
+    <plurals name="permissions_optional">
+        <item quantity="other">还可允许 %1$d 项可选权限</item>
+    </plurals>
+    <plurals name="permissions_required">
+        <item quantity="other">%1$d 项待允许</item>
+    </plurals>
+    <plurals name="permissions_still_to_allow">
+        <item quantity="other">还有 %1$d 项未允许</item>
+    </plurals>
+    <plurals name="profiles_imported">
+        <item quantity="other">已导入 %1$d 个配置</item>
+    </plurals>
+    <plurals name="profiles_saved">
+        <item quantity="other">已保存 %1$d 个</item>
+    </plurals>
+    <plurals name="tiles">
+        <item quantity="other">%1$d 个磁贴</item>
+    </plurals>
+    <plurals name="tiles_chosen">
+        <item quantity="other">已启用 %1$d 个</item>
+    </plurals>
+    <plurals name="times_sent_back_to_sleep">
+        <item quantity="other">%1$d 次，已重新进入睡眠</item>
+    </plurals>
+    <plurals name="use_up_to_buttons">
+        <item quantity="other">最多使用 %1$d 个按键。</item>
+    </plurals>
 </resources>

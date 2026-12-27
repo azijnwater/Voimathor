@@ -23,7 +23,7 @@ import java.nio.FloatBuffer
  * Hardware-accelerated video stitcher used only when a [ClipPlan] spans multiple video formats
  * (e.g. 720p60 segments followed by 1080p60 segments after a live setting change).
  *
- * Each piece is decoded to an OES [SurfaceTexture] and rendered via OpenGL ES 2.0 into a single
+ * Each run of pieces with the same format is decoded to an OES [SurfaceTexture] and rendered via OpenGL ES 2.0 into a single
  * target-resolution H.264 encoder, producing one consistent video track with valid SPS/PPS and
  * strictly monotonic timestamps.
  */
@@ -133,9 +133,9 @@ internal object VideoStitcher {
 
             val pipeline = EglPipeline(encoderSurface, targetW, targetH).also { egl = it }
 
-            for (piece in plan.pieces) {
-                decodePiece(
-                    piece = piece,
+            for (run in plan.videoRuns) {
+                decodeRun(
+                    run = run,
                     startUs = plan.startUs,
                     endUs = plan.endUs,
                     pipeline = pipeline,
@@ -158,15 +158,16 @@ internal object VideoStitcher {
         }
     }
 
-    private fun decodePiece(
-        piece: ClipPlan.Piece,
+    private fun decodeRun(
+        run: List<ClipPlan.Piece>,
         startUs: Long,
         endUs: Long,
         pipeline: EglPipeline,
         onFrameRendered: (relPtsUs: Long) -> Unit,
         onPollEncoder: () -> Unit,
     ) {
-        val decoder = MediaCodec.createDecoderByType(piece.videoFormat.mime)
+        val videoFormat = run.first().videoFormat
+        val decoder = MediaCodec.createDecoderByType(videoFormat.mime)
         val decInfo = MediaCodec.BufferInfo()
         val deadline = NoProgressDeadline()
 
@@ -200,16 +201,16 @@ internal object VideoStitcher {
         }
 
         try {
-            val decFmt = MediaFormat.createVideoFormat(piece.videoFormat.mime, piece.videoFormat.width, piece.videoFormat.height)
-            piece.videoFormat.csd.forEachIndexed { i, bytes ->
+            val decFmt = MediaFormat.createVideoFormat(videoFormat.mime, videoFormat.width, videoFormat.height)
+            videoFormat.csd.forEachIndexed { i, bytes ->
                 decFmt.setByteBuffer("csd-$i", ByteBuffer.wrap(bytes))
             }
             decoder.configure(decFmt, pipeline.decoderSurface, null, 0)
             decoder.start()
 
             val scratch = RecordCodec.SampleScratch()
-            piece.forEachSampleRaw(startUs, endUs, scratch, trackFilter = Track.VIDEO) { track, ptsUs, key, data, size ->
-                if (track != Track.VIDEO) return@forEachSampleRaw
+            fun decode(track: Track, ptsUs: Long, key: Boolean, data: ByteArray, size: Int) {
+                if (track != Track.VIDEO) return
                 var queued = false
                 deadline.noteProgress()
                 while (!queued) {
@@ -233,7 +234,9 @@ internal object VideoStitcher {
                 }
             }
 
-            // Signal EOS to decoder and flush remaining frames for this piece.
+            for (piece in run) piece.forEachSampleRaw(startUs, endUs, scratch, trackFilter = Track.VIDEO, block = ::decode)
+
+            // Signal EOS to decoder and flush remaining frames for this run.
             deadline.noteProgress()
             while (true) {
                 val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)

@@ -44,13 +44,6 @@ class PanelLayoutStore(
         return next
     }
 
-    /** Restores default layout settings. */
-    fun reset(): PanelLayout {
-        val defaults = PanelLayout()
-        set(defaults)
-        return defaults
-    }
-
     /** Clears both device-protected and legacy credential-protected layout stores and emits defaults. */
     fun clearAll(context: Context): PanelLayout {
         val app = context.applicationContext

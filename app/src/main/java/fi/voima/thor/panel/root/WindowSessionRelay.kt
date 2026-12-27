@@ -7,7 +7,8 @@ import android.util.Log
 
 /**
  * Both ends of [WorkerProtocol.TX_WINDOW_SESSION_TRANSACT], which lets the app add a type 2021 window: the app
- * hands an IWindowSession transaction to the UID 0 worker, which sends it to the session as root.
+ * hands an IWindowSession transaction to a UID 0 process, the root helper ([HelperWindowRelay]) or the worker, which
+ * sends it to the session as root.
  *
  * The parcels are copied live with [Parcel.appendFrom]: an add carries the IWindow Binder and its reply an
  * InputChannel fd, and [Parcel.marshall] refuses parcels holding either.
@@ -18,6 +19,20 @@ import android.util.Log
 internal object WindowSessionRelay {
     private const val TAG = "WindowSessionRelay"
     const val SESSION_DESCRIPTOR = "android.view.IWindowSession"
+
+    /** The transactions that add a window, the only ones relayed. Readable in a root process only, and empty elsewhere. */
+    val addCodes: Set<Int> by lazy {
+        val codes = mutableSetOf<Int>()
+        runCatching {
+            for (field in Class.forName("android.view.IWindowSession\$Stub").declaredFields) {
+                if (field.name.startsWith("TRANSACTION_addToDisplay")) {
+                    field.isAccessible = true
+                    codes += field.getInt(null)
+                }
+            }
+        }
+        codes
+    }
 
     /**
      * App side. True when the worker delivered the transaction and [reply] holds the session's reply, false

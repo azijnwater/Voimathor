@@ -1,6 +1,7 @@
 package fi.voima.thor.sleep
 
 import fi.voima.thor.R
+import fi.voima.thor.core.Words
 import fi.voima.thor.core.str
 import fi.voima.thor.ui.percent
 import android.content.Context
@@ -36,11 +37,11 @@ class SleepConditions(
     private val battery: () -> BatteryReading,
     private val minuteOfDay: () -> Int = { LocalTime.now().let { it.hour * 60 + it.minute } },
 ) {
-    /** Why sleep must not run now, one reason per failed condition. Empty means go. */
-    fun failures(): List<String> {
+    /** Why sleep must not run now, one reason per failed condition, in English for the log. Empty means go. */
+    fun failures(): List<String> = Words.inEnglish {
         val s = settings()
         val reading by lazy(battery)
-        return buildList {
+        buildList {
             if (s.batteryCondition) {
                 val p = reading.percent
                 if (p == null) add(str(R.string.battery_level_unknown_needs_below_x, percent(s.batteryBelow)))

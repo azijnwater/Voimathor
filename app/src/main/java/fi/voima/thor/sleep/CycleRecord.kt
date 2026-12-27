@@ -1,11 +1,12 @@
 package fi.voima.thor.sleep
 
+import fi.voima.thor.core.listed
 import fi.voima.thor.core.str
 import fi.voima.thor.R
 import android.content.Context
 import android.content.SharedPreferences
 
-/** What sleep can change and give back. Restore runs in [restoreOrder]; apps are given back after the radios. */
+/** What sleep can change and give back. [SleepCycle] decides the order of giving back. */
 enum class Item(val label: String) {
     GAME("Paused game"),
     APPS("Paused apps"),
@@ -34,11 +35,11 @@ enum class Item(val label: String) {
         fun labels(items: List<Item>) = items.map { it.label }.distinct().joinToString(", ")
 
         /** [labels] in the player's language, for the Sleep page. */
-        fun shown(items: List<Item>) = items.map { item ->
+        fun shown(items: List<Item>) = listed(items.map { item ->
             when (item) {
                 GAME -> str(R.string.paused_game)
                 APPS -> str(R.string.paused_apps)
-                BATTERY_SAVER -> str(R.string.battery_saver)
+                BATTERY_SAVER -> str(R.string.androids_battery_saver)
                 SAVER_THEME -> str(R.string.dark_theme_with_battery_saver)
                 BLUETOOTH -> str(R.string.bluetooth)
                 LOCATION -> str(R.string.location)
@@ -48,7 +49,7 @@ enum class Item(val label: String) {
                 CHARGING_SEPARATION -> str(R.string.direct_power_supply)
                 else -> item.label
             }
-        }.distinct().joinToString(str(R.string.list_separator))
+        }.distinct())
     }
 }
 

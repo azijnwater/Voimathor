@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="update_problems">
+        <item>GitHub 返回了 %1$s。</item>
+        <item>下载服务器返回了 %1$s。</item>
+        <item>无法保存下载的文件。</item>
+        <item>无法打开 Android 的安装程序。</item>
+    </string-array>
+</resources>

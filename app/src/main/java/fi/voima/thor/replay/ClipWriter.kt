@@ -5,6 +5,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.StatFs
 import android.util.Log
 import android.system.Os
 import android.system.OsConstants
@@ -27,13 +28,15 @@ object ClipWriter {
     data class SaveResult(val folder: String, val audioOmitted: Boolean = false)
 
     /** Muxes [plan] into [output] and commits it; aborts it (deleting the file) on failure. */
-    fun save(context: Context, plan: ClipPlan, output: CaptureOutput): SaveResult {
+    fun save(context: Context, plan: ClipPlan, output: CaptureOutput, freeOn: (FileDescriptor) -> Long? = ::freeBytes): SaveResult {
         try {
             val start = System.nanoTime()
             val fd = output.pfd.fileDescriptor
             val audioOmitted = if (seekable(fd)) {
+                freeOn(fd)?.let { requireSpace(plan, it) }
                 mux(plan, fd)
             } else {
+                requireSpace(plan, StatFs(context.cacheDir.path).availableBytes)
                 // MediaMuxer seeks back to write the index; a provider that hands out a pipe gets a finished copy.
                 val temp = File.createTempFile("clip", ".mp4", context.cacheDir)
                 try {
@@ -53,6 +56,25 @@ object ClipWriter {
             throw t
         }
     }
+
+    /** Removes copies a killed process left in [cacheDir]. Not while a save runs: it would take the one being written. */
+    fun removeLeftOvers(cacheDir: File) {
+        cacheDir.listFiles { f -> f.name.startsWith("clip") && f.name.endsWith(".mp4") }?.forEach { it.delete() }
+    }
+
+    /**
+     * Throws when [free] bytes surely can't hold [plan]'s clip. Its pictures are copied as they are. Raw sound becomes
+     * about a tenth, so it isn't counted, and neither is a clip whose pictures are encoded again.
+     */
+    internal fun requireSpace(plan: ClipPlan, free: Long) {
+        if (plan.needsVideoTranscode) return
+        val rawAudio = plan.pieces.mapNotNull { it.audioFormat }.filter { it.isRawPcm }.maxOfOrNull { it.sampleRate * it.channels * 2L } ?: 0L
+        val least = plan.pieces.sumOf { it.to - it.from } - plan.durationUs * rawAudio / 1_000_000
+        if (free < least) throw IOException("the clip takes at least $least bytes, $free are free")
+    }
+
+    /** What is free where [fd]'s file is, or null when that can't be read. */
+    private fun freeBytes(fd: FileDescriptor): Long? = runCatching { Os.fstatvfs(fd) }.getOrNull()?.let { it.f_bavail * it.f_frsize }
 
     private fun seekable(fd: FileDescriptor): Boolean =
         runCatching { Os.lseek(fd, 0, OsConstants.SEEK_CUR) }.isSuccess

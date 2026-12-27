@@ -5,6 +5,7 @@ import fi.voima.thor.replay.CaptureFailure
 import fi.voima.thor.replay.ReplayAudio
 import fi.voima.thor.replay.Track
 import fi.voima.thor.replay.TrackFormat
+import fi.voima.thor.waitUntil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -63,7 +64,7 @@ class CaptureLoopsTest {
     }
 
     @Test fun anErrorWhileRunningSendsEncoderAndCallsTheStopHook() {
-        val encoder = FakeEncoder()
+        val encoder = FakeEncoder(FakeClock())
         val sink = RecordingSink()
         val stopped = CountDownLatch(1)
         val capture = VideoCapture(FakeVideoPlatform(encoder), args, sink, onStop = { stopped.countDown() })
@@ -81,16 +82,13 @@ class CaptureLoopsTest {
         val stopped = CountDownLatch(1)
         val capture = VideoCapture(FakeVideoPlatform(encoder), args, sink, onStop = { stopped.countDown() }, nowNs = clock.now)
         assertNull(capture.start())
-        val deadline = System.currentTimeMillis() + 2_000
-        while (clock.ns < 12_000_000_000L && System.currentTimeMillis() < deadline) Thread.sleep(5)
-        assertTrue("fake clock should have advanced past 12 s", clock.ns >= 12_000_000_000L)
+        waitUntil("the fake clock to pass 12 s") { clock.ns >= 12_000_000_000L }
         assertFalse(stopped.await(50, TimeUnit.MILLISECONDS))
         assertTrue(sink.failures.isEmpty())
         assertEquals("static/off screen must not wake codec with keyframe IPCs", 0, encoder.keyframeRequests)
         // Screen moves / wakes up again: a new keyframe flows to the sink.
         synchronized(encoder.outputs) { encoder.outputs += buffer(1, 13_000_000L, key = true) }
-        val resumeDeadline = System.currentTimeMillis() + 2_000
-        while (synchronized(sink) { sink.samples.isEmpty() } && System.currentTimeMillis() < resumeDeadline) Thread.sleep(5)
+        waitUntil("a sample") { synchronized(sink) { sink.samples.isNotEmpty() } }
         assertEquals(listOf(13_000_000L), synchronized(sink) { sink.samples.map { it.ptsUs } })
         assertTrue(synchronized(sink) { sink.failures.isEmpty() })
         capture.stop()
@@ -124,10 +122,14 @@ class CaptureLoopsTest {
     }
 
     @Test fun aStopEndsTheLoopWithinOneTimeout() {
-        val loop = DrainLoop(Track.VIDEO, FakeEncoder(), RecordingSink(), System::nanoTime)
+        val waiting = CountDownLatch(1)
+        val encoder = object : FakeEncoder() {
+            override fun dequeueOutput(timeoutUs: Long) = waiting.countDown().let { super.dequeueOutput(timeoutUs) }
+        }
+        val loop = DrainLoop(Track.VIDEO, encoder, RecordingSink(), System::nanoTime)
         var result: Throwable? = IllegalStateException("not finished")
         val thread = Thread { result = loop.run() }.apply { start() }
-        Thread.sleep(150)
+        assertTrue(waiting.await(5, TimeUnit.SECONDS))
         val stoppedAt = System.nanoTime()
         loop.stop()
         thread.join(1_000)
@@ -153,7 +155,7 @@ class CaptureLoopsTest {
 
     @Test fun stopDestroysTheDisplayBeforeTheEncoderAndTwiceIsHarmless() {
         val events = mutableListOf<String>()
-        val encoder = FakeEncoder(events = events)
+        val encoder = FakeEncoder(FakeClock(), events = events)
         val capture = VideoCapture(FakeVideoPlatform(encoder, events = events), args, RecordingSink(), {})
         assertNull(capture.start())
         capture.stop()
@@ -280,6 +282,33 @@ class CaptureLoopsTest {
         capture.stop()
     }
 
+    @Test fun gameSoundThatPiledUpWhileTheMicOpenedIsThrownAway() {
+        val clock = FakeClock()
+        lateinit var game: LiveSource
+        lateinit var mic: LiveSource
+        val platform = object : AudioPlatform {
+            override fun openLoopback() = LiveSource(clock).also { game = it }
+            override fun openMic(): PcmSource {
+                clock.ns += 300_000_000
+                return LiveSource(clock).also { mic = it }
+            }
+        }
+        val sink = RecordingSink()
+        val capture = AudioCapture(platform, withMic = true, sink, clock.now, clock.sleep)
+        assertTrue(capture.start())
+        waitUntil("some sound") { sink.samples.size >= 3 }
+        capture.stop()
+        // Each step reads the microphone and then the game, and both parts were recorded at the same time.
+        assertEquals(mic.readStartsUs, game.readStartsUs.takeLast(mic.readStartsUs.size))
+    }
+
+    @Test fun gameSoundThatBreaksAtTheStartDoesNotStopTheStart() {
+        val game = FakeSource().apply { error = IllegalStateException("no sound") }
+        val capture = AudioCapture(FakeAudioPlatform(game, FakeSource()), withMic = true, RecordingSink(), sleepNs = { Thread.sleep(1) })
+        assertTrue(capture.start())
+        capture.stop()
+    }
+
     @Test fun withoutTheMicOptionTheMicIsNeverOpened() {
         val platform = FakeAudioPlatform(FakeSource(), FakeSource())
         val capture = AudioCapture(platform, withMic = false, RecordingSink(), sleepNs = { Thread.sleep(1) })
@@ -365,16 +394,11 @@ class CaptureLoopsTest {
 
         assertTrue(capture.start())
 
-        val sampleDeadline = System.currentTimeMillis() + 2_000
-        while (synchronized(sink) { sink.samples.isEmpty() } && System.currentTimeMillis() < sampleDeadline) {
-            Thread.sleep(5)
-        }
+        waitUntil("a sample") { synchronized(sink) { sink.samples.isNotEmpty() } }
         assertTrue(synchronized(sink) { sink.formats.singleOrNull()?.second?.isRawPcm == true })
-        assertTrue(synchronized(sink) { sink.samples.isNotEmpty() })
 
         loopback.error = IllegalStateException("loopback died")
-        val closeDeadline = System.currentTimeMillis() + 2_000
-        while (events.isEmpty() && System.currentTimeMillis() < closeDeadline) Thread.sleep(5)
+        waitUntil("the source to close") { events.isNotEmpty() }
         assertEquals(listOf("loopback closed"), events)
         assertTrue(sink.failures.isEmpty())
         capture.stop()

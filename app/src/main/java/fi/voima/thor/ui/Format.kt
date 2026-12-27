@@ -18,8 +18,6 @@ fun appLabel(context: android.content.Context, pkg: String?): String {
 
 fun fmt1(v: Double): String = String.format(Locale.US, "%.1f", v)
 
-fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)
-
 fun percent(v: Int): String = "$v%"
 
 fun percent(v: Double, decimals: Int = 1): String = "${decimal(v, decimals)}%"

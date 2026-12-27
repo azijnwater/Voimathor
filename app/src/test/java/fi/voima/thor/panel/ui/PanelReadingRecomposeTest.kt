@@ -8,6 +8,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import fi.voima.thor.panel.controls.TelemetrySnapshot
+import fi.voima.thor.panel.host.LightDot
+import fi.voima.thor.panel.host.LightsPanelState
 import fi.voima.thor.panel.model.PanelTile
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -96,6 +98,33 @@ class PanelReadingRecomposeTest {
         assertStill("GaugesCard", "FpsRefreshCard")
         change(state.value.copy(activeTab = 1, telemetry = TelemetrySnapshot(ramUsedGb = 5.5f, ramTotalGb = 16f)))
         rule.onNodeWithText("5.50", useUnmergedTree = true).assertExists()
+    }
+
+    @Test fun aBrightnessSliderChangeLeavesOtherCardsAlone() {
+        change(state.value.copy(activeTab = 0))
+        change(state.value.copy(topBrightness = 72, isDualBrightnessActive = false))
+        assertRan("BrightnessCard")
+        assertStill("PanelScreen", "PanelPage", "ScreenModesCard", "VolumeCard", "QuickTogglesCard", "PanelStatusBar", "PanelNavBar")
+    }
+
+    @Test fun aVolumeSliderChangeLeavesOtherCardsAlone() {
+        change(state.value.copy(activeTab = 0))
+        change(state.value.copy(dualVolume = 83, topVolume = 83, bottomVolume = 83, isDualVolumeActive = true))
+        assertRan("VolumeCard")
+        assertStill("PanelScreen", "PanelPage", "ScreenModesCard", "BrightnessCard", "QuickTogglesCard", "PanelStatusBar", "PanelNavBar")
+    }
+
+    @Test fun fanAndLightsDialogSlidersLeaveThePanelBehindThemAlone() {
+        change(state.value.copy(activeDialog = PanelDialog.FanControl, fanMode = 6, customFanSpeed = 65))
+        change(state.value.copy(customFanSpeed = 80))
+        rule.onNodeWithText("80%", useUnmergedTree = true).assertExists()
+        assertStill("PanelScreen", "PanelPage", "QuickTogglesCard", "PanelStatusBar", "PanelNavBar")
+
+        val lights = LightsPanelState("Static", true, 50, LightDot(0xFFFFFF, 0xFFFFFF), emptyList(), null)
+        change(state.value.copy(activeDialog = PanelDialog.Lights, lightsState = lights))
+        change(state.value.copy(lightsState = lights.copy(brightness = 85)))
+        rule.onNodeWithText("85%", useUnmergedTree = true).assertExists()
+        assertStill("PanelScreen", "PanelPage", "QuickTogglesCard", "PanelStatusBar", "PanelNavBar")
     }
 
     private companion object {

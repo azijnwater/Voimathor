@@ -137,6 +137,7 @@ data class BatteryView(
     val precisePercent: Double?,
     val chargeMah: Long?,
     val capacityMah: Long?,
+    /** At most 100. The diagnostics have [BatteryNow.healthPercent] as read. */
     val healthPercent: Double?,
     val averages: SleepAverages?,
     val last: SleepSession?,
@@ -208,7 +209,7 @@ object BatteryMath {
             precisePercent = now.precisePercent,
             chargeMah = charge?.let { it / 1000 },
             capacityMah = cap.capacityUah?.let { it / 1000 },
-            healthPercent = now.healthPercent,
+            healthPercent = now.healthPercent?.coerceAtMost(100.0),
             averages = averages(sessions, now),
             last = sessions.maxByOrNull { it.endedAt },
         )
@@ -229,22 +230,54 @@ interface SessionStore {
  */
 class BatterySessions(private val store: SessionStore, private val source: BatterySource) {
     private var falseWakeThisScreenOn = false
+    private var openLoaded = false
+    private var cachedOpen: OpenSession? = null
+    private var historyLoaded = false
+    private var cachedHistory: List<SleepSession> = emptyList()
 
     private companion object {
         const val SPLIT_MS = 10_000L
     }
 
+    private fun readOpen(): OpenSession? {
+        if (!openLoaded) {
+            cachedOpen = store.loadOpen()
+            openLoaded = true
+        }
+        return cachedOpen
+    }
+
+    private fun writeOpen(session: OpenSession?) {
+        store.saveOpen(session)
+        cachedOpen = session
+        openLoaded = true
+    }
+
+    private fun readHistory(): List<SleepSession> {
+        if (!historyLoaded) {
+            cachedHistory = store.loadHistory()
+            historyLoaded = true
+        }
+        return cachedHistory
+    }
+
+    private fun writeHistory(sessions: List<SleepSession>) {
+        store.saveHistory(sessions)
+        cachedHistory = sessions
+        historyLoaded = true
+    }
+
     /** A real screen-off. Starts a session unless one is open (a false wake doesn't end it). */
     @Synchronized fun screenOff() {
         falseWakeThisScreenOn = false
-        if (store.loadOpen() != null) return
+        if (readOpen() != null) return
         val now = source.read()
         begin(now)
     }
 
     private fun begin(now: BatteryNow) {
         val percent = now.percent ?: return
-        store.saveOpen(
+        writeOpen(
             OpenSession(
                 startedAt = source.wall(),
                 startPercent = percent,
@@ -264,36 +297,36 @@ class BatterySessions(private val store: SessionStore, private val source: Batte
     @Synchronized fun falseWake(): Boolean {
         if (falseWakeThisScreenOn) return false
         falseWakeThisScreenOn = true
-        store.loadOpen()?.let { store.saveOpen(it.copy(falseWakes = it.falseWakes + 1)) }
+        readOpen()?.let { writeOpen(it.copy(falseWakes = it.falseWakes + 1)) }
         return true
     }
 
     /** Charger in: a part that already counts is saved as a sleep of its own, so the charging doesn't throw it away. */
     @Synchronized fun powerConnected() {
-        val open = store.loadOpen()?.takeIf { !it.charged } ?: return
+        val open = readOpen()?.takeIf { !it.charged } ?: return
         val now = source.read()
         val done = BatteryMath.finish(open, now.copy(charging = false), source.wall(), source.elapsed(), source.uptime())
         if (done?.counts == true) {
             save(done)
             begin(now.copy(charging = true))
         } else {
-            store.saveOpen(open.copy(charged = true))
+            writeOpen(open.copy(charged = true))
         }
     }
 
     /** Charger out: the sleep on battery is measured from here. */
     @Synchronized fun powerDisconnected() {
-        if (store.loadOpen()?.charged == true) begin(source.read().copy(charging = false))
+        if (readOpen()?.charged == true) begin(source.read().copy(charging = false))
     }
 
     /** A real wake: finish and save the open session. Returns when the sleep it ended was over, for [wokenBy]. */
     @Synchronized fun realWake(): Long? {
         falseWakeThisScreenOn = false
-        val open = store.loadOpen() ?: return null
+        val open = readOpen() ?: return null
         val done = BatteryMath.finish(open, source.read(), source.wall(), source.elapsed(), source.uptime())
-        store.saveOpen(null)
+        writeOpen(null)
         // The charger that woke the Thor split the session a moment before: what it ended is the part before it.
-        val split = store.loadHistory().maxByOrNull { it.endedAt }?.takeIf { open.startedAt - it.endedAt in 0..SPLIT_MS }
+        val split = readHistory().maxByOrNull { it.endedAt }?.takeIf { open.startedAt - it.endedAt in 0..SPLIT_MS }
         if (split != null && (done == null || done.durationMs < SPLIT_MS)) return split.endedAt
         if (done != null) save(done)
         return done?.endedAt
@@ -301,23 +334,30 @@ class BatterySessions(private val store: SessionStore, private val source: Batte
 
     /** Adds what ended the sleep that was over at [endedAt]. */
     @Synchronized fun wokenBy(endedAt: Long, by: WokenBy) =
-        store.saveHistory(store.loadHistory().map { if (it.endedAt == endedAt) it.copy(wokenBy = by) else it })
+        writeHistory(readHistory().map { if (it.endedAt == endedAt) it.copy(wokenBy = by) else it })
 
     private fun save(done: SleepSession) =
-        store.saveHistory(BatteryMath.keep(listOf(done) + store.loadHistory(), source.wall()))
+        writeHistory(BatteryMath.keep(listOf(done) + readHistory(), source.wall()))
 
     /** Manage sleep stopped: a session it can't finish is dropped rather than closed days later. */
     @Synchronized fun abandon() {
         falseWakeThisScreenOn = false
-        store.saveOpen(null)
+        writeOpen(null)
     }
 
-    @Synchronized fun history(): List<SleepSession> = BatteryMath.keep(store.loadHistory(), source.wall())
+    @Synchronized fun history(): List<SleepSession> = BatteryMath.keep(readHistory(), source.wall())
 
-    @Synchronized fun open(): OpenSession? = store.loadOpen()
+    @Synchronized fun open(): OpenSession? = readOpen()
 
     fun view(): BatteryView = BatteryMath.view(history(), source.read())
 
     /** "Clear battery history": the finished sessions only. */
-    @Synchronized fun clear() = store.saveHistory(emptyList())
+    @Synchronized fun clear() = writeHistory(emptyList())
+
+    /** Full reset: drops both any open session and finished history. */
+    @Synchronized fun reset() {
+        falseWakeThisScreenOn = false
+        writeOpen(null)
+        writeHistory(emptyList())
+    }
 }

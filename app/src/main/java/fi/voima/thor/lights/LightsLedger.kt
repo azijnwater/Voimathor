@@ -8,19 +8,26 @@ data class LightsLedger(
     /** True once lights wrote a colour this managed period; [colourBefore] is the colour key read then (null: absent). */
     val colourRecorded: Boolean = false,
     val colourBefore: String? = null,
-    /** Original brightness key value saved before in-game Dim lowered it; null when not dimmed. */
+    /** Original brightness key value saved before in-game Dim or the player changed it for a game; null when neither did. */
     val brightnessBeforeDim: String? = null,
-    /** True while in-game Off turned the sticks off and owes turning them back on. */
+    /** The player picked the brightness in the game, so what the key reads now is theirs for that game only. */
+    val brightnessPickedInGame: Boolean = false,
+    /** True while the sticks are off for a game and turning them back on is owed. */
     val sticksOffInGame: Boolean = false,
+    /** The other way round: on for a game only, and off otherwise. */
+    val sticksOnInGame: Boolean = false,
 ) {
     val isEmpty: Boolean get() = this == LightsLedger()
 
     fun colour(before: String?) = if (colourRecorded) this else copy(colourRecorded = true, colourBefore = before)
     fun clearColour() = if (!colourRecorded && colourBefore == null) this else copy(colourRecorded = false, colourBefore = null)
-    fun dim(before: String) = if (brightnessBeforeDim != null) this else copy(brightnessBeforeDim = before)
-    fun clearDim() = if (brightnessBeforeDim == null) this else copy(brightnessBeforeDim = null)
-    fun offInGame() = if (sticksOffInGame) this else copy(sticksOffInGame = true)
-    fun clearOffInGame() = if (!sticksOffInGame) this else copy(sticksOffInGame = false)
+    /** The first value of a game stands: it is the player's normal one. */
+    fun dim(before: String, picked: Boolean = false) = copy(brightnessBeforeDim = brightnessBeforeDim ?: before, brightnessPickedInGame = picked)
+    fun clearDim() = copy(brightnessBeforeDim = null, brightnessPickedInGame = false)
+
+    /** What the switch goes back to after the game; null when it already stands there. */
+    val sticksOwed: Boolean? get() = if (sticksOffInGame) true else if (sticksOnInGame) false else null
+    fun oweSticks(on: Boolean?) = copy(sticksOffInGame = on == true, sticksOnInGame = on == false)
 
     /** After a full hand-back: everything is put back. */
     fun handedBack() = LightsLedger()

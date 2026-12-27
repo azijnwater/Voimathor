@@ -179,6 +179,39 @@ class ForegroundDetectorTest {
         assertNull(tick())
     }
 
+    @Test fun itSaysWhetherTheTopScreenIsKnown() {
+        assertFalse("nobody looked yet", detector.topKnown)
+        resume("com.android.launcher3")
+        assertNull(tick())
+        assertTrue(detector.topKnown)
+        assertNull(tick(5))
+        assertTrue("nothing changed", detector.topKnown)
+        detector.screenOff()
+        assertFalse("the screen went off", detector.topKnown)
+    }
+
+    @Test fun aTopScreenThatCannotBeReadIsNotKnown() {
+        resume("com.android.launcher3")
+        top = Result.failure(IllegalStateException("root is not answering"))
+        assertNull(tick())
+        assertFalse(detector.topKnown)
+        resume("com.android.settings")
+        assertNull(tick())
+        assertTrue(detector.topKnown)
+        top = Result.success(null)
+        detector.screensSwapped()
+        assertNull(tick())
+        assertFalse("a list without a top app", detector.topKnown)
+    }
+
+    @Test fun withoutUsageAccessTheTopScreenIsNotKnown() {
+        resume("com.android.launcher3")
+        tick()
+        access = false
+        assertNull(tick())
+        assertFalse(detector.topKnown)
+    }
+
     @Test fun neutralRules() {
         val f = FakeFacts(games = setOf("com.droiddeck"), homes = setOf("com.android.launcher3", "com.droiddeck"), noLauncher = setOf("com.vendor.service"))
         val neutral = listOf(

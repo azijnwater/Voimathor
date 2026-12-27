@@ -52,6 +52,7 @@ import fi.voima.thor.core.helper.HelperClient
 import fi.voima.thor.core.helper.HelperOwner
 import fi.voima.thor.core.helper.HelperStatus
 import fi.voima.thor.power.overlay.PowerOverlays
+import fi.voima.thor.power.store.OverlayElement
 import fi.voima.thor.power.store.PowerStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,8 +65,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
@@ -116,10 +115,12 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
 
     private val screenRate = ScreenRate(app, elapsed)
     @Volatile private var cachedDocked: Boolean? = null
+    @Volatile private var displaysWatched = false
 
     private val autoIo = RecordingAutoIo(HelperAutoIo(client))
     private var autoRunning: () -> Boolean = { false }
     private var foreground: () -> String? = { null }
+    @Volatile private var overlayVisible = false
 
     private val sampler = Sampler(
         paths = { SamplePaths.resolve(RealSysFs) },
@@ -133,11 +134,18 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         now = elapsed,
         docked = ::docked,
         nativeCore = ::samplePowerNative,
+        needRam = { overlayVisible && OverlayElement.RAM in store.value.overlayElements },
+        needChargeUah = { overlayVisible && OverlayElement.TIME_LEFT in store.value.overlayElements },
+        chargeUah = ::chargeUah,
+        batteryThermal = ::batteryThermal,
+        nativeThermal = ::samplePowerThermalNative,
     )
 
     /** A public presentation display other than the Thor's two built-in screens: an external monitor or TV. */
     private fun docked(): Boolean {
         cachedDocked?.let { return it }
+        // Without the listener nothing would clear a stored answer.
+        if (!displaysWatched) return computeDocked()
         return computeDocked().also { cachedDocked = it }
     }
 
@@ -160,12 +168,17 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         guardLock = guardLock,
         alarm = fanAlarm,
     )
+    private val sampleTimer = SampleTimer(loop, sampler, engineTicking = { engine.ticking.value }, periodMs = SAMPLE_MS)
     private val autoMemory = AutoMemory(PrefsMemoryStorage(app))
     private val auto = AutoRunner(EngineHost(engine), autoIo, { store.value }, screenRate.settings, screenRate.display, autoMemory, elapsed)
 
     private val facts = AndroidAppFacts(app)
     private val detector = ForegroundDetector(UsageStatsEvents(app), ShellTopScreen(::rootShell), facts, System::currentTimeMillis)
     private val game = MutableStateFlow<String?>(null)
+
+    /** Whether a game is open on the top screen. Null while nobody looks (power off, no helper, screen off) or it can't be read. */
+    @Volatile var gameOpen: Boolean? = null
+        private set
     private val tables = MutableStateFlow<Tables?>(null)
 
     private val deviceFs = HelperFirstFs(
@@ -319,6 +332,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         PowerOverlays.create(
             app, core, sample, banners,
             gameName = facts::label,
+            onOverlayVisibleChanged = { overlayVisible = it },
         )
     }
 
@@ -359,6 +373,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
             pm.addThermalStatusListener(thermalListener)
         }
         displays.registerDisplayListener(displayListener, main)
+        displaysWatched = true
         screenRate.watch(main, core::onScreenChanged)
     }
 
@@ -413,7 +428,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         app.registerReceiver(due, IntentFilter(FanCheckAlarm.ACTION), Context.RECEIVER_NOT_EXPORTED)
         screenOnFlow.value = pm.isInteractive
         scope.launch {
-            sampler.needsTimer(screenOnFlow).collect { want -> loop.post { sampleTimer(want) } }
+            sampler.needsTimer(screenOnFlow, engine.ticking).collect { want -> loop.post { sampleTimer.setRunning(want) } }
         }
     }
 
@@ -422,23 +437,25 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     private fun detect() {
         val before = game.value
         val after = detector.tick()
+        gameOpen = if (after != null) true else if (detector.topKnown) false else null
         if (after == before) return
         game.value = after
         engine.setGame(after)
         // Never the package: the report must not say which app is open.
         PanelEvents.record("Game", if (after != null) "a game started" else "game ended")
-        VoimaPower.onForegroundGameChanged?.invoke(app, after != null)
+        VoimaPower.onForegroundGameChanged?.invoke(app, after)
         VoimaPower.onForegroundAppChanged?.invoke(app, after)
         Banner.text(before, after, store.value, screenRate.hz(), facts::label)?.let { _banners.tryEmit(it) }
     }
 
     private fun forgetGame() {
         detector.screenOff()
+        gameOpen = null
         if (game.value == null) return
         game.value = null
         engine.setGame(null)
         PanelEvents.record("Game", "game ended")
-        VoimaPower.onForegroundGameChanged?.invoke(app, false)
+        VoimaPower.onForegroundGameChanged?.invoke(app, null)
         VoimaPower.onForegroundAppChanged?.invoke(app, null)
     }
 
@@ -448,19 +465,6 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
 
     private fun readTables() {
         tables.value = mergeTables(tables.value, Tables.read(RealSysFs))
-    }
-
-    private var cancelSample: (() -> Unit)? = null
-
-    private fun sampleTimer(on: Boolean) {
-        cancelSample?.invoke()
-        cancelSample = null
-        if (on) sampleTick()
-    }
-
-    private fun sampleTick() {
-        sampler.take()
-        cancelSample = loop.schedule(SAMPLE_MS) { sampleTick() }
     }
 
     // ---- Android reads --------------------------------------------------------------------------------------------
@@ -508,6 +512,26 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         return NativeCoreReading(sample, stat)
     }
 
+    /** Thermal-only screen-off sample via the native C++ daemon's binary `SAMPLE_POWER` op. */
+    private fun samplePowerThermalNative(p: SamplePaths): PowerSample? {
+        val daemon = PanelRuntime.daemonIfConnected() ?: return null
+        val res = daemon.samplePower(
+            gpuBusyPath = "",
+            cpuZonePaths = p.cpuZones,
+            gpuZonePaths = p.gpuZones,
+            battZonePaths = p.batteryZones,
+            skinZonePaths = p.skinZones,
+            fanDutyPath = "",
+            readProcStat = false,
+        ) ?: return null
+        return PowerSample(
+            cpuC = res.cpuC,
+            gpuC = res.gpuC,
+            batteryC = res.batteryC,
+            skinC = res.skinC,
+        )
+    }
+
     /** Without the helper: direct reads, then one root call for the root-only GPU and fan nodes that failed. */
     private fun readDirect(paths: List<String>): List<String> {
         val texts = paths.map { RealSysFs.read(it) }.toMutableList()
@@ -532,22 +556,28 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         )
     }
 
+    // Only batteryReceiver's readings are stored: it isn't registered while power is blocked.
+    private fun batterySticky(): BatterySticky? =
+        cachedBattery ?: app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::parseBatteryIntent)
+
+    private fun batteryThermal(): BatteryThermal? =
+        batterySticky()?.let { BatteryThermal(plugged = it.plugged, tempC = it.tempC) }
+
     private fun battery(): BatteryNow? {
-        val info = cachedBattery ?: app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            ?.let(::parseBatteryIntent)?.also { cachedBattery = it } ?: return null
-        val needUi = sampler.hasCollectors
+        val info = batterySticky() ?: return null
         val current = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)?.takeIf { it != Int.MIN_VALUE }
-        // CHARGE_COUNTER is only shown in UI/overlay; skip the extra health HAL Binder IPC during background gameplay.
-        val charge = if (needUi) bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)?.takeIf { it > 0 } else null
         return BatteryNow(
             percent = info.percent,
             currentUa = current,
             voltageMv = info.voltageMv,
             plugged = info.plugged,
-            chargeUah = charge?.toLong(),
             tempC = info.tempC,
         )
     }
+
+    /** `BATTERY_PROPERTY_CHARGE_COUNTER` (µAh); only queried when the overlay shows Time left. */
+    private fun chargeUah(): Long? =
+        bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)?.takeIf { it > 0 }?.toLong()
 
     private fun system(key: String): String? = runCatching { Settings.System.getString(app.contentResolver, key) }.getOrNull()
 

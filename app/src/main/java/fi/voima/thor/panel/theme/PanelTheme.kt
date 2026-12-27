@@ -54,9 +54,9 @@ object PanelThemeId {
         themeId == FOLLOW_SYSTEM || themeId == LEGACY_DARK || themeId == STOCK_LIGHT || themeId == STOCK_DARK
 
     /** Maps any panel theme ID to the stock `Settings.System["tcc_theme_mode"]` value. */
-    fun toSystemThemeMode(themeId: Int): Int = when (val id = migrate(themeId)) {
+    fun toSystemThemeMode(themeId: Int, customColors: CustomThemeColors = CustomThemeColors.DEFAULT): Int = when (val id = migrate(themeId)) {
         FOLLOW_SYSTEM -> FOLLOW_SYSTEM
-        else -> if (PanelThemes.resolve(id).isDark) STOCK_DARK else STOCK_LIGHT
+        else -> if (PanelThemes.resolve(id, customColors = customColors).isDark) STOCK_DARK else STOCK_LIGHT
     }
 }
 
@@ -102,10 +102,6 @@ data class RingGaugeColors(
     val ramBase: Color,
     val topDot: Color,
 ) {
-    val cpuArc: Color get() = cpuBase.copy(alpha = RING_ARC_ALPHA)
-    val gpuArc: Color get() = gpuBase.copy(alpha = RING_ARC_ALPHA)
-    val pwrArc: Color get() = pwrBase.copy(alpha = RING_ARC_ALPHA)
-    val ramArc: Color get() = ramBase.copy(alpha = RING_ARC_ALPHA)
 
     companion object {
         const val RING_ARC_ALPHA_BYTE: Int = 150
@@ -130,6 +126,8 @@ data class PanelPalette(
     val fifth: Color,
     val dialogBackground: Color,
     val accent: Color,
+    /** The accent as text on the panel. */
+    val accentInk: Color = accent,
     val onAccent: Color,
     val sliderFill: Color,
     val lightning: Color,
@@ -147,15 +145,6 @@ data class PanelPalette(
     val cardBorder: Color? = null,
 ) {
     val name: String get() = str(nameRes)
-
-    val toastText: Color get() = if (isStock) Color.White else primary
-
-    fun toastBackground(cardTransparencyPercent: Int): Color {
-        if (isStock) return Color(0xCC272727)
-        // The toast can outlive the panel. Keep a legible backing even with invisible cards.
-        val opacity = 0.65f + 0.15f * ThorMetrics.surfaceAlpha(cardTransparencyPercent)
-        return lerp(dialogBackground, accent, 0.12f).copy(alpha = opacity)
-    }
 
     /**
      * This palette for words drawn straight on [primaryBackground], such as the status bar. Only a Custom theme whose
@@ -230,6 +219,9 @@ object PanelThemes {
     val STOCK_RING_GPU: Color = Color(0xFF70E7FF)
     val STOCK_RING_PWR: Color = Color(0xFFE26E01)
     val STOCK_RING_RAM: Color = Color(0xFF76CA40)
+
+    /** AYN's #8E84FF is 3.1:1 under white text; this shade of it is 4.5:1. */
+    private val STOCK_ACCENT = Color(0xFF726ACD)
 
     private val STOCK_DARK_PURPLE_FILL = VerticalFillSpec(
         baseColor = Color(0xFF272727),
@@ -312,7 +304,8 @@ object PanelThemes {
         fourth = Color(0xFF282828),
         fifth = Color(0xFF282828),
         dialogBackground = Color(0xFF1E1E1E),
-        accent = Color(0xFF8E84FF),
+        accent = STOCK_ACCENT,
+        accentInk = Color(0xFF8E84FF),
         onAccent = Color(0xFFFFFFFF),
         sliderFill = Color(0xFFB0B0B0),
         lightning = Color(0xFF03C82E),
@@ -352,7 +345,7 @@ object PanelThemes {
         fourth = Color(0xFFEBEBEB),
         fifth = Color(0xFFFDFDFD),
         dialogBackground = Color(0xFFE7E7E7),
-        accent = Color(0xFF8E84FF),
+        accent = STOCK_ACCENT,
         onAccent = Color(0xFFFFFFFF),
         sliderFill = Color(0xFFD0D0D0),
         lightning = Color(0xFF04AD29),
@@ -382,10 +375,11 @@ object PanelThemes {
         return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
     }
 
-    /** Foreground on [accent]: white, or [darkBackground] when that reads better. */
+    /** Foreground on [accent]: white where it reads, otherwise white or [darkBackground], whichever reads better. */
     fun onAccentFor(accent: Color, darkBackground: Color): Color {
         val white = Color(0xFFFFFFFF)
-        return if (contrast(darkBackground, accent) > contrast(white, accent)) darkBackground else white
+        val onWhite = contrast(white, accent)
+        return if (onWhite < MIN_TEXT_CONTRAST && contrast(darkBackground, accent) > onWhite) darkBackground else white
     }
 
     /**
@@ -759,16 +753,6 @@ object ThorMetrics {
     /** Normalized density `min(widthPx, heightPx) / 720`, clamped to at least `0.5`. */
     fun normalizedDensity(widthPx: Int, heightPx: Int): Float =
         (min(widthPx, heightPx) / CANONICAL_SHORT_SIDE_DP).coerceAtLeast(MIN_NORMALIZED_DENSITY)
-
-    /** Converts raw Thor design dp (at 369 dpi) into canonical 720-dp units (`× 1.5375`). */
-    fun thorDpToCanonical(thorDp: Float): Float = thorDp * THOR_DP_TO_CANONICAL
-
-    /** Converts canonical 720-dp units back into raw Thor design dp (`÷ 1.5375`). */
-    fun canonicalToThorDp(canonicalDp: Float): Float = canonicalDp / THOR_DP_TO_CANONICAL
-
-    /** Converts raw Thor design dp directly to physical pixels for [normalizedDensity]. */
-    fun thorDpToPx(thorDp: Float, normalizedDensity: Float): Float =
-        thorDp * THOR_DP_TO_CANONICAL * normalizedDensity
 
     /** Maximum content width in canonical dp (`viewportHeightDp × 1.45`). */
     fun maxContentWidthCanonicalDp(viewportHeightDp: Float = CANONICAL_SHORT_SIDE_DP): Float =

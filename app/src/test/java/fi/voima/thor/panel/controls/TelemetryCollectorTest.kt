@@ -123,9 +123,6 @@ class TelemetryCollectorTest {
         assertEquals(54.3f, TelemetryParsers.parseCpuTempC("54321\n")!!, 0.01f)
         assertEquals(42.5f, TelemetryParsers.parseCpuTempC("42.5")!!, 0.01f)
         assertNull(TelemetryParsers.parseCpuTempC("not-a-number"))
-
-        assertEquals(129.7f, TelemetryParsers.convertTemp(54.3f, fahrenheit = true), 0.01f)
-        assertEquals(54.3f, TelemetryParsers.convertTemp(54.3f, fahrenheit = false), 0.01f)
     }
 
     @Test

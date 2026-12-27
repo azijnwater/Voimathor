@@ -287,7 +287,7 @@ export function previewPanel(thor, game, announce) {
       lights: () => ({ id: 'qs_ambient_light', label: say('Stick Lights'), on: prefs.sticks, name: say('Stick lights'), run: chooseLights }),
       clean: () => ({ id: 'qs_clean', label: say('Clean Memory'), name: say('Clean memory'), run: clean }),
       mic: () => ({ id: prefs.muted ? 'mic_off' : 'mic', label: prefs.muted ? say('Mic Muted') : say('Mute Mic'), on: prefs.muted, name: say('Mute mic'), run: flip('muted') }),
-      off: () => ({ id: 'visibility_off', label: say('Turn off displays'), name: say('Turn off displays'), run: turnOff }),
+      off: () => ({ id: 'visibility_off', label: say('Turn Off Displays'), name: say('Turn off displays'), run: turnOff }),
       wifi: () => ({ id: 'wifi', label: say('Wi-Fi'), on: prefs.wifi, name: say('Wi-Fi'), run: flip('wifi') }),
       bluetooth: () => ({ id: 'bluetooth', label: say('Bluetooth'), on: prefs.bluetooth, name: say('Bluetooth'), run: flip('bluetooth') }),
       dnd: () => ({ id: 'do_not_disturb_on', label: say('Do Not Disturb'), on: prefs.dnd, name: say('Do not disturb'), run: flip('dnd') }),

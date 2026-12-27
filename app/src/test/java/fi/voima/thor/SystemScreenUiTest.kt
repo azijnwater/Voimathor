@@ -5,6 +5,9 @@ import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -54,28 +57,16 @@ class SystemScreenUiTest {
 
     private fun shows(text: String) = rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
 
-    @Test fun accessSummaryPutsRequiredBeforeOptional() {
-        assertEquals("Everything allowed", accessSummary(Grant.entries.associateWith { true }))
-        assertEquals("1 optional to allow", accessSummary(Grant.entries.associateWith { it != Grant.BLUETOOTH }))
-        assertEquals("2 to allow", accessSummary(Grant.entries.associateWith { it != Grant.OVERLAY && it != Grant.PSERVER && it != Grant.USAGE }))
-    }
-
-    @Test fun accessListsMissingRequiredGrantsFirst() {
-        val (missing, allowed) = accessOrder(Grant.entries.associateWith { it == Grant.NOTIFICATIONS })
-        assertEquals(Grant.BLUETOOTH, missing.last())
-        assertTrue(Grant.USAGE in missing.takeLast(2))
-        assertEquals(listOf(Grant.NOTIFICATIONS), allowed)
-    }
-
     @Test fun firstScreenHoldsEverydayRowsAndAdvancedShowsDiagnostics() {
         show()
         listOf("Appearance", "App theme", "Sounds", "Advanced settings", "Updates", "Permissions", "Device health", "Version", "Changelog", "Copy report for a bug", "Credits", "Run setup again")
             .forEach { assertTrue("$it is missing", shows(it)) }
-        listOf("Diagnostics", "Debug tools").forEach { assertTrue("$it shows without Advanced settings", !shows(it)) }
+        assertTrue("Diagnostics shows without Advanced settings", !shows("Diagnostics"))
         click("Advanced settings")
         settle()
         assertTrue(fi.voima.thor.core.settings.VoimaSettings.get(ctx).value.advancedSettings)
-        listOf("Diagnostics", "Debug tools").forEach { assertTrue("$it is missing", shows(it)) }
+        assertTrue("Diagnostics is missing", shows("Diagnostics"))
+        assertTrue("Debug tools is back", !shows("Debug tools"))
     }
 
     @Test fun soundsAreOnUntilThePlayerTurnsThemOff() {
@@ -85,6 +76,15 @@ class SystemScreenUiTest {
         click("Sounds")
         settle()
         assertTrue(!settings.value.sounds)
+    }
+
+    @Test fun betterSpeakersIsOffUntilThePlayerTurnsItOn() {
+        val settings = fi.voima.thor.core.settings.VoimaSettings.get(ctx)
+        assertTrue(!settings.value.betterSpeakers)
+        show()
+        click("Better speakers")
+        settle()
+        assertTrue(settings.value.betterSpeakers)
     }
 
     /** Notifications and battery allowed; root, overlay and the optional grants missing. */
@@ -123,6 +123,25 @@ class SystemScreenUiTest {
         assertTrue(!shows("Still to allow"))
     }
 
+    @Test fun aPermissionTakenAwayWhileThePageIsOpenShowsAsMissing() {
+        var status by mutableStateOf(Grant.entries.associateWith { true })
+        rule.setContent {
+            VoimaTheme { Column(Modifier.verticalScroll(rememberScrollState())) { AccessContent(status) {} } }
+        }
+        settle()
+        assertTrue(shows("Everything is allowed"))
+        rule.runOnIdle { status = status + (Grant.OVERLAY to false) }
+        settle()
+        assertTrue(!shows("Everything is allowed"))
+        assertTrue(shows("Still to allow"))
+        assertTrue(shows("Display over other apps"))
+        // Allowed again on this page, it stays where it is.
+        rule.runOnIdle { status = status + (Grant.OVERLAY to true) }
+        settle()
+        assertTrue(shows("Still to allow"))
+        assertTrue(shows("Display over other apps"))
+    }
+
     @Test fun diagnosticsHoldTheReportsAndThePanelConnection() {
         fi.voima.thor.core.settings.VoimaSettings.get(ctx).update { it.copy(advancedSettings = true) }
         show()
@@ -141,6 +160,8 @@ class SystemScreenUiTest {
         click("Copy report for a bug")
         val clipboard = ctx.getSystemService(ClipboardManager::class.java)
         rule.waitUntil(20_000) { clipboard.primaryClip?.description?.label == "Voimathor bug report" }
+        // The row changes back after the copy. A test that ends before that leaves the change to the next one.
+        rule.waitUntil(5_000) { !shows("Copying…") }
         val text = clipboard.primaryClip!!.getItemAt(0).text.toString()
         assertTrue(text.startsWith("Voimathor bug report\n${BugReport.PRIVACY}\nApp version: "))
         listOf("Build type: ", "Build fingerprint: ", "-------- Recent events --------", "-------- Recent crashes --------",
@@ -158,5 +179,24 @@ class SystemScreenUiTest {
         assertTrue(shows("Device health"))
         // The Device health readings, or the line shown while they are read.
         assertTrue(shows("Battery health") || shows("Reading this device…"))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class AccessSummaryFormatTest {
+    @Test fun accessSummaryPutsRequiredBeforeOptional() {
+        assertEquals("Everything allowed", accessSummary(Grant.entries.associateWith { true }))
+        assertEquals("1 optional to allow", accessSummary(Grant.entries.associateWith { it != Grant.BLUETOOTH }))
+        assertEquals("2 to allow", accessSummary(Grant.entries.associateWith { it != Grant.OVERLAY && it != Grant.PSERVER && it != Grant.USAGE }))
+    }
+}
+
+class AccessOrderTest {
+    @Test fun accessListsMissingRequiredGrantsFirst() {
+        val (missing, allowed) = accessOrder(Grant.entries.associateWith { it == Grant.NOTIFICATIONS })
+        assertEquals(Grant.BLUETOOTH, missing.last())
+        assertTrue(Grant.USAGE in missing.takeLast(2))
+        assertEquals(listOf(Grant.NOTIFICATIONS), allowed)
     }
 }

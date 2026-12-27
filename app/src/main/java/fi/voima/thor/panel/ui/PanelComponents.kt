@@ -1,18 +1,18 @@
 package fi.voima.thor.panel.ui
 
-import android.view.KeyEvent as AndroidKeyEvent
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -40,14 +40,16 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -58,8 +60,10 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -75,16 +79,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
-import androidx.compose.ui.unit.sp
 import fi.voima.thor.panel.model.RingGaugePolicy
 import fi.voima.thor.panel.model.RingGaugeUpdate
 import fi.voima.thor.panel.theme.PanelPalette
 import fi.voima.thor.panel.theme.RingGaugeColors
 import fi.voima.thor.panel.theme.VerticalFillSpec
+import fi.voima.thor.ui.Motion
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Small labels in gauges and cards. In a light theme the third colour is too faint to read. */
 internal val PanelPalette.smallLabel: Color get() = if (isDark) tertiary else secondary
+
+/** How long a slider keeps the player's value while Android has not reported it yet. */
+private const val SETTLE_MS = 700L
 
 /** Visual variant for [PanelTileButton]. */
 enum class PanelTileVariant {
@@ -92,17 +101,6 @@ enum class PanelTileVariant {
     QUICK_SETTING,
     NAV_BAR,
 }
-
-/** Checks whether a native keyCode is a gamepad/DPAD confirm button. */
-internal fun isConfirmKey(keyCode: Int): Boolean =
-    keyCode == AndroidKeyEvent.KEYCODE_BUTTON_A ||
-        keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
-        keyCode == AndroidKeyEvent.KEYCODE_ENTER
-
-/** Checks whether a native keyCode is Back or gamepad B. */
-internal fun isBackKey(keyCode: Int): Boolean =
-    keyCode == AndroidKeyEvent.KEYCODE_BACK ||
-        keyCode == AndroidKeyEvent.KEYCODE_BUTTON_B
 
 /** Draws a [VerticalFillSpec] (solid base + optional vertical gradient overlay) clipped to [shape]. */
 fun Modifier.verticalFill(spec: VerticalFillSpec, shape: Shape): Modifier =
@@ -155,7 +153,6 @@ fun PanelTileButton(
     tileScale: Float = 1f,
     textScale: Float = 1f,
     labelMaxWidth: Dp? = null,
-    canFocus: Boolean = true,
 ) {
     val palette = LocalPanelPalette.current
     val effectiveTextScale = if (variant == PanelTileVariant.QUICK_SETTING) textScale else 1f
@@ -170,9 +167,9 @@ fun PanelTileButton(
     }
     val resolvedLabelWidth = labelMaxWidth ?: defaultWidth
 
-    var focused by remember { mutableStateOf(false) }
+    val motion = rememberTileMotion(selected)
+    val scope = rememberCoroutineScope()
 
-    val focusBg = if (focused && enabled) palette.panelBackgroundSelected else Color.Transparent
     val iconTint = if (selected) palette.activeTileIconTint else palette.inactiveTileIconTint
     val labelColor = if (selected) palette.primary else palette.secondary
 
@@ -180,9 +177,10 @@ fun PanelTileButton(
         modifier = modifier
             .alpha(if (enabled) 1f else 0.45f)
             .clip(RoundedCornerShape(10.tdp))
-            .background(focusBg)
-            .onFocusChanged { focused = it.isFocused }
-            .panelClick(enabled = enabled, canFocus = canFocus, onClick = onClick, onLongClick = onLongClick)
+            .panelClick(
+                enabled = enabled, onLongClick = onLongClick,
+                onClick = { scope.launch { motion.nod() }; onClick() },
+            )
             .semantics {
                 if (!showLabel) {
                     contentDescription = label
@@ -192,26 +190,18 @@ fun PanelTileButton(
     ) {
         Spacer(modifier = Modifier.height(topGap))
 
-        val circleModifier = if (selected) {
-            Modifier
-                .size(circleSize)
-                .verticalFill(palette.activeTileFill, CircleShape)
-        } else {
-            Modifier
+        Box(
+            modifier = Modifier
                 .size(circleSize)
                 .clip(CircleShape)
-                .background(palette.fifth, CircleShape)
-        }
-
-        Box(
-            modifier = circleModifier,
+                .tileFill(palette.activeTileFill, palette.fifth, motion),
             contentAlignment = Alignment.Center,
         ) {
             PanelIconImage(
                 icon = icon,
                 contentDescription = if (showLabel) null else label,
                 tint = iconTint,
-                modifier = Modifier.size(iconSize),
+                modifier = Modifier.size(iconSize).nods(motion, icon),
             )
         }
 
@@ -241,12 +231,12 @@ fun PanelTileButton(
 /**
  * Horizontal slider bar for Brightness, Volume, and Stick Lights (Mode page & Lights dialog).
  *
- * - Focus container: `15` raw dp corner radius, `panelBackgroundSelected` when focused
  * - Left label box: `5` raw dp start padding, `42` raw dp width, `11.3` / `13` raw sp
  * - Track: `19%` vertical inset, `8` raw dp horizontal padding, `15` raw dp corner radius, `fifth` fill
  * - Leading icon inside track: `7.5` raw dp start padding, `55%` of track height
+ * - With [onIconClick], the icon's end of the track is a button of its own; a drag that starts on it still moves the slider.
+ *   An upright track too short to leave a third for setting the value has no button
  * - Tap commits immediately (`temporary = false`), horizontal drag streams `temporary = true` and commits on end/cancel
- * - DPAD_LEFT/L1 `-10%`, DPAD_RIGHT/R1 `+10%` on `ACTION_UP`
  */
 @Composable
 fun PanelSlider(
@@ -259,16 +249,24 @@ fun PanelSlider(
     isFillDimmed: Boolean = false,
     minValue: Int = 0,
     maxValue: Int = 100,
-    canFocus: Boolean = true,
+    iconLabel: String? = null,
+    onIconClick: (() -> Unit)? = null,
     /** Fills from the bottom up, without a label. */
     upright: Boolean = false,
     leading: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalPanelPalette.current
-    var focused by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
     var dragPercent by remember { mutableIntStateOf(value) }
     var trackLengthPx by remember { mutableFloatStateOf(1f) }
+    // From the first touch, before it is known whether the finger drags.
+    var touched by remember { mutableStateOf(false) }
+    // After the finger lifts, its value stays until the real one has followed.
+    var settling by remember { mutableStateOf(false) }
+    LaunchedEffect(settling, value) {
+        if (settling && value != dragPercent) delay(SETTLE_MS)
+        settling = false
+    }
 
     // The panel can close under the finger, and a gesture taken away reports no end. What was only set temporarily would
     // then never be saved.
@@ -277,8 +275,16 @@ fun PanelSlider(
         onDispose { if (isDragging) latestOnValueChange(dragPercent, false) }
     }
 
-    val displayedValue = if (isDragging) dragPercent else value.coerceIn(minValue, maxValue)
+    val displayedValue = if (isDragging || settling) dragPercent else value.coerceIn(minValue, maxValue)
+    fun set(percent: Int) {
+        dragPercent = percent
+        settling = true
+        latestOnValueChange(percent, false)
+    }
     val fraction = (displayedValue.toFloat() / maxValue.coerceAtLeast(1)).coerceIn(0f, 1f)
+    // The fill follows the finger, and glides to a value that comes from anywhere else.
+    val shownFraction by animateFloatAsState(fraction, if (isDragging) Motion.follow() else Motion.slide(), label = "slider")
+    val grip by animateFloatAsState(if (isDragging || touched) 1f else 0f, Motion.lift(), label = "grip")
     val minFraction = (minValue.toFloat() / maxValue.coerceAtLeast(1)).coerceIn(0f, 1f)
     val dimmed = isFillDimmed && !isDragging
     val fillColor = if (dimmed) palette.dimmedSliderFill else palette.sliderFill
@@ -296,29 +302,7 @@ fun PanelSlider(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(15.tdp))
-            .background(if (focused) palette.panelBackgroundSelected else Color.Transparent)
-            .onFocusChanged { focused = it.isFocused }
-            .focusable(enabled = canFocus)
-            .onKeyEvent { event ->
-                val native = event.nativeKeyEvent
-                val isLeft = native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_LEFT ||
-                    native.keyCode == AndroidKeyEvent.KEYCODE_BUTTON_L1
-                val isRight = native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_RIGHT ||
-                    native.keyCode == AndroidKeyEvent.KEYCODE_BUTTON_R1
-                if (!isLeft && !isRight) return@onKeyEvent false
-
-                when (native.action) {
-                    AndroidKeyEvent.ACTION_DOWN -> true
-                    AndroidKeyEvent.ACTION_UP -> {
-                        val delta = if (isLeft) -10 else 10
-                        val next = (value + delta).coerceIn(minValue, maxValue)
-                        onValueChange(next, false)
-                        true
-                    }
-                    else -> false
-                }
-            },
+            .clip(RoundedCornerShape(15.tdp)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading?.invoke()
@@ -360,10 +344,37 @@ fun PanelSlider(
                         progressBarRangeInfo = ProgressBarRangeInfo(displayedValue.toFloat(), 0f..maxValue.toFloat())
                     }
                     .onSizeChanged { trackLengthPx = (if (upright) it.height else it.width).toFloat().coerceAtLeast(1f) }
+                    // Under the finger the bar swells a little. An upright one has no room for that.
+                    .graphicsLayer { if (!upright) scaleY = 1f + 0.09f * grip }
                     .clip(RoundedCornerShape(15.tdp))
                     .background(palette.fifth)
+                    .drawBehind {
+                        val filled = shownFraction.coerceIn(0f, 1f)
+                        if (filled <= 0f) return@drawBehind
+                        val length = (if (upright) size.height else size.width) * filled
+                        val at = if (upright) Offset(0f, size.height - length) else Offset.Zero
+                        drawRect(fillColor, at, if (upright) Size(size.width, length) else Size(length, size.height))
+                        if (grip > 0.01f) {
+                            // Light on the edge the finger holds.
+                            val edge = 14.dp.toPx()
+                            val light = Color.White.copy(alpha = 0.38f * grip.coerceAtMost(1f))
+                            if (upright) drawRect(Brush.verticalGradient(listOf(light, Color.Transparent), at.y, at.y + edge), at, Size(size.width, minOf(edge, length)))
+                            else drawRect(Brush.horizontalGradient(listOf(Color.Transparent, light), length - edge, length), Offset((length - edge).coerceAtLeast(0f), 0f), Size(minOf(edge, length), size.height))
+                        }
+                    }
                     .pointerInput(minValue, maxValue, upright) {
-                        detectTapGestures { latestOnValueChange(percentAt(it), false) }
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            touched = true
+                            try {
+                                do { val finger = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id } } while (finger?.pressed == true)
+                            } finally {
+                                touched = false
+                            }
+                        }
+                    }
+                    .pointerInput(minValue, maxValue, upright) {
+                        detectTapGestures { set(percentAt(it)) }
                     }
                     .pointerInput(minValue, maxValue, upright) {
                         val start = { at: Offset ->
@@ -381,18 +392,12 @@ fun PanelSlider(
                         }
                         val end = {
                             isDragging = false
-                            latestOnValueChange(dragPercent, false)
+                            set(dragPercent)
                         }
                         if (upright) detectVerticalDragGestures(start, end, end, drag) else detectHorizontalDragGestures(start, end, end, drag)
                     },
                 contentAlignment = Alignment.BottomStart,
             ) {
-                if (fraction > 0f) {
-                    Box(
-                        modifier = (if (upright) Modifier.fillMaxWidth().fillMaxHeight(fraction) else Modifier.fillMaxHeight().fillMaxWidth(fraction))
-                            .background(fillColor),
-                    )
-                }
                 if (minValue > 1 && minFraction > 0f && minFraction < 1f) {
                     Box(
                         modifier = (if (upright) Modifier.fillMaxWidth().fillMaxHeight(minFraction) else Modifier.fillMaxHeight().fillMaxWidth(minFraction))
@@ -400,15 +405,27 @@ fun PanelSlider(
                     )
                 }
                 if (icon != null) {
+                    val hasRoom = !upright || iconSize + 20.tdp <= trackHeight * (2f / 3f)
+                    val button = if (onIconClick == null || !hasRoom) Modifier else Modifier.panelClick(onClickLabel = iconLabel, onClick = onIconClick)
                     Box(
-                        modifier = if (upright) Modifier.fillMaxWidth().padding(bottom = 10.tdp) else Modifier.fillMaxHeight().padding(start = 7.5f.tdp),
+                        modifier = if (upright) {
+                            Modifier.fillMaxWidth().then(button).padding(top = 10.tdp, bottom = 10.tdp)
+                        } else {
+                            Modifier.fillMaxHeight().then(button).padding(start = 7.5f.tdp, end = if (onIconClick == null) 0.dp else 7.5f.tdp)
+                        },
                         contentAlignment = if (upright) Alignment.Center else Alignment.CenterStart,
                     ) {
                         PanelIconImage(
                             icon = icon,
                             contentDescription = null,
                             tint = iconTint,
-                            modifier = Modifier.size(iconSize),
+                            // The sun turns with its slider, and every picture grows a little with the hold.
+                            modifier = Modifier.size(iconSize).graphicsLayer {
+                                val scale = 1f + 0.18f * grip
+                                scaleX = scale
+                                scaleY = scale
+                                if (icon in SUNS) rotationZ = 180f * shownFraction
+                            },
                         )
                     }
                 }
@@ -584,6 +601,7 @@ fun PanelRadioCheck(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
+    val mark = animateFloatAsState(if (checked) 1f else 0f, Motion.slide(), label = "mark")
     Box(
         modifier = modifier
             .size(18.tdp)
@@ -604,22 +622,21 @@ fun PanelRadioCheck(
                 val ringStroke = Stroke(width = ringStrokeWidth)
                 val ringRadius = (diameter * 0.90f - ringStrokeWidth) / 2f
                 onDrawBehind {
-                    if (checked) {
+                    val full = mark.value
+                    if (full > 0f) {
                         drawCircle(
                             color = palette.accent,
-                            radius = diameter / 2f,
+                            radius = diameter / 2f * full,
                             center = center,
                         )
-                        drawPath(
-                            path = checkPath,
-                            color = palette.onAccent,
-                            style = checkStroke,
-                        )
-                    } else {
+                        scale(full, center) { drawPath(path = checkPath, color = palette.onAccent, style = checkStroke) }
+                    }
+                    if (full < 1f) {
                         drawCircle(
                             color = palette.primary,
                             radius = ringRadius,
                             center = center,
+                            alpha = (1f - full).coerceIn(0f, 1f),
                             style = ringStroke,
                         )
                     }
@@ -635,6 +652,7 @@ fun PanelCheckbox(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
+    val mark = animateFloatAsState(if (checked) 1f else 0f, Motion.slide(), label = "mark")
     Box(
         modifier = modifier
             .size(18.tdp)
@@ -655,7 +673,8 @@ fun PanelCheckbox(
                 val borderStroke = Stroke(width = borderWidth)
                 val inset = borderWidth / 2f
                 onDrawBehind {
-                    if (checked) {
+                    val full = mark.value
+                    if (full > 0f) scale(full) {
                         drawRoundRect(
                             color = palette.accent,
                             cornerRadius = radius,
@@ -665,12 +684,14 @@ fun PanelCheckbox(
                             color = palette.onAccent,
                             style = checkStroke,
                         )
-                    } else {
+                    }
+                    if (full < 1f) {
                         drawRoundRect(
                             color = palette.primary,
                             topLeft = Offset(inset, inset),
                             size = Size(size.width - borderWidth, size.height - borderWidth),
                             cornerRadius = radius,
+                            alpha = (1f - full).coerceIn(0f, 1f),
                             style = borderStroke,
                         )
                     }
@@ -686,18 +707,19 @@ fun PanelToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    canFocus: Boolean = true,
 ) {
     val palette = LocalPanelPalette.current
-    var focused by remember { mutableStateOf(false) }
+    val answer = rememberAnswer(checked)
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(42.tdp)
-            .background(if (focused) palette.panelBackgroundSelected else Color.Transparent)
-            .onFocusChanged { focused = it.isFocused }
-            .panelClick(canFocus = canFocus, role = Role.Switch, onClick = { onCheckedChange(!checked) })
+            .panelClick(role = Role.Switch, onClick = {
+                val next = !answer.shown
+                answer.give(next)
+                onCheckedChange(next)
+            })
             .padding(horizontal = 20.tdp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -713,45 +735,44 @@ fun PanelToggleRow(
         )
         Spacer(modifier = Modifier.width(12.tdp))
 
-        val pillShape = RoundedCornerShape(10.tdp)
-        val trackMod = if (checked) {
-            Modifier
-                .size(width = 38.tdp, height = 20.tdp)
-                .clip(pillShape)
-                .background(palette.accent, pillShape)
-        } else {
-            Modifier
-                .size(width = 38.tdp, height = 20.tdp)
-                .clip(pillShape)
-                .background(palette.fourth, pillShape)
-                .border(1.dp, palette.tertiary, pillShape)
-        }
+        PanelSwitch(answer.shown)
+    }
+}
 
-        Box(
-            modifier = trackMod.padding(2.tdp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(16.tdp)
-                    .clip(CircleShape)
-                    .background(if (checked) palette.onAccent else palette.secondary),
+/** The knob slides and the colour follows it. */
+@Composable
+private fun PanelSwitch(on: Boolean) {
+    val palette = LocalPanelPalette.current
+    val lit = animateFloatAsState(if (on) 1f else 0f, Motion.slide(), label = "switch")
+    Canvas(Modifier.size(width = 38.tdp, height = 20.tdp)) {
+        val at = lit.value
+        val part = at.coerceIn(0f, 1f)
+        val round = CornerRadius(10.tdp.toPx())
+        drawRoundRect(lerp(palette.fourth, palette.accent, part), cornerRadius = round)
+        if (part < 1f) {
+            val line = 1.dp.toPx()
+            drawRoundRect(
+                palette.tertiary, Offset(line / 2, line / 2), Size(size.width - line, size.height - line),
+                CornerRadius(round.x - line / 2), alpha = 1f - part, style = Stroke(line),
             )
         }
+        val knob = 8.tdp.toPx()
+        val room = 2.tdp.toPx() + knob
+        drawCircle(lerp(palette.secondary, palette.onAccent, part), knob, Offset(room + (size.width - 2 * room) * at.coerceIn(-0.05f, 1.05f), center.y))
     }
 }
 
 /** Standard dialog segmented pill row (`42` raw dp height, `20` raw dp H padding). */
 @Composable
-fun <T> PanelSegmentedRow(
+fun <T : Any> PanelSegmentedRow(
     label: String,
     options: List<Pair<T, String>>,
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
-    canFocus: Boolean = true,
 ) {
     val palette = LocalPanelPalette.current
+    val answer = rememberAnswer(selected)
 
     Row(
         modifier = modifier
@@ -781,34 +802,29 @@ fun <T> PanelSegmentedRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             options.forEach { (optionValue, optionLabel) ->
-                val isSelected = optionValue == selected
-                var pillFocused by remember { mutableStateOf(false) }
+                val isSelected = optionValue == answer.shown
                 val pillShape = RoundedCornerShape(8.tdp)
 
-                val pillBg = when {
-                    pillFocused -> palette.panelBackgroundSelected
-                    isSelected -> palette.accent
-                    else -> Color.Transparent
-                }
-                val textColor = when {
-                    pillFocused -> palette.primary
-                    isSelected -> palette.onAccent
-                    else -> palette.secondary
-                }
+                val pillBg by animateColorAsState(
+                    when {
+                        isSelected -> palette.accent
+                        else -> palette.accent.copy(alpha = 0f)
+                    },
+                    Motion.answer(), label = "segment",
+                )
+                val textColor by animateColorAsState(
+                    when {
+                        isSelected -> palette.onAccent
+                        else -> palette.secondary
+                    },
+                    Motion.answer(), label = "segment text",
+                )
 
                 Box(
                     modifier = Modifier
                         .clip(pillShape)
                         .background(pillBg)
-                        .then(
-                            if (pillFocused) {
-                                Modifier.border(1.dp, palette.accent, pillShape)
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .onFocusChanged { pillFocused = it.isFocused }
-                        .panelClick(canFocus = canFocus, role = Role.RadioButton, onClick = { onSelect(optionValue) })
+                        .panelClick(role = Role.RadioButton, onClick = { answer.give(optionValue); onSelect(optionValue) })
                         .padding(horizontal = 9.tdp, vertical = 4.tdp),
                     contentAlignment = Alignment.Center,
                 ) {

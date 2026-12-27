@@ -292,14 +292,14 @@ open class SetupDualScreenShotTest {
     }
 }
 
-@Config(sdk = [33], qualifiers = "zh-rCN-w880dp-h920dp-port-xxhdpi")
-class SetupDualScreenShotChineseTest : SetupDualScreenShotTest() {
-    override val suffix = "_zh"
+@Config(sdk = [33], qualifiers = "$SHOT_LANGUAGE-w880dp-h920dp-port-xxhdpi")
+class SetupDualScreenShotLanguageTest : SetupDualScreenShotTest() {
+    override val suffix = "_$SHOT_LANGUAGE"
 
     // The qualifiers on the tests themselves win over the ones on this class.
-    @Test @Config(sdk = [33], qualifiers = "zh-rCN-w832dp-h420dp-land-xxhdpi")
+    @Test @Config(sdk = [33], qualifiers = "$SHOT_LANGUAGE-w832dp-h420dp-land-xxhdpi")
     override fun permissionsWithOnlyRootGranted() = super.permissionsWithOnlyRootGranted()
 
-    @Test @Config(sdk = [33], qualifiers = "zh-rCN-w832dp-h420dp-land-xxhdpi")
+    @Test @Config(sdk = [33], qualifiers = "$SHOT_LANGUAGE-w832dp-h420dp-land-xxhdpi")
     override fun editPanelFromSetup() = super.editPanelFromSetup()
 }

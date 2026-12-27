@@ -8,11 +8,16 @@
         <item>Woke during the delay, nothing changed</item>
         <item>Nothing to give back</item>
         <item>Plugged in</item>
+        <item>Unplugged</item>
         <item>Deep Doze switched off</item>
         <item>Pause the game switched off</item>
         <item>Paused apps changed</item>
         <item>Pending restore dismissed: %1$s</item>
         <item>Sleep skipped</item>
+        <item>Charging</item>
+        <item>Battery is %1$s (needs below %2$s)</item>
+        <item>Battery level unknown (needs below %1$s)</item>
+        <item>Outside %1$s to %2$s</item>
         <item>Woke during the sync, sleep abandoned</item>
         <item>Battery Saver not turned on: charging</item>
         <item>Woke before everything was changed</item>
@@ -20,9 +25,12 @@
         <item>Back to sleep</item>
         <item>Battery at %1$s, turning the Thor off</item>
         <item>Not given back: %1$s</item>
+        <item>Lid closed again, the rest stays off</item>
         <item>Power button: %1$s</item>
         <item>Sleep step failed: %1$s</item>
         <item>Lid features stopped until the next start</item>
+        <item>Sleep key at %1$s</item>
+        <item>Sleep key failed</item>
         <item>Undocked with the lid closed, put to sleep</item>
         <item>Power button with the lid closed, put to sleep</item>
         <item>Woke with the lid closed, sent back to sleep</item>
@@ -64,6 +72,10 @@
         <item>Apps paused (%1$s)</item>
         <item>Apps resumed</item>
         <item>Apps could not be resumed</item>
+        <item>Syncthing-Fork not stopped, could not save recovery record</item>
+        <item>BasicSync not stopped, could not save recovery record</item>
+        <item>Tailscale not disconnected, could not save recovery record</item>
+        <item>Key Mapper not paused, could not save recovery record</item>
         <item>BasicSync changed since, left as it was</item>
         <item>BasicSync switched to Auto</item>
         <item>Syncthing-Fork back to its run conditions</item>
@@ -116,5 +128,7 @@
         <item>Bluetooth scanning</item>
         <item>Deep Doze</item>
         <item>Direct Power Supply</item>
+        <item>Auto</item>
+        <item>manually started</item>
     </string-array>
 </resources>

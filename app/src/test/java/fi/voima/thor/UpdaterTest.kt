@@ -8,6 +8,7 @@ import android.content.pm.Signature
 import fi.voima.thor.core.BuiltFor
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.ThorModel
+import fi.voima.thor.update.GitHubReleases
 import fi.voima.thor.update.InstallResultReceiver
 import fi.voima.thor.update.Release
 import fi.voima.thor.update.ReleaseApk
@@ -47,6 +48,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -176,12 +180,12 @@ class UpdaterTest {
         assertEquals("installed ${updater.installed} is above Stable 0.0.1", UpdateState.AheadOfStable(updater.installed), back)
         assertEquals(listOf(UpdateChannel.NIGHTLY, UpdateChannel.STABLE), synchronized(asked) { asked.toList() })
 
-        // Choosing the current channel again does not check.
+        // Choosing the current channel again does not check. Checks go one at a time, so it would come before the next.
         updater.setChannel(UpdateChannel.STABLE)
-        Thread.sleep(200)
-        assertEquals(2, synchronized(asked) { asked.size })
-        // A new Updater reads the stored channel.
         updater.setChannel(UpdateChannel.NIGHTLY)
+        withTimeout(5_000) { updater.state.first { it is UpdateState.Available } }
+        assertEquals(listOf(UpdateChannel.NIGHTLY, UpdateChannel.STABLE, UpdateChannel.NIGHTLY), synchronized(asked) { asked.toList() })
+        // A new Updater reads the stored channel.
         assertEquals(UpdateChannel.NIGHTLY, Updater(app, source, enabled = false).channel.value)
     }
 
@@ -248,6 +252,15 @@ class UpdaterTest {
         assertNull(askFor(UpdateState.Available(back), UpdateChannel.STABLE, Snooze("1.0.1-stable", 200), nowMs = 100))
     }
 
+    @Test fun aSnoozeFromAClockSetAheadDoesNotHold() {
+        val day = Updater.CHECK_INTERVAL_MS
+        val ready = UpdateState.Ready(release("1.0.2"))
+        val setAhead = askFor(ready, UpdateChannel.STABLE, Snooze("1.0.2", untilMs = 365 * day), nowMs = day)
+        assertEquals("the date was a year ahead at Later", release("1.0.2"), setAhead)
+        val corrected = askFor(ready, UpdateChannel.STABLE, Snooze("1.0.2", untilMs = 2 * day), nowMs = day - 1000)
+        assertNull("the clock went back a second after Later", corrected)
+    }
+
     @Test fun releaseNotesShowWithoutFormattingMarks() {
         assertEquals("New\n- A tile\n\nFixes\n- See the guide", releaseNotes("**New**\r\n- A `tile`\r\n\r\n## Fixes\r\n- See [the guide](https://example.com/x)"))
     }
@@ -312,6 +325,22 @@ class UpdaterTest {
         assertNull(UpdateState.Off.DEBUG.row().action)
     }
 
+    @Test @Config(qualifiers = "zh-rCN") fun aRefusalByGitHubIsToldInTheLanguage() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            thread(isDaemon = true) {
+                server.accept().use { client ->
+                    val request = client.getInputStream().bufferedReader()
+                    while (!request.readLine().isNullOrEmpty()) Unit
+                    client.getOutputStream().write("HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                }
+            }
+            val github = GitHubReleases("http://127.0.0.1:${server.localPort}", "owner/name", "test")
+            val failure = assertThrows(UpdateFailure::class.java) { github.newest(UpdateChannel.STABLE) }
+            assertEquals("a bug report stays English", "GitHub answered 503.", failure.detail)
+            assertEquals("${failure.problem.fix} GitHub 返回了 503。", UpdateState.Failed(failure.problem, failure.detail).row().detail)
+        }
+    }
+
     @Test fun sameKeyIncludesRotationHistory() {
         val old = Signature(byteArrayOf(1, 2, 3))
         val new = Signature(byteArrayOf(4, 5, 6))
@@ -326,19 +355,29 @@ class UpdaterTest {
     private class FakeDevice(var apk: ApkFacts?, val backups: File? = null) : UpdaterDevice {
         val installs = mutableListOf<String>()
         var copiesAtInstall = -1
+        var isScreenOn = true
+        var topApp: TopApp = TopApp.None
+        val topCalls = java.util.concurrent.atomic.AtomicInteger()
         override fun readApk(file: File) = apk
         override fun commit(file: File) {
             copiesAtInstall = backups?.listFiles()?.size ?: 0
             synchronized(installs) { installs += file.name }
         }
-        override fun screenOn() = true
-        override fun top() = TopApp.None
+        override fun screenOn() = isScreenOn
+        override fun top(): TopApp {
+            topCalls.incrementAndGet()
+            return topApp
+        }
     }
 
     /** Stable is [stable]; Nightly is [nightly]; [own] is the installed version's release. Downloads write a few bytes. */
     private class FakeSource(val stable: Release?, val nightly: Release? = null, val own: Release? = null) : ReleaseSource {
         val downloads = mutableListOf<String>()
-        override fun newest(channel: UpdateChannel) = if (channel == UpdateChannel.STABLE) stable else nightly
+        val checks = java.util.concurrent.atomic.AtomicInteger()
+        override fun newest(channel: UpdateChannel): Release? {
+            checks.incrementAndGet()
+            return if (channel == UpdateChannel.STABLE) stable else nightly
+        }
         override fun release(version: Version) = own?.takeIf { it.version == version }
         override fun download(apk: ReleaseApk, to: File, onProgress: (Long) -> Unit) {
             synchronized(downloads) { downloads += apk.name }
@@ -358,14 +397,8 @@ class UpdaterTest {
 
     private fun Updater.awaitState(test: (UpdateState) -> Boolean) = runBlocking { withTimeout(10_000) { state.first(test) } }
 
-    private fun awaitTrue(what: String, test: () -> Boolean) {
-        val end = System.currentTimeMillis() + 10_000
-        while (!test()) {
-            if (System.currentTimeMillis() > end) throw AssertionError(what)
-            Thread.sleep(20)
-            org.robolectric.shadows.ShadowLooper.idleMainLooper()
-        }
-    }
+    private fun awaitTrue(what: String, test: () -> Boolean) =
+        waitUntil(what, between = org.robolectric.shadows.ShadowLooper::idleMainLooper, done = test)
 
     // This build's version, from gradle.properties, and the one after it. Installed here as a nightly on Stable, with
     // 0.9.0 the newest full release.
@@ -459,6 +492,21 @@ class UpdaterTest {
         assertEquals(UpdateState.Installing(offered), updater.state.value)
     }
 
+    @Test fun aDownloadedWayBackToStableOutlivesARestart() {
+        val dir = File(app.cacheDir, "updates").apply { deleteRecursively(); mkdirs() }
+        val names = listOf("0.9.0-stable.apk", "0.9.0.apk", "$here-stable.apk", "0.8.0-stable.apk.part")
+        fun left(channel: UpdateChannel): Set<String> {
+            freshPrefs(channel)
+            names.forEach { File(dir, it).writeText("x") }
+            val updater = Updater(app, FakeSource(null), enabled = true, device = FakeDevice(null))
+            updater.start()
+            updater.awaitState { it is UpdateState.Failed }
+            return dir.list().orEmpty().toSet()
+        }
+        assertEquals(setOf("0.9.0-stable.apk"), left(UpdateChannel.STABLE))
+        assertEquals(emptySet<String>(), left(UpdateChannel.NIGHTLY))
+    }
+
     @Test fun backToStableWithAnotherSettingsFormatWaitsForTheNextStable() {
         freshPrefs()
         val device = FakeDevice(facts("0.9.0", format = BuildConfig.SETTINGS_FORMAT + 1))
@@ -471,8 +519,9 @@ class UpdaterTest {
         assertEquals(emptyList<String>(), device.installs)
         awaitTrue("nothing waits") { updater.waiting.value == null }
         // The next check remembers it and downloads nothing.
+        val checks = source.checks.get()
         updater.checkNow()
-        Thread.sleep(300)
+        awaitTrue("the next check") { source.checks.get() > checks }
         assertEquals(UpdateState.SwitchLater(here, Version(0, 9, 0)), updater.awaitState { it !is UpdateState.Checking })
         assertEquals(1, synchronized(source.downloads) { source.downloads.size })
     }
@@ -490,7 +539,6 @@ class UpdaterTest {
         updater.checkNow()
         updater.setChannel(UpdateChannel.NIGHTLY)
         updater.install(next)
-        Thread.sleep(500)
         assertEquals(UpdateState.Off.LITE, updater.state.value)
         assertEquals(0, asked.get())
         assertEquals(emptyList<String>(), device.installs)
@@ -597,9 +645,70 @@ class UpdaterTest {
         val updater = Updater(app, FakeSource(stable = ready), enabled = true, device = FakeDevice(facts(next)))
         updater.start()
         updater.awaitState { it is UpdateState.Ready }
-        Thread.sleep(200)
+        timeToGoWrong(200)
         assertEquals(null, updater.waiting.value)
         assertTrue(shadow.allNotifications.isEmpty())
+    }
+
+    /** Android keeps the notification when it ends the app, so Install can be the first thing a new process hears. */
+    @Test fun installWithoutANetworkKeepsTheNotificationFromAnEarlierProcess() {
+        freshPrefs()
+        val shadow = org.robolectric.Shadows.shadowOf(app.getSystemService(android.app.NotificationManager::class.java))
+        val source = object : ReleaseSource by FakeSource(null) {
+            override fun newest(channel: UpdateChannel): Release? = throw UpdateFailure(UpdateProblem.OFFLINE)
+        }
+        val device = FakeDevice(facts(next))
+        val updater = Updater(app, source, enabled = true, device = device)
+        UpdateNotice.post(app, release(next))
+        runBlocking { updater.install(next)!!.join() }
+        assertEquals(UpdateState.Failed(UpdateProblem.OFFLINE), updater.state.value)
+        assertEquals(emptyList<String>(), device.installs)
+        assertEquals(1, shadow.allNotifications.size)
+    }
+
+    /** An update that is ready and notified, on a clock of its own. */
+    private inner class Notified {
+        private val nm = app.getSystemService(android.app.NotificationManager::class.java).apply { cancelAll() }
+        private var clock = System.currentTimeMillis()
+        private val updater = Updater(app, FakeSource(stable = release(next)), enabled = true, device = FakeDevice(facts(next)), now = { clock })
+        val notifications get() = org.robolectric.Shadows.shadowOf(nm).allNotifications.size
+        val waiting get() = updater.waiting.value
+
+        init {
+            runBlocking { updater.tick() }
+            awaitTrue("notified") { notifications == 1 && waiting != null }
+        }
+
+        fun later() {
+            updater.later(next)
+            awaitTrue("snoozed") { notifications == 0 && waiting == null }
+        }
+
+        /** The first tick after Later has run out. The daily check came just before that, so it is not due. */
+        fun aDayLater() {
+            clock += Updater.CHECK_INTERVAL_MS + 60_000
+            app.getSharedPreferences("voima_update", android.content.Context.MODE_PRIVATE).edit().putLong("lastCheck", clock - 120_000).commit()
+            runBlocking { updater.tick() }
+        }
+    }
+
+    @Test fun theWindowAsksAgainWhenLaterRunsOut() {
+        freshPrefs()
+        val update = Notified()
+        update.later()
+        update.aDayLater()
+        awaitTrue("the window asks") { update.waiting == release(next) }
+        assertEquals(1, update.notifications)
+    }
+
+    @Test fun theNotificationComesBackAfterEveryLater() {
+        freshPrefs()
+        val update = Notified()
+        repeat(3) {
+            update.later()
+            update.aDayLater()
+            awaitTrue("notified after Later ${it + 1}") { update.notifications == 1 }
+        }
     }
 
     @Test fun readyReleaseEvictedFromCacheReDownloadsBeforeInstalling() {
@@ -677,5 +786,176 @@ class UpdaterTest {
         updater.installFailed("user cancelled")
         assertEquals(0L, prefs.getLong("reopenAfterInstall", 0L))
         assertTrue(updater.state.value is UpdateState.Failed)
+    }
+
+    @Test fun notifyWhenIdleSkipsTopScreenQueryWhenScreenOffOrWindowOpen() = runBlocking {
+        freshPrefs()
+        val nm = app.getSystemService(android.app.NotificationManager::class.java)
+        val shadow = org.robolectric.Shadows.shadowOf(nm)
+        nm.cancelAll()
+
+        val ready = release(next)
+        val source = FakeSource(stable = ready)
+        val device = FakeDevice(facts(next)).apply { isScreenOn = false }
+        val updater = Updater(app, source, enabled = true, device = device)
+
+        // 10 ticks with screen off: first tick downloads to Ready, all 10 reach notifyWhenIdle().
+        repeat(10) { updater.tick() }
+        assertEquals(UpdateState.Ready(ready), updater.state.value)
+        assertEquals(1, source.checks.get())
+        assertEquals("device.top() calls while screen off", 0, device.topCalls.get())
+        assertTrue(shadow.allNotifications.isEmpty())
+
+        // 10 more ticks with screen on but Voimathor's window open.
+        device.isScreenOn = true
+        updater.windowOpen = true
+        repeat(10) { updater.tick() }
+        assertEquals("device.top() calls while window open", 0, device.topCalls.get())
+        assertTrue(shadow.allNotifications.isEmpty())
+
+        // 10 calls with auto-update off.
+        updater.windowOpen = false
+        updater.setAutoUpdate(false)
+        repeat(10) { updater.notifyWhenIdle() }
+        assertEquals("device.top() calls while auto-update off", 0, device.topCalls.get())
+        assertTrue(shadow.allNotifications.isEmpty())
+
+        // Once auto-update is on, screen is on, window is closed, and a game is open: queries top() once and holds off.
+        updater.setAutoUpdate(true)
+        device.topApp = TopApp.Open("org.dolphinemu.dolphinemu")
+        updater.tick()
+        assertEquals(1, device.topCalls.get())
+        assertTrue(shadow.allNotifications.isEmpty())
+
+        // Once only the launcher is on top: queries top() once and posts the notification.
+        device.topApp = TopApp.None
+        updater.tick()
+        assertEquals(2, device.topCalls.get())
+        assertEquals(1, shadow.allNotifications.size)
+
+        // Subsequent ticks for the already-posted release do not query top() again.
+        updater.tick()
+        assertEquals(2, device.topCalls.get())
+    }
+
+    @Test fun aDownloadThatKeepsFailingIsTriedLessAndLessOften() = runBlocking {
+        freshPrefs()
+        val tries = java.util.concurrent.atomic.AtomicInteger()
+        var damaged = true
+        val good = FakeSource(stable = release(next))
+        val source = object : ReleaseSource by good {
+            override fun download(apk: ReleaseApk, to: File, onProgress: (Long) -> Unit) {
+                tries.incrementAndGet()
+                if (damaged) throw UpdateFailure(UpdateProblem.BAD_DOWNLOAD) else good.download(apk, to, onProgress)
+            }
+        }
+        val updater = Updater(app, source, enabled = true, device = FakeDevice(facts(next)))
+        suspend fun tickAfterAQuarter() {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(15))
+            updater.tick()
+        }
+        updater.tick()
+        assertEquals(1, tries.get())
+        tickAfterAQuarter()
+        assertEquals("the first retry is quick", 2, tries.get())
+        repeat(94) { tickAfterAQuarter() }
+        assertEquals("in a day", 7, tries.get())
+        // Between the tries the player can still update.
+        assertEquals(UpdateState.Available(release(next)), updater.state.value)
+
+        // A check the player asks for starts over, and a download that works ends it.
+        damaged = false
+        val checks = good.checks.get()
+        updater.checkNow()
+        awaitTrue("checked") { good.checks.get() > checks && updater.state.value is UpdateState.Available }
+        tickAfterAQuarter()
+        assertEquals(8, tries.get())
+        assertEquals(UpdateState.Ready(release(next)), updater.state.value)
+    }
+
+    @Test fun aStartSoonAfterACheckThatFoundNothingDoesNotAskAgain() = runBlocking {
+        freshPrefs()
+        val prefs = app.getSharedPreferences("voima_update", android.content.Context.MODE_PRIVATE)
+        val source = FakeSource(stable = release("$here"), nightly = release("$here"))
+        fun started(installed: Version = here) = Updater(app, source, enabled = true, device = FakeDevice(null), installed = installed)
+        repeat(12) {
+            val updater = started()
+            updater.tick()
+            assertEquals(UpdateState.UpToDate, updater.state.value)
+        }
+        assertEquals("12 starts", 1, source.checks.get())
+
+        // The player's own check always asks.
+        val updater = started()
+        updater.tick()
+        updater.checkNow()
+        awaitTrue("asked") { source.checks.get() == 2 && updater.state.value == UpdateState.UpToDate }
+
+        // So do another version, another channel and a start a day later.
+        started(here.copy(patch = here.patch + 1)).tick()
+        assertEquals(3, source.checks.get())
+        started().tick()
+        assertEquals(4, source.checks.get())
+        prefs.edit().putString("channel", "nightly").commit()
+        started().tick()
+        assertEquals(5, source.checks.get())
+        prefs.edit().putLong("lastCheck", System.currentTimeMillis() - Updater.CHECK_INTERVAL_MS).commit()
+        started().tick()
+        assertEquals(6, source.checks.get())
+    }
+
+    @Test fun anOfferedUpdateIsFoundAgainAtEveryStart() = runBlocking {
+        freshPrefs()
+        Updater(app, FakeSource(stable = release("$here")), enabled = true, device = FakeDevice(null)).tick()
+        val source = FakeSource(stable = release(next))
+        val first = Updater(app, source, enabled = true, device = FakeDevice(facts(next)))
+        first.checkNow()
+        first.awaitState { it is UpdateState.Available }
+        val second = Updater(app, source, enabled = true, device = FakeDevice(facts(next)))
+        second.tick()
+        assertEquals(UpdateState.Ready(release(next)), second.state.value)
+    }
+
+    @Test fun theDailyCheckLeavesTheNotificationOfAWaitingUpdate() = runBlocking {
+        freshPrefs()
+        val nm = app.getSystemService(android.app.NotificationManager::class.java)
+        val shadow = org.robolectric.Shadows.shadowOf(nm)
+        nm.cancelAll()
+        var stable: () -> Release = { release(next) }
+        val source = object : ReleaseSource by FakeSource(null) {
+            override fun newest(channel: UpdateChannel) = stable()
+            override fun download(apk: ReleaseApk, to: File, onProgress: (Long) -> Unit) = Unit
+        }
+        val device = FakeDevice(facts(next))
+        val updater = Updater(app, source, enabled = true, device = device)
+        val prefs = app.getSharedPreferences("voima_update", android.content.Context.MODE_PRIVATE)
+        File(File(app.cacheDir, "updates").apply { mkdirs() }, "$next.apk").writeText("x")
+        suspend fun nextDay() {
+            prefs.edit().putLong("lastCheck", 0).commit()
+            updater.tick()
+            timeToGoWrong(200)
+        }
+        updater.tick()
+        awaitTrue("notified") { shadow.allNotifications.size == 1 && updater.waiting.value != null }
+
+        var during = -1
+        stable = { timeToGoWrong(200); during = shadow.allNotifications.size; release(next) }
+        nextDay()
+        assertEquals("while it checks", 1, during)
+        assertEquals("not posted again", 1, device.topCalls.get())
+        assertEquals(UpdateState.Ready(release(next)), updater.state.value)
+
+        // Offline that day: the update stays, and so does its notification.
+        stable = { throw UpdateFailure(UpdateProblem.OFFLINE) }
+        nextDay()
+        assertEquals(UpdateState.Ready(release(next)), updater.state.value)
+        assertEquals(1, shadow.allNotifications.size)
+        assertEquals(1, device.topCalls.get())
+
+        // Taken back by its maker: gone.
+        stable = { release("$here") }
+        nextDay()
+        assertEquals(UpdateState.UpToDate, updater.state.value)
+        awaitTrue("notification gone") { shadow.allNotifications.isEmpty() }
     }
 }

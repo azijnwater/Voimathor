@@ -1,21 +1,25 @@
 package fi.voima.thor.panel.ui
 
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import android.media.session.MediaSession
 import android.os.SystemClock
-import android.view.KeyEvent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +33,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,25 +68,21 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -97,14 +98,22 @@ import fi.voima.thor.panel.media.MediaTrack
 import fi.voima.thor.panel.media.RemotePlayback
 import fi.voima.thor.panel.media.RemoteRoutes
 import fi.voima.thor.panel.media.SPOTIFY
+import fi.voima.thor.panel.media.onOutputsChanged
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
+import fi.voima.thor.ui.Motion
 import kotlin.random.Random
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 
 private val ink = PanelThemes.resolve(PanelThemeId.DARK)
+
+/** The album cover's size in the open island, in dp. */
+private const val COVER = 72f
 
 /** [pinned] keeps the controls open and never closes them: a picture of the island, as setup shows it. */
 internal class IslandState(val pinned: Boolean = false) {
@@ -113,55 +122,10 @@ internal class IslandState(val pinned: Boolean = false) {
         private set
     val expanded get() = page != Page.COMPACT
     var interaction by mutableIntStateOf(0)
-    var tile: FocusRequester? = null
-    var restoreTile = false
-
-    /** Opened with the D-pad, so the focus moves along. */
-    var byButtons = false
-        private set
 
     fun open() { page = Page.CONTROLS }
-
-    fun openByButtons() {
-        byButtons = true
-        open()
-    }
     fun outputs() { page = Page.OUTPUTS }
-
-    fun close() {
-        restoreTile = byButtons
-        byButtons = false
-        page = Page.COMPACT
-    }
-
-    fun key(event: KeyEvent): Boolean {
-        if (!expanded) return false
-        interaction++
-        if (isBackKey(event.keyCode)) {
-            if (event.action == KeyEvent.ACTION_UP) {
-                if (page == Page.OUTPUTS) open() else close()
-            }
-            return true
-        }
-        return (page == Page.CONTROLS && (event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN)) ||
-            event.keyCode == KeyEvent.KEYCODE_BUTTON_L1 || event.keyCode == KeyEvent.KEYCODE_BUTTON_R1
-    }
-}
-
-@Composable
-internal fun IslandState.tileModifier(firstRow: Boolean): Modifier {
-    val requester = remember { FocusRequester() }
-    DisposableEffect(requester) {
-        onDispose { if (tile === requester) tile = null }
-    }
-    return Modifier.focusRequester(requester).onFocusChanged { if (it.hasFocus) tile = requester }
-        .onPreviewKeyEvent {
-            val event = it.nativeKeyEvent
-            if (firstRow && event.keyCode == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN) {
-                openByButtons()
-                true
-            } else false
-        }
+    fun close() { page = Page.COMPACT }
 }
 
 @Composable
@@ -178,19 +142,20 @@ internal fun BoxScope.MediaIsland(
     var rows by remember { mutableIntStateOf(2) }
     val player = track.playerPackage
     var routes by remember(player, track.sessionToken, expanded, track.remote != null) { mutableStateOf<RemoteRoutes?>(null) }
-    LaunchedEffect(player, track.sessionToken, expanded, picking, track.remote != null) {
-        if (expanded && track.remote != null) routes = remoteRoutes(player, track.sessionToken, null) ?: RemoteRoutes()
+    LaunchedEffect(player, track.sessionToken, expanded, track.remote != null) {
+        if (!expanded || track.remote == null) return@LaunchedEffect
+        // Each query starts a process on the Thor, so opening the output list uses the answer from opening the island.
+        val found = remoteRoutes(player, track.sessionToken, null)
+        routes = found ?: RemoteRoutes()
+        if (found == null) {
+            snapshotFlow { state.page }.first { it == IslandState.Page.OUTPUTS }
+            remoteRoutes(player, track.sessionToken, null)?.let { routes = it }
+        }
     }
     val remote = track.remote?.let {
         it.copy(name = routes?.name ?: it.name)
     }
     var touching by remember { mutableStateOf(false) }
-    LaunchedEffect(expanded) {
-        if (!expanded && state.restoreTile) {
-            state.restoreTile = false
-            state.tile?.requestFocus()
-        }
-    }
     if (expanded && !state.pinned) {
         LaunchedEffect(state.interaction, picking, touching) {
             if (picking || touching) return@LaunchedEffect
@@ -199,19 +164,33 @@ internal fun BoxScope.MediaIsland(
         }
         Box(Modifier.fillMaxSize().pointerInput(state) { detectTapGestures { state.close() } })
     }
-    val fraction by animateFloatAsState(
-        if (expanded) 1f else 0f, spring(dampingRatio = 0.79f, stiffness = 510f), label = "media island",
-    )
-    val extra by animateFloatAsState(if (picking) (rows.coerceIn(2, 5) * 64 - 88).toFloat() else 0f, tween(180), label = "Outputs")
-    val shape = RoundedCornerShape((20 + 25 * fraction).dp)
-    val cover = (29 + 43 * fraction).dp
+    // Read only while placing and drawing: growing builds nothing again.
+    val grown = animateFloatAsState(if (expanded) 1f else 0f, Motion.slide(), label = "media island")
+    val extra = animateFloatAsState(if (picking) (rows.coerceIn(2, 5) * 64 - 88).toFloat() else 0f, Motion.enter(), label = "Outputs")
     val frame = Modifier.align(Alignment.TopCenter)
         .offset(y = 6.dp).testTag("media_island")
-        .size((108 + 340 * fraction).dp, (40 + 173 * fraction + extra).dp)
-        .shadow((14 * fraction.coerceAtLeast(0f)).dp, shape)
+        .layout { m, _ ->
+            val f = grown.value
+            val p = m.measure(Constraints.fixed((108 + 340 * f).dp.roundToPx(), (40 + 173 * f + extra.value).dp.roundToPx()))
+            layout(p.width, p.height) { p.place(0, 0) }
+        }
+        .graphicsLayer {
+            val f = grown.value
+            shape = RoundedCornerShape((20 + 25 * f).dp)
+            shadowElevation = (14 * f.coerceAtLeast(0f)).dp.toPx()
+            clip = true
+        }
+        .background(Color.Black)
         // The compact pill has no outline so it reads as part of the screen; the open capsule gains one.
-        .clip(shape).background(Color.Black)
-        .border(1.dp, ink.panelBackgroundSelected.copy(alpha = fraction.coerceIn(0f, 1f)), shape)
+        .drawWithContent {
+            drawContent()
+            val f = grown.value.coerceIn(0f, 1f)
+            val line = 1.dp.toPx()
+            if (f > 0f) drawRoundRect(
+                ink.panelBackgroundSelected, Offset(line / 2, line / 2), Size(size.width - line, size.height - line),
+                CornerRadius((20 + 25 * f).dp.toPx() - line / 2), alpha = f, style = Stroke(line),
+            )
+        }
     Box(
         when {
             expanded -> frame.pointerInput(state) {
@@ -229,26 +208,33 @@ internal fun BoxScope.MediaIsland(
             )
         },
     ) {
-        val art = Modifier.offset((8 + 19 * fraction).dp, (5.5f + 16.5f * fraction).dp)
-            .size(cover).clip(RoundedCornerShape(19))
-        Crossfade(track.art, art, animationSpec = tween(220), label = "Album cover") { bitmap ->
+        val art = Modifier.offset { grown.value.let { IntOffset((8 + 19 * it).dp.roundToPx(), (5.5f + 16.5f * it).dp.roundToPx()) } }
+            // Laid out at its open size, also in the small island that is lower than that.
+            .wrapContentSize(Alignment.TopStart, unbounded = true).size(COVER.dp).graphicsLayer {
+                val scale = (29 + 43 * grown.value) / COVER
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = TransformOrigin(0f, 0f)
+                shape = RoundedCornerShape(19)
+                clip = true
+            }
+        Crossfade(track.art, art, animationSpec = Motion.enter(), label = "Album cover") { bitmap ->
             if (bitmap != null && !bitmap.isRecycled) {
                 Image(bitmap.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else if (!track.loadingArt && track.art == null) {
-                Icon(Icons.Rounded.MusicNote, null, Modifier.fillMaxSize().background(ink.fourth).padding(cover * 0.16f), ink.primary)
+                Icon(Icons.Rounded.MusicNote, null, Modifier.fillMaxSize().background(ink.fourth).padding((COVER * 0.16f).dp), ink.primary)
             }
         }
         if (picking) {
             Control(str(R.string.back_to_controls), Icons.AutoMirrored.Rounded.ArrowBack, Modifier.offset(366.dp, 28.dp), small = true, onClick = state::open)
         } else {
-            val end = Modifier.align(Alignment.TopEnd).offset(
-                x = (-8 - 19 * fraction).dp, y = (6 + 37 * fraction).dp,
-            )
+            val end = Modifier.align(Alignment.TopEnd)
+                .offset { grown.value.let { IntOffset((-8 - 19 * it).dp.roundToPx(), (6 + 37 * it).dp.roundToPx()) } }
             if (remote != null && !expanded) {
-                Icon(Icons.Rounded.Cast, remote.label, end.size(37.dp, 28.dp), LocalPanelPalette.current.accent)
+                Icon(Icons.Rounded.Cast, remote.label, end.size(37.dp, 28.dp), LocalPanelPalette.current.accentInk)
             } else Wave(track.playing, end)
         }
-        if (expanded) {
+        PanelDialogStage(true.takeIf { expanded }) {
             Column(Modifier.offset(115.dp, if (remote == null || picking) 26.dp else 13.dp).width(241.dp)) {
                 Text(track.title, color = ink.primary, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -264,10 +250,10 @@ internal fun BoxScope.MediaIsland(
             if (picking) {
                 val list = Modifier.padding(top = 108.dp, bottom = 17.dp, start = 22.dp, end = 22.dp)
                 if (remote == null) {
-                    OutputList(outputs, { rows = it }, list, state.byButtons)
+                    OutputList(outputs, { rows = it }, list)
                 } else key(player, track.sessionToken) {
                     RemoteOutputs(remote, player, routes, command, { remoteRoutes(player, track.sessionToken, it) },
-                        { state.close(); openPlayer(player) }, { rows = it }, list, state.byButtons)
+                        { state.close(); openPlayer(player) }, { rows = it }, list)
                 }
             } else {
                 Progress(track, Modifier.offset(27.dp, 106.dp).width(394.dp).height(28.dp))
@@ -282,8 +268,6 @@ internal fun BoxScope.MediaIsland(
                         state.outputs()
                     },
                     modifier = Modifier.offset(y = 140.dp),
-                    focusable = !state.pinned,
-                    byButtons = state.byButtons,
                 )
             }
         }
@@ -296,7 +280,7 @@ internal fun Wave(playing: Boolean, modifier: Modifier) {
     val start = remember { FloatArray(10) }
     val target = remember { FloatArray(start.size) }
     var progress by remember { mutableFloatStateOf(0f) }
-    val amplitude by animateFloatAsState(if (playing) 1f else 0f, tween(220), label = "Wave amplitude")
+    val amplitude by animateFloatAsState(if (playing) 1f else 0f, Motion.enter(), label = "Wave amplitude")
     LaunchedEffect(playing) {
         if (!playing) return@LaunchedEffect
         while (true) {
@@ -352,27 +336,22 @@ private fun Progress(track: MediaTrack, modifier: Modifier) {
     }
 }
 
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-private fun Controls(track: MediaTrack, command: (MediaCommand) -> Unit, output: () -> Unit, modifier: Modifier, focusable: Boolean = true, byButtons: Boolean = false) {
-    val play = remember { FocusRequester() }
-    // Only for buttons: after a touch the ring looks like something is on.
-    LaunchedEffect(Unit) { if (byButtons) play.requestFocus() }
-    val buttons = Modifier.focusProperties { canFocus = focusable }
-    Box(modifier.width(448.dp).height(60.dp).focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()) {
-        Control(str(R.string.previous), Icons.Rounded.SkipPrevious, Modifier.offset(x = 103.dp).then(buttons), enabled = track.canPrevious) {
+private fun Controls(track: MediaTrack, command: (MediaCommand) -> Unit, output: () -> Unit, modifier: Modifier) {
+    Box(modifier.width(448.dp).height(60.dp)) {
+        Control(str(R.string.previous), Icons.Rounded.SkipPrevious, Modifier.offset(x = 103.dp), enabled = track.canPrevious) {
             command(MediaCommand.PREVIOUS)
         }
         Control(
             if (track.playing) str(R.string.pause) else str(R.string.play),
             if (track.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            Modifier.offset(x = 194.dp).focusRequester(play).then(buttons),
+            Modifier.offset(x = 194.dp),
             enabled = track.canPlayPause,
         ) { command(MediaCommand.PLAY_PAUSE) }
-        Control(str(R.string.next), Icons.Rounded.SkipNext, Modifier.offset(x = 285.dp).then(buttons), enabled = track.canNext) {
+        Control(str(R.string.next), Icons.Rounded.SkipNext, Modifier.offset(x = 285.dp), enabled = track.canNext) {
             command(MediaCommand.NEXT)
         }
-        Control(str(R.string.audio_output), Icons.Rounded.Headphones, Modifier.offset(x = 364.dp).then(buttons), small = true, onClick = output)
+        Control(str(R.string.audio_output), Icons.Rounded.Headphones, Modifier.offset(x = 364.dp), small = true, onClick = output)
     }
 }
 
@@ -385,14 +364,10 @@ private fun Control(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val border = if (focused && enabled) Modifier.border(2.5.dp, ink.ringGaugeColors.cpuBase, CircleShape) else Modifier
     Box(
         modifier
             .size(60.dp)
             .then(if (enabled) Modifier else Modifier.alpha(0.45f))
-            .then(border)
-            .onFocusChanged { focused = it.hasFocus }
             .clip(CircleShape)
             .then(if (enabled) Modifier.panelClick(color = ink.primary, onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
@@ -404,27 +379,40 @@ private fun Control(
     }
 }
 
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 @Composable
 private fun OutputList(
     query: suspend (Int?) -> MediaOutputs,
     onRows: (Int) -> Unit,
     modifier: Modifier,
-    byButtons: Boolean,
 ) {
     var snapshot by remember { mutableStateOf<MediaOutputs?>(null) }
     val requests = remember { Channel<Int>(Channel.CONFLATED) }
     var failed by remember { mutableStateOf(false) }
     // The checkmark moves on tap; Android can take a second or two to move the audio.
     var pending by remember { mutableStateOf<Int?>(null) }
-    val focus = remember { FocusRequester() }
+    // Android says when an output comes or goes. Nothing says when a headset's battery or another app's choice changes.
+    val changes = remember { Channel<Unit>(Channel.CONFLATED) }
+    val context = LocalContext.current
+    DisposableEffect(changes) {
+        val stop = context.onOutputsChanged { changes.trySend(Unit) }
+        onDispose { stop() }
+    }
     LaunchedEffect(requests) {
         pending = null
         failed = false
         snapshot = query(null)
+        var changed = false
         while (true) {
+            // Each query goes to the root worker. A new device, any switch and the worker's start are looked at again soon.
+            val wait = if (changed || failed || snapshot?.available != true) 2_000L else 10_000L
+            changed = false
             // Serialize switches with hot-plug refreshes so a stale read cannot undo a new checkmark.
-            val target = withTimeoutOrNull(2_000) { requests.receive() }
+            val target = select<Int?> {
+                requests.onReceive { it }
+                changes.onReceive { changed = true; null }
+                onTimeout(wait) { null }
+            }
             var result = query(target)
             if (target != null) {
                 for (attempt in 1..5) {
@@ -433,6 +421,8 @@ private fun OutputList(
                     result = query(null)
                 }
                 failed = !result.available || !result.confirmed(target)
+                // Automatic is confirmed before the sound has moved.
+                changed = true
             }
             snapshot = result
             if (target != null) pending = null
@@ -440,14 +430,12 @@ private fun OutputList(
     }
     val result = snapshot
     val devices = result?.devices.orEmpty()
-    val first = devices.firstOrNull { it.active } ?: devices.firstOrNull()
     val manual = result?.manual == true
     val unavailable = failed || result?.available == false || result?.devices?.isEmpty() == true
     LaunchedEffect(devices.size, unavailable, manual) {
         onRows(devices.size + (if (unavailable) 1 else 0) + (if (manual) 1 else 0))
     }
-    LaunchedEffect(devices.map { it.id }) { if (first != null && byButtons) focus.requestFocus() }
-    Column(modifier.focusProperties { exit = { FocusRequester.Cancel } }.focusGroup().verticalScroll(rememberScrollState())) {
+    Column(modifier.verticalScroll(rememberScrollState())) {
         if (result == null) Text(str(R.string.finding_audio_outputs), Modifier.padding(16.dp), color = ink.secondary)
         devices.forEach { device ->
             val icon = when (device.kind) {
@@ -461,7 +449,7 @@ private fun OutputList(
             OutputRow(
                 name = device.label,
                 icon = icon,
-                modifier = if (device == first) Modifier.focusRequester(focus) else Modifier,
+                modifier = Modifier,
                 active = active,
                 battery = device.battery?.let { "$it%" },
                 onClick = if (interactive) {
@@ -509,7 +497,6 @@ private fun OutputMessage(message: String) {
         color = ink.secondary, fontSize = 17.sp, lineHeight = 22.sp)
 }
 
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun RemoteOutputs(
     remote: RemotePlayback,
@@ -520,7 +507,6 @@ private fun RemoteOutputs(
     openPlayer: () -> Unit,
     onRows: (Int) -> Unit,
     modifier: Modifier,
-    byButtons: Boolean,
 ) {
     val targets = routes?.targets.orEmpty()
     var pending by remember { mutableStateOf<String?>(null) }
@@ -532,22 +518,18 @@ private fun RemoteOutputs(
         failed = true
         pending = null
     }
-    val focus = remember { FocusRequester() }
     val adjustable = remote.volumePercent != null
     val stuck = routes != null && (failed || targets.isEmpty())
     LaunchedEffect(adjustable, targets.size, stuck) {
         onRows(1 + (if (adjustable) 1 else 0) + targets.size + (if (stuck) 2 else 0))
     }
-    LaunchedEffect(adjustable, targets.isNotEmpty()) {
-        if (byButtons && (adjustable || targets.isNotEmpty())) focus.requestFocus()
-    }
-    Column(modifier.focusProperties { exit = { FocusRequester.Cancel } }.focusGroup().verticalScroll(rememberScrollState())) {
+    Column(modifier.verticalScroll(rememberScrollState())) {
         OutputRow(remote.name ?: if (player == SPOTIFY) "Spotify Connect" else remote.label,
             Icons.Rounded.Cast, Modifier, active = true)
         if (adjustable) {
             Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically) {
-                Control(str(R.string.decrease_remote_volume), Icons.Rounded.VolumeDown, Modifier.focusRequester(focus), small = true) {
+                Control(str(R.string.decrease_remote_volume), Icons.Rounded.VolumeDown, Modifier, small = true) {
                     command(MediaCommand.VOLUME_DOWN)
                 }
                 Text("${remote.volumePercent}%", Modifier.padding(horizontal = 24.dp),
@@ -557,13 +539,13 @@ private fun RemoteOutputs(
                 }
             }
         }
-        targets.entries.forEachIndexed { index, (id, name) ->
+        targets.entries.forEach { (id, given) ->
+            val name = given.ifBlank { str(R.string.thor_speakers) }
             val enabled = pending == null
             OutputRow(
                 name = if (pending == id) str(R.string.switching_to_x, name) else name,
                 icon = Icons.Rounded.Speaker,
-                modifier = (if (!adjustable && index == 0) Modifier.focusRequester(focus) else Modifier)
-                    .then(if (enabled || pending == id) Modifier else Modifier.alpha(0.45f)),
+                modifier = if (enabled || pending == id) Modifier else Modifier.alpha(0.45f),
                 onClick = if (enabled) {
                     {
                         failed = false
@@ -602,13 +584,10 @@ private fun OutputRow(
     battery: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
-    var focused by remember { mutableStateOf(false) }
     val accent = LocalPanelPalette.current.accent
-    val ring = if (focused) Modifier.border(2.5.dp, accent, CircleShape) else Modifier
     Row(
         modifier.fillMaxWidth().height(64.dp).padding(vertical = 3.dp).clip(CircleShape)
-            .background(if (active) accent.copy(alpha = 0.28f) else ink.fourth).then(ring)
-            .onFocusChanged { focused = it.hasFocus }
+            .background(if (active) accent.copy(alpha = 0.28f) else ink.fourth)
             .then(if (onClick != null) Modifier.panelClick(color = ink.primary, onClick = onClick) else Modifier.semantics(mergeDescendants = true) {})
             .padding(horizontal = 18.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
@@ -617,6 +596,6 @@ private fun OutputRow(
         Text(name, Modifier.weight(1f), color = ink.primary, fontSize = 19.sp, fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (battery != null) Text(battery, color = ink.secondary, fontSize = 16.sp)
-        if (active) Icon(Icons.Rounded.Check, str(R.string.active_output), Modifier.size(26.dp), accent)
+        if (active) Icon(Icons.Rounded.Check, str(R.string.active_output), Modifier.size(26.dp), LocalPanelPalette.current.accentInk)
     }
 }

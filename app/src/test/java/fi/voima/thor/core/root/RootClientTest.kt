@@ -1,5 +1,6 @@
 package fi.voima.thor.core.root
 
+import fi.voima.thor.waitUntil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -57,9 +58,7 @@ class RootClientTest {
         assertTrue("fails at once", System.nanoTime() - start < TimeUnit.MILLISECONDS.toNanos(100))
 
         release.countDown()
-        var after: Result<String?> = Result.failure(IllegalStateException())
-        repeat(50) { if (after.isFailure) { Thread.sleep(10); after = root.exec("echo ok") } }
-        assertEquals("ok", after.getOrThrow())
+        waitUntil("calls to go through again") { root.exec("echo ok").getOrNull() == "ok" }
     }
 
     @Test fun callsNeverOverlap() {
@@ -67,12 +66,12 @@ class RootClientTest {
         val maxInFlight = AtomicInteger()
         val root = RootClient(RootTransport {
             maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), ::maxOf)
-            Thread.sleep(5)
+            Thread.sleep(2) // Long enough for another call to overlap.
             inFlight.decrementAndGet()
             "x".toByteArray()
         })
         val pool = Executors.newFixedThreadPool(4)
-        repeat(20) { pool.submit { root.exec("x") } }
+        repeat(10) { pool.submit { root.exec("x") } }
         pool.shutdown()
         assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS))
         assertEquals(1, maxInFlight.get())

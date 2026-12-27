@@ -23,6 +23,29 @@ object Tailscale {
     const val DISCONNECTED = "disconnected"
 }
 
+/** Connects and disconnects Tailscale and waits until it did, for sleep and for the panel's tile. */
+class TailscaleSwitch(
+    private val broadcaster: Broadcaster,
+    private val probe: TailscaleProbe,
+    private val now: () -> Long,
+    private val pause: Pause,
+) {
+    fun connected(): Boolean? = probe.connected()
+
+    /** False when it could not be sent. Tailscale doesn't answer: [confirm] looks whether it worked. */
+    fun send(on: Boolean): Boolean = broadcaster.send(Tailscale.PACKAGE, if (on) Tailscale.CONNECT else Tailscale.DISCONNECT)
+
+    /** Blocks for up to [VpnAndKeys.CONFIRM_MS]. */
+    fun confirm(on: Boolean): Boolean {
+        val start = now()
+        while (now() - start < VpnAndKeys.CONFIRM_MS) {
+            pause.ms(VpnAndKeys.POLL_MS)
+            if (probe.connected() == on) return true
+        }
+        return false
+    }
+}
+
 /** Key Mapper's intent API. The actions keep the release package's name in every build. */
 object KeyMapper {
     val PACKAGES = listOf("io.github.sds100.keymapper", "io.github.sds100.keymapper.debug", "io.github.sds100.keymapper.ci")
@@ -60,6 +83,11 @@ class KeyMapperStates {
     fun mark(): Int = counter.get()
     fun since(mark: Int): Boolean? = last?.takeIf { it.seq > mark }?.paused
     val latest: Boolean? get() = last?.paused
+
+    /** Nobody listens from now on, and only changes are reported: what was heard last may be wrong later. */
+    fun clear() {
+        last = null
+    }
 }
 
 /**
@@ -70,12 +98,15 @@ class KeyMapperStates {
 class VpnAndKeys(
     private val packages: Packages,
     private val broadcaster: Broadcaster,
-    private val tailscale: TailscaleProbe,
+    tailscale: TailscaleProbe,
     val keyMapperStates: KeyMapperStates,
     private val now: () -> Long,
     private val pause: Pause,
 ) {
-    private fun keyMapperPackage(): String? = KeyMapper.PACKAGES.firstOrNull { packages.find(it) != null }
+    private val tailscale = TailscaleSwitch(broadcaster, tailscale, now, pause)
+
+    private fun keyMapperPackage(): Pair<String, PackageFacts>? =
+        KeyMapper.PACKAGES.firstNotNullOfOrNull { pkg -> packages.find(pkg)?.let { pkg to it } }
 
     fun stop(s: SleepSettings, record: CycleRecord, log: MutableList<String>) {
         if (s.tailscale || s.pausesTailscale && packages.find(Tailscale.PACKAGE) != null) stopTailscale(record, log)
@@ -108,8 +139,10 @@ class VpnAndKeys(
             false -> log += "Tailscale not connected"
             true -> {
                 val carried = Item.TAILSCALE in record.changes
-                if (!carried) record.put(Item.TAILSCALE, Change(Tailscale.CONNECTED, Tailscale.DISCONNECTED))
-                if (broadcaster.send(Tailscale.PACKAGE, Tailscale.DISCONNECT)) {
+                if (!carried && !record.put(Item.TAILSCALE, Change(Tailscale.CONNECTED, Tailscale.DISCONNECTED))) {
+                    return run { log += "Tailscale not disconnected, could not save recovery record" }
+                }
+                if (tailscale.send(false)) {
                     log += "Tailscale disconnected"
                 } else {
                     if (!carried) record.remove(Item.TAILSCALE)
@@ -129,27 +162,26 @@ class VpnAndKeys(
             record.remove(Item.TAILSCALE)
             return run { log += "Tailscale already connected" }
         }
-        if (!broadcaster.send(Tailscale.PACKAGE, Tailscale.CONNECT)) return run { log += "Tailscale could not be reconnected" }
-        val start = now()
-        while (now() - start < CONFIRM_MS) {
-            pause.ms(POLL_MS)
-            if (tailscale.connected() == true) {
-                record.remove(Item.TAILSCALE)
-                return run { log += "Tailscale reconnected" }
-            }
+        if (!tailscale.send(true)) return run { log += "Tailscale could not be reconnected" }
+        if (tailscale.confirm(true)) {
+            record.remove(Item.TAILSCALE)
+            log += "Tailscale reconnected"
+        } else {
+            log += "Tailscale did not confirm it reconnected"
         }
-        log += "Tailscale did not confirm it reconnected"
     }
 
     // ---- Key Mapper -----------------------------------------------------------------------------------------------
 
     private fun stopKeyMapper(record: CycleRecord, log: MutableList<String>) {
-        val pkg = keyMapperPackage() ?: return run { log += "Key Mapper not installed, skipped" }
-        if (!KeyMapper.reportsState(packages.find(pkg)?.versionName)) return run { log += "Key Mapper too old, skipped" }
+        val (pkg, facts) = keyMapperPackage() ?: return run { log += "Key Mapper not installed, skipped" }
+        if (!KeyMapper.reportsState(facts.versionName)) return run { log += "Key Mapper too old, skipped" }
         val known = keyMapperStates.latest
         if (known == true) return run { log += "Key Mapper already paused" }
         val carried = Item.KEYMAPPER in record.changes
-        if (!carried) record.put(Item.KEYMAPPER, Change(KeyMapper.RUNNING, KeyMapper.PAUSED))
+        if (!carried && !record.put(Item.KEYMAPPER, Change(KeyMapper.RUNNING, KeyMapper.PAUSED))) {
+            return run { log += "Key Mapper not paused, could not save recovery record" }
+        }
         val mark = keyMapperStates.mark()
         if (!broadcaster.send(pkg, KeyMapper.PAUSE)) {
             if (!carried) record.remove(Item.KEYMAPPER)
@@ -174,7 +206,7 @@ class VpnAndKeys(
 
     /** RESUME is harmless when Key Mapper already runs, so this is idempotent. */
     private fun giveBackKeyMapper(record: CycleRecord, log: MutableList<String>) {
-        val pkg = keyMapperPackage() ?: return run {
+        val (pkg, _) = keyMapperPackage() ?: return run {
             record.remove(Item.KEYMAPPER)
             log += "Key Mapper not installed, dropped"
         }
@@ -199,7 +231,7 @@ class VpnAndKeys(
     }
 
     fun keyMapperStatus(): AppStatus {
-        val facts = keyMapperPackage()?.let(packages::find) ?: return AppStatus(false, null, null, false)
+        val (_, facts) = keyMapperPackage() ?: return AppStatus(false, null, null, false)
         if (!KeyMapper.reportsState(facts.versionName)) return AppStatus(true, facts.versionName, KEYMAPPER_NEEDS, false)
         val state = when (keyMapperStates.latest) {
             true -> str(R.string.paused)
@@ -212,8 +244,8 @@ class VpnAndKeys(
     fun tailscaleBlocker(): String? = if (packages.find(Tailscale.PACKAGE) == null) str(R.string.tailscale_is_not_installed) else null
 
     fun keyMapperBlocker(): String? {
-        val pkg = keyMapperPackage() ?: return str(R.string.key_mapper_is_not_installed)
-        return if (KeyMapper.reportsState(packages.find(pkg)?.versionName)) null else KEYMAPPER_NEEDS
+        val (_, facts) = keyMapperPackage() ?: return str(R.string.key_mapper_is_not_installed)
+        return if (KeyMapper.reportsState(facts.versionName)) null else KEYMAPPER_NEEDS
     }
 
     companion object {

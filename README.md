@@ -43,7 +43,7 @@ uninstall those. The apps it took ideas from are under [Inspiration](#inspiratio
   while you play.
 - **An FPS counter you can trust.** AYN's counter is known for showing 60 when the game isn't there. Voimathor counts
   the game's own frames.
-- **A bottom panel that's yours.** Drag everything where you want it, in your own colours and font, with music controls
+- **A bottom panel that's yours.** Drag everything where you want it, in your own colors and font, with music controls
   and instant replay on a button hold.
 - **A keyboard and touchpad.** The bottom screen becomes both, for typing, strategy games or just getting around.
 - **A Thor that sleeps properly.** Radios off, the game paused, lid and dock handled.
@@ -61,12 +61,12 @@ uninstall those. The apps it took ideas from are under [Inspiration](#inspiratio
 | **Performance** | You pick Standard, Medium or High | Auto adjusts itself to hit your frame target, or pick Max, Balanced, Battery saver or Custom, per game if you like |
 | **Fan** | AYN's fan presets | Quiet to Performance, plus Custom and Off, all with safety guards |
 | **FPS counter** | Can show 60 while the game runs slower | Shows the game's real frame rate |
-| **Bottom panel** | One fixed look | Two styles, 16 themes or your own colours, five fonts, a wallpaper, music controls and a layout you drag together |
+| **Bottom panel** | One fixed look | Two styles, 16 themes or your own colors, five fonts, a wallpaper, music controls and a layout you drag together |
 | **Keyboard** | Android's, over the game | On the bottom screen, with a touchpad |
 | **Instant replay** | Not available | Save the last 30 seconds, with sound, from the panel or a button hold |
 | **Charging** | AYN's 80 % limit, on or off | Stop at 70, 80, 85 or 90 % |
 | **Screen off** | Wi-Fi and Bluetooth keep running | Radios off, Battery Saver on and the game paused if you like, until you wake it |
-| **Stick lights** | One colour and a brightness slider | Effects, presets, and colours that follow the battery or temperature |
+| **Stick lights** | One color and a brightness slider | Effects, presets, and colors that follow the battery or temperature |
 
 ## What's inside
 
@@ -88,7 +88,7 @@ uninstall those. The apps it took ideas from are under [Inspiration](#inspiratio
 
 The AYN button opens Voimathor's panel instead of the stock one. **AYN Style** is the one to try first: it keeps the
 Thor's own look, so the panel feels built in. **Voima Style** is softer and rounder, to match the app. Live CPU, GPU,
-power and RAM gauges, a temperature that only warms up in colour from 75 °C, plus mic mute, Turn off displays and OLED
+power and RAM gauges, a temperature that only warms up in color from 75 °C, plus mic mute, Turn off displays and OLED
 care. Turn on the media island, a small pill at the top of the panel that shows what's playing: tap it for play, pause,
 skip and the audio output.
 
@@ -111,7 +111,7 @@ screenshot, swap the screens, turn off the bottom screen, show the overlay, or o
 ### Themes
 
 Sixteen of them, from Voimathor's own light blue to Dark OLED, Sunset, Sakura, Arcade, Phosphor and Paper. Or pick
-Custom and choose the background, card, text and accent colours yourself. Every theme works in both styles, with a choice
+Custom and choose the background, card, text and accent colors yourself. Every theme works in both styles, with a choice
 of fonts and a photo as wallpaper. The app has its own light and dark mode.
 
 <p align="center"><img src="docs/images/panel-themes.png" width="760" alt="The bottom panel in six different themes"></p>
@@ -144,7 +144,7 @@ and it stays awake on the dock.
 
 ### Stick lights
 
-Static, Breathe, Cycle, Battery and Temperature effects, presets and your own colours. The lights can pause, dim or
+Static, Breathe, Cycle, Battery and Temperature effects, presets and your own colors. The lights can pause, dim or
 turn off while you play, and flash when a replay is saved.
 
 <p align="center"><img src="docs/images/lights.png" width="560" alt="Voima framed by two glowing stick-light rings"></p>

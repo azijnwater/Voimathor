@@ -1,5 +1,7 @@
 package fi.voima.thor.power.engine
 
+import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.device.FanPlans
 import fi.voima.thor.power.device.GpuTable
 import fi.voima.thor.power.device.PowerPlans
 import fi.voima.thor.power.device.Step
@@ -24,7 +26,7 @@ class PowerEngine(
     private val loop: PowerLoop,
     private val wakeLock: WakeLock,
     /** The raw vendor `fan_mode`, read through the ContentResolver; null when unknown. */
-    vendorFanMode: () -> Int? = { null },
+    private val vendorFanMode: () -> Int? = { null },
     /** AYN's raw `performance_mode`, read through the ContentResolver; null when unknown. */
     vendorPerfMode: () -> Int? = { null },
     now: () -> Long = { System.nanoTime() / 1_000_000 },
@@ -55,10 +57,25 @@ class PowerEngine(
     private var tables: Tables? = null
     private var cancelTick: (() -> Unit)? = null
     private var cancelCheck: (() -> Unit)? = null
-    /** The last check was on the charger, or left the fan running. */
-    private var needsWaking = false
+    /** The last check left the fan running, and only a helper can stop it. */
+    private var fanLeftOn = false
     private var previewFanPercent: Int? = null
     private var inTick = false
+
+    /** Power is off, and goes on only until AYN can have the fan back: see [letGo]. */
+    private var waiting = false
+
+    /** Power stopped while no helper answered, so the clocks go back with the next one. Only once: another app may set its own after. */
+    private var clocksOwed = false
+
+    /** Give-backs of the fan that failed since power was last on. */
+    private var failedGiveBacks = 0
+
+    /** The last give-back failed, and the next try waits for the screen to come on. */
+    private var retryAtScreenOn = false
+
+    /** The `fan_mode` a failed give-back left. It can be its own first step, Smart, which isn't the player's pick. */
+    private var modeLeft: Int? = null
 
     private val _problem = MutableStateFlow<String?>(null)
 
@@ -80,6 +97,11 @@ class PowerEngine(
     /** The curve the Auto fan profile runs now; null while Auto isn't driving the fan. */
     val autoFan: StateFlow<AutoTier?> = _autoFan.asStateFlow()
 
+    private val _ticking = MutableStateFlow(false)
+
+    /** True while the 1 Hz screen-on tick loop is active. */
+    val ticking: StateFlow<Boolean> = _ticking.asStateFlow()
+
     init {
         port.watch { s -> loop.post { onStatus(s) } }
     }
@@ -87,6 +109,7 @@ class PowerEngine(
     /** Starts power; it runs when [run] says so. Safe to call again; later calls only update [run] and [screenOn]. */
     fun start(run: Boolean, screenOn: Boolean) = loop.post {
         this.screenOn = screenOn
+        port.screen(screenOn)
         this.run = run
         update()
     }
@@ -101,7 +124,7 @@ class PowerEngine(
 
     /** Temporarily auditions [percent] % fan speed (null clears preview and resumes active profile). */
     fun previewFan(percent: Int?) = loop.post {
-        val clamped = if (percent != null && (!active || !screenOn)) null else percent?.coerceIn(FanSpeed.MIN, FanSpeed.MAX)
+        val clamped = if (percent != null && (!run || !active || !screenOn)) null else percent?.coerceIn(FanSpeed.MIN, FanSpeed.MAX)
         if (previewFanPercent == clamped) return@post
         previewFanPercent = clamped
         if (connection != null) sync(fromTick = true)
@@ -139,6 +162,7 @@ class PowerEngine(
     fun setScreen(on: Boolean) = loop.post {
         if (screenOn == on) return@post
         screenOn = on
+        port.screen(on)
         if (connection != null) ledger.push()
         if (!on) {
             previewFanPercent = null
@@ -146,6 +170,7 @@ class PowerEngine(
             check { r -> fan.screenOff(fanWanted(), r) }
         } else {
             stopChecks()
+            retryAtScreenOn = false
         }
         update()
         if (on && connection != null) scheduleTick()
@@ -168,15 +193,15 @@ class PowerEngine(
         var plugged = true
         var spinning = true
         try {
-            val r = sensors.read()
+            val r = sensors.readThermal()
             plugged = r.plugged
             spinning = run(r)
         } catch (e: Exception) {
             log("power: a check with the screen off failed: $e")
         } finally {
             if (plugged && spinning) guardLock.acquire(CHECK_MS + LOCK_SLACK_MS) else guardLock.release()
-            needsWaking = plugged || spinning
-            if (needsWaking) alarm.set(WAKE_MS) else alarm.cancel()
+            fanLeftOn = spinning
+            if (plugged || spinning) alarm.set(WAKE_MS) else alarm.cancel()
             cancelCheck = loop.schedule(CHECK_MS) { checkScreenOff() }
         }
     }
@@ -187,13 +212,29 @@ class PowerEngine(
             helperNotRunning = false
             port.start()
         }
-        if (needsWaking) alarm.set(WAKE_MS)
+        awaitHelper()
+    }
+
+    /** The tries stand still while the Thor sleeps. So on the charger it wakes for them, and stays awake while the fan is needed. */
+    private fun awaitHelper() {
+        var plugged = true
+        var hot = true
+        try {
+            val r = sensors.readThermal()
+            plugged = r.plugged
+            hot = fan.needed(fanWanted(), r)
+        } catch (e: Exception) {
+            log("power: a check without the helper failed: $e")
+        }
+        if (plugged && hot) guardLock.acquire(WAKE_MS + LOCK_SLACK_MS)
+        if (fanLeftOn || plugged || hot) alarm.set(WAKE_MS) else alarm.cancel()
         cancelCheck = loop.schedule(WAKE_MS) { checkScreenOff() }
     }
 
     private fun stopChecks() {
         cancelCheck?.invoke()
         cancelCheck = null
+        fanLeftOn = false
         alarm.cancel()
         guardLock.release()
     }
@@ -228,16 +269,23 @@ class PowerEngine(
 
     private fun update(retryHelper: Boolean = false) {
         if (!run) {
-            if (active) handBackAndStop()
+            letGo()
             _desired.value = null
             return
         }
+        failedGiveBacks = 0
+        retryAtScreenOn = false
+        modeLeft = null
+        val again = waiting
+        waiting = false
+        clocksOwed = false
+        if (again) connection?.let { return connected(it) }
         if (!active) {
             active = true
             firstConnection = true
             helperNotRunning = false
             port.start()
-        } else if (retryHelper && helperNotRunning) {
+        } else if ((retryHelper || again) && helperNotRunning) {
             helperNotRunning = false
             port.start()
         }
@@ -256,13 +304,15 @@ class PowerEngine(
                 helperNotRunning = true
                 stopTicks()
                 fan.cancelScreenOffRamp()
-                problems.set(HELPER, s.message)
+                if (run) problems.set(HELPER, s.message)
+                if (!screenOn && cancelCheck == null) awaitHelper()
             }
             else -> {
                 connection = null
                 helperNotRunning = false
                 stopTicks()
                 fan.cancelScreenOffRamp()
+                if (!screenOn && cancelCheck == null) awaitHelper()
             }
         }
     }
@@ -270,6 +320,7 @@ class PowerEngine(
     private fun connected(n: Int) {
         connection = n
         problems.set(HELPER, null)
+        if (!run) return connectedToLetGo()
         val t = readTables()
         tables = t
         ledger.push()
@@ -326,7 +377,10 @@ class PowerEngine(
 
     private fun tick() {
         cancelTick = null
-        if (!active || connection == null || !screenOn) return
+        if (!active || connection == null || !screenOn) {
+            _ticking.value = false
+            return
+        }
         try {
             val r = sensors.read()
             inTick = true
@@ -355,28 +409,107 @@ class PowerEngine(
     }
 
     private fun scheduleTick() {
-        if (cancelTick != null || !screenOn) return
+        if (!active || connection == null || !screenOn) {
+            _ticking.value = false
+            return
+        }
+        if (cancelTick != null) return
         cancelTick = loop.schedule(TICK_MS) { tick() }
+        _ticking.value = true
     }
 
     private fun stopTicks() {
         cancelTick?.invoke()
         cancelTick = null
+        _ticking.value = false
         stopListeners.forEach { it() }
     }
 
     /**
      * Hands back everything the ledger says power changed; what didn't go back stays in the ledger.
      * [keepPerfMode] leaves AYN's performance mode as it is, and in the ledger; [keepFan] does the same for the fan.
+     * False when the helper didn't answer.
      */
-    private fun handBack(t: Tables, keepPerfMode: Boolean, keepFan: Boolean) {
+    private fun handBack(t: Tables, keepPerfMode: Boolean, keepFan: Boolean): Boolean {
         port.fan(null)
         val state = ledger.handBackState()
             .let { if (keepPerfMode) it.copy(perfModeBefore = null) else it }
             .let { if (keepFan) it.withoutFan() else it }
         val plan = PowerPlans.handBack(t.policies, t.gpu, t.possible, state)
-        val outcomes = port.apply(plan).getOrNull() ?: return
+        val outcomes = port.apply(plan).getOrNull() ?: return false
         ledger.edit { it.handedBack(PowerPlans.restored(state, t.policies, plan, outcomes.map { o -> o.ok })) }
+        return true
+    }
+
+    /**
+     * Power is off. With the screen off the fan can't go back, because any `fan_mode` write starts it, and in passthrough
+     * nobody else drives it. So the clocks go back at once, and the guards run on until the screen is on. A process that ended
+     * before that leaves the fan in the ledger for the next one, which does the same. A give-back that failed is tried again
+     * when the screen next comes on, up to [GIVE_BACK_RETRIES] times: until it works nobody may be driving the fan.
+     */
+    private fun letGo() {
+        val owed = store.ledger.fanDriven && !retryAtScreenOn && failedGiveBacks <= GIVE_BACK_RETRIES
+        if (!owed) {
+            if (active) handBackAndStop()
+            return
+        }
+        if (connection != null) {
+            if (ledger.handBackState().fanDriven) {
+                ledger.push()
+                handBackAndStop()
+            } else if (!waiting || clocksOwed) {
+                waiting = true
+                previewFanPercent = null
+                stopTicks()
+                clocksOwed = tables?.let { handBack(it, keepPerfMode = false, keepFan = false) } == false
+                reconciler.forget()
+                _autoFan.value = null
+            }
+            return
+        }
+        // Before the first connection this process has set no clocks.
+        if (active && !waiting && !firstConnection) clocksOwed = true
+        waiting = true
+        previewFanPercent = null
+        _autoFan.value = null
+        problems.set(HELPER, null)
+        if (!active) {
+            firstConnection = true
+            // Before the helper runs: a ledger sent to it would make it hand back the clocks too.
+            if (modeLeft == null || vendorFanMode() != modeLeft) {
+                fan.adoptPickedMode(if (store.value.fanMode == FanMode.STOCK) FanWant.Stock else null)
+            }
+        }
+        if (!active || helperNotRunning) {
+            active = true
+            helperNotRunning = false
+            port.start()
+        }
+    }
+
+    private fun connectedToLetGo() {
+        if (firstConnection && screenOn) {
+            giveBackFanAlone()
+            handBackAndStop()
+            return
+        }
+        tables = readTables()
+        ledger.push()
+        forgetApplied()
+        letGo()
+        checkScreenOff()
+    }
+
+    /** The clocks went back when the last process ended, and another power app may have set its own since. */
+    private fun giveBackFanAlone() {
+        val worked = FanPlans.handBack(store.ledger.handBackState().fanBefore).all { step ->
+            when (step) {
+                is Step.Shell -> port.shell(step.command).isSuccess
+                is Step.ExpectOutput -> port.shell(step.command).getOrNull()?.trim() == step.value
+                else -> false
+            }
+        }
+        if (worked) store.editLedger { it.fanRestored() }
     }
 
     /** The helper runs the one hand-back, with the ledger copy it holds, when power lets go. */
@@ -385,6 +518,14 @@ class PowerEngine(
         stopTicks()
         stopChecks()
         port.stop()?.let { restored -> store.editLedger { it.handedBack(restored) } }
+        if (store.ledger.fanDriven) {
+            failedGiveBacks++
+            retryAtScreenOn = true
+            modeLeft = vendorFanMode()
+            log("power: the fan did not go back (fan_mode $modeLeft), failure $failedGiveBacks")
+        }
+        waiting = false
+        clocksOwed = false
         active = false
         connection = null
         helperNotRunning = false
@@ -408,5 +549,8 @@ class PowerEngine(
         const val WAKE_MS = 60_000L
         const val LOCK_SLACK_MS = 10_000L
         const val HELPER = "helper"
+
+        /** Few, since another power app may be driving the fan by then. */
+        const val GIVE_BACK_RETRIES = 3
     }
 }

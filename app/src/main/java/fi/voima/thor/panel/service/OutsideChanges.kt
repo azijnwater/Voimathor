@@ -9,6 +9,10 @@ import android.content.IntentFilter
 import android.database.ContentObserver
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Handler
@@ -33,10 +37,12 @@ internal class OutsideChanges(private val context: Context, private val heard: H
         fun connectivity()
         fun microphone()
         fun volume()
+        fun vpn()
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val displays = context.getSystemService(DisplayManager::class.java)
+    private val networks = context.getSystemService(ConnectivityManager::class.java)
     private var listening = false
 
     private val answers: Map<Uri, () -> Unit> = buildMap {
@@ -63,6 +69,12 @@ internal class OutsideChanges(private val context: Context, private val heard: H
         }
     }
 
+    // Tells at once about a VPN that is up already.
+    private val vpns = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = heard.vpn()
+        override fun onLost(network: Network) = heard.vpn()
+    }
+
     private val broadcasts = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
             // The last one again, for registering.
@@ -79,16 +91,20 @@ internal class OutsideChanges(private val context: Context, private val heard: H
         }
     }
 
-    fun start() {
+    fun start(catchUp: Boolean = true) {
         if (listening) return
         listening = true
         answers.keys.forEach { context.contentResolver.registerContentObserver(it, false, settings) }
         displays.registerDisplayListener(screens, main)
         context.registerReceiver(broadcasts, IntentFilter().apply { ACTIONS.forEach(::addAction) }, Context.RECEIVER_NOT_EXPORTED)
-        // What changed since the read for opening, which can be seconds ago when a root process had to start first.
-        heard.thorSettings()
-        heard.connectivity()
-        heard.refreshRate()
+        // Android refuses an app's hundredth request. The panel opens without it.
+        runCatching { networks.registerNetworkCallback(ANY_VPN, vpns, main) }
+        if (catchUp) {
+            // What changed while the panel was closed, when opening did not already queue a full refresh.
+            heard.thorSettings()
+            heard.connectivity()
+            heard.refreshRate()
+        }
     }
 
     fun stop() {
@@ -97,6 +113,7 @@ internal class OutsideChanges(private val context: Context, private val heard: H
         context.contentResolver.unregisterContentObserver(settings)
         displays.unregisterDisplayListener(screens)
         context.unregisterReceiver(broadcasts)
+        runCatching { networks.unregisterNetworkCallback(vpns) }
     }
 
     companion object {
@@ -116,6 +133,11 @@ internal class OutsideChanges(private val context: Context, private val heard: H
         private const val WIFI_DISPLAY_CHANGED = "android.hardware.display.action.WIFI_DISPLAY_STATUS_CHANGED"
         private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
         private const val EXTRA_VOLUME_STREAM = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+
+        private val ANY_VPN: NetworkRequest = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
 
         private val ACTIONS = listOf(
             WIFI_DISPLAY_CHANGED, VOLUME_CHANGED, AudioManager.ACTION_MICROPHONE_MUTE_CHANGED, WifiManager.WIFI_STATE_CHANGED_ACTION,

@@ -3,9 +3,15 @@ package fi.voima.thor.panel.ui
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import android.media.session.MediaSession
-import android.view.KeyEvent as AndroidKeyEvent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -25,13 +31,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,7 +49,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -53,9 +58,11 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import fi.voima.thor.core.PanelEvents
+import fi.voima.thor.panel.overlay.PanelOverlayHost
 import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.panel.controls.TelemetrySnapshot
 import fi.voima.thor.panel.controls.TriggerMode
+import fi.voima.thor.panel.controls.VolumeStep
 import fi.voima.thor.panel.edit.PanelEditState
 import fi.voima.thor.panel.edit.PanelEditor
 import fi.voima.thor.panel.host.HostTileState
@@ -86,7 +93,6 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Turn the live Settings carousel to [page] (clamped). [seq] tells repeated requests for the same page apart. */
@@ -124,8 +130,6 @@ data class ThorPanelUiState(
     val oledIdleAutoDim: Boolean = false,
     val layout: PanelLayout = PanelLayout.STANDARD,
     val activeTab: Int = 0,
-    /** False for a picture of the panel (the app's previews): nothing in it takes D-pad focus. */
-    val focusable: Boolean = true,
     val initialQuickTogglePage: Int = 0,
     /** A one-shot request to turn the Settings carousel, handled only by the live panel ([ThorPanelCallbacks.onPageRequestHandled]). */
     val pageRequest: QuickTogglePageRequest? = null,
@@ -180,6 +184,8 @@ data class ThorPanelUiState(
     val edit: PanelEditState = PanelEditState(),
     val setupPreviewActive: Boolean = false,
     val setupCompanion: SetupCompanionState = SetupCompanionState(),
+    /** The player's own panel is open over [setupCompanion]. */
+    val panelOverSetup: Boolean = false,
 ) {
     /** The tiles as the panel shows them. A page that no longer fits, because the box got smaller, runs on to one more. */
     val tilePagesShown: List<List<QuickToggleTileUi>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -195,7 +201,6 @@ internal const val OLED_SHIFT_CONTENT_TAG: String = "oled_pixel_shift_content"
 
 /** Callbacks emitted by [ThorPanelScreen]. */
 data class ThorPanelCallbacks(
-    val onDismissPanel: () -> Unit = {},
     val onSelectTab: (Int) -> Unit = {},
     val onTasksClick: () -> Unit = {},
     val onEditClick: () -> Unit = {},
@@ -216,6 +221,8 @@ data class ThorPanelCallbacks(
     val onDualVolumeChange: (percent: Int, temporary: Boolean) -> Unit = { _, _ -> },
     val onTopVolumeChange: (percent: Int, temporary: Boolean) -> Unit = { _, _ -> },
     val onBottomVolumeChange: (percent: Int, temporary: Boolean) -> Unit = { _, _ -> },
+    /** Mutes that slider, or gives its volume back. */
+    val onVolumeIconClick: (slider: VolumeStep) -> Unit = {},
     val onToggleRefreshRate: () -> Unit = {},
     val onToggleTempUnit: () -> Unit = {},
     val onQuickTileClick: (PanelTile) -> Unit = {},
@@ -252,11 +259,27 @@ data class ThorPanelCallbacks(
     val onConfirmCloseBottomScreen: (doNotShowAgain: Boolean) -> Unit = {},
 )
 
+/** Live slider values split from [ThorPanelUiState] so dragging a slider leaves unrelated cards alone. */
+data class PanelSliderState(
+    val dualBrightness: Int = 50,
+    val topBrightness: Int = 50,
+    val bottomBrightness: Int = 50,
+    val isDualBrightnessActive: Boolean = true,
+    val dualVolume: Int = 50,
+    val topVolume: Int = 50,
+    val bottomVolume: Int = 50,
+    val isDualVolumeActive: Boolean = true,
+    val stockLightsBrightness: Int = 50,
+    val lightsBrightness: Int? = null,
+    val customFanSpeed: Int = 60,
+)
+
 /**
  * Root Thor bottom-screen panel composable.
  *
- * The readings and the status bar change up to a few times a second while the rest of [state] stands still, so they
- * go to the cards that show them as states of their own. A new number then leaves the pages, tiles and tabs alone.
+ * The readings, status bar and continuous sliders change frequently while the rest of [state] stands still, so they
+ * go to the cards and dialogs that show them as states of their own. A new value then leaves the pages, tiles and
+ * unrelated cards alone.
  */
 @Composable
 fun ThorPanelScreen(
@@ -272,12 +295,38 @@ fun ThorPanelScreen(
     val readings = remember { mutableStateOf(state.telemetry) }
     // Behind a page without them the readings stop at zero; the hidden cards keep their last ones.
     if (state.layout.parts[state.shownTab].any { it.part in READINGS }) readings.value = state.telemetry
+    val sliders = rememberUpdatedState(
+        PanelSliderState(
+            dualBrightness = state.dualBrightness,
+            topBrightness = state.topBrightness,
+            bottomBrightness = state.bottomBrightness,
+            isDualBrightnessActive = state.isDualBrightnessActive,
+            dualVolume = state.dualVolume,
+            topVolume = state.topVolume,
+            bottomVolume = state.bottomVolume,
+            isDualVolumeActive = state.isDualVolumeActive,
+            stockLightsBrightness = state.stockLightsBrightness,
+            lightsBrightness = state.lightsState?.brightness,
+            customFanSpeed = state.customFanSpeed,
+        ),
+    )
     // Dialogs ask whether a recording runs, so that much of the status bar stays.
     val rest = state.copy(
         telemetry = TelemetrySnapshot(),
         statusBar = PanelStatusBarState(isRecording = state.statusBar.isRecording),
+        dualBrightness = 0,
+        topBrightness = 0,
+        bottomBrightness = 0,
+        isDualBrightnessActive = false,
+        dualVolume = 0,
+        topVolume = 0,
+        bottomVolume = 0,
+        isDualVolumeActive = false,
+        stockLightsBrightness = 0,
+        lightsState = state.lightsState?.copy(brightness = 0),
+        customFanSpeed = 0,
     )
-    PanelScreen(remember(rest) { rest }, statusBar, readings, callbacks, modifier, media, onMediaCommand, islandOpen)
+    PanelScreen(remember(rest) { rest }, statusBar, readings, sliders, callbacks, modifier, media, onMediaCommand, islandOpen)
 }
 
 /** The page on screen: 0 for Mode, 1 for Settings. */
@@ -291,6 +340,7 @@ private fun PanelScreen(
     state: ThorPanelUiState,
     statusBar: State<PanelStatusBarState>,
     readings: State<TelemetrySnapshot>,
+    sliders: State<PanelSliderState>,
     callbacks: ThorPanelCallbacks,
     modifier: Modifier,
     media: MediaTrack?,
@@ -298,18 +348,33 @@ private fun PanelScreen(
     islandOpen: Boolean,
 ) {
     if (state.setupCompanion.active && state.setupCompanion.kind != SetupCompanionKind.LIVE_PANEL) {
-        PanelViewport(
-            palette = state.palette,
-            style = state.style,
-            font = state.font,
-            cardAlpha = 1f,
-            modifier = modifier,
-        ) {
-            // The companion belongs to setup on the top screen, so it follows the app's theme, not the panel's.
-            fi.voima.thor.ui.theme.VoimaTheme {
-                fi.voima.thor.ui.setup.SetupCompanionScreen(
-                    state = state.setupCompanion,
-                    modifier = Modifier.fillMaxSize(),
+        Box(modifier.fillMaxSize()) {
+            PanelViewport(
+                palette = state.palette,
+                style = state.style,
+                font = state.font,
+                cardAlpha = 1f,
+            ) {
+                // The companion belongs to setup on the top screen, so it follows the app's theme, not the panel's.
+                fi.voima.thor.ui.theme.VoimaTheme {
+                    fi.voima.thor.ui.setup.SetupCompanionScreen(
+                        state = state.setupCompanion,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            // It comes and goes as the panel's own window does.
+            val ms = PanelOverlayHost.TRANSITION_DURATION_MS.toInt()
+            AnimatedVisibility(
+                visible = state.panelOverSetup,
+                enter = slideInVertically(tween(ms, easing = LinearOutSlowInEasing)) { (it * PanelOverlayHost.SLIDE_FRACTION).toInt() } + fadeIn(tween(ms)),
+                exit = slideOutVertically(tween(ms, easing = FastOutLinearInEasing)) { (it * PanelOverlayHost.SLIDE_FRACTION).toInt() } + fadeOut(tween(ms)),
+            ) {
+                PanelScreen(
+                    // Setup's sample track stays out of it, also while it slides away.
+                    state.copy(setupCompanion = SetupCompanionState(), setupPreviewActive = false, panelOverSetup = false), statusBar, readings, sliders, callbacks,
+                    // A see-through panel would show setup's texts between its own.
+                    Modifier.background(state.palette.primaryBackground), media, onMediaCommand, islandOpen,
                 )
             }
         }
@@ -334,7 +399,6 @@ private fun PanelScreen(
     // controls turns on. Nothing plays.
     val media = media ?: if (state.mediaEnabled && state.setupPreviewActive) rememberSetupSampleTrack() else null
     val island = if (media != null && !dialogOpen && !editMode) remember(islandOpen) { IslandState(pinned = islandOpen) } else null
-    val panelCanFocus = state.focusable && !dialogOpen
 
     val pixelShiftActive = OledPixelShift.isActive(
         enabled = state.oledPixelShift,
@@ -408,7 +472,6 @@ private fun PanelScreen(
         initialPage = clampedInitialPage,
         pageCount = { pageCount },
     )
-    val scope = rememberCoroutineScope()
     val drag = remember { PanelDrag() }
 
     LaunchedEffect(pagerState.currentPage) {
@@ -449,34 +512,7 @@ private fun PanelScreen(
             style = state.style,
             font = state.font,
             cardAlpha = cardAlpha,
-            modifier = Modifier
-                .background(state.palette.primaryBackground.copy(alpha = bgAlpha))
-                .onPreviewKeyEvent { event ->
-                    recordPanelInteraction()
-                    val native = event.nativeKeyEvent
-                    if (island?.key(native) == true) return@onPreviewKeyEvent true
-                    if (native.action == AndroidKeyEvent.ACTION_UP && isBackKey(native.keyCode)) {
-                        if (dialogOpen) {
-                            callbacks.onDismissDialog()
-                        } else {
-                            callbacks.onDismissPanel()
-                        }
-                        return@onPreviewKeyEvent true
-                    }
-                    if (!dialogOpen && state.layout.pageOf(PanelPart.TILES) == effectiveTab && native.action == AndroidKeyEvent.ACTION_DOWN) {
-                        if (native.keyCode == AndroidKeyEvent.KEYCODE_BUTTON_L1 && pagerState.currentPage > 0) {
-                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
-                            return@onPreviewKeyEvent true
-                        }
-                        if (native.keyCode == AndroidKeyEvent.KEYCODE_BUTTON_R1 &&
-                            pagerState.currentPage < pageCount - 1
-                        ) {
-                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-                            return@onPreviewKeyEvent true
-                        }
-                    }
-                    false
-                },
+            modifier = Modifier.background(state.palette.primaryBackground.copy(alpha = bgAlpha)),
         ) {
             val density = LocalDensity.current
             val shiftOffset = if (pixelShiftActive) OledPixelShift.offsetForStep(shiftStep) else OledShiftOffset(0f, 0f)
@@ -531,14 +567,17 @@ private fun PanelScreen(
                             .zIndex(if (editMode) 1f else 0f)
                             .padding(start = 15.tdp, end = 15.tdp, bottom = 5.tdp),
                     ) {
+                        val opened = remember { booleanArrayOf(false) }
                         repeat(PanelGrid.PAGES) { index ->
                             if (index == PanelGrid.MODE_PAGE && !state.layout.modePageShown && !editMode) return@repeat
+                            val entrance = rememberPageEntrance(effectiveTab == index, if (index == PanelGrid.MODE_PAGE) -1f else 1f, still = editMode, opened[0])
                             RetainedPage(effectiveTab == index, state) { page ->
-                                PanelPage(page.layout.parts[index], page.edit, drag, Modifier.padding(top = 5.tdp)) { part, size ->
-                                    PartCard(part, size, page, readings, callbacks, island, pagerState, panelCanFocus)
+                                PanelPage(page.layout.parts[index], page.edit, drag, Modifier.padding(top = 5.tdp), entrance) { part, size ->
+                                    PartCard(part, size, page, readings, sliders, callbacks, pagerState)
                                 }
                             }
                         }
+                        SideEffect { opened[0] = true }
                         if (editMode && callbacks.editor != null) {
                             PanelEditLayer(state, effectiveTab, callbacks.editor, drag, callbacks.onSelectTab, Modifier.padding(top = 5.tdp))
                         }
@@ -550,7 +589,6 @@ private fun PanelScreen(
                         activeTab = effectiveTab,
                         showTasksButton = state.showTasksButton,
                         showEditButton = state.showEditButton,
-                        canFocus = panelCanFocus,
                         onSelectTab = callbacks.onSelectTab,
                         onTasksClick = callbacks.onTasksClick,
                         onEditClick = callbacks.onEditClick,
@@ -558,13 +596,7 @@ private fun PanelScreen(
                     )
                 }
 
-                if (dialogOpen) {
-                    PanelDialogHost(
-                        dialog = state.activeDialog!!,
-                        state = state,
-                        callbacks = callbacks,
-                    )
-                }
+                PanelDialogStage(state.activeDialog.takeIf { dialogOpen }) { PanelDialogHost(it, state, callbacks, sliders = sliders) }
                 if (media != null && island != null) {
                     MediaIsland(island, media, onMediaCommand, callbacks.mediaOutputs,
                         callbacks.remoteRoutes, callbacks.onOpenPlayer)
@@ -592,28 +624,27 @@ private fun PartCard(
     size: DpSize,
     state: ThorPanelUiState,
     readings: State<TelemetrySnapshot>,
+    sliders: State<PanelSliderState>,
     callbacks: ThorPanelCallbacks,
-    island: IslandState?,
     pagerState: PagerState,
-    canFocus: Boolean,
 ) {
     val hold = callbacks.onEditClick
     when (part) {
         PanelPart.FPS -> FpsRefreshCard(
             readings, state.fpsBadge, state.refreshRateHz, LocalPanelCardColor.current, state.layout.shows(PanelDetail.RATE),
-            canFocus, size, callbacks.onToggleRefreshRate, hold, Modifier.fillMaxSize(),
+            size, callbacks.onToggleRefreshRate, hold, Modifier.fillMaxSize(),
         )
         PanelPart.TILES -> if (state.edit.active) EditedTilesCard(state, size) else QuickTogglesCard(
-            island, state.tilePagesShown, state.layout, pagerState, canFocus, size,
+            state.tilePagesShown, state.layout, pagerState, size,
             callbacks.onQuickTileClick, callbacks.onQuickTileLongClick, state.setupCompanion.pointAt,
         )
-        PanelPart.TEMP -> TemperatureCard(readings, state.tempFahrenheit, canFocus, size, callbacks.onToggleTempUnit, hold)
+        PanelPart.TEMP -> TemperatureCard(readings, state.tempFahrenheit, size, callbacks.onToggleTempUnit, hold)
         PanelPart.FAN -> FanCard(readings, size, hold)
         PanelPart.GAUGES -> GaugesCard(readings, state.layout, size, hold)
-        PanelPart.LINE -> OneLineTelemetryCard(readings, state.tempFahrenheit, hold)
-        PanelPart.SCREENS -> ScreenModesCard(state, callbacks, canFocus, size)
-        PanelPart.BRIGHTNESS -> BrightnessCard(state, callbacks, canFocus, size)
-        PanelPart.VOLUME -> VolumeCard(state, callbacks, canFocus, size)
+        PanelPart.LINE -> OneLineTelemetryCard(readings, state.tempFahrenheit, size, hold)
+        PanelPart.SCREENS -> ScreenModesCard(state, callbacks, size)
+        PanelPart.BRIGHTNESS -> BrightnessCard(state, sliders, callbacks, size)
+        PanelPart.VOLUME -> VolumeCard(state, sliders, callbacks, size)
     }
 }
 
@@ -639,7 +670,6 @@ private fun PanelNavBar(
     activeTab: Int,
     showTasksButton: Boolean,
     showEditButton: Boolean,
-    canFocus: Boolean,
     onSelectTab: (Int) -> Unit,
     onTasksClick: () -> Unit,
     onEditClick: () -> Unit,
@@ -697,7 +727,6 @@ private fun PanelNavBar(
                     selected = item.selected,
                     variant = PanelTileVariant.NAV_BAR,
                     labelMaxWidth = maxLabelWidth,
-                    canFocus = canFocus,
                     onClick = item.onClick,
                     modifier = Modifier.padding(horizontal = 8.tdp).setupPointer(item.pointAt),
                 )

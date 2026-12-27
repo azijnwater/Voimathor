@@ -12,6 +12,9 @@ internal const val CHANNELS = 2
 internal const val TICK_FRAMES = SAMPLE_RATE / 10
 internal const val TICK_SAMPLES = TICK_FRAMES * CHANNELS
 internal const val TICK_NS = 100_000_000L
+
+/** More than any buffer here holds. */
+private const val MAX_DROPPED_TICKS = 10
 private const val OUTPUT_WAIT_US = 200_000L
 private const val INPUT_WAIT_US = 50_000L
 
@@ -82,6 +85,15 @@ interface PcmSource {
 
     /** Stops and releases the source and anything it owns. Swallows its own errors. */
     fun close()
+}
+
+/**
+ * Throws away what is buffered. Bounded, since a source that is never empty must not hold the start up. A source that
+ * breaks here breaks again in the feed, which then goes on without sound.
+ */
+internal fun PcmSource.dropBuffered() {
+    val scratch = ShortArray(TICK_SAMPLES)
+    runCatching { repeat(MAX_DROPPED_TICKS) { if (readNow(scratch, scratch.size) < scratch.size) return } }
 }
 
 /** Shared PCM reader/mixer/clock used by both [AudioFeed] (screen recording) and [RawAudioFeed] (replay). */

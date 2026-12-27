@@ -23,6 +23,7 @@ import fi.voima.thor.panel.host.HostTilesContract
 import fi.voima.thor.panel.host.HostTilesDelegate
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.core.Conflict
 import fi.voima.thor.core.TopScreen
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.power.auto.FrameGenText
@@ -37,6 +38,9 @@ import fi.voima.thor.power.overlay.PowerOverlays
 import fi.voima.thor.power.overlay.QuickMenu
 import fi.voima.thor.power.store.FrameShare
 import fi.voima.thor.power.store.GameMode
+import fi.voima.thor.service.StandaloneWatch
+import fi.voima.thor.sleep.Tailscale
+import fi.voima.thor.sleep.VoimaSleep
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,6 +51,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,7 +59,7 @@ import java.net.Inet4Address
 
 /**
  * The panel tiles whose work Voimathor does ([HostTilesContract]): Mute, Night light, Performance overlay, Close game,
- * FPS target, Wireless debugging, and Sleep. Each shows its live state; Close game asks for a second press before it
+ * FPS target, Wireless debugging, Sleep, Manage sleep and Tailscale. Each shows its live state; Close game asks for a second press before it
  * force-stops anything.
  */
 object HostPanelTiles {
@@ -74,14 +79,25 @@ object HostPanelTiles {
         private val adbWifi = MutableStateFlow(readAdbWifi())
         /** Null when [overlay] is: no FPS target tile then. */
         private val fps = MutableStateFlow<FpsTile?>(null)
+        private val sleep = VoimaSleep.settings(app)
+        private val otherSleepApp = MutableStateFlow(VoimaSleep.standaloneInstalled(app))
+        /** Null while another sleep app is installed: Manage sleep does nothing then, so there is no tile. */
+        private val manageSleep = combine(sleep, otherSleepApp) { s, other -> s.enabled.takeIf { !other } }
+        /** Null while Tailscale isn't installed: no tile then. */
+        private val tailscale = MutableStateFlow(TailscaleTile(connected = false).takeIf { VoimaSleep.tailscaleInstalled(app) })
+        /** A look that began before a press must not end after it. */
+        private val tailscaleLock = Mutex()
         private var disarm: Job? = null
         private var adbWifiJob: Job? = null
         private val closeGameMutex = Mutex()
 
         override val messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
-        override val tiles = combine(combine(muted, night, overlay, armed) { m, n, o, a -> Base(m, n, o, a) }, fps, adbWifi, Words.language) { b, f, w, _ -> look(b, f, w) }
-            .stateIn(scope, SharingStarted.Eagerly, look(Base(muted.value, night.value, null, null), null, adbWifi.value))
+        override val tiles = combine(
+            combine(muted, night, overlay, armed) { m, n, o, a -> Base(m, n, o, a) }, fps, adbWifi,
+            combine(manageSleep, tailscale) { s, t -> s to t }, Words.language,
+        ) { b, f, w, (s, t), _ -> look(b, f, w, s, t) }
+            .stateIn(scope, SharingStarted.Eagerly, look(Base(muted.value, night.value, null, null), null, adbWifi.value, sleep.value.enabled.takeIf { !otherSleepApp.value }, tailscale.value))
 
         init {
             val main = Handler(Looper.getMainLooper())
@@ -110,6 +126,8 @@ object HostPanelTiles {
                     override fun onChange(selfChange: Boolean) { adbWifi.value = readAdbWifi() }
                 },
             )
+            StandaloneWatch.register(app, Conflict.SLEEP.pkgs) { otherSleepApp.value = VoimaSleep.standaloneInstalled(app) }
+            StandaloneWatch.register(app, setOf(Tailscale.PACKAGE)) { lookAtTailscale() }
             scope.launch {
                 power.state.collect { st ->
                     val shown = st.blocked != Blocked.STANDALONE && st.blocked != Blocked.LITE
@@ -121,7 +139,7 @@ object HostPanelTiles {
 
         private data class Base(val muted: Boolean, val night: Boolean, val overlay: Boolean?, val armed: TopApp?)
 
-        private fun look(b: Base, f: FpsTile?, w: Boolean) = buildMap {
+        private fun look(b: Base, f: FpsTile?, w: Boolean, manageSleep: Boolean?, t: TailscaleTile?) = buildMap {
             put(HostTileId.MUTE, HostTileState(active = b.muted, label = PanelTile.MUTE.defaultLabel))
             put(HostTileId.NIGHT_LIGHT, HostTileState(active = b.night, label = PanelTile.NIGHT_LIGHT.defaultLabel))
             if (b.overlay != null) put(HostTileId.PERF_OVERLAY, HostTileState(active = b.overlay, label = PanelTile.PERF_OVERLAY.defaultLabel))
@@ -141,6 +159,11 @@ object HostPanelTiles {
             }
             put(HostTileId.WIRELESS_DEBUGGING, HostTileState(active = w, label = PanelTile.WIRELESS_DEBUGGING.defaultLabel))
             put(HostTileId.SLEEP, HostTileState(active = false, label = PanelTile.SLEEP.defaultLabel))
+            if (manageSleep != null) put(HostTileId.MANAGE_SLEEP, HostTileState(active = manageSleep, label = PanelTile.MANAGE_SLEEP.defaultLabel))
+            if (t != null) {
+                val label = if (t.changing && !t.connected) str(R.string.connecting) else PanelTile.TAILSCALE.defaultLabel
+                put(HostTileId.TAILSCALE, HostTileState(active = t.connected, label = label))
+            }
         }
 
         override fun press(id: HostTileId) {
@@ -183,6 +206,13 @@ object HostPanelTiles {
                         }
                     }
                 }
+                HostTileId.MANAGE_SLEEP -> VoimaSleep.setEnabled(app, !sleep.value.enabled)
+                HostTileId.TAILSCALE -> {
+                    val now = tailscale.value ?: return
+                    // An impatient second press doesn't undo the first.
+                    if (now.changing || !tailscale.compareAndSet(now, now.copy(changing = true))) return
+                    scope.launch { toggleTailscale() }
+                }
             }
         }
 
@@ -190,7 +220,10 @@ object HostPanelTiles {
             muted.value = readMuted()
             night.value = readNight()
             adbWifi.value = readAdbWifi()
+            lookAtTailscale()
         }
+
+        override fun onVpnChanged() = lookAtTailscale()
 
         override fun onPanelHidden() {
             disarm?.cancel()
@@ -205,6 +238,39 @@ object HostPanelTiles {
             val share = FrameShare.entries.firstOrNull { it.divisor == option } ?: return
             val st = power.state.value
             QuickMenu.shareWrites(st.settings, st.game, share).forEach(PowerOverlays.writesTo(power)::apply)
+        }
+
+        /** Root is asked only while a VPN is up and the tile is on the panel. */
+        private fun lookAtTailscale() {
+            scope.launch {
+                tailscaleLock.withLock {
+                    val seen = when {
+                        !VoimaSleep.tailscaleInstalled(app) -> null
+                        PanelTile.TAILSCALE.key !in PanelRuntime.get(app).getTileOrderState().enabledKeys() -> TailscaleTile(connected = false)
+                        else -> TailscaleTile(connected = VoimaSleep.tailscaleConnected(app) == true)
+                    }
+                    tailscale.update { if (it?.changing == true) it else seen }
+                }
+            }
+        }
+
+        private suspend fun toggleTailscale() {
+            val message = tailscaleLock.withLock {
+                val was = VoimaSleep.tailscaleConnected(app)
+                if (was == null) {
+                    tailscale.value = TailscaleTile(connected = false)
+                    return@withLock str(R.string.tailscale_needs_root_which_is_not)
+                }
+                tailscale.value = TailscaleTile(was, changing = true)
+                val done = VoimaSleep.connectTailscale(app, !was)
+                tailscale.value = TailscaleTile(connected = was != done)
+                when {
+                    !done -> str(if (was) R.string.couldnt_disconnect_tailscale else R.string.tailscale_didnt_connect)
+                    PanelRuntime.get(app).onScreen(PanelTile.TAILSCALE) -> null
+                    else -> str(if (was) R.string.x_is_off else R.string.x_is_on, PanelTile.TAILSCALE.defaultLabel)
+                }
+            }
+            if (message != null) messages.tryEmit(message)
         }
 
         private suspend fun toggleAdbWifi() {
@@ -308,6 +374,8 @@ object HostPanelTiles {
 
         private fun readAdbWifi() = Settings.Global.getInt(app.contentResolver, ADB_WIFI_ENABLED, 0) == 1
     }
+
+    private data class TailscaleTile(val connected: Boolean, val changing: Boolean = false)
 
     private data class TopApp(val packageName: String, val label: String, val askedAtMs: Long)
 

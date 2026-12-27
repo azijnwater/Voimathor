@@ -23,13 +23,13 @@ object Banner {
         val own = after?.let { s.games[it] }
         if (own != null) return gameLine(own, s, screenHz, name(own.pkg))
         if (before == null || s.games[before] == null) return null
-        return str(R.string.back_to) + modeText(GameMode.Of(s.mode), s.frameShare, s, screenHz)
+        return str(R.string.back_to_x, modeText(GameMode.Of(s.mode), s.frameShare, s, screenHz))
     }
 
     private fun gameLine(g: GameSettings, s: PowerSettings, screenHz: Int?, name: String): String = buildList {
         add(name)
         add(modeText(g.mode ?: GameMode.Of(s.mode), g.share ?: s.frameShare, s, screenHz))
-        g.fan?.let { add(str(R.string.fan_3) + fanName(it)) }
+        g.fan?.let { add(str(R.string.fan_x, fanName(it))) }
     }.joinToString(" · ")
 
     fun modeText(mode: GameMode, share: FrameShare, s: PowerSettings, screenHz: Int?): String = when (mode) {

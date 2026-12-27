@@ -23,10 +23,19 @@ data class AutoSample(
     val frameGen: Int? = null,
     /** Frames the game rendered itself this second while frame generation is on. */
     val realFps: Double? = null,
+    /** All the Thor draws, in watts; null when that isn't known. */
+    val drawW: Double? = null,
 )
 
 /** The controller's output after a step. */
-data class AutoStep(val gpuLevel: Int, val park: Boolean, val cooling: Boolean, val notRendering: Boolean)
+data class AutoStep(
+    val gpuLevel: Int,
+    val park: Boolean,
+    val cooling: Boolean,
+    val notRendering: Boolean,
+    /** The watt limit keeps the GPU from going faster. */
+    val limited: Boolean = false,
+)
 
 /** How cautious Auto is, per priority. */
 data class PriorityRule(val steadyTicks: Int, val busyUnder: Int, val lateAllowed: Int) {
@@ -42,6 +51,7 @@ data class PriorityRule(val steadyTicks: Int, val busyUnder: Int, val lateAllowe
 /**
  * Holds [targetFps] at the lowest GPU level that keeps frames on time, and parks the big core while the
  * game doesn't need it. Levels count from 0 (fastest) to [slowest]. Stepped once per second; ticks are seconds.
+ * [wattLimit] is the most the Thor may draw, 0 for no limit; it wins over the frame target.
  * [fromMemory] says [startLevel] came from a remembered level, which a miss in the first 10 ticks forgets.
  */
 class AutoController(
@@ -51,6 +61,7 @@ class AutoController(
     park: Boolean,
     startLevel: Int = 0,
     private val fromMemory: Boolean = false,
+    private var wattLimit: Int = 0,
 ) {
     var targetFps: Int = targetFps
         private set
@@ -65,6 +76,7 @@ class AutoController(
 
     private var rule = PriorityRule.of(priority)
     private var parkOn = park
+    private val limiter = WattLimiter()
     private var tick = 0L
     private val lateWindow = ArrayDeque<Long>()
     private var steady = 0
@@ -90,6 +102,10 @@ class AutoController(
     fun setPark(on: Boolean) {
         parkOn = on
         if (!on) unpark(hurt = false)
+    }
+
+    fun setWattLimit(watts: Int) {
+        wattLimit = watts
     }
 
     /** A new frame target: steady time, bans and the late window start over. */
@@ -118,11 +134,14 @@ class AutoController(
             hot -> hold()
             !s.rendering -> {
                 hold()
-                if (idleTicks >= IDLE_TICKS && level != 0) setLevel(0)
+                if (idleTicks >= IDLE_TICKS && level != limiter.fastest) setLevel(0)
             }
             else -> rendering(s)
         }
-        last = AutoStep(level, parked, cooling = hot, notRendering = !s.rendering)
+        limiter.step(s.drawW, wattLimit, level, slowest)
+        if (level < limiter.fastest) setLevel(limiter.fastest)
+        val limited = limiter.fastest > 0 && level == limiter.fastest
+        last = AutoStep(level, parked, cooling = hot, notRendering = !s.rendering, limited = limited)
         return last
     }
 
@@ -153,7 +172,7 @@ class AutoController(
         val miss = underRun >= 2 || lateOver
 
         if (miss) {
-            if (fromMemory && tick <= EARLY_TICKS) memoryMissed = true
+            if (fromMemory && tick <= EARLY_TICKS && limiter.fastest == 0) memoryMissed = true
             unpark(hurt = tick - parkedAt <= PARK_HURT_TICKS)
         }
 
@@ -167,7 +186,7 @@ class AutoController(
             } else {
                 watchLeft--
             }
-        } else if (miss && s.gpuBusy >= RAISE_BUSY && level > 0) {
+        } else if (miss && s.gpuBusy >= RAISE_BUSY && level > limiter.fastest) {
             setLevel(level - 1)
             moved = true
         }
@@ -192,8 +211,9 @@ class AutoController(
 
     private fun banned(l: Int): Boolean = bans[l]?.let { tick < it } ?: false
 
+    /** Never faster than the watt limit allows. */
     private fun setLevel(l: Int) {
-        level = l
+        level = maxOf(l, limiter.fastest)
         steady = 0
         underRun = 0
         levelRun = 0

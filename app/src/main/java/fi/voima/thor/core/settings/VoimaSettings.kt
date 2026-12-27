@@ -23,6 +23,8 @@ data class Settings(
     val buttonLook: ButtonLook = ButtonLook.NINTENDO,
     // Buttons and the stick in the app, and setup's music and sounds.
     val sounds: Boolean = true,
+    // Android's own effect on what the built-in speakers play, see sound/VoimaSpeakers.kt.
+    val betterSpeakers: Boolean = false,
     // Performance: owned by power (its own store, voima_power), see power/facade/VoimaPower.kt.
     // Sleep: owned by sleep (its own store, voima_sleep), see sleep/VoimaSleep.kt.
     // Bottom screen: owned by the panel (its own store, voima_panel_prefs), see panel/controls/PanelPrefs.kt.
@@ -88,6 +90,7 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
             appTheme = AppTheme.parse(prefs.getString("appTheme", null)),
             buttonLook = ButtonLook.parse(prefs.getString("buttonLook", null)),
             sounds = prefs.getBoolean("sounds", d.sounds),
+            betterSpeakers = prefs.getBoolean("betterSpeakers", d.betterSpeakers),
         )
     }
 
@@ -99,6 +102,7 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
             .putString("appTheme", s.appTheme.name)
             .putString("buttonLook", s.buttonLook.name)
             .putBoolean("sounds", s.sounds)
+            .putBoolean("betterSpeakers", s.betterSpeakers)
             .apply()
     }
 

@@ -63,7 +63,8 @@ class ComboHolds(private val now: () -> Long) {
         if (on) forget()
     }
 
-    private fun forget() {
+    /** Forgets the keys that are down, and what was still to come of them. */
+    @Synchronized fun forget() {
         held.clear()
         timing = null
         tapped = null
@@ -142,42 +143,61 @@ class ComboHolds(private val now: () -> Long) {
 
 /**
  * Reads the event nodes of every gamepad and of the AYN button, each on its own daemon thread, while [active] says so,
- * and closes them when it doesn't. Call [update] after anything that changes [active].
+ * and closes them when it doesn't. Call [update] after anything that changes [active], and when there may be a new gamepad.
+ * [onEnd] is told of a node that ended by itself: the buttons held on it send no release.
  */
 class ButtonWatcher(
     private val io: DeviceIo,
     private val open: (String) -> InputStream,
     private val active: () -> Boolean,
     private val onRecord: (InputRecord) -> List<HelperPush>,
+    private val onEnd: (node: String) -> Unit = {},
     private val push: (HelperPush) -> Unit,
 ) {
-    private val streams = mutableListOf<InputStream>()
+    private val streams = mutableMapOf<String, InputStream>()
+
+    /**
+     * Nodes that were already open at the last [update]. A new gamepad can take the number of one that just went, before
+     * its reader has seen the end, so each of these is looked for once more when it ends. Only once: a node that keeps
+     * ending would go on forever.
+     */
+    private val lookAgain = mutableSetOf<String>()
 
     @Synchronized fun update() {
-        val want = active()
-        if (want && streams.isEmpty()) start() else if (!want && streams.isNotEmpty()) close()
+        if (!active()) return close()
+        lookAgain += streams.keys
+        openNew()
     }
 
     @Synchronized fun close() {
-        streams.forEach { runCatching { it.close() } }
+        streams.values.forEach { runCatching { it.close() } }
         streams.clear()
+        lookAgain.clear()
     }
 
-    private fun start() {
+    private fun openNew() {
         val nodes = InputDeviceList.shortcutNodes(io.read(InputDeviceList.PATH).orEmpty())
         for (node in nodes) {
+            if (node in streams) continue
             val stream = runCatching { open(node) }.getOrNull() ?: continue
-            streams += stream
-            Thread({ read(stream) }, "helper-buttons").apply { isDaemon = true; start() }
+            streams[node] = stream
+            Thread({ read(node, stream) }, "helper-buttons").apply { isDaemon = true; start() }
         }
     }
 
-    private fun read(stream: InputStream) {
+    private fun read(node: String, stream: InputStream) {
         runCatching {
             InputRecord.readAll(BufferedInputStream(stream, InputRecord.SIZE * 64), keysOnly = true) { r ->
                 onRecord(r).forEach(push)
             }
         }
-        synchronized(this) { streams.remove(stream) }
+        runCatching { stream.close() }
+        synchronized(this) {
+            // Closed on purpose, and perhaps open again by now.
+            if (streams[node] !== stream) return
+            onEnd(node)
+            streams.remove(node)
+            if (lookAgain.remove(node) && active()) openNew()
+        }
     }
 }

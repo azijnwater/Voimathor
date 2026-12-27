@@ -10,9 +10,12 @@ import org.robolectric.RobolectricTestRunner
 private class Radio(var on: Boolean) : Switch {
     var failSets = 0
     val sets = mutableListOf<Boolean>()
+    /** What happens elsewhere while the switch takes its time. */
+    var meanwhile: (() -> Unit)? = null
     override fun read() = on
     override fun set(on: Boolean): Boolean {
         sets += on
+        meanwhile?.also { meanwhile = null }?.invoke()
         if (failSets > 0) { failSets--; return false }
         this.on = on
         return true
@@ -50,6 +53,8 @@ private class Closed(wifiOn: Boolean = true) : SleepDevice {
     var keyMs = 100L
     var keys = 0
     var realWakes = 0
+    var appsGivenBack = 0
+    var syncsAfterWake = 0
     /** Steps the cycle's thread has not reached yet, while [cycleBusy]. */
     private val waiting = mutableListOf<() -> Unit>()
     var cycleBusy = false
@@ -74,6 +79,8 @@ private class Closed(wifiOn: Boolean = true) : SleepDevice {
         object : SleepSteps {
             override fun isFalseWake() = lid.isFalseWake()
             override fun onFalseWake() = falseWake()
+            override fun giveBack(record: CycleRecord, log: MutableList<String>) { appsGivenBack++ }
+            override fun afterWake(log: MutableList<String>) { syncsAfterWake++ }
         },
         retry = clock,
     )
@@ -109,6 +116,14 @@ private class Closed(wifiOn: Boolean = true) : SleepDevice {
         assertFalse(screen)
         assertFalse(wifi.on)
         keys = 0
+    }
+
+    /** Opens the lid, and closes it again while Bluetooth is still coming back on. */
+    fun openAndCloseWhileGivingBack() {
+        bluetooth.meanwhile = { lid.lidChanged(true) }
+        lid.lidChanged(false)
+        on()
+        assertTrue(screen)
     }
 
     fun assertGivenBack() {
@@ -232,6 +247,44 @@ class LateLidTest {
             t.on()
             t.assertGivenBack()
         }
+    }
+
+    @Test fun closedAgainWhileGivingBackLeavesTheRestOffUntilTheNextWake() {
+        val t = Closed().closeAndSleep()
+        t.openAndCloseWhileGivingBack()
+        assertFalse("Wi-Fi stays off", t.wifi.on)
+        t.clock.advance(60_000)
+        assertFalse("asleep", t.screen)
+        assertEquals("Wi-Fi never came on", listOf(false), t.wifi.sets)
+        assertFalse("Bluetooth is off again", t.bluetooth.on)
+        assertEquals("the apps stay stopped", 0, t.appsGivenBack)
+        assertEquals("no sync with the lid closed", 0, t.syncsAfterWake)
+
+        t.lid.lidChanged(false)
+        t.on()
+        t.assertGivenBack()
+        assertEquals(1, t.appsGivenBack)
+        assertEquals(1, t.syncsAfterWake)
+    }
+
+    @Test fun openedAgainBeforeItFellAsleepGivesTheRestBack() {
+        val t = Closed().closeAndSleep()
+        t.openAndCloseWhileGivingBack()
+        t.clock.advance(500)
+        t.lid.lidChanged(false)
+        t.assertGivenBack()
+        assertEquals(1, t.appsGivenBack)
+        assertEquals("the sync after a wake still runs", 1, t.syncsAfterWake)
+        t.clock.advance(60_000)
+        assertTrue("stays on", t.screen)
+        assertEquals(0, t.keys)
+    }
+
+    @Test fun dockedAfterClosingWhileGivingBackGivesTheRestBack() {
+        val t = Closed().closeAndSleep()
+        t.openAndCloseWhileGivingBack()
+        t.lid.displayChanged(docked = true)
+        t.assertGivenBack()
     }
 
     @Test fun aThorThatIsReallyClosedStaysAsleepWithItsRadiosOff() {

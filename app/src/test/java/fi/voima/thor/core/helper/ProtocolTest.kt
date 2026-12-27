@@ -19,6 +19,7 @@ import fi.voima.thor.power.device.TimeStats
 import fi.voima.thor.power.helper.DumpsysProcess
 import fi.voima.thor.power.helper.FirstOf
 import fi.voima.thor.power.helper.FrameReader
+import fi.voima.thor.waitUntil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -59,6 +60,7 @@ class WireTest {
             Request.Holds(listOf(HoldCombo(2, setOf(102), 300, ButtonPress.TWICE), HoldCombo(3, setOf(317), 0, ButtonPress.CLICK))),
             Request.Holds(emptyList()),
             Request.Key(3),
+            Request.FocusedDisplay,
             Request.Press(102, true),
             Request.Press(102, false),
             Request.Live(true),
@@ -337,6 +339,28 @@ class FrameReaderTest {
         assertEquals(1, calls.count { it == fi.voima.thor.power.device.Latency.args(gameLayer) })
     }
 
+    @Test fun aStillGamesOldFramesAreNotCountedAgain() {
+        val pkg = "com.example.game"
+        val layer = "SurfaceView[$pkg/$pkg.MainActivity](BLAST)#20"
+        fun rows(from: Int, to: Int) = (from..to).joinToString("") { i ->
+            val t = 1_000_000_000L + i * 16_666_666L
+            "\n$t\t$t\t$t"
+        }
+        var latency = "16666666" + rows(1, 60)
+        val reader = FrameReader { args ->
+            when (args) {
+                fi.voima.thor.power.device.LayerList.ARGS -> "$layer\n"
+                fi.voima.thor.power.device.Latency.args(layer) -> latency
+                else -> ""
+            }
+        }
+        assertTrue(reader.read(pkg, 60, 60)!!.window.frames > 0)
+        // It stands still: SurfaceFlinger goes on listing the last frames it drew.
+        repeat(12) { i -> assertEquals("read $i", 0L, reader.read(pkg, 60, 60)?.window?.frames ?: 0L) }
+        latency += rows(700, 730)
+        assertEquals(31L, (1..3).sumOf { reader.read(pkg, 60, 60)?.window?.frames ?: 0L })
+    }
+
     @Test fun probeSkipsFrameTimelineAtFullRefreshWithoutBursts() {
         val pkg = "com.example.game"
         val gameLayer = "SurfaceView[$pkg/$pkg.MainActivity](BLAST)#812"
@@ -377,6 +401,7 @@ class ConnectionTest {
     private val padIn = PipedInputStream(pad, 4096)
     private val clock = FakeClock()
     private val homeLock = mutableListOf<Boolean>()
+    private var focused: Int? = 4
     private val helper = Helper(
         device, { null }, clock.now, quietLights(),
         openInput = { node ->
@@ -385,6 +410,7 @@ class ConnectionTest {
         },
         gpuProbe = NoopGpuProbe,
         writeHomeLock = { homeLock += it; true },
+        focusedDisplay = { focused },
     )
 
     private val toHelper = PipedOutputStream()
@@ -419,11 +445,6 @@ class ConnectionTest {
         pad.close()
     }
 
-    private fun waitFor(what: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000
-        while (!what() && System.currentTimeMillis() < deadline) Thread.sleep(5)
-    }
-
     @Test fun aComboHeldForItsTimeFiresWhileStillHeld() {
         val ticking = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
         helper.onTickNeeded = { ticking += it }
@@ -435,7 +456,7 @@ class ConnectionTest {
 
         pad.write(records(key(314, 1), syn(), key(315, 1), syn()))
         pad.flush()
-        waitFor { ticking.isNotEmpty() }
+        waitUntil("the ticker") { ticking.isNotEmpty() }
         assertEquals(listOf(true), ticking)
         // The ticker is due when the combo is, not every 100 ms.
         assertEquals(600L, helper.tickIntervalMs)
@@ -478,8 +499,11 @@ class ConnectionTest {
 
         pad.write(records(key(310, 1), syn()))
         pad.flush()
-        waitFor { press(true).also { press(false) }.isNotEmpty() }
-        press(true)
+        // The combo runs once the helper has read the pad's button: until then the press counts alone, and is let go again.
+        waitUntil("both buttons down") {
+            press(true)
+            helper.needsTick.also { if (!it) press(false) }
+        }
         clock.ms += 600
         helper.tick()
         assertEquals(HelperPush.Held(4).encode(), replies.readLine())
@@ -513,7 +537,7 @@ class ConnectionTest {
         assertEquals(Wire.ok(), replies.readLine())
         pad.write(records(key(314, 1), syn(), key(315, 1), syn()))
         pad.flush()
-        waitFor { ticking.size >= 2 }
+        waitUntil("the ticker again") { ticking.size >= 2 }
         assertEquals(listOf(true, true), ticking)
         assertEquals(200L, helper.tickIntervalMs)
 
@@ -538,6 +562,18 @@ class ConnectionTest {
 
         send(Request.Release(HelperOwner.INPUT))
         assertEquals(Wire.ok(), replies.readLine())
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        pad.close()
+    }
+
+    @Test fun saysWhichScreenIsInUse() {
+        val serving = startServing()
+        send(Request.FocusedDisplay)
+        assertEquals(Wire.ok("4"), replies.readLine())
+        focused = null
+        send(Request.FocusedDisplay)
+        assertEquals(Wire.err("no display in use"), replies.readLine())
         toHelper.close()
         serving.get(5, TimeUnit.SECONDS)
         pad.close()
@@ -669,7 +705,7 @@ class ConnectionTest {
     @Test(expected = TimeoutException::class) fun servesUntilTheConnectionCloses() {
         val serving = startServing()
         try {
-            serving.get(300, TimeUnit.MILLISECONDS)
+            serving.get(50, TimeUnit.MILLISECONDS)
         } finally {
             toHelper.close()
             serving.get(5, TimeUnit.SECONDS)

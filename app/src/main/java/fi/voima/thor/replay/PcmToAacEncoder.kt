@@ -132,13 +132,12 @@ internal class EncodedAacTrack(
 internal object PcmToAacEncoder {
     private const val TIMEOUT_US = 10_000L
     private const val MAX_INPUT_BYTES = 64 * 1024
-    private const val MAX_EOS_POLLS = 500
 
     private class ExposedByteArrayOutputStream(initialCapacity: Int) : ByteArrayOutputStream(initialCapacity) {
         fun rawBuffer(): ByteArray = buf
     }
 
-    fun encode(plan: ClipPlan, targetAudio: TrackFormat): EncodedAacTrack? {
+    fun encode(plan: ClipPlan, targetAudio: TrackFormat, deadline: NoProgressDeadline = NoProgressDeadline()): EncodedAacTrack? {
         val sampleRate = targetAudio.sampleRate.takeIf { it > 0 } ?: 48_000
         val channels = targetAudio.channels.takeIf { it > 0 } ?: 2
         val bytesPerFrame = channels * 2
@@ -187,10 +186,7 @@ internal object PcmToAacEncoder {
             lastOutPtsUs = ptsUs
         }
 
-        val deadline = NoProgressDeadline()
-
         fun drainEncoder(waitForEos: Boolean): Boolean {
-            var emptyPolls = 0
             var progressed = false
             while (true) {
                 val outIdx = codec.dequeueOutputBuffer(outInfo, if (waitForEos) TIMEOUT_US else 0L)
@@ -198,16 +194,13 @@ internal object PcmToAacEncoder {
                     outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                         if (!waitForEos) break
                         deadline.check("aac-eos-drain")
-                        if (++emptyPolls >= MAX_EOS_POLLS) break
                     }
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        emptyPolls = 0
                         progressed = true
                         deadline.noteProgress()
                         outputFormat = codec.outputFormat
                     }
                     outIdx >= 0 -> {
-                        emptyPolls = 0
                         progressed = true
                         deadline.noteProgress()
                         val isConfig = (outInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0

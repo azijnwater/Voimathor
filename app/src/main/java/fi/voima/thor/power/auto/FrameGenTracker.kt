@@ -36,10 +36,11 @@ data class FrameGen(
  * is new, one after [CONFIRM_MS] while it was seen once, else one every [IDLE_PROBE_MS] (a probe reads SurfaceFlinger's
  * frame timeline, about 110 KB). It turns on when [ON_PROBES] probes see the same multiplier with at most one probe
  * between them that doesn't, and off after [OFF_PROBES] see none, so one odd second doesn't flip it. When many buffers
- * drop while Voimathor's own cap could be the reason, it asks for the cap to be lifted ([testing]) for up to [TEST_PROBES] probes: frame generation seen then turns on at once; nothing seen puts the cap
- * back and waits [BACKOFF_MS], doubling up to [MAX_BACKOFF_MS], before testing again.
+ * drop while Voimathor's own cap could be the reason, it asks for the cap to be lifted ([testing]) for up to
+ * [TEST_PROBES] probes: frame generation seen then turns on at once; nothing seen puts the cap back and waits [BACKOFF_MS], doubling up to [MAX_BACKOFF_MS], before testing again.
+ *
+ * [enabled] false leaves frame generation unseen: no probes, no readouts, the frame cap untouched.
  */
-/** [enabled] false leaves frame generation unseen: no probes, no readouts, the frame cap untouched. */
 class FrameGenTracker(private val enabled: Boolean = true) {
     var gen: FrameGen? = null
         private set

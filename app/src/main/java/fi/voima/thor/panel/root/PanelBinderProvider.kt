@@ -11,7 +11,8 @@ import android.os.Process
 import android.util.Log
 
 /**
- * Receives the on-demand UID 0 Java worker's [IBinder] via `ContentProvider.call`.
+ * Receives the [IBinder]s of the on-demand UID 0 Java worker and of the root helper's [HelperWindowRelay] via
+ * `ContentProvider.call`.
  *
  * Security: rejects every caller except UID 0 (root) and this app's own UID.
  */
@@ -24,16 +25,16 @@ class PanelBinderProvider : ContentProvider() {
             Log.w(TAG, "Rejected unauthorized binder registration from uid=$callingUid")
             throw SecurityException("Unauthorized caller uid=$callingUid")
         }
-        if (method != METHOD_REGISTER_BINDER) {
+        if (method != METHOD_REGISTER_BINDER && method != METHOD_REGISTER_HELPER) {
             return Bundle.EMPTY
         }
         val binder: IBinder? = extras?.getBinder(EXTRA_BINDER)
         if (binder == null) {
-            Log.w(TAG, "register_binder called without binder extra")
+            Log.w(TAG, "$method called without binder extra")
             return Bundle.EMPTY
         }
-        val accepted = PanelWorkerClient.onBinderReceived(binder)
-        if (!accepted) Log.w(TAG, "Rejected a worker binder no spawn is waiting for")
+        val accepted = if (method == METHOD_REGISTER_HELPER) HelperRelay.onReceived(binder) else PanelWorkerClient.onBinderReceived(binder)
+        if (!accepted) Log.w(TAG, "Rejected a binder: dead, or a worker no spawn is waiting for ($method)")
         return Bundle().apply { putBoolean(EXTRA_ACCEPTED, accepted) }
     }
 
@@ -54,6 +55,7 @@ class PanelBinderProvider : ContentProvider() {
         private const val TAG = "PanelBinderProvider"
         const val AUTHORITY: String = "fi.voima.thor.panel.privileged"
         const val METHOD_REGISTER_BINDER: String = "register_binder"
+        const val METHOD_REGISTER_HELPER: String = "register_helper"
         const val EXTRA_BINDER: String = "binder"
         const val EXTRA_ACCEPTED: String = "accepted"
     }

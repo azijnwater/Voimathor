@@ -89,6 +89,14 @@ class DevicePageTest {
         assertEquals(NOT_REPORTED, reader.full().battery.tempText)
     }
 
+    @Test fun healthShowsAtMostOneHundredPercent() {
+        battery(6_354_000, 5_938_000)
+        val b = reader.full().battery
+        assertEquals(100, b.healthPercent)
+        assertEquals("Healthy", b.healthText)
+        assertEquals("5938 mAh", b.designText)
+    }
+
     @Test fun designReportedATenthTooSmallIsScaled() {
         battery(4_600_000, 500_000)
         val b = reader.full().battery

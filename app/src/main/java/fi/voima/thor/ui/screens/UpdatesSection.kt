@@ -148,13 +148,16 @@ internal fun UpdateCard(
         Modifier.holdsFocus { first.requestFocus() }.padding(horizontal = 24.dp).background(Voima.Raised, RowShape).padding(24.dp).widthIn(max = 480.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Txt(
+                if (release.toStable) str(R.string.switch_to_stable_x, release.version) else str(R.string.install_voimathor_x, release.version),
+                Modifier.weight(1f),
+                style = VoimaType.Heading,
+            )
+            UpdateParcel(release.version.isNightly && !release.toStable)
+        }
         Txt(
-            if (release.toStable) str(R.string.switch_to_stable_x, release.version) else str(R.string.install_voimathor_x, release.version),
-            style = VoimaType.Heading,
-        )
-        Txt(
-            str(R.string.voimathor_closes_and_opens_again_in_a_few) +
-                if (release.toStable) str(R.string.a_copy_of_them_is_saved_first) else "",
+            str(if (release.toStable) R.string.voimathor_closes_and_opens_again_with_a_copy else R.string.voimathor_closes_and_opens_again_in_a_few),
             style = VoimaType.Body,
         )
         if (release.notes.isNotBlank()) {

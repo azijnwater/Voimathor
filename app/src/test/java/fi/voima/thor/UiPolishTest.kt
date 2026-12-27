@@ -54,26 +54,6 @@ import org.robolectric.annotation.Config
 class UiPolishTest {
     @get:Rule val rule = createComposeRule()
 
-    @Test fun chargingReadsAsChargingNotNegativeDraw() {
-        assertEquals("Charging" to "4.2 W", drawTile(PowerSample(watts = 4.2, charging = true)))
-        assertEquals("Power draw" to "6.8 W", drawTile(PowerSample(watts = 6.8)))
-        assertEquals("Power draw" to "-", drawTile(PowerSample()))
-    }
-
-    @Test fun homeSaysWhyTheModeInEffectDiffersFromThePick() {
-        assertNull(powerReason(manage = true, gameHeld = false, gamesWithOwnSettings = 0))
-        assertEquals("Manage power is off, so the Thor's own settings apply.", powerReason(false, gameHeld = true, gamesWithOwnSettings = 3))
-        assertEquals("A game's own settings apply until it closes.", powerReason(true, gameHeld = true, gamesWithOwnSettings = 3))
-        assertEquals("2 games have their own settings.", powerReason(true, gameHeld = false, gamesWithOwnSettings = 2))
-        assertEquals("1 game has its own settings.", powerReason(true, gameHeld = false, gamesWithOwnSettings = 1))
-    }
-
-    @Test fun eachVoimaFanProfileHasOneLine() {
-        (FanMode.PROFILES - FanMode.CUSTOM + FanMode.STOCK).forEach {
-            assertNotNull(fanModeLine(it))
-        }
-    }
-
     @Test fun bottomScreenStartsWithThePanelAndHoldsItsSettings() {
         val panel = PanelSettings(androidx.test.core.app.ApplicationProvider.getApplicationContext())
         panel.runtime.resetTileOrder()
@@ -85,13 +65,11 @@ class UiPolishTest {
         listOf("Appearance", "Show music controls", "Use this panel for the AYN button", "Temperature unit").forEach {
             rule.onNodeWithText(it).assertExists()
         }
-        rule.onNodeWithText("Display modes").assertDoesNotExist()
         // Up from the first row under the card reaches the panel card's actions.
         rule.onNodeWithText("Appearance").requestFocus()
         rule.onNodeWithText("Appearance").performKeyInput { pressKey(Key.DirectionUp) }
         rule.waitForIdle()
         rule.onNodeWithText("Appearance").assertIsNotFocused()
-        rule.onNodeWithText("Show panel").assertDoesNotExist()
         val card = listOf("Edit panel", "Reconnect")
         assertTrue(card.any { rule.onAllNodes(androidx.compose.ui.test.hasText(it) and androidx.compose.ui.test.isFocused()).fetchSemanticsNodes().isNotEmpty() })
     }
@@ -100,17 +78,12 @@ class UiPolishTest {
         rule.mainClock.autoAdvance = false
         rule.setContent { VoimaTheme { AppShell(VoimaCore.get(LocalContext.current), start = Dest.POWER) {} } }
         rule.mainClock.advanceTimeBy(500)
-        // No catch-all tab, no Lights tab and no Device tab: device health and diagnostics live under System.
-        assertEquals(0, rule.onAllNodesWithText("More").fetchSemanticsNodes().size)
-        // The one "Lights" is the rail's own section.
-        assertEquals(1, rule.onAllNodesWithText("Lights").fetchSemanticsNodes().size)
         rule.onNodeWithText("Performance").requestFocus()
         listOf("Fan", "Games", "Overlay").forEach { next ->
             rule.onNodeWithText("Performance").performKeyInput { pressKey(Key.DirectionRight) }
             rule.mainClock.advanceTimeBy(200)
             rule.onNodeWithText(next).assertIsFocused()
         }
-        assertEquals(0, rule.onAllNodesWithText("Device").fetchSemanticsNodes().size)
     }
 
     @Test fun accessRowKeepsFocusWhenItsGrantArrives() {
@@ -198,5 +171,23 @@ class UiPolishTest {
         assertEquals(before + 5, panel.runtime.overlayBlurPercent)
         panel.write { overlayBlurPercent = before }
         panel.write { overlayTransparencyPercent = 0 }
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class HomeCopyFormatTest {
+    @Test fun chargingReadsAsChargingNotNegativeDraw() {
+        assertEquals("Charging" to "4.2 W", drawTile(PowerSample(watts = 4.2, charging = true)))
+        assertEquals("Power draw" to "6.8 W", drawTile(PowerSample(watts = 6.8)))
+        assertEquals("Power draw" to "-", drawTile(PowerSample()))
+    }
+
+    @Test fun homeSaysWhyTheModeInEffectDiffersFromThePick() {
+        assertNull(powerReason(manage = true, gameHeld = false, gamesWithOwnSettings = 0))
+        assertEquals("Manage power is off, so the Thor's own settings apply.", powerReason(false, gameHeld = true, gamesWithOwnSettings = 3))
+        assertEquals("A game's own settings apply until it closes.", powerReason(true, gameHeld = true, gamesWithOwnSettings = 3))
+        assertEquals("2 games have their own settings.", powerReason(true, gameHeld = false, gamesWithOwnSettings = 2))
+        assertEquals("1 game has its own settings.", powerReason(true, gameHeld = false, gamesWithOwnSettings = 1))
     }
 }

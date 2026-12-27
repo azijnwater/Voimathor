@@ -24,8 +24,8 @@ class ConflictsTest {
         assertFalse(Conflict.POWER.installed(ctx))
         assertFalse(Conflict.PANEL.installed(ctx))
 
-        // Install every package for POWER and PANEL; each subsystem must be reported once.
-        for (pkg in Conflict.POWER.pkgs + Conflict.PANEL.pkgs) {
+        // Install every package for only POWER or PANEL; each subsystem must be reported once.
+        for (pkg in Conflict.POWER.pkgs + Conflict.PANEL.pkgs - Conflict.SLEEP.pkgs) {
             shadowPm.installPackage(
                 PackageInfo().apply {
                     packageName = pkg
@@ -63,9 +63,17 @@ class ConflictsTest {
         assertEquals(listOf(Conflict.POWER), Conflict.installed(ctx))
     }
 
-    @Test fun bothSleepAppsCount() {
+    @Test fun thorTunerIsBothAPowerAndASleepApp() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        assertEquals(2, Conflict.SLEEP.pkgs.size)
+        val tuner = Conflict.POWER.pkgs.intersect(Conflict.SLEEP.pkgs).single()
+        val info = ApplicationInfo().apply { packageName = tuner; enabled = true }
+        shadowOf(ctx.packageManager).installPackage(PackageInfo().apply { packageName = tuner; applicationInfo = info })
+        assertEquals(listOf(Conflict.POWER, Conflict.SLEEP), Conflict.installed(ctx))
+        assertEquals(listOf("$tuner (another power app, another sleep app)"), ReportedApps.installed(ctx))
+    }
+
+    @Test fun everySleepAppCounts() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
         for (pkg in Conflict.SLEEP.pkgs) {
             val info = ApplicationInfo().apply { packageName = pkg; enabled = true }
             shadowOf(ctx.packageManager).installPackage(PackageInfo().apply { packageName = pkg; applicationInfo = info })

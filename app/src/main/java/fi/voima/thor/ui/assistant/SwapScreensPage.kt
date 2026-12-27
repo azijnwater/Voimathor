@@ -1,6 +1,7 @@
 package fi.voima.thor.ui.assistant
 
 import fi.voima.thor.R
+import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
 import androidx.compose.runtime.Composable
 import fi.voima.thor.panel.model.PanelLayout
@@ -20,8 +21,7 @@ internal fun swapOnPanel(s: PanelSettingsSnapshot, layout: PanelLayout): Boolean
 /** The value beside Swap Screens on the Bottom screen page. */
 internal fun stayingSummary(stay: Set<String>): String = when (stay.size) {
     0 -> str(R.string.moves_every_app)
-    1 -> str(R.string.one_app_stays)
-    else -> str(R.string.x_apps_stay, stay.size)
+    else -> plural(R.plurals.apps_stay, stay.size)
 }
 
 /** The apps Swap Screens leaves where they are. */

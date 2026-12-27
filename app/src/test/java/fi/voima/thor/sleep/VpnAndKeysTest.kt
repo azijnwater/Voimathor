@@ -129,6 +129,16 @@ class VpnAndKeysTest {
         assertTrue(r.changes.isEmpty())
     }
 
+    @Test fun nothingIsPausedWhenTheRecordCannotBeSaved() {
+        val r = VpnRig(SleepSettings(enabled = true, tailscale = true, keyMapper = true))
+        r.store.allowSave = false
+        assertEquals(
+            listOf("Tailscale not disconnected, could not save recovery record", "Key Mapper not paused, could not save recovery record"),
+            r.sleep(),
+        )
+        assertTrue(r.sent.isEmpty())
+    }
+
     @Test fun aFailedDisconnectIsNotRecorded() {
         val r = VpnRig(SleepSettings(enabled = true, tailscale = true))
         r.sends = false

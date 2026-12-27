@@ -112,6 +112,8 @@ class AudioCapture(
         val voice = if (withMic) platform.openMic().also { mic = it } else null
         if (withMic && voice == null) captureLog("microphone did not open; recording game audio only")
         if (game == null && voice == null) return false
+        // It filled while the microphone opened, and the microphone's pace never catches up.
+        if (voice != null) game?.dropBuffered()
         val f = RawAudioFeed(game, voice, sink, nowNs, sleepNs).also { feed = it }
         thread = captureThread("replay-audio") { f.run()?.let(::failed) }
         return true

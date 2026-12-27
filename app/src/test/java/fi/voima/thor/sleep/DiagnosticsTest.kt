@@ -47,6 +47,11 @@ class DiagnosticsTest {
         assertTrue(sessions.toString(), sessions.size == 5 && sessions.all { "counts" in it })
     }
 
+    @Test fun healthPastOneHundredPercentStaysAsRead() {
+        val text = Diagnostics.text(data.copy(battery = BatteryNow(64, false, 3_200_000, 6_354_000, 5_938_000)))
+        listOf("Learned full (uAh): 6354000", "Design as read (uAh): 5938000", "Health: 107.0%").forEach { assertTrue("missing \"$it\" in:\n$text", it in text) }
+    }
+
     @Test fun theBugReportNamesOnlyAppsPickedToPause() {
         val named = data.copy(
             settings = data.settings.copy(pausedApps = setOf("org.picked")),

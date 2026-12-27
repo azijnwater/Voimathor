@@ -2,6 +2,7 @@ package fi.voima.thor.power.overlay
 
 import android.content.Context
 import android.hardware.display.DisplayManager
+import android.provider.Settings
 import android.view.Display
 import android.widget.Toast
 import androidx.compose.runtime.Composable
@@ -26,14 +27,16 @@ import kotlin.math.roundToInt
  * touchable. A new notice replaces the one showing and restarts its timer ([showMs]).
  *
  * It shows on the screen [target] names. Each screen's window is added once, on its first notice, then shown and
- * hidden. When a window can't be added (no overlay grant), the notice goes to [fallback] instead. Call [show] from any
- * thread; [scope] runs on the main thread.
+ * hidden. When a window can't be added (no overlay grant), the notice goes to [fallback] instead. So it does when [canShow]
+ * says no: Android hides a window that lost its grant and leaves it attached. Call [show] from any thread; [scope] runs on
+ * the main thread.
  */
 class NoticePresenter(
     private val scope: CoroutineScope,
     private val windows: (display: Int, content: @Composable () -> Unit) -> WindowHost,
     private val insetPx: (display: Int) -> Int,
     private val target: () -> Int,
+    private val canShow: (display: Int) -> Boolean,
     private val fallback: (String) -> Unit,
 ) {
     private val _text = MutableStateFlow("")
@@ -65,7 +68,7 @@ class NoticePresenter(
         hideJob?.cancel()
         showing?.takeIf { it !== w }?.hide()
         w.show()
-        if (!w.attached) {
+        if (!w.attached || !canShow(display)) {
             hosts.remove(display)
             w.remove()
             showing = null
@@ -150,6 +153,8 @@ object Notices {
                     bottomShowing = on(Thor.BOTTOM_DISPLAY) && p?.bottomBlanked?.invoke() != true,
                 )
             },
+            // Over the panel it is another kind of window, which needs no grant.
+            canShow = { display -> display == Thor.BOTTOM_DISPLAY && panel != null || Settings.canDrawOverlays(app) },
             fallback = { text ->
                 Toast.makeText(app, text, if (text.length > LONG_TEXT) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
             },

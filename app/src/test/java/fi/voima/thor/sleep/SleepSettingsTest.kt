@@ -1,13 +1,10 @@
 package fi.voima.thor.sleep
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.panel.model.InMemorySharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
 
 class SleepSettingsTest {
     @Test fun defaultsMatchTheSpec() {
@@ -38,15 +35,13 @@ class SleepSettingsTest {
     }
 }
 
-@RunWith(RobolectricTestRunner::class)
 class SleepSettingsStoreTest {
-    private val context: Context = ApplicationProvider.getApplicationContext()
-    private fun prefs() = context.getSharedPreferences(SleepSettingsStore.FILE, Context.MODE_PRIVATE)
+    private val prefs = InMemorySharedPreferences()
 
     @Test fun updatesPersistNormalized() {
-        val store = SleepSettingsStore(prefs())
+        val store = SleepSettingsStore(prefs)
         assertEquals(SleepSettings.SUGGESTED, store.value)
         store.update { it.copy(delayMs = 60_000, batteryBelow = 97) }
-        assertEquals(SleepSettings.SUGGESTED.copy(delayMs = 60_000, batteryBelow = 95), SleepSettingsStore(prefs()).value)
+        assertEquals(SleepSettings.SUGGESTED.copy(delayMs = 60_000, batteryBelow = 95), SleepSettingsStore(prefs).value)
     }
 }

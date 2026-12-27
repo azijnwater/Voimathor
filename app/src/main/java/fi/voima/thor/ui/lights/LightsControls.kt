@@ -138,9 +138,26 @@ private fun Ring(label: String, state: String, alpha: Float, colour: () -> Rgb?)
         Canvas(Modifier.size(56.dp).graphicsLayer()) {
             val track = 12.dp.toPx()
             val r = size.minDimension / 2 - track / 2
+            val now = colour()?.takeIf { it != Rgb.OFF }
+            if (now != null) {
+                // The light falls on the card around the stick, as it does on the Thor's own shell.
+                val reach = size.minDimension * 0.98f
+                val strength = alpha * if (colors.dark) 0.46f else 0.34f
+                drawCircle(
+                    Brush.radialGradient(0.42f to now.color(strength), 0.68f to now.color(strength * 0.32f), 1f to now.color(0f), center = center, radius = reach),
+                    reach,
+                )
+            }
             drawCircle(colors.sunken, r, style = Stroke(track))
-            val now = colour()
-            if (now != null && now != Rgb.OFF) drawCircle(now.color(alpha), r, style = Stroke(track - 4.dp.toPx()))
+            if (now != null) {
+                drawCircle(now.color(alpha), r, style = Stroke(track - 4.dp.toPx()))
+                drawCircle(Color.White.copy(alpha = 0.30f * alpha), r, style = Stroke(1.5.dp.toPx()))
+            }
+            // The stick itself: a cap that is hollow in the middle and catches the light along its edge.
+            val cap = r - track / 2 - 1.dp.toPx()
+            drawCircle(Brush.verticalGradient(listOf(colors.lift, colors.sunken), center.y - cap, center.y + cap), cap)
+            drawCircle(Brush.verticalGradient(listOf(colors.sunken, colors.raised), center.y - cap * 0.72f, center.y + cap * 0.72f), cap * 0.72f)
+            if (now != null) drawCircle(now.color(alpha * 0.55f), cap - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
         }
         Txt(label, style = VoimaType.BodyStrong.copy(color = Voima.Muted))
     }

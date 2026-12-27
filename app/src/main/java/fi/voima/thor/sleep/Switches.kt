@@ -19,10 +19,15 @@ fun interface Pause {
     }
 }
 
-/** An on/off thing sleep changes. [read] is null when the state can't be read. [set] returns whether it took. */
+/**
+ * An on/off thing sleep changes. [read] is null when the state can't be read. [set] returns whether it took: it is [send],
+ * which returns once the command is out, and then [took], which waits for the change to show.
+ */
 interface Switch {
     fun read(): Boolean?
     fun set(on: Boolean): Boolean
+    fun send(on: Boolean): Boolean = set(on)
+    fun took(on: Boolean): Boolean = true
 }
 
 /**
@@ -38,8 +43,11 @@ class RootSwitch(
 ) : Switch {
     override fun read(): Boolean? = runCatching(reader).getOrNull()
 
-    override fun set(on: Boolean): Boolean {
-        if (shell.exec(command(on)).isFailure) return false
+    override fun set(on: Boolean): Boolean = send(on) && took(on)
+
+    override fun send(on: Boolean): Boolean = shell.exec(command(on)).isSuccess
+
+    override fun took(on: Boolean): Boolean {
         var waited = 0L
         while (true) {
             if (runCatching(confirm).getOrNull() == on) return true
@@ -99,20 +107,40 @@ internal fun CycleRecord.change(item: Item, switch: Switch, on: Boolean, lines: 
  * changed by the owner (or a reboot) and is left alone. Tried [SleepCycle.RESTORE_TRIES] times,
  * [SleepCycle.RESTORE_GAP_MS] apart; an entry that still can't be given back stays in the record.
  */
-internal fun CycleRecord.restore(item: Item, change: Change, switch: Switch, pause: Pause, lines: MutableList<String>) {
-    repeat(SleepCycle.RESTORE_TRIES) { attempt ->
+internal fun CycleRecord.restore(item: Item, change: Change, switch: Switch, pause: Pause, lines: MutableList<String>) =
+    startRestore(item, change, switch, pause, lines)()
+
+/**
+ * The first command of [restore]. The function it returns does the rest: it waits for the change to show, and tries again.
+ * The entry stays in the record until then.
+ */
+internal fun CycleRecord.startRestore(
+    item: Item, change: Change, switch: Switch, pause: Pause, lines: MutableList<String>,
+): () -> Unit {
+    val on = change.earlier == ON
+    fun changedSince(): Boolean {
         val now = switch.read()
-        if (now != null && state(now) != change.setTo) {
-            remove(item)
-            lines += "${item.label} already ${state(now)}"
-            return
+        if (now == null || state(now) == change.setTo) return false
+        remove(item)
+        lines += "${item.label} already ${state(now)}"
+        return true
+    }
+    if (changedSince()) return {}
+    val firstSent = switch.send(on)
+    return finish@{
+        var sent = firstSent
+        repeat(SleepCycle.RESTORE_TRIES) { attempt ->
+            if (attempt > 0) {
+                pause.ms(SleepCycle.RESTORE_GAP_MS)
+                if (changedSince()) return@finish
+                sent = switch.send(on)
+            }
+            if (sent && switch.took(on)) {
+                remove(item)
+                lines += "${item.label} back ${change.earlier}"
+                return@finish
+            }
         }
-        if (switch.set(change.earlier == ON)) {
-            remove(item)
-            lines += "${item.label} back ${change.earlier}"
-            return
-        }
-        if (attempt < SleepCycle.RESTORE_TRIES - 1) pause.ms(SleepCycle.RESTORE_GAP_MS)
     }
 }
 

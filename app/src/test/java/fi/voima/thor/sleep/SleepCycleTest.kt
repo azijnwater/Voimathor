@@ -9,9 +9,12 @@ import org.junit.Test
 private class FakeSwitch(var on: Boolean?, private val store: MemoryStore, private val item: Item) : Switch {
     var failSets = 0
     val sets = mutableListOf<Boolean>()
+    /** What happens elsewhere while the switch takes its time. */
+    var meanwhile: (() -> Unit)? = null
     override fun read() = on
     override fun set(on: Boolean): Boolean {
         sets += on
+        meanwhile?.also { meanwhile = null }?.invoke()
         // The record must hold this thing before sleep changes it (restores are exempt: the entry is still there).
         assertTrue("$item changed before it was recorded", item in store.state.changes)
         if (failSets > 0) { failSets--; return false }
@@ -59,6 +62,7 @@ private class Rig(
     var conditionFailures = emptyList<String>()
     var recheckIn: Long? = null
     var falseWake = false
+    var syncsBeforeSleep = 0
     var sleepHooks = 0
     var wakeHooks = 0
     lateinit var cycle: SleepCycle
@@ -74,6 +78,7 @@ private class Rig(
             override fun conditionFailures() = conditionFailures
             override fun recheckInMs() = recheckIn
             override fun isFalseWake() = falseWake
+            override fun beforeSleepSync(log: MutableList<String>) = true.also { syncsBeforeSleep++ }
         }
         cycle = SleepCycle(
             { settings }, this, SleepSwitches(wifi, bluetooth, saver, null, wifiScan, bluetoothScan, theme), CycleRecord(store), timer,
@@ -233,9 +238,10 @@ class SleepCycleTest {
         r.cycle.screenOff()
         assertEquals(sets, r.wifi.sets.size)
         assertTrue(r.timer.scheduled.isEmpty())
-        assertEquals(1, r.sleepHooks)
+        assertEquals("the new process lowers the clocks again", 2, r.sleepHooks)
         r.wake()
         assertEquals(true, r.wifi.on)
+        assertEquals(1, r.wakeHooks)
     }
 
     @Test fun restartWithNoRecordAndTheScreenOffCountsTheDelayFromNow() {
@@ -303,6 +309,55 @@ class SleepCycleTest {
         assertEquals(false, r.saver.on)
         r.cycle.powerDisconnected()
         assertEquals("awake: unplugging changes nothing", false, r.saver.on)
+    }
+
+    @Test fun batterySaverGoesOnAfterUnpluggingDuringAFalseWake() {
+        val r = Rig(SleepSettings(enabled = true, batterySaverOn = true))
+        r.plugged = true
+        r.cycle.start()
+        r.sleep()
+        r.falseWake = true
+        r.wake()
+        r.plugged = false
+        r.cycle.powerDisconnected()
+        assertEquals("not while the screen is on", false, r.saver.on)
+        r.sleep()
+        assertEquals(true, r.saver.on)
+        assertEquals(LogKind.SLEEP to listOf("Back to sleep", "Dark theme with Battery Saver turned off", "Battery Saver turned on"), r.lastLog())
+        val entries = r.log.size
+        r.wake()
+        r.sleep()
+        assertEquals("on already", entries, r.log.size)
+
+        r.falseWake = false
+        r.wake()
+        assertEquals(false, r.saver.on)
+        assertEquals(true, r.theme.on)
+        assertEquals(CycleState(), r.store.state)
+    }
+
+    @Test fun aFalseWakeOnTheChargerLeavesBatterySaverOff() {
+        val r = Rig(SleepSettings(enabled = true, batterySaverOn = true))
+        r.plugged = true
+        r.cycle.start()
+        r.sleep()
+        r.falseWake = true
+        r.wake()
+        r.sleep()
+        assertTrue(r.saver.sets.isEmpty() && r.theme.sets.isEmpty())
+    }
+
+    @Test fun aBatterySaverOfThePlayersOwnIsLeftAloneAfterAFalseWake() {
+        val r = Rig(SleepSettings(enabled = true, batterySaverOn = true), saverOn = true)
+        r.cycle.start()
+        r.sleep()
+        r.falseWake = true
+        r.wake()
+        r.sleep()
+        r.falseWake = false
+        r.wake()
+        assertTrue(r.saver.sets.isEmpty() && r.theme.sets.isEmpty())
+        assertEquals(true, r.saver.on)
     }
 
     @Test fun batterySaverOnWhenUnpluggedAtSleep() {
@@ -411,6 +466,139 @@ class SleepCycleTest {
         r.wake()
         assertEquals(2, r.wakeHooks)
         assertEquals(true, r.wifi.on)
+    }
+
+    /** Going to sleep, and the screen comes on while Wi-Fi is being turned off. */
+    private fun wokeWhileTurningOff(closed: Boolean) = Rig().apply {
+        cycle.start()
+        wifi.meanwhile = { screen = true; falseWake = closed }
+        sleep()
+        assertEquals("the rest waits", true, bluetooth.on)
+        assertEquals(LogKind.SLEEP to listOf("Wi-Fi turned off", "Woke before everything was changed"), lastLog())
+    }
+
+    @Test fun aFalseWakeWhileThingsAreSwitchedOffStillEndsWithEverythingOff() {
+        val r = wokeWhileTurningOff(closed = true)
+        r.cycle.screenOn()
+        r.sleep()
+        assertEquals(false, r.wifi.on)
+        assertEquals(false, r.bluetooth.on)
+        assertEquals("still the same sleep", 1, r.sleepHooks)
+
+        r.falseWake = false
+        r.wake()
+        assertEquals(true, r.wifi.on)
+        assertEquals(true, r.bluetooth.on)
+        assertEquals(CycleState(), r.store.state)
+    }
+
+    @Test fun theScreenOnAndOffAgainWhileThingsAreSwitchedOffStillEndsWithEverythingOff() {
+        val r = wokeWhileTurningOff(closed = false)
+        r.screen = false
+        r.cycle.screenOn() // both events waited behind the switches, and the screen is off by now
+        r.cycle.screenOff()
+        assertEquals(false, r.bluetooth.on)
+        r.wake()
+        assertEquals(true, r.wifi.on)
+        assertEquals(true, r.bluetooth.on)
+        assertEquals(CycleState(), r.store.state)
+    }
+
+    @Test fun aSecondFalseWakeWhileTheRestIsSwitchedOffIsMadeUpForToo() {
+        val r = wokeWhileTurningOff(closed = true)
+        r.settings = r.settings.copy(batterySaverOn = true)
+        r.cycle.screenOn()
+        r.theme.meanwhile = { r.screen = true }
+        r.sleep()
+        assertEquals("cut short again", true, r.bluetooth.on)
+        r.cycle.screenOn()
+        r.sleep()
+        assertEquals(false, r.bluetooth.on)
+        assertEquals(true, r.saver.on)
+    }
+
+    @Test fun aRealWakeWhileThingsAreSwitchedOffGivesBackWhatWasChanged() {
+        val r = wokeWhileTurningOff(closed = false)
+        r.cycle.screenOn()
+        assertEquals(true, r.wifi.on)
+        assertTrue(r.bluetooth.sets.isEmpty())
+        assertEquals(CycleState(), r.store.state)
+    }
+
+    @Test fun aProcessThatEndedWhileThingsWereSwitchedOffIsMadeUpForByTheNext() {
+        val store = MemoryStore().apply { state = CycleState(active = true, changes = mapOf(Item.WIFI to Change(Change.ON, Change.OFF))) }
+        val r = Rig(store = store, wifiOn = false)
+        r.screen = false
+        r.cycle.start()
+        assertEquals(false, r.bluetooth.on)
+        r.wake()
+        assertEquals(true, r.wifi.on)
+        assertEquals(true, r.bluetooth.on)
+        assertEquals(CycleState(), r.store.state)
+    }
+
+    /** Asleep, then a wake during which the lid closes while Bluetooth comes back on. */
+    private fun closedWhileGivingBack() = Rig().apply {
+        cycle.start()
+        sleep()
+        bluetooth.meanwhile = { falseWake = true }
+        wake()
+        assertEquals("Wi-Fi stays off", listOf(false), wifi.sets)
+        assertEquals(setOf(Item.WIFI), store.state.changes.keys)
+        assertEquals(LogKind.WAKE to listOf("Bluetooth back on", "Lid closed again, the rest stays off"), lastLog())
+    }
+
+    @Test fun noSyncBeforeSleepWhileSleepItselfLeftWifiOff() {
+        val r = closedWhileGivingBack()
+        assertEquals("the first sleep syncs", 1, r.syncsBeforeSleep)
+        r.sleep()
+        assertEquals("no network to sync over", 1, r.syncsBeforeSleep)
+        assertEquals(false, r.bluetooth.on)
+        r.falseWake = false
+        r.wake()
+        r.sleep()
+        assertEquals("Wi-Fi came back, so it syncs again", 2, r.syncsBeforeSleep)
+    }
+
+    @Test fun syncsBeforeSleepWhenThePlayerTurnedWifiOnAgain() {
+        val r = closedWhileGivingBack()
+        r.wifi.on = true
+        r.sleep()
+        assertEquals(2, r.syncsBeforeSleep)
+    }
+
+    @Test fun whatStayedOffComesBackAfterASleepThatWasSkipped() {
+        val r = closedWhileGivingBack()
+        r.conditionFailures = listOf("Charging")
+        r.sleep()
+        r.falseWake = false
+        r.wake()
+        assertEquals(true, r.wifi.on)
+        assertEquals(true, r.bluetooth.on)
+        assertEquals(CycleState(), r.store.state)
+    }
+
+    @Test fun whatStayedOffComesBackAfterARestart() {
+        val awake = closedWhileGivingBack()
+        awake.restart().start()
+        val asleep = closedWhileGivingBack()
+        asleep.screen = false
+        asleep.falseWake = false
+        asleep.restart().start()
+        assertEquals("the sleep goes on", false, asleep.bluetooth.on)
+        asleep.wake()
+        for (r in listOf(awake, asleep)) {
+            assertEquals(true, r.wifi.on)
+            assertEquals(true, r.bluetooth.on)
+            assertEquals(CycleState(), r.store.state)
+        }
+    }
+
+    @Test fun turningSleepOffGivesEverythingBackWhateverTheLidSays() {
+        val r = closedWhileGivingBack()
+        r.cycle.stop()
+        assertEquals(true, r.wifi.on)
+        assertEquals(CycleState(), r.store.state)
     }
 
     @Test fun broadcastsThatDisagreeWithTheScreenAreIgnored() {

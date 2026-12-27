@@ -1,11 +1,17 @@
 package fi.voima.thor.panel.root
 
+import android.app.AppOpsManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
+import android.system.Os
+import android.system.StructPollfd
 import android.util.Log
 import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
@@ -28,6 +34,8 @@ internal class DaemonConnection(
     val output: OutputStream,
     /** How long a read may wait, in milliseconds; 0 waits for ever. */
     val setTimeout: (Int) -> Unit = {},
+    /** Returns once either side has hung up, and takes nothing from [input]. */
+    val awaitEnd: () -> Unit = {},
     private val end: () -> Unit,
 ) : Closeable {
     override fun close() = end()
@@ -39,10 +47,21 @@ private fun connectToDaemon(timeoutMs: Int): DaemonConnection? {
     return try {
         sock.connect(LocalSocketAddress(DaemonProtocol.SOCKET_NAME, LocalSocketAddress.Namespace.ABSTRACT))
         sock.soTimeout = timeoutMs
-        DaemonConnection(sock.inputStream, sock.outputStream, { sock.soTimeout = it }) { sock.hangUp() }
+        DaemonConnection(sock.inputStream, sock.outputStream, { sock.soTimeout = it }, { awaitHangUp(sock) }) { sock.hangUp() }
     } catch (_: IOException) {
         runCatching { sock.close() }
         null
+    }
+}
+
+/** Asking for no events leaves only the hang-up, so a reply that comes in stays for the request that waits for it. */
+private fun awaitHangUp(sock: LocalSocket) {
+    runCatching {
+        // A descriptor of its own: the socket's could be closed meanwhile, and its number belong to another file.
+        ParcelFileDescriptor.dup(sock.fileDescriptor).use { own ->
+            val end = StructPollfd().apply { fd = own.fileDescriptor }
+            do { Os.poll(arrayOf(end), -1) } while (end.revents.toInt() == 0)
+        }
     }
 }
 
@@ -95,6 +114,34 @@ class PanelDaemonClient internal constructor(
 
     val isConnected: Boolean
         get() = _connection.value
+
+    @Volatile private var onEnd: (() -> Unit)? = null
+    private val waitingForEnd = AtomicBoolean(false)
+
+    /**
+     * Calls [onEnd] when the daemon ends, also while nothing asks it anything. A daemon that only lost the socket and takes a
+     * new one hasn't ended. Null stops it. False when there is no daemon now.
+     */
+    fun watchEnd(onEnd: (() -> Unit)?): Boolean {
+        this.onEnd = onEnd
+        if (onEnd == null) return true
+        if (!isConnected) return false
+        if (waitingForEnd.compareAndSet(false, true)) Thread(::waitForEnd, "voima-daemon-end").apply { isDaemon = true }.start()
+        return true
+    }
+
+    private fun waitForEnd() {
+        var socket = synchronized(controlLock) { controlSocket }
+        while (socket != null) {
+            socket.awaitEnd()
+            // On a dead socket this registers again, if the daemon still runs.
+            ping()
+            val next = synchronized(controlLock) { controlSocket }
+            socket = if (next === socket) null else next
+        }
+        waitingForEnd.set(false)
+        onEnd?.invoke()
+    }
 
     /** How often this process tried to start the daemon. */
     internal val startAttempts: Int get() = spawnAttempts.get()
@@ -166,12 +213,23 @@ class PanelDaemonClient internal constructor(
         val pkg = context.packageName
         val statements = mutableListOf<String>()
 
-        // AppOps: always safe & idempotent to set when bootstrapping.
-        statements += "appops set $pkg SYSTEM_ALERT_WINDOW allow"
-        statements += "appops set --uid $pkg SYSTEM_ALERT_WINDOW allow"
-        statements += "appops set $pkg WRITE_SETTINGS allow"
-        statements += "appops set --uid $pkg WRITE_SETTINGS allow"
-        statements += "appops set $pkg GET_USAGE_STATS allow"
+        if (!runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)) {
+            statements += "appops set $pkg SYSTEM_ALERT_WINDOW allow"
+            statements += "appops set --uid $pkg SYSTEM_ALERT_WINDOW allow"
+        }
+
+        if (!runCatching { Settings.System.canWrite(context) }.getOrDefault(false)) {
+            statements += "appops set $pkg WRITE_SETTINGS allow"
+            statements += "appops set --uid $pkg WRITE_SETTINGS allow"
+        }
+
+        val hasUsageStats = runCatching {
+            val ops = context.getSystemService(AppOpsManager::class.java)
+            ops?.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), pkg) == AppOpsManager.MODE_ALLOWED
+        }.getOrDefault(false)
+        if (!hasUsageStats) {
+            statements += "appops set $pkg GET_USAGE_STATS allow"
+        }
 
         val runtimePerms = listOf(
             "android.permission.WRITE_SECURE_SETTINGS",
@@ -180,11 +238,26 @@ class PanelDaemonClient internal constructor(
             "android.permission.BLUETOOTH_CONNECT",
         )
         for (perm in runtimePerms) {
-            if (context.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+            val granted = runCatching {
+                context.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+            if (!granted) {
                 statements += "pm grant $pkg $perm"
             }
         }
-        statements += "dumpsys deviceidle whitelist +$pkg"
+
+        val ignoringBattery = runCatching {
+            val pm = context.getSystemService(PowerManager::class.java)
+            pm?.isIgnoringBatteryOptimizations(pkg) == true
+        }.getOrDefault(false)
+        if (!ignoringBattery) {
+            statements += "dumpsys deviceidle whitelist +$pkg"
+        }
+
+        if (statements.isEmpty()) {
+            permissionsBootstrapped = true
+            return
+        }
 
         if (root.runAll(statements)) {
             permissionsBootstrapped = true
@@ -340,7 +413,9 @@ class PanelDaemonClient internal constructor(
         val opened = runCatching {
             val payload = PayloadWriter().writeString(ourInputMethod).writeString(playersInputMethod).toByteArray()
             DaemonCodec.writeRequest(connection.output, DaemonRequest(DaemonOp.OPEN_KEYBOARD, reqIdGen.getAndIncrement(), payload))
-            DaemonCodec.readResponse(connection.input).isOk
+            val resp = DaemonCodec.readResponse(connection.input)
+            if (resp.isOk && resp.payload.firstOrNull() == 0.toByte()) PanelEvents.record("Keyboard", "no key map, so Q types nothing outside text fields")
+            resp.isOk
         }.getOrDefault(false)
         if (opened) return connection
         runCatching { connection.close() }
@@ -356,12 +431,6 @@ class PanelDaemonClient internal constructor(
         val resp = callControl(DaemonOp.SET_STOCK_FROZEN_FOR_BROADCAST, payload) ?: return false
         if (!resp.isOk) return false
         return runCatching { PayloadReader(resp.payload).readBool() }.getOrDefault(false)
-    }
-
-    fun forceStopPackage(packageName: String): Boolean {
-        if (!WatchdogPolicy.isValidPackageName(packageName)) return false
-        val payload = PayloadWriter().writeString(packageName).toByteArray()
-        return callTransient(DaemonOp.FORCE_STOP_PACKAGE, payload)?.isOk == true
     }
 
     fun lockScreen(): Boolean {

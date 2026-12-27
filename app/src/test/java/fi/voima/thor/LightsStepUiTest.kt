@@ -1,6 +1,8 @@
 package fi.voima.thor
 
 import android.content.Context
+import android.content.Intent
+import android.os.BatteryManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsNotSelected
@@ -19,6 +21,9 @@ import fi.voima.thor.lights.LightsUiFakes
 import fi.voima.thor.lights.Preset
 import fi.voima.thor.lights.Presets
 import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.Scales
+import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.panel.ui.SetupCompanionState
 import fi.voima.thor.ui.setup.LightsStep
 import fi.voima.thor.ui.setup.StepUndo
 import fi.voima.thor.ui.setup.lightsChoice
@@ -43,7 +48,10 @@ class LightsStepUiTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()
     private val undo = StepUndo()
 
-    @After fun tearDown() = LightsUiFakes.uninstall()
+    @After fun tearDown() {
+        LightsUiFakes.uninstall()
+        PanelRuntime.get(ctx).setSetupCompanion(SetupCompanionState(active = false))
+    }
 
     /** A fresh setup: lights not started, Manage lights off, the Thor showing its own colours. */
     private fun fresh(manage: Boolean = false, setupDone: Boolean = false, sticks: String = "1,1") =
@@ -52,8 +60,8 @@ class LightsStepUiTest {
             it.core.refresh()
         }
 
-    private fun show() {
-        rule.setContent { VoimaTheme { LightsStep(undo) } }
+    private fun show(dualScreenLive: Boolean = false) {
+        rule.setContent { VoimaTheme { LightsStep(undo, dualScreenLive) } }
         rule.waitForIdle()
     }
 
@@ -67,7 +75,7 @@ class LightsStepUiTest {
     @Test fun noPresetIsSelectedWhileManageLightsIsOffAndNothingRunsUntilAChange() {
         val lights = fresh()
         show()
-        rule.onNodeWithText(Presets.MY_COLOURS).assertIsNotSelected()
+        rule.onNodeWithText("My colors").assertIsNotSelected()
         rule.onNodeWithText("Ember").assertIsNotSelected()
         rule.onNodeWithText("Your sticks change as you pick.").assertExists()
         // Sticks were on when the step opened: no Sticks row.
@@ -117,13 +125,13 @@ class LightsStepUiTest {
         val lights = fresh(manage = true, setupDone = true)
         lights.core.start()
         show()
-        rule.onNodeWithText(Presets.MY_COLOURS).assertIsSelected()
+        rule.onNodeWithText("My colors").assertIsSelected()
         tap("Ember")
         rule.runOnIdle { undo.undo() }
         rule.runOnIdle {
             assertTrue(lights.settings.manage)
             assertEquals(LightsUiFakes.MINE, lights.settings.look)
-            assertEquals(Presets.MY_COLOURS, lightsChoice(lights.core.state.value))
+            assertEquals("My colors", lightsChoice(lights.core.state.value))
             assertTrue(lights.sys.log.last { it.startsWith("look ") }.startsWith("look STATIC #ff00E6FF,#ff3F6BFF"))
         }
     }
@@ -131,11 +139,49 @@ class LightsStepUiTest {
     @Test fun aSticksRowShowsOnlyWhenTheSticksWereOffAtTheStart() {
         val lights = fresh(sticks = "0,0")
         show()
-        rule.onNodeWithText("Sticks are off").assertDoesNotExist()
         tap("Sticks")
         rule.runOnIdle { assertEquals("1,1", lights.sys.keys[LightSettings.KEY_ENABLED]) }
         // It stays after the sticks come on, so focus never jumps.
         rule.onNodeWithText("Sticks").assertExists()
+    }
+
+    /** The colours of the rings on the bottom screen, left and right. */
+    private fun rings(): Pair<Rgb, Rgb> =
+        PanelRuntime.get(ctx).setupCompanion.value.let { Rgb.of(it.stickLeftArgb) to Rgb.of(it.stickRightArgb) }
+
+    @Suppress("DEPRECATION")
+    private fun batteryAt(level: Int) = ctx.sendStickyBroadcast(
+        Intent(Intent.ACTION_BATTERY_CHANGED).putExtra(BatteryManager.EXTRA_LEVEL, level).putExtra(BatteryManager.EXTRA_SCALE, 100),
+    )
+
+    @Test fun theBottomScreenShowsTheColoursOfAPresetWithoutItsOwn() {
+        batteryAt(40)
+        fresh()
+        show(dualScreenLive = true)
+        tap("Ember")
+        rule.runOnIdle { assertEquals(ember.left to ember.right, rings()) }
+        tap("Battery")
+        rule.runOnIdle { assertEquals(Scales.battery(40) to Scales.battery(40), rings()) }
+        tap("Rainbow")
+        rule.runOnIdle { assertEquals(Scales.RED to Scales.RED, rings()) }
+    }
+
+    @Test fun theBottomScreenShowsALowBatteryAtFull() {
+        batteryAt(10)
+        fresh()
+        show(dualScreenLive = true)
+        tap("Battery")
+        rule.runOnIdle { assertEquals(Scales.battery(10) to Scales.battery(10), rings()) }
+    }
+
+    @Test fun theBottomScreenShowsOneColourForBothSticks() {
+        val lights = fresh(manage = true, setupDone = true)
+        lights.core.start()
+        lights.core.setLeft(Scales.BLUE)
+        lights.core.setRight(Scales.RED)
+        lights.core.setColours(same = true)
+        show(dualScreenLive = true)
+        rule.runOnIdle { assertEquals(Scales.BLUE to Scales.BLUE, rings()) }
     }
 
     @Test fun aLookTheChipsDontOfferLeadsSelected() {
@@ -153,7 +199,11 @@ class LightsStepUiTest {
         rule.onNodeWithText("Breathe").assertDoesNotExist()
         rule.runOnIdle { assertEquals("Custom", lightsChoice(lights.core.state.value)) }
     }
+}
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class LightsStepPresetsTest {
     @Test fun ownerPresetsPushBuiltInsOffTheEnd() {
         val all = { own: Int -> Presets.all(List(own) { Preset("o$it", "Mine $it", LightsUiFakes.MINE) }) }
         assertEquals(

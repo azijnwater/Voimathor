@@ -1,6 +1,5 @@
 package fi.voima.thor.panel.root
 
-import android.content.Context
 import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -23,8 +22,8 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import fi.voima.thor.core.Thor
-import fi.voima.thor.replay.capture.AndroidAudioPlatform
 import fi.voima.thor.replay.capture.AudioFeed
+import fi.voima.thor.replay.capture.AudioPlatform
 import fi.voima.thor.replay.capture.CHANNELS
 import fi.voima.thor.replay.capture.CodecEncoder
 import fi.voima.thor.replay.capture.PcmSource
@@ -32,6 +31,7 @@ import fi.voima.thor.replay.capture.SAMPLE_RATE
 import fi.voima.thor.replay.capture.ScreenMirror
 import fi.voima.thor.replay.capture.TICK_SAMPLES
 import fi.voima.thor.replay.capture.TickPacer
+import fi.voima.thor.replay.capture.dropBuffered
 import fi.voima.thor.replay.capture.sleepNanos
 import java.io.File
 import java.nio.ByteBuffer
@@ -51,7 +51,7 @@ import java.util.concurrent.atomic.AtomicReference
  * mixed into AAC-LC, muxed to MP4 via [MediaMuxer].
  */
 internal class ManualScreenRecorder(
-    private val contextProvider: () -> Context?,
+    private val audioPlatform: () -> AudioPlatform,
 ) {
     private val lock = Any()
     private val phase = RecorderPhase()
@@ -338,9 +338,11 @@ internal class ManualScreenRecorder(
     }
 
     private fun setupAudio(internalAudio: Boolean, micAudio: Boolean): Boolean {
-        val platform = AndroidAudioPlatform(contextProvider())
+        val platform = audioPlatform()
         if (internalAudio) loopback = platform.openLoopback()
         if (micAudio) mic = platform.openMic()
+        // It filled while the microphone opened, and the microphone's pace never catches up.
+        if (mic != null) loopback?.dropBuffered()
         if (loopback == null && mic == null) return false
         return try {
             val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, CHANNELS).apply {
@@ -350,14 +352,16 @@ internal class ManualScreenRecorder(
                 setInteger(MediaFormat.KEY_PRIORITY, 1)
             }
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            audioCodec = codec
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
-            audioCodec = codec
             activeInternalAudio = loopback != null
             activeMicAudio = mic != null
             true
         } catch (t: Throwable) {
             Log.w(TAG, "AAC encoder setup failed; continuing video-only", t)
+            runCatching { audioCodec?.release() }
+            audioCodec = null
             activeInternalAudio = false
             activeMicAudio = false
             closeAudioSources()

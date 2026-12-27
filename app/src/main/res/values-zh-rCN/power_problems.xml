@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="power_problems">
+        <item>无法设置上限：%1$s</item>
+        <item>无法设置风扇模式</item>
+        <item>Thor 一直在收回风扇控制（fan_mode %1$s）</item>
+        <item>Root 辅助程序未运行</item>
+        <item>大核</item>
+        <item>中核</item>
+        <item>小核</item>
+    </string-array>
+</resources>

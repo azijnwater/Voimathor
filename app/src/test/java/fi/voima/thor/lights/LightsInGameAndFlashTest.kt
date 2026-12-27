@@ -14,6 +14,8 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class LightsInGameAndFlashTest {
     private var now = 1_000L
+    /** The process ids of each running app. */
+    private val runs = mutableMapOf(GAME to "100", OTHER_GAME to "200")
     private lateinit var sys: FakeLightsSystem
     private lateinit var device: FakeLightsDevice
     private lateinit var helper: FakeLightsHelper
@@ -40,6 +42,7 @@ class LightsInGameAndFlashTest {
             now = { now },
             supported = true,
             setupDone = { true },
+            runOf = { runs[it] },
         )
         helper.connected = true
         core.start()
@@ -55,14 +58,75 @@ class LightsInGameAndFlashTest {
         loop.runUntil(now)
         assertEquals(Effect.BREATHE, helper.looks.last().first.effect)
 
-        core.setInGame(true)
+        core.setGame(GAME)
         loop.runUntil(now)
         assertEquals(Effect.STATIC, helper.looks.last().first.effect)
         assertFalse(helper.looks.last().third)
 
-        core.setInGame(false)
+        core.setGame(null)
         loop.runUntil(now)
         assertEquals(Effect.BREATHE, helper.looks.last().first.effect)
+    }
+
+    private fun paused(effect: Effect) {
+        core.setInGame(InGameLights.PAUSE)
+        core.setEffect(effect)
+        loop.runUntil(now)
+    }
+
+    /** The helper drew Temperature's colour for [tempC] on the sticks. */
+    private fun drawn(tempC: Double) {
+        sys.keys[LightSettings.KEY_COLOR] = StickPair.both(Scales.temperature(tempC)).keyValue
+    }
+
+    private fun assertHolds(colour: Rgb) = assertEquals(Look.staticOf(StickPair.both(colour)), helper.looks.last().first)
+
+    @Test
+    fun pausedLowBatteryHoldsItsFullRed() {
+        paused(Effect.BATTERY)
+        core.setBattery(10, plugged = false)
+        core.setGame(GAME)
+        loop.runUntil(now)
+        assertHolds(Scales.battery(10))
+    }
+
+    @Test
+    fun pausedTemperatureHoldsTheColourFromWhenTheGameStarted() {
+        paused(Effect.TEMPERATURE)
+        drawn(65.0)
+        core.setGame(GAME)
+        loop.runUntil(now)
+        assertHolds(Scales.temperature(65.0))
+
+        // It is a still picture: nothing during the game changes it, and a flash gives it back.
+        val looks = helper.looks.size
+        core.setBattery(50, plugged = false)
+        core.refresh()
+        loop.runUntil(now)
+        assertEquals(looks, helper.looks.size)
+        core.onReplaySaved()
+        loop.runUntil(now)
+        sys.keys[LightSettings.KEY_COLOR] = LightsCore.REPLAY_FLASH_LOOK.colours.keyValue
+        loop.runUntil(now + LightsCore.REPLAY_FLASH_MS)
+        assertHolds(Scales.temperature(65.0))
+
+        core.setGame(null)
+        loop.runUntil(now)
+        assertEquals(Effect.TEMPERATURE, helper.looks.last().first.effect)
+        drawn(45.0)
+        core.setGame(OTHER_GAME)
+        loop.runUntil(now)
+        assertHolds(Scales.temperature(45.0))
+    }
+
+    @Test
+    fun pausedTemperatureNeverHoldsTheThorsOwnColour() {
+        paused(Effect.TEMPERATURE)
+        // The helper hasn't drawn yet.
+        assertEquals(FakeLightsSystem.OWNER, sys.keys[LightSettings.KEY_COLOR])
+        core.setGame(GAME)
+        loop.runUntil(now)
+        assertHolds(Scales.BLUE)
     }
 
     @Test
@@ -71,11 +135,11 @@ class LightsInGameAndFlashTest {
         loop.runUntil(now)
         assertEquals("1.0", sys.keys[LightSettings.KEY_BRIGHTNESS])
 
-        core.setInGame(true)
+        core.setGame(GAME)
         loop.runUntil(now)
         assertEquals(Hardware.brightnessValue(LightsCore.IN_GAME_DIM_PERCENT), sys.keys[LightSettings.KEY_BRIGHTNESS])
 
-        core.setInGame(false)
+        core.setGame(null)
         loop.runUntil(now)
         assertEquals("1.0", sys.keys[LightSettings.KEY_BRIGHTNESS])
     }
@@ -86,11 +150,11 @@ class LightsInGameAndFlashTest {
         loop.runUntil(now)
         assertEquals(Hardware.STICKS_ON, sys.keys[LightSettings.KEY_ENABLED])
 
-        core.setInGame(true)
+        core.setGame(GAME)
         loop.runUntil(now)
         assertEquals(Hardware.STICKS_OFF, sys.keys[LightSettings.KEY_ENABLED])
 
-        core.setInGame(false)
+        core.setGame(null)
         loop.runUntil(now)
         assertEquals(Hardware.STICKS_ON, sys.keys[LightSettings.KEY_ENABLED])
     }
@@ -151,7 +215,7 @@ class LightsInGameAndFlashTest {
         core.setInGame(InGameLights.DIM)
         loop.runUntil(now)
 
-        core.setInGame(true)
+        core.setGame(GAME)
         loop.runUntil(now)
         assertEquals(Hardware.brightnessValue(LightsCore.IN_GAME_DIM_PERCENT), sys.keys[LightSettings.KEY_BRIGHTNESS])
 
@@ -172,7 +236,7 @@ class LightsInGameAndFlashTest {
         core.setInGame(InGameLights.OFF)
         loop.runUntil(now)
 
-        core.setInGame(true)
+        core.setGame(GAME)
         loop.runUntil(now)
         assertEquals(Hardware.STICKS_OFF, sys.keys[LightSettings.KEY_ENABLED])
 
@@ -193,7 +257,7 @@ class LightsInGameAndFlashTest {
         sys.keys[LightSettings.KEY_BRIGHTNESS] = "0.8"
         core.setInGame(InGameLights.DIM)
         loop.runUntil(now)
-        core.setInGame(true)
+        core.setGame(GAME)
         loop.runUntil(now)
 
         // User manually changed brightness while the app process was dead.
@@ -235,5 +299,218 @@ class LightsInGameAndFlashTest {
         val readsAfterScreenOff = device.reads
         loop.runUntil(now + LightsCore.REPLAY_FLASH_MS + 100)
         assertEquals("cancelled flash timer must not wake lights loop while screen is off", readsAfterScreenOff, device.reads)
+    }
+
+    // ---- What the player sets during a game under Dim or Turn off. ----
+
+    private val brightness get() = sys.keys[LightSettings.KEY_BRIGHTNESS]
+    private val sticksOn get() = sys.keys[LightSettings.KEY_ENABLED] == Hardware.STICKS_ON
+
+    private fun then(change: () -> Unit) {
+        change()
+        loop.runUntil(now)
+    }
+
+    private fun inGame(rule: InGameLights, normal: String = "0.8") {
+        sys.keys[LightSettings.KEY_BRIGHTNESS] = normal
+        then { core.setInGame(rule) }
+        then { core.setGame(GAME) }
+    }
+
+    @Test
+    fun brightnessSetInAGameHoldsUntilItLeavesAndTheNormalOneComesBack() {
+        inGame(InGameLights.DIM)
+        then { core.setBrightness(50, forThisGame = true) }
+        then { core.setBrightness(60, forThisGame = true) }
+        then { core.refresh() }
+        assertEquals("0.6", brightness)
+
+        then { core.setGame(null) }
+        assertEquals("0.8", brightness)
+    }
+
+    @Test
+    fun sticksTurnedOnInAGameStayOnAndOffAgainStaysOff() {
+        inGame(InGameLights.OFF)
+        assertFalse(sticksOn)
+        then { core.setSticks(true, forThisGame = true) }
+        then { core.refresh() }
+        assertTrue(sticksOn)
+        then { core.setSticks(false, forThisGame = true) }
+        assertFalse(sticksOn)
+
+        then { core.setGame(null) }
+        assertTrue("their normal setting is on", sticksOn)
+    }
+
+    @Test
+    fun sticksThatAreNormallyOffAreOffAgainAfterTheGame() {
+        sys.keys[LightSettings.KEY_ENABLED] = Hardware.STICKS_OFF
+        inGame(InGameLights.OFF)
+        then { core.setSticks(true, forThisGame = true) }
+        assertTrue(sticksOn)
+        then { core.setGame(null) }
+        assertFalse(sticksOn)
+    }
+
+    @Test
+    fun oneChangeLeavesTheRuleOnTheOther() {
+        inGame(InGameLights.DIM)
+        then { core.setSticks(false, forThisGame = true) }
+        assertEquals("still dimmed", "0.2", brightness)
+        then { core.setGame(null) }
+        assertTrue(sticksOn)
+        assertEquals("0.8", brightness)
+    }
+
+    /** Home and a dark screen both take the game away for a while. */
+    @Test
+    fun theChangeWaitsForTheSameRunOfTheGame() {
+        inGame(InGameLights.DIM)
+        then { core.setBrightness(60, forThisGame = true) }
+        then { core.setGame(null) }
+        then { core.setScreen(false) }
+        assertEquals("0.8", brightness)
+        then { core.setScreen(true) }
+        then { core.setGame(GAME) }
+        assertEquals("0.6", brightness)
+
+        then { core.setGame(null) }
+        runs[GAME] = "101"
+        then { core.setGame(GAME) }
+        assertEquals("closed and opened again: the rule", "0.2", brightness)
+        then { core.setGame(null) }
+        assertEquals("0.8", brightness)
+    }
+
+    @Test
+    fun anotherGameGetsTheRuleAndEndsTheChange() {
+        inGame(InGameLights.DIM)
+        then { core.setBrightness(60, forThisGame = true) }
+        then { core.setGame(OTHER_GAME) }
+        assertEquals("0.2", brightness)
+        then { core.setGame(GAME) }
+        assertEquals("0.2", brightness)
+        then { core.setGame(null) }
+        assertEquals("0.8", brightness)
+    }
+
+    @Test
+    fun aNewHelperLeavesTheChangeAlone() {
+        inGame(InGameLights.OFF)
+        then { core.setSticks(true, forThisGame = true) }
+        then { core.setBrightness(60, forThisGame = true) }
+        helper.connected = false
+        then { core.helperChanged(HelperStatus.Starting) }
+        helper.connected = true
+        then { core.helperChanged(HelperStatus.Up(2)) }
+        assertTrue(sticksOn)
+        assertEquals("0.6", brightness)
+        then { core.setGame(null) }
+        assertEquals("0.8", brightness)
+    }
+
+    /** The Lights page sets the normal value, also while a game is in front on the other screen. */
+    @Test
+    fun aChangeOnTheSettingsPageIsTheNewNormalValue() {
+        inGame(InGameLights.DIM)
+        then { core.setBrightness(50) }
+        then { core.refresh() }
+        assertEquals("not snapped back under the player's finger", "0.5", brightness)
+        then { core.setGame(null) }
+        assertEquals("0.5", brightness)
+        then { core.setGame(GAME) }
+        assertEquals("the rule again", "0.2", brightness)
+        then { core.setGame(null) }
+        assertEquals("0.5", brightness)
+    }
+
+    @Test
+    fun anotherRuleStartsFromTheNormalValues() {
+        inGame(InGameLights.DIM)
+        then { core.setBrightness(60, forThisGame = true) }
+        then { core.setInGame(InGameLights.OFF) }
+        assertEquals("0.8", brightness)
+        assertFalse(sticksOn)
+    }
+
+    @Test
+    fun keepAsIsMakesAChangeInAGameNormal() {
+        inGame(InGameLights.KEEP)
+        then { core.setBrightness(60, forThisGame = true) }
+        then { core.setGame(null) }
+        assertEquals("0.6", brightness)
+    }
+
+    @Test
+    fun aChangeOnAynsOwnControlsStillStays() {
+        inGame(InGameLights.DIM)
+        then { core.setBrightness(60, forThisGame = true) }
+        sys.keys[LightSettings.KEY_BRIGHTNESS] = "0.4"
+        then { core.keyChanged(LightSettings.KEY_BRIGHTNESS) }
+        assertEquals("0.4", brightness)
+        then { core.setGame(null) }
+        assertEquals("0.4", brightness)
+    }
+
+    @Test
+    fun aBrighterValueFromAynsControlsStaysWhenThereWasNothingToDim() {
+        inGame(InGameLights.DIM, normal = "0.1")
+        assertEquals("0.1", brightness)
+        sys.keys[LightSettings.KEY_BRIGHTNESS] = "0.8"
+        then { core.keyChanged(LightSettings.KEY_BRIGHTNESS) }
+        assertEquals("0.8", brightness)
+        then { core.setGame(null) }
+        assertEquals("0.8", brightness)
+
+        // It is the normal value now, so the next game dims it and gives it back.
+        then { core.setGame(GAME) }
+        assertEquals("0.2", brightness)
+        then { core.setGame(null) }
+        assertEquals("0.8", brightness)
+    }
+
+    /** As when the sticks come on only after the game was seen, just after the Thor woke. */
+    @Test
+    fun theRuleStillCatchesSticksThatComeOnLater() {
+        sys.keys[LightSettings.KEY_ENABLED] = Hardware.STICKS_OFF
+        inGame(InGameLights.OFF)
+        sys.keys[LightSettings.KEY_ENABLED] = Hardware.STICKS_ON
+        then { core.keyChanged(LightSettings.KEY_ENABLED) }
+        assertFalse(sticksOn)
+        then { core.setGame(null) }
+        assertTrue(sticksOn)
+    }
+
+    /** Without the helper the slider writes four times a second, so its last step can still wait when the game leaves. */
+    @Test
+    fun aStepThatStillWaitsDoesNotLandAfterTheGame() {
+        inGame(InGameLights.DIM)
+        helper.connected = false
+        then { core.setBrightness(50, forThisGame = true) }
+        then { core.setBrightness(60, forThisGame = true) }
+        then { core.setGame(null) }
+        loop.runUntil(now + 1_000)
+        assertEquals("0.8", brightness)
+    }
+
+    @Test
+    fun theNormalValuesComeBackAfterVoimathorDiedInTheGame() {
+        inGame(InGameLights.OFF)
+        then { core.setBrightness(60, forThisGame = true) }
+        then { core.setSticks(true, forThisGame = true) }
+        then { core.setSticks(false, forThisGame = true) }
+        val left = LightsStore(ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("lights_ingame_test", Context.MODE_PRIVATE))
+        val next = LightsCore(left, device, helper, { k, v -> sys.write("root", k, v); true }, loop, { now }, supported = true, setupDone = { true })
+        then { next.start() }
+        assertEquals("0.8", brightness)
+        assertTrue(sticksOn)
+        assertEquals(null, left.ledger.brightnessBeforeDim)
+        assertEquals(null, left.ledger.sticksOwed)
+    }
+
+    private companion object {
+        const val GAME = "com.studio.game"
+        const val OTHER_GAME = "com.studio.other"
     }
 }

@@ -7,7 +7,7 @@ import fi.voima.thor.core.settings.VoimaSettings
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Everything the app calls. The Sleep page, setup's Sleep step, Home, the Access card, `VoimaService`,
+ * Everything the app calls. The Sleep page, setup's Sleep step, Home, the panel's tiles, the Access card, `VoimaService`,
  * and the debug receiver use this object and nothing else in the package.
  *
  * Calls marked "blocks" wait on root, other apps or BasicSync (up to about 2 s): call them off the main thread.
@@ -26,7 +26,7 @@ object VoimaSleep {
      * One host per application. The application never changes in the app process; under Robolectric each test gets a
      * new one, and a host built on the previous one would carry its settings over.
      */
-    private fun host(context: Context): SleepHost {
+    internal fun host(context: Context): SleepHost {
         val app = context.applicationContext
         instance?.takeIf { instanceApp === app }?.let { return it }
         return synchronized(this) {
@@ -106,12 +106,31 @@ object VoimaSleep {
 
     // ---- Status ---------------------------------------------------------------------------------------------------
 
-    /** Blocks. The page polls it every 3 s. */
+    /** Blocks. The top-level Sleep page polls it every 3 s. */
     fun status(context: Context): SleepStatus = host(context).status()
+
+    /** Live battery view with cached session history. The Battery sub-page polls it every 3 s. */
+    fun batteryView(context: Context): BatteryView = host(context).batteryView()
+
+    /** Activity log groups, newest first. The Activity sub-page polls it every 3 s. */
+    fun activityLog(context: Context): List<LogGroup> = host(context).activityLog()
+
+    /** Blocks. Live radio and switch states for diagnostics and debug commands. */
+    fun switchStates(context: Context): SwitchStates = host(context).switchStates()
 
     /** The Sleep page became visible: BasicSync's state receiver is kept registered and its last state cleared. */
     fun pageShown(context: Context) = host(context).pageShown()
     fun pageHidden(context: Context) = host(context).pageHidden()
+
+    // ---- The panel's Tailscale tile --------------------------------------------------------------------------------
+
+    fun tailscaleInstalled(context: Context): Boolean = host(context).tailscaleInstalled()
+
+    /** Blocks, on root only while a VPN is up. Null when it can't be read. */
+    fun tailscaleConnected(context: Context): Boolean? = host(context).tailscaleConnected()
+
+    /** Blocks for up to 5 s. Whether Tailscale is connected, or disconnected, as asked. */
+    fun connectTailscale(context: Context, on: Boolean): Boolean = host(context).connectTailscale(on)
 
     // ---- Actions --------------------------------------------------------------------------------------------------
 

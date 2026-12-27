@@ -188,21 +188,33 @@ void removeKeyMap() {
     rmdir(kKeyMapParent);
 }
 
+// Without the map the stand-in types nothing.
 bool writeKeyMap() {
     std::string map;
-    if (!readSmallFile(kKeyMapSource, map, 256 * 1024)) return false;
+    if (!readSmallFile(kKeyMapSource, map, 256 * 1024)) {
+        LOGW("No key map for Q: could not read Android's: %s", strerror(errno));
+        return false;
+    }
     map = withStandInForQ(map);
-    if (map.empty()) return false;
+    if (map.empty()) {
+        LOGW("No key map for Q: Android's looks unfamiliar");
+        return false;
+    }
     // The daemon's umask would close a new folder to the system process that reads the map.
     for (const char* dir : {kKeyMapParent, kKeyMapDir}) {
         if (mkdir(dir, 0755) == 0) chmod(dir, 0755);
     }
     int fd = open(kKeyMapFile, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return false;
+    if (fd < 0) {
+        LOGW("No key map for Q: could not open its file: %s", strerror(errno));
+        return false;
+    }
     fchmod(fd, 0644);
     ssize_t n = write(fd, map.data(), map.size());
+    int error = errno;
     close(fd);
     if (n == static_cast<ssize_t>(map.size())) return true;
+    LOGW("No key map for Q: wrote %zd of %zu bytes: %s", n, map.size(), n < 0 ? strerror(error) : "cut short");
     removeKeyMap();
     return false;
 }

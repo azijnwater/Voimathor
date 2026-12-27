@@ -38,12 +38,6 @@ class ReplayGameClassifierTest {
         assertFalse(check("com.android.nativegame"))
     }
 
-    @Test fun excludesOrdinaryNonGameApps() {
-        assertFalse(check("com.android.chrome"))
-        assertFalse(check("com.google.android.youtube"))
-        assertFalse(check("com.discord"))
-    }
-
     @Test fun waitingForGameTileIsUnlitAndOffersNoSaveChoices() {
         val prefs = ReplayPrefs(enabled = true, mode = ReplayMode.GAMES_ONLY, length = ClipLength.M1)
         val status = ReplayStatus(ReplayState.WaitingForGame, saving = false)

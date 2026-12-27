@@ -5,8 +5,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Contrast
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoNotDisturbOn
 import androidx.compose.material.icons.filled.Flight
+import androidx.compose.material.icons.filled.Hotel
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Mic
@@ -16,6 +18,7 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -25,11 +28,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import fi.voima.thor.R
-import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.panel.host.PerformanceOption
 import fi.voima.thor.panel.model.DisplayMode
 import fi.voima.thor.panel.model.PanelTile
-import fi.voima.thor.panel.theme.PanelThemeId
 
 /** Clean-room icon reference: either a local drawable resource or a Material [ImageVector]. */
 sealed interface PanelIcon {
@@ -113,22 +114,11 @@ object PanelIcons {
     val controllerXbox: PanelIcon = PanelIcon.Drawable(R.drawable.panel_ic_controller__xbox_style)
     val controllerStandard: PanelIcon = PanelIcon.Drawable(R.drawable.panel_ic_controller_odin_style)
 
-    // Stock theme options
-    val themeSystem: PanelIcon = PanelIcon.Drawable(R.drawable.panel_ic_qs_system_theme)
-    val themeLight: PanelIcon = PanelIcon.Drawable(R.drawable.panel_ic_qs_light_theme)
-    val themeDark: PanelIcon = PanelIcon.Drawable(R.drawable.panel_ic_qs_dark_theme)
-
     // Microphone mute states
     val micOn: PanelIcon = PanelIcon.Vector(Icons.Filled.Mic)
     val micOff: PanelIcon = PanelIcon.Vector(Icons.Filled.MicOff)
 
     fun forMicMuted(muted: Boolean): PanelIcon = if (muted) micOff else micOn
-
-    fun forDisplayMode(mode: Int): PanelIcon = when (mode) {
-        DisplayMode.TOP_ONLY -> displayTopOnly
-        DisplayMode.BOTTOM_ONLY -> displayBottomOnly
-        else -> displayDual
-    }
 
     fun forBrightness(percent: Int): PanelIcon = when {
         percent <= 0 -> PanelIcon.Drawable(R.drawable.panel_ic_brightness_0)
@@ -150,18 +140,6 @@ object PanelIcons {
         else -> PanelIcon.Drawable(R.drawable.panel_ic_status_wifi_3)
     }
 
-    fun forFocusLock(focusLock: Int): PanelIcon = when (focusLock) {
-        DisplayMode.FOCUS_TOP -> focusTop
-        DisplayMode.FOCUS_BOTTOM -> focusBottom
-        else -> focusAuto
-    }
-
-    fun forControllerStyle(style: ControllerStyle): PanelIcon = when (style) {
-        ControllerStyle.XBOX -> controllerXbox
-        ControllerStyle.ODIN -> controllerStandard
-        ControllerStyle.DISABLED -> controllerDisabled
-    }
-
     fun forFanMode(fanMode: Int): PanelIcon = when (fanMode) {
         0 -> fanOff
         1 -> fanQuiet
@@ -170,12 +148,6 @@ object PanelIcons {
         6 -> fanCustom
         7, 8 -> fan
         else -> fanSmart
-    }
-
-    fun forStockTheme(themeId: Int): PanelIcon = when (themeId) {
-        PanelThemeId.FOLLOW_SYSTEM -> themeSystem
-        PanelThemeId.STOCK_LIGHT -> themeLight
-        else -> themeDark
     }
 
     fun forPerformanceOption(option: PerformanceOption): PanelIcon {
@@ -231,9 +203,12 @@ object PanelIcons {
         PanelTile.PREVENT_ACCIDENTAL_HOME -> PanelIcon.Drawable(R.drawable.panel_ic_qs_prevent_home)
         PanelTile.CLEAR_ALL_TASKS -> PanelIcon.Drawable(R.drawable.panel_ic_qs_clear_tasks)
         PanelTile.SLEEP -> PanelIcon.Drawable(R.drawable.panel_ic_close_screen)
+        PanelTile.MANAGE_SLEEP -> PanelIcon.Vector(Icons.Filled.Hotel)
         PanelTile.DISPLAYS_OFF -> PanelIcon.Vector(Icons.Filled.VisibilityOff)
         PanelTile.MIC_MUTE -> micOff
         PanelTile.KEYBOARD -> PanelIcon.Vector(Icons.Filled.Keyboard)
+        PanelTile.TAILSCALE -> PanelIcon.Vector(Icons.Filled.VpnKey)
         PanelTile.ULTRA_BLACK -> PanelIcon.Vector(Icons.Filled.Contrast)
+        PanelTile.EXTRA_DIM -> PanelIcon.Vector(Icons.Filled.DarkMode)
     }
 }

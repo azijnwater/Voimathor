@@ -94,7 +94,9 @@ class SleepApps(
         val carried = Item.SYNCTHING in record.changes
         if (!carried) {
             val earlier = if (answered) SyncthingFork.ANSWERED else SyncthingFork.UNANSWERED
-            record.put(Item.SYNCTHING, Change(earlier, "${SyncthingFork.STOPPED}:$pkg"))
+            if (!record.put(Item.SYNCTHING, Change(earlier, "${SyncthingFork.STOPPED}:$pkg"))) {
+                return run { log += "Syncthing-Fork not stopped, could not save recovery record" }
+            }
         }
         if (broadcaster.send(pkg, SyncthingFork.stop(pkg))) {
             syncthingAnswered = answered
@@ -119,7 +121,9 @@ class SleepApps(
 
     private fun sendStop(record: CycleRecord, change: Change, log: MutableList<String>, wait: Boolean) {
         val carried = Item.BASICSYNC in record.changes
-        if (!carried) record.put(Item.BASICSYNC, change)
+        if (!carried && !record.put(Item.BASICSYNC, change)) {
+            return run { log += "BasicSync not stopped, could not save recovery record" }
+        }
         val mark = link.states.mark()
         if (link.send(BasicSync.STOP)) {
             if (wait) basicSyncStopMark = mark
@@ -213,7 +217,7 @@ class SleepApps(
      * Called on the sleep thread after any setting changed. An app switched off while it has a record is given back
      * now. The sync option taking effect captures BasicSync's mode; ending gives it back.
      */
-    fun settingsChanged(before: SleepSettings, after: SleepSettings, record: CycleRecord) {
+    fun settingsChanged(before: SleepSettings, after: SleepSettings, record: CycleRecord, mayRun: Boolean = true) {
         val lines = mutableListOf<String>()
         if (before.syncthing && !after.syncthing && Item.SYNCTHING in record.changes) {
             lines += "Syncthing-Fork switched off"
@@ -227,11 +231,25 @@ class SleepApps(
         vpnAndKeys?.settingsChanged(before, after, record, lines)
         if (lines.isNotEmpty()) log.write(LogKind.RECOVERY, lines)
 
-        val was = syncEffective(before)
-        val isNow = syncEffective(after)
-        if (!was && isNow) captureSyncMode(record)
-        if (was && !isNow) giveBackSyncMode()
+        settleSyncMode(after, record, mayRun)
     }
+
+    /**
+     * While the sync option is in effect BasicSync stays stopped between syncs, so its mode is captured before the first one
+     * and given back once that ends, whatever ended it: a setting, or another sleep app, and then [mayRun] is false. Also
+     * called at every start, which makes up for a give-back that BasicSync didn't answer.
+     */
+    fun settleSyncMode(s: SleepSettings, record: CycleRecord, mayRun: Boolean) {
+        val captured = syncMode.load()
+        if (mayRun && syncEffective(s)) {
+            if (captured == null) captureSyncMode(record)
+        } else if (captured != null) {
+            giveBackSyncMode(captured)
+        }
+    }
+
+    /** BasicSync still has to get its mode back, now or later. */
+    val syncModeCaptured: Boolean get() = syncMode.load() != null
 
     /**
      * The mode to give back later. A BasicSync entry still in the record (a pending restore) holds the mode the owner
@@ -243,17 +261,19 @@ class SleepApps(
         syncMode.save(entry ?: link.await(FRESH_MS)?.mode ?: BasicSyncMode.AUTO)
     }
 
-    /** Sends the captured mode back, but only while BasicSync is still manually stopped. */
-    private fun giveBackSyncMode() {
-        val mode = syncMode.load() ?: BasicSyncMode.AUTO
-        syncMode.save(null)
-        if (mode == BasicSyncMode.STOPPED) return
-        val line = when (link.await(FRESH_MS)?.mode) {
-            null -> "BasicSync state unknown, left as it was"
-            BasicSyncMode.STOPPED ->
-                if (link.send(mode.action)) "BasicSync back to ${mode.said}" else "BasicSync could not be given back"
-            else -> "BasicSync changed since, left as it was"
+    /** Sends the captured mode back, but only while BasicSync is still manually stopped. It stays captured until that is done. */
+    private fun giveBackSyncMode(mode: BasicSyncMode) {
+        if (mode == BasicSyncMode.STOPPED) return syncMode.save(null)
+        val installed = basicSyncFacts() != null
+        val current = if (installed) link.await(FRESH_MS)?.mode else null
+        val (line, settled) = when {
+            !installed -> "BasicSync not installed, dropped" to true
+            current == null -> "BasicSync state unknown, left as it was" to false
+            current != BasicSyncMode.STOPPED -> "BasicSync changed since, left as it was" to true
+            link.send(mode.action) -> "BasicSync back to ${mode.said}" to true
+            else -> "BasicSync could not be given back" to false
         }
+        if (settled) syncMode.save(null)
         log.write(LogKind.SYSTEM, listOf("Sync before sleep and after wake ended", line))
     }
 

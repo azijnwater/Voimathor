@@ -14,28 +14,20 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material.icons.rounded.ViewInAr
+import fi.voima.thor.core.LocalLanguage
 import fi.voima.thor.R
+import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -45,7 +37,6 @@ import fi.voima.thor.power.auto.FrameTarget
 import fi.voima.thor.power.device.CpuPolicy
 import fi.voima.thor.power.device.CustomGovernor
 import fi.voima.thor.power.device.GpuTable
-import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.engine.Source
 import fi.voima.thor.power.engine.Tables
@@ -57,8 +48,9 @@ import fi.voima.thor.power.facade.PowerSample
 import fi.voima.thor.power.facade.PowerState
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.power.games.Banner
+import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.Priority
-import fi.voima.thor.power.store.SavedSetup
+import fi.voima.thor.ui.EnglishLines
 import fi.voima.thor.ui.celsius
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.ChoiceChips
@@ -66,14 +58,11 @@ import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.Metric
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.PrimaryButton
-import fi.voima.thor.ui.components.RowShape
-import fi.voima.thor.ui.components.SecondaryButton
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
-import fi.voima.thor.ui.components.SmallButton
+import fi.voima.thor.ui.components.SliderRow
 import fi.voima.thor.ui.components.Status
 import fi.voima.thor.ui.components.Stepper
-import fi.voima.thor.ui.components.TextInputRow
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.advanced
@@ -81,7 +70,6 @@ import fi.voima.thor.ui.focusOnReturn
 import fi.voima.thor.ui.khzAsMhz
 import fi.voima.thor.ui.mhz
 import fi.voima.thor.ui.percent
-import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import fi.voima.thor.ui.watts
 
@@ -125,8 +113,7 @@ internal fun profilesSummary(s: fi.voima.thor.power.store.PowerSettings): String
     return when {
         inUse != null -> str(R.string.x_in_use, inUse.name)
         s.setups.isEmpty() -> str(R.string.none_yet)
-        s.setups.size == 1 -> str(R.string.t_1_saved)
-        else -> str(R.string.x_saved, s.setups.size)
+        else -> plural(R.plurals.profiles_saved, s.setups.size)
     }
 }
 
@@ -149,7 +136,9 @@ private fun Attention(core: PowerCore, st: PowerState) {
             SettingRow(str(R.string.the_root_helper_is_not_running), onClick = core::retryHelper, icon = Icons.Rounded.Refresh) { ActionPill(str(R.string.try_again)) }
         }
         // The engine reports the helper as its problem too.
-        st.problem?.takeIf { st.managing && it != down?.message }?.let { add { Notice(it, Status.ERROR) } }
+        st.problem?.takeIf { st.managing && it != down?.message }?.let {
+            add { Notice(remember(it, LocalLanguage.current) { EnglishLines(R.array.power_problems).of(it) }, Status.ERROR) }
+        }
     }
     if (lines.isNotEmpty()) Section(str(R.string.needs_attention)) { lines.forEach { it() } }
 }
@@ -192,8 +181,26 @@ private fun AutoSection(core: PowerCore, st: PowerState, advanced: Boolean) {
             ChoiceRow(str(R.string.priority), null, Priority.entries, s.priority, ::priorityName, icon = Icons.Rounded.Balance) { core.setPriority(it) }
             ToggleRow(str(R.string.park_big_cores), s.park, PARK_DETAIL, icon = Icons.Rounded.Memory) { core.setPark(it) }
         }
+        if (advanced || s.wattLimit != 0) WattLimitRow(s.wattLimit) { core.setWattLimit(it) }
     }
 }
+
+/** Off stands above the highest limit, so moving left always means fewer watts. */
+@Composable
+private fun WattLimitRow(watts: Int, onChange: (Int) -> Unit) {
+    val off = PowerSettings.WATT_LIMITS.last + 1
+    fun limit(position: Int) = if (position == off) 0 else position
+    var limit by rememberDebounced(watts, commit = onChange)
+    SliderRow(
+        str(R.string.power_limit), if (limit == 0) off else limit, PowerSettings.WATT_LIMITS.first..off, step = 1,
+        valueText = { wattLimitName(limit(it)) }, detail = wattLimitDetail(limit), icon = Icons.Rounded.VerticalAlignTop,
+    ) { limit = limit(it) }
+}
+
+internal fun wattLimitName(watts: Int): String = if (watts == 0) str(R.string.off) else "$watts W"
+
+/** Only while a limit is set: without this line the title promises more than Auto can keep. */
+internal fun wattLimitDetail(watts: Int): String? = if (watts == 0) null else str(R.string.not_while_charging_some_games_can_still)
 
 /** "Target fps": the targets the screen can hold at its rate now; the running one is selected. [note] goes under it. */
 @Composable

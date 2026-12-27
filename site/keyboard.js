@@ -226,7 +226,9 @@ export function typeBelow(above, screen, thor, behind) {
     start.parentElement.classList.toggle('empty',!text);
   }
   function hop() {
-    voima.animate([{}, { translate: '0 -34%', rotate: '-9deg' }, { translate: '0 0', rotate: '5deg', scale: '1.08 .9' }, {}],{ duration: 480, easing: 'ease-out' });
+    // A hop on top of another one goes on from where Voima is.
+    voima.animate([{ easing: 'cubic-bezier(.2,.6,.4,1)' }, { transform: 'translateY(-34%) rotate(-9deg)', easing: 'cubic-bezier(.5,0,.8,.5)' },
+      { transform: 'rotate(5deg) scale(1.08,.9)', easing: 'ease-in-out' }, {}],480);
   }
 
   function type(what) {
@@ -256,12 +258,12 @@ export function typeBelow(above, screen, thor, behind) {
   function put(name, x, y) {
     if (name === 'voima') {
       spot.voima = [clamp(x,.09,.91)];
-      return voima.style.setProperty('left',100*spot.voima[0]+'%');
+      return voima.style.translate = 100*spot.voima[0]-90+'cqw';
     }
     spot[name] = [clamp(x,.02,.97),clamp(y,.05,.9)];
     const el = name === 'fish' ? fish : pointer;
-    el.style.left = 100*spot[name][0]+'%';
-    el.style.top = 100*spot[name][1]+'%';
+    const [across,along] = spot[name].map(part => 100*part), half = name === 'fish' ? ' - 50%' : '';
+    el.style.translate = `calc(${across}cqw${half}) calc(${along}cqh${half})`;
   }
   function steer(dx, dy) {
     put('pointer',spot.pointer[0]+dx/WIDTH*1.5,spot.pointer[1]+dy/HEIGHT*3);
@@ -273,7 +275,7 @@ export function typeBelow(above, screen, thor, behind) {
     hop();
   }
   function click(right) {
-    pointer.animate([{},{ scale: .8 },{}],{ duration: 160 });
+    pointer.animate([{},{ scale: .8, easing: 'ease-out' },{}],{ duration: 160, easing: 'ease-out' });
     if (right) return put('fish',...spot.pointer);
     const tip = pointer.getBoundingClientRect();
     const on = el => {
@@ -305,7 +307,7 @@ export function typeBelow(above, screen, thor, behind) {
     buttons.forEach((button,i) => { if (i < 3) button.setAttribute('aria-pressed',i === mode); });
     above.classList.toggle('pointing',mode === 2);
     above.classList.toggle('playing',mode === 1);
-    voima.style.left = '';
+    voima.style.translate = '';
     spot.voima = [.9];
     canvas.ariaLabel = [say('Keyboard. Type to try it.'),say('Game keyboard. A and D walk, the space bar jumps.'),say('Touchpad. Arrow keys move the pointer, Enter clicks.')][mode];
     refresh();

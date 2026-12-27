@@ -37,7 +37,7 @@ fun CaptureScreen() {
     ReplaySettingsRows(
         prefs,
         status.state,
-        openAccess = nav?.let { n -> { n.go(AppRoute(Dest.SYSTEM)) } },
+        openAccess = nav?.let { n -> { n.go(AppRoute(Dest.SYSTEM, SystemPage.ACCESS.name)) } },
         yourGamesCount = power.settings.games.size,
         openYourGames = nav?.let { n -> { n.go(AppRoute(Dest.POWER, PowerTab.GAMES.name)) } },
         tile = { TileLocatorRow(PanelTile.INSTANT_REPLAY.key, snap, layout, locate) },

@@ -16,6 +16,8 @@ enum class HostTileId(val key: String) {
     FPS_TARGET("fps_target"),
     WIRELESS_DEBUGGING("wireless_debugging"),
     SLEEP("sleep"),
+    MANAGE_SLEEP("manage_sleep"),
+    TAILSCALE("tailscale"),
     ;
 
     companion object {
@@ -45,7 +47,7 @@ data class HostTileOption(val id: Int, val label: String)
 
 /**
  * In-process host delegate contract for Voimathor's built-in host tiles
- * (Mute, Night Light, Perf Overlay, Close Game, FPS Target, Wireless Debugging, Sleep).
+ * (Mute, Night Light, Perf Overlay, Close Game, FPS Target, Wireless Debugging, Sleep, Manage sleep, Tailscale).
  */
 interface HostTilesDelegate {
     val tiles: StateFlow<Map<HostTileId, HostTileState>>
@@ -57,6 +59,9 @@ interface HostTilesDelegate {
     fun choose(id: HostTileId, option: Int) {}
 
     fun refresh()
+
+    /** A VPN came or went. Heard only while the panel is open. */
+    fun onVpnChanged() {}
 
     /** Called when the panel overlay hides so transient confirmations or lookups can cancel. */
     fun onPanelHidden() {}

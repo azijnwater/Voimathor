@@ -8,10 +8,7 @@ import fi.voima.thor.ui.theme.Mono
 import fi.voima.thor.ui.theme.Nunito
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
 
-@RunWith(RobolectricTestRunner::class)
 class VariableFontTest {
     /** The panel's semibold and the app's extra bold are the same Nunito: loaded in a row, the app's came out thin. */
     @OptIn(ExperimentalTextApi::class)

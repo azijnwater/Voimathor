@@ -20,6 +20,7 @@ import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.root.RootExec
 import fi.voima.thor.core.settings.VoimaSettings
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Builds sleep's parts and runs them. Cycle steps run in order on one thread; the lid rules, the battery
@@ -77,6 +78,9 @@ class SleepHost(
         ScreenWatch(device, lid::isFalseWake, ::falseWake), log, elapsed, Pause.REAL,
         VpnAndKeys(AndroidPackages(app), broadcaster, RootTailscaleProbe(shell), keyMapperStates, elapsed, Pause.REAL),
     )
+    private val vpn = TailscaleVpn(app)
+    /** For the panel's tile. Tailscale's service alone doesn't mean that it is connected: it may still be starting, or need a login. */
+    private val tailscale = TailscaleSwitch(broadcaster, { if (vpn.up()) RootTailscaleProbe(shell).connected() else false }, elapsed, Pause.REAL)
     private val steps = object : SleepSteps by CoreSteps(SleepConditions(settings, { BatteryReading.read(app) }), lid, apps) {
         override fun onFalseWake() = falseWake()
     }
@@ -108,6 +112,8 @@ class SleepHost(
     private var screenReceiverOn = false
     private var basicSyncReceiver: Cancel? = null
     private var keyMapperReceiver: Cancel? = null
+    @Volatile private var cachedCapabilities: Capabilities? = null
+    private val capabilitiesEpoch = AtomicInteger()
 
     // Touched only on the lid thread.
     private var lidReader: InputEventThread? = null
@@ -119,13 +125,17 @@ class SleepHost(
     /** Safe to call repeatedly. Also retries lid features stopped by a reader failure. */
     @Synchronized fun start() {
         lidFailed = false
+        val mayRun = mayRun()
+        // Before the cycle starts, because a sync it begins with leaves BasicSync stopped.
+        onCycle { apps.settleSyncMode(store.value, record, mayRun) }
         reconcile()
     }
 
     @Synchronized override fun settingsChanged(before: SleepSettings, after: SleepSettings) {
         if (before.lidStayAsleep != after.lidStayAsleep || before.lidCharge != after.lidCharge) lidFailed = false
         onLid { lid.settingsChanged() }
-        onCycle { apps.settingsChanged(before, after, record) }
+        val mayRun = mayRun()
+        onCycle { apps.settingsChanged(before, after, record, mayRun) }
         if (before.deepDoze && !after.deepDoze) onCycle { cycle.deepDozeSwitchedOff() }
         if (before.pauseGame && !after.pauseGame) onCycle { cycle.pauseGameSwitchedOff() }
         if (!after.pausedApps.containsAll(before.pausedApps)) onCycle { cycle.pausedAppsChanged() }
@@ -135,12 +145,16 @@ class SleepHost(
     override fun pendingRestore(): List<Item> = record.state.pending
 
     @Synchronized fun pageShown() {
+        capabilitiesEpoch.incrementAndGet()
+        cachedCapabilities = null
         apps.pageShown()
         pageOpen = true
         reconcile()
     }
 
     @Synchronized fun pageHidden() {
+        capabilitiesEpoch.incrementAndGet()
+        cachedCapabilities = null
         pageOpen = false
         reconcile()
     }
@@ -174,7 +188,9 @@ class SleepHost(
         }
         runCatching { handbackDone.await(3, java.util.concurrent.TimeUnit.SECONDS) }
         log.clear()
-        sessions.clear()
+        sessions.reset()
+        capabilitiesEpoch.incrementAndGet()
+        cachedCapabilities = null
         lidMemory.closed = null
         for (file in SLEEP_PREFS_FILES) {
             if (file != SleepSettingsStore.FILE) {
@@ -228,14 +244,15 @@ class SleepHost(
         val wantPower = wantLid && s.lidStayAsleep
         onLid { powerReader(wantPower) }
 
-        val wantBasicSync = (run && s.basicSync) || pageOpen || Item.BASICSYNC in record.changes
+        // BasicSync is asked for its state before it gets its mode back.
+        val wantBasicSync = (run && s.basicSync) || pageOpen || Item.BASICSYNC in record.changes || apps.syncModeCaptured
         if (wantBasicSync && basicSyncReceiver == null) basicSyncReceiver = BasicSyncReceiver.register(app, basicSyncStates)
         if (!wantBasicSync) basicSyncReceiver = basicSyncReceiver?.let { it.cancel(); null }
 
         // Key Mapper reports only changes, so its receiver stays up from the moment the option is on.
         val wantKeyMapper = (run && s.keyMapper) || pageOpen
         if (wantKeyMapper && keyMapperReceiver == null) keyMapperReceiver = KeyMapperReceiver.register(app, keyMapperStates)
-        if (!wantKeyMapper) keyMapperReceiver = keyMapperReceiver?.let { it.cancel(); null }
+        if (!wantKeyMapper) keyMapperReceiver = keyMapperReceiver?.let { it.cancel(); keyMapperStates.clear(); null }
     }
 
     fun mayRun(): Boolean = onboardingDone() && !standaloneInstalled()
@@ -260,7 +277,16 @@ class SleepHost(
         }
     }
 
-    private fun screenOff() = onLid {
+    private fun screenOff() {
+        // Held until the cycle's step has its own: the Thor could fall asleep between the two threads.
+        val bridge = wakeLock.hold(STEP_LOCK_MS)
+        lidHandler.post {
+            guarded(::screenOffOnLid)
+            cycleHandler.post { bridge.cancel() }
+        }
+    }
+
+    private fun screenOffOnLid() {
         trace?.invoke("lid screenOff")
         lid.screenOff()
         sessions.screenOff()
@@ -401,6 +427,21 @@ class SleepHost(
     override fun tailscaleBlocker() = apps.tailscaleBlocker()
     override fun keyMapperBlocker() = apps.keyMapperBlocker()
 
+    // ---- The panel's Tailscale tile --------------------------------------------------------------------------------
+
+    fun tailscaleInstalled(): Boolean = apps.tailscaleBlocker() == null
+    fun tailscaleConnected(): Boolean? = tailscale.connected()
+
+    /** Whether Tailscale ended up as asked. */
+    fun connectTailscale(on: Boolean): Boolean {
+        // A reconnect that a wake still owes would undo the player's choice. Not through onCycle: that wake may be running.
+        if (!on) record.remove(Item.TAILSCALE)
+        val done = tailscale.send(on) && tailscale.confirm(on)
+        // Sleep that began before Tailscale was down still found it connected.
+        if (!on && done) record.remove(Item.TAILSCALE)
+        return done
+    }
+
     // ---- Status (off the main thread) -----------------------------------------------------------------------------
 
     fun capabilities(): Capabilities {
@@ -435,16 +476,36 @@ class SleepHost(
         return "$pkg, ${pids.size} processes, ${frozen ?: "unknown"} frozen"
     }
 
+    /**
+     * Cached for the duration of a page visit; invalidated on [pageShown] and [pageHidden]. Without root it is asked again
+     * at every poll, because root can answer a moment after the page opens.
+     */
+    private fun pageCapabilities(): Capabilities {
+        cachedCapabilities?.let { return it }
+        val epoch = capabilitiesEpoch.get()
+        val fresh = capabilities()
+        synchronized(this) {
+            if (fresh.root && pageOpen && capabilitiesEpoch.get() == epoch) cachedCapabilities = fresh
+        }
+        return fresh
+    }
+
     /** Blocks for up to about 2 s while BasicSync is asked for its state. */
     fun status(): SleepStatus = SleepStatus(
-        capabilities = capabilities(),
-        switches = switchStates(),
+        capabilities = pageCapabilities(),
+        switches = SwitchStates(wifi = null, bluetooth = null, batterySaver = null, chargingSeparation = separation?.read()),
         apps = apps.status(store.value),
         battery = sessions.view(),
         log = log.groups(),
         lastLogAt = log.lastAt(),
         pendingRestore = record.state.pending.takeIf { it.isNotEmpty() }?.let(Item::shown),
     )
+
+    /** Live battery reading with cached session history; for the Battery sub-page. */
+    fun batteryView(): BatteryView = sessions.view()
+
+    /** In-memory activity log; for the Activity sub-page. */
+    fun activityLog(): List<LogGroup> = log.groups()
 
     /** [logLimit] keeps the newest activity log groups only, and [nameOnlyPickedApps] hides the others; for the bug report. */
     fun diagnostics(logLimit: Int = Int.MAX_VALUE, nameOnlyPickedApps: Boolean = false): String {
@@ -506,8 +567,11 @@ class AndroidDelayTimer(
     private val alarms = app.getSystemService(AlarmManager::class.java)
     private var lock: Cancel? = null
     private val tick = Runnable {
+        val held = lock
+        lock = null
         due()
-        release()
+        // [due] posts its step to this handler, and the step holds a lock of its own.
+        handler.post { held?.cancel() }
     }
 
     private val alarm: PendingIntent

@@ -38,11 +38,13 @@ object LightsDiagnostics {
         line("Supported", yesNo(st.supported))
         line("Manage lights", onOff(s.manage))
         line("Effect", s.look.effect.label)
-        line("Colours", if (s.look.same) "Same for both" else "Each stick")
+        line("Colors", if (s.look.same) "Same for both" else "Each stick")
         line("Left", s.look.left.hex)
         line("Right", s.look.right.hex)
         line("Speed", s.look.speed.label)
         line("While charging", s.look.whileCharging.label)
+        line("While gaming", s.inGame.label)
+        line("Flash when a clip is saved", onOff(s.flashOnReplaySave))
         line("Selected preset", st.selected?.name ?: "Custom")
         line("Own presets", s.presets.joinToString(", ") { it.name }.ifEmpty { "none" })
 
@@ -58,12 +60,15 @@ object LightsDiagnostics {
         line("Helper", helper(st.helper))
         line("Frame rate", d.player?.let { "${it.fps} a second" })
         line("Last write", d.player?.let { p -> p.lastWriteAt?.let { "${(d.elapsedNow - it) / 1000} s ago" } ?: "none" })
-        line("Writes in the last minute", d.player?.writesLastMinute)
+        line("Settings writes in the last minute", d.player?.writesLastMinute)
+        line("Moving frames go to", d.player?.let { if (it.chip) "the light chip" else "the settings" })
         line("Problem now", st.problem ?: "none")
 
         section("Ledger")
         if (d.ledger.isEmpty) append("empty\n")
-        if (d.ledger.colourRecorded) line("Colour before", d.ledger.colourBefore ?: "absent")
+        if (d.ledger.colourRecorded) line("Color before", d.ledger.colourBefore ?: "absent")
+        d.ledger.brightnessBeforeDim?.let { line("Brightness before", it) }
+        d.ledger.sticksOwed?.let { line("Sticks before", onOff(it)) }
 
         section("Problems")
         if (d.problems.isEmpty()) append("none\n")
@@ -83,12 +88,13 @@ object LightsDiagnostics {
         "fps=${player?.fps}",
         "lastWrite=${player?.lastWriteAt}",
         "writesLastMinute=${player?.writesLastMinute}",
+        "chip=${player?.chip}",
         "problem=${st.problem}",
     ).joinToString(" ")
 
     private fun inEffect(e: InEffect) = when (e) {
         InEffect.SticksOff -> "sticks off"
-        InEffect.ThorsOwn -> "Thor's own colours"
+        InEffect.ThorsOwn -> "Thor's own colors"
         is InEffect.Playing -> e.look.effect.label + (if (e.beat) ", battery beat" else "") +
             (if (e.look.effect.usesColours) " ${e.look.colours.keyValue}" else "")
     }

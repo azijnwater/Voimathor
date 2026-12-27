@@ -6,7 +6,9 @@ import fi.voima.thor.power.device.CustomGovernor
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.facade.VoimaPower
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,6 +66,7 @@ class PowerStoreTest {
         store.setFrameShare(FrameShare.THIRD)
         store.setPriority(Priority.SMOOTH)
         store.setPark(false)
+        store.setWattLimit(8)
         store.setCustomLimits(Limits(mapOf(0 to 1_497_600), 492_000))
         store.setCustomCpu(7, 2_304_000)
         store.setCustomGovernor(CustomGovernor.POWER_SAVE)
@@ -86,7 +89,7 @@ class PowerStoreTest {
         store.setQuickMenuScope(QuickMenuScope.ALL_GAMES)
         val expected = PowerSettings(
             manage = false, mode = PowerMode.CUSTOM, frameShare = FrameShare.THIRD, priority = Priority.SMOOTH, park = false,
-            customLimits = Limits(mapOf(0 to 1_497_600, 7 to 2_304_000), 492_000), customGovernor = CustomGovernor.POWER_SAVE,
+            wattLimit = 8, customLimits = Limits(mapOf(0 to 1_497_600, 7 to 2_304_000), 492_000), customGovernor = CustomGovernor.POWER_SAVE,
             lowerClocksAsleep = true, fanMode = FanMode.CUSTOM, fanStyle = FanStyle.HOLD,
             fanCurve = listOf(FanPoint(40, 30), FanPoint(70, 90)), fanShift = -10, holdTempC = 70,
             perGame = true, banner = false, overlay = true, overlayElements = setOf(OverlayElement.FPS, OverlayElement.TIMER),
@@ -113,8 +116,14 @@ class PowerStoreTest {
         val store = PowerStore(prefs())
         store.setFanShift(33)
         store.setOverlaySize(200)
+        store.setWattLimit(40)
         assertEquals(30, reopen().value.fanShift)
         assertEquals(150, reopen().value.overlaySize)
+        assertEquals(15, reopen().value.wattLimit)
+        store.setWattLimit(2)
+        assertEquals(4, reopen().value.wattLimit)
+        store.setWattLimit(0)
+        assertEquals(0, reopen().value.wattLimit)
     }
 
     @Test fun perGameSaveAndRemove() {
@@ -122,7 +131,7 @@ class PowerStoreTest {
         val setup = store.createSetup("Quiet", Limits(mapOf(0 to 1_000_000), 295_000))
         val hades = GameSettings(
             "com.supergiant.hades", mode = GameMode.Of(PowerMode.AUTO), fan = FanMode.PERFORMANCE,
-            share = FrameShare.HALF, park = false, priority = Priority.BALANCED, overlay = true,
+            share = FrameShare.HALF, park = false, priority = Priority.BALANCED, overlay = true, wattLimit = 0,
         )
         val other = GameSettings("org.example.other", mode = GameMode.Setup(setup.id))
         val stock = GameSettings("org.example.stock", mode = GameMode.Stock, overlay = false)
@@ -203,6 +212,31 @@ class PowerStoreTest {
         assertEquals(Ledger(governors = mapOf(0 to "walt"), perfModeBefore = 0), PowerJson.ledger("""{"governors":{"0":"walt"},"perfModeBefore":2}"""))
         assertEquals(Ledger(), PowerJson.ledger("""{"governors":{}}"""))
         assertEquals(Ledger(perfModeBefore = 0), PowerJson.ledger(PowerJson.ledger(Ledger(perfModeBefore = 0))))
+    }
+
+    /** Android says only once that the tile was added, and a reset doesn't take the tile away. */
+    @Test fun aResetRemembersTheQuickSettingsTile() {
+        val store = PowerStore(prefs())
+        store.setFanShift(10)
+        store.tileAdded = true
+        store.reset()
+        assertTrue(store.tileAdded)
+        assertTrue(reopen().tileAdded)
+        assertEquals(PowerSettings(), reopen().value)
+
+        store.tileAdded = false
+        store.reset()
+        assertFalse(reopen().tileAdded)
+    }
+
+    @Test fun aResetBeforePowerWasUsedRemembersTheTileToo() {
+        PowerStore(prefs()).apply {
+            setFanShift(10)
+            tileAdded = true
+        }
+        VoimaPower.reset(context)
+        assertTrue(reopen().tileAdded)
+        assertEquals(PowerSettings(), reopen().value)
     }
 
     @Test fun ledgerPersists() {

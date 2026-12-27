@@ -2,10 +2,12 @@ package fi.voima.thor.panel.service
 
 import android.content.Context
 import android.os.Looper
+import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.root.RootTransport
 import fi.voima.thor.panel.controls.ScreenshotTarget
+import fi.voima.thor.panel.controls.ThorSystemControls
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -55,6 +57,29 @@ class ScreenshotReshowTest {
         finishCaptures()
         assertEquals("the second finds it closed already", 1, closed)
         assertEquals(1, reopened)
+    }
+
+    private fun displayMode(mode: Int) {
+        val resolver = ApplicationProvider.getApplicationContext<Context>().contentResolver
+        Settings.System.putInt(resolver, ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE, mode)
+        runtime.controls.refreshDisplayAndBrightness()
+    }
+
+    /** Only a capture of the bottom screen makes the panel step aside. */
+    @Test fun theShortcutTakesTheScreenThatIsOn() {
+        runtime.screenshotTargetMode = ScreenshotTarget.ASK.value
+        try {
+            runtime.takeScreenshot()
+            finishCaptures()
+            assertEquals("both on: the top one", 0, closed)
+
+            displayMode(ThorSystemControls.DISPLAY_MODE_BOTTOM_ONLY)
+            runtime.takeScreenshot()
+            finishCaptures()
+            assertEquals("only the bottom one on", 1, closed)
+        } finally {
+            displayMode(ThorSystemControls.DISPLAY_MODE_DUAL)
+        }
     }
 
     /** Recent apps closes the panel first and brings it back when it can't open, which a slow root says seconds later. */

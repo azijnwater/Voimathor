@@ -1,10 +1,10 @@
 package fi.voima.thor.panel.ui
 
+import androidx.compose.animation.core.animateFloatAsState
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateOffsetAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -63,6 +63,7 @@ import fi.voima.thor.panel.model.PanelGrid
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.PanelPart
 import fi.voima.thor.panel.model.PartEdge
+import fi.voima.thor.ui.Motion
 import kotlin.math.roundToInt
 
 private const val HANDLE_REACH = 24
@@ -335,19 +336,19 @@ internal fun PanelEditLayer(
         val held = edit.movingTile?.let { key -> state.quickTiles.firstOrNull { it.tile.key == key } }
         if (held != null && selectedRect != null) {
             val cell = board(selectedRect).cell
+            val size = animateFloatAsState(if (edit.removing) 0.7f else 1.12f, Motion.slide(), label = "held tile")
             Box(
                 Modifier.layout { m, c ->
                     val p = m.measure(Constraints.fixed(cell.width.roundToInt(), cell.height.roundToInt()))
                     layout(c.maxWidth, c.maxHeight) {
-                        p.placeWithLayer((drag.tile - Offset(cell.width / 2, cell.height / 2)).rounded()) {
-                            val scale = if (edit.removing) 0.7f else 1.12f
-                            scaleX = scale
-                            scaleY = scale
+                        placeFreely(p, drag.tile - Offset(cell.width / 2, cell.height / 2), moving = true) {
+                            scaleX = size.value
+                            scaleY = size.value
                         }
                     }
                 },
                 contentAlignment = Alignment.Center,
-            ) { QuickTile(held, cell, state.layout.namesShown, canFocus = false, onClick = {}) }
+            ) { QuickTile(held, cell, state.layout.namesShown, onClick = {}) }
         }
     }
 }
@@ -360,7 +361,7 @@ private fun TilePageBar(edit: PanelEditState, editor: PanelEditor, spots: TilePa
         val new = i == edit.tilePages.size
         val on = i == edit.tilePage || i == under
         val fill by animateColorAsState(
-            if (on) palette.accent else if (edit.movingTile != null) palette.accent.copy(alpha = 0.22f) else palette.fifth, label = "page",
+            if (on) palette.accent else if (edit.movingTile != null) palette.accent.copy(alpha = 0.22f) else palette.fifth, Motion.answer(), label = "page",
         )
         val description = if (new) str(R.string.add_a_tile_page) else str(R.string.tile_page_x, i + 1)
         val at = spots.spot(i)
@@ -373,11 +374,11 @@ private fun TilePageBar(edit: PanelEditState, editor: PanelEditor, spots: TilePa
                 .clip(RoundedCornerShape(50))
                 .background(fill)
                 .semantics { contentDescription = description }
-                .panelClick(canFocus = false) { if (new) editor.addTilePage() else editor.showTilePage(i) },
+                .panelClick { if (new) editor.addTilePage() else editor.showTilePage(i) },
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                if (new) "+" else "${i + 1}", color = if (on) palette.activeTileIconTint else if (new) palette.accent else palette.primary,
+                if (new) "+" else "${i + 1}", color = if (on) palette.onAccent else if (new) palette.accentInk else palette.primary,
                 fontSize = 16.tsp, fontWeight = FontWeight.Bold,
             )
         }
@@ -401,7 +402,7 @@ internal fun EditedTilesCard(state: ThorPanelUiState, size: DpSize) {
             tiles.forEachIndexed { i, item ->
                 key(item.tile) {
                     val to = board.offset(i) + Offset((page - edit.tilePage) * board.card.width, 0f)
-                    val at by animateOffsetAsState(to, spring(dampingRatio = 0.9f, stiffness = 500f), label = "tile")
+                    val at by animateOffsetAsState(to, Motion.travel(), label = "tile")
                     Box(
                         Modifier.boardCell(board) { at }.alpha(if (edit.movingTile == item.tile.key) 0f else 1f).then(
                             if (edit.chosenTile != item.tile.key) Modifier
@@ -415,7 +416,7 @@ internal fun EditedTilesCard(state: ThorPanelUiState, size: DpSize) {
                             },
                         ),
                         contentAlignment = Alignment.Center,
-                    ) { QuickTile(item, board.cell, layout.namesShown, canFocus = false, onClick = {}) }
+                    ) { QuickTile(item, board.cell, layout.namesShown, onClick = {}) }
                 }
             }
         }
@@ -428,7 +429,7 @@ internal fun EditedTilesCard(state: ThorPanelUiState, size: DpSize) {
         }
         if (!open && pages.size > 1) {
             Box(Modifier.align(Alignment.BottomCenter).height(size.height * 0.08f), contentAlignment = Alignment.Center) {
-                PageDots(pages.size, edit.tilePage, palette)
+                PageDots(pages.size, edit.tilePage, size, palette)
             }
         }
     }
@@ -453,7 +454,7 @@ internal fun PanelEditBar(edit: PanelEditState, page: Int, editor: PanelEditor?,
                 val on = edit.movingTo != null
                 DropSpot(
                     str(R.string.move_to_x, str(PAGE_NAMES[PanelGrid.PAGES - 1 - from])), palette.accent.copy(alpha = if (on) 1f else 0.16f),
-                    if (on) palette.activeTileIconTint else palette.primary,
+                    if (on) palette.onAccent else palette.primary,
                 )
             }
             DropSpot(
@@ -471,10 +472,10 @@ internal fun PanelEditBar(edit: PanelEditState, page: Int, editor: PanelEditor?,
         }
         if (onDone == null) return@Row
         BarButton(
-            str(R.string.undo), Modifier.width(70.tdp).height(46.tdp).alpha(if (edit.canUndo) 1f else 0.35f), color = palette.accent,
+            str(R.string.undo), Modifier.width(70.tdp).height(46.tdp).alpha(if (edit.canUndo) 1f else 0.35f), color = palette.accentInk,
             enabled = edit.canUndo,
         ) { editor?.undo() }
-        BarButton(str(R.string.done), Modifier.width(86.tdp).height(46.tdp), fill = palette.accent, color = palette.activeTileIconTint, onClick = onDone)
+        BarButton(str(R.string.done), Modifier.width(86.tdp).height(46.tdp), fill = palette.accent, color = palette.onAccent, onClick = onDone)
     }
 }
 
@@ -496,7 +497,7 @@ private fun BarButton(
 ) {
     Box(
         modifier.clip(RoundedCornerShape(12.tdp)).then(if (fill != null) Modifier.background(fill) else Modifier)
-            .panelClick(enabled = enabled, canFocus = false, onClick = onClick),
+            .panelClick(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Text(text, color = color, fontSize = 15.tsp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
 }

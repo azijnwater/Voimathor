@@ -20,7 +20,7 @@ object Assistant {
         runtime.prefs.writeAsync {
             runtime.bridge.initialize(runtime.takesOverStock)
         }
-        // The panel's Mute, Night light, Performance overlay, Close game, FPS target, Wireless debugging, and Sleep tiles need their host before it draws.
+        // The panel's Mute, Night light, Performance overlay, Close game, FPS target, Wireless debugging, Sleep, Manage sleep and Tailscale tiles need their host before it draws.
         HostPanelTiles.install(app)
         ShortcutActions.install(app)
         // The Lights tile and dialog, and the Mode page's stick-light slider, go through lights.
@@ -39,14 +39,14 @@ object Assistant {
         startPanelService(context.applicationContext, ThorPanelService.ACTION_START)
     }
 
-    /**
-     * Migrates existing saved orders once so Instant Replay sits next to Screenshot instead of at the end.
-     * After that, wherever the user puts it stays.
-     */
     /** For an order that already has Instant Replay where it belongs. */
     internal fun keepReplayTile(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(REPLAY_PLACED, true).apply()
 
+    /**
+     * Migrates existing saved orders once so Instant Replay sits next to Screenshot instead of at the end.
+     * After that, wherever the user puts it stays.
+     */
     internal fun placeReplayTile(context: Context) {
         val prefs = context.getSharedPreferences("voima_assistant", Context.MODE_PRIVATE)
         if (prefs.getBoolean(REPLAY_PLACED, false)) return
@@ -74,8 +74,6 @@ object Assistant {
     fun toggle(context: Context) = startPanelService(context, ThorPanelService.ACTION_TOGGLE_OVERLAY)
 
     fun show(context: Context) = startPanelService(context, ThorPanelService.ACTION_SHOW_OVERLAY)
-
-    fun showSettings(context: Context) = startPanelService(context, ThorPanelService.ACTION_SHOW_SETTINGS)
 
     /** Off a Thor the panel service never starts. */
     private fun startPanelService(context: Context, action: String) {

@@ -34,12 +34,14 @@ class NoticePresenterTest {
     private val fallbacks = mutableListOf<String>()
     private var display = 0
     private var canAttach = true
+    private var canShow = true
 
     private fun TestScope.presenter() = NoticePresenter(
         scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
         windows = { d, _: @Composable () -> Unit -> FakeNoticeWindow(d, canAttach).also { created += it } },
         insetPx = { d -> if (d == 0) 55 else 36 },
         target = { display },
+        canShow = { canShow },
         fallback = { fallbacks += it },
     )
 
@@ -118,6 +120,22 @@ class NoticePresenterTest {
         canAttach = true
         p.show("Saved last 30 s")
         assertEquals(listOf("Couldn’t update wallpaper"), fallbacks)
+        assertEquals(2, created.size)
+        assertTrue(created.last().shown)
+    }
+
+    /** Android only hides the window then: it stays attached. */
+    @Test fun aNoticeGoesToTheSystemToastOnceDisplayOverOtherAppsIsTakenAway() = runTest {
+        val p = presenter()
+        p.show("Saved last 30 s")
+        canShow = false
+        p.show("Saved last 60 s")
+        assertEquals(listOf("Saved last 60 s"), fallbacks)
+        assertTrue(created.single().removed)
+
+        canShow = true
+        p.show("Saved last 30 s")
+        assertEquals(1, fallbacks.size)
         assertEquals(2, created.size)
         assertTrue(created.last().shown)
     }

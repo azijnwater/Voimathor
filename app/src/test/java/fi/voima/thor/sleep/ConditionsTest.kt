@@ -50,6 +50,16 @@ class ConditionsTest {
         )
     }
 
+    /** The reasons go into the log, which is kept in English. */
+    @Test @Config(qualifiers = "zh-rCN") fun theReasonsAreEnglishInEveryLanguage() {
+        val s = SleepSettings(batteryCondition = true, notChargingOnly = true, timeCondition = true, fromMinute = 60, untilMinute = 120)
+        assertEquals(
+            listOf("Battery is 80% (needs below 30%)", "Charging", "Outside 01:00 to 02:00"),
+            failures(s, BatteryReading(80, true), 0),
+        )
+        assertEquals("Battery level unknown (needs below 30%)", failures(s, BatteryReading(null, false), 0).first())
+    }
+
     @Test fun windowIncludesFromAndExcludesUntil() {
         assertTrue(SleepConditions.inWindow(9 * 60, 9 * 60, 17 * 60))
         assertTrue(SleepConditions.inWindow(17 * 60 - 1, 9 * 60, 17 * 60))

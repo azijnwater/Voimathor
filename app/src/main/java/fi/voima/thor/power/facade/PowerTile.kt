@@ -25,7 +25,7 @@ object PowerTile {
     fun subtitle(st: PowerState): String {
         val s = st.settings
         if (!st.managing) return str(R.string.off)
-        return if (s.mode == PowerMode.AUTO) str(R.string.auto_2) + Banner.shareName(s.frameShare) else Banner.modeName(s.mode)
+        return if (s.mode == PowerMode.AUTO) str(R.string.auto_x, Banner.shareName(s.frameShare)) else Banner.modeName(s.mode)
     }
 
     /** `Tile.STATE_*`: unavailable when power can't run here, active while it manages. */

@@ -6,8 +6,11 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 
 data class MediaOutput(val id: Int, val name: String, val kind: Kind, val active: Boolean, val battery: Int? = null) {
     enum class Kind { SPEAKER, BLUETOOTH, WIRED, USB }
@@ -24,6 +27,7 @@ data class MediaOutput(val id: Int, val name: String, val kind: Kind, val active
         }
 }
 
+/** Where a remote player can move its sound, by route id. The Thor's speakers have an empty name, as in [MediaOutput.label]. */
 data class RemoteRoutes(val name: String? = null, val targets: Map<String, String> = emptyMap())
 
 data class MediaOutputs(
@@ -52,6 +56,26 @@ private fun Context.battery(address: String): Int? = runCatching {
     val device = getSystemService(BluetoothManager::class.java).adapter.getRemoteDevice(address)
     (BluetoothDevice::class.java.getMethod("getBatteryLevel").invoke(device) as Int).takeIf { it in 0..100 }
 }.getOrNull()
+
+/** Calls [changed] on the main thread when an output comes or goes, until the returned function is called. */
+internal fun Context.onOutputsChanged(changed: () -> Unit): () -> Unit {
+    val audio = getSystemService(AudioManager::class.java)
+    fun ids() = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.id }.toSet()
+    // Android first reports every device there already is.
+    var known = ids()
+    val callback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<AudioDeviceInfo>) = check()
+        override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) = check()
+        private fun check() {
+            val now = ids()
+            if (now == known) return
+            known = now
+            changed()
+        }
+    }
+    audio.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+    return { audio.unregisterAudioDeviceCallback(callback) }
+}
 
 // Only the root worker may change the strategy. Resolve the port again on every request in case it was unplugged.
 internal fun Context.mediaOutputs(select: Int? = null, privileged: Boolean = false): MediaOutputs {

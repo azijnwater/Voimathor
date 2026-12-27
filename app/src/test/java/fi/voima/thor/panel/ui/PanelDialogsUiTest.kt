@@ -1,11 +1,10 @@
 package fi.voima.thor.panel.ui
 
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.input.InputModeManager
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasProgressBarRangeInfo
@@ -15,6 +14,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import fi.voima.thor.panel.host.LightChip
 import fi.voima.thor.panel.host.LightDot
 import fi.voima.thor.panel.host.LightsPanelState
@@ -232,6 +232,62 @@ class PanelDialogsUiTest {
         rule.onAllNodes(hasProgressBarRangeInfo(ProgressBarRangeInfo(75f, 0f..100f))).assertCountEquals(1)
     }
 
+    private var fan by mutableStateOf(
+        ThorPanelUiState(
+            fanMode = 6,
+            customFanSpeed = 73,
+            fanOptions = listOf(PerformanceOption(1, "Quiet"), PerformanceOption(6, "Your own speed")),
+            activeDialog = PanelDialog.FanControl,
+        ),
+    )
+    private val fanCalls = mutableListOf<String>()
+
+    /** The fan dialog with a finger on its slider that has moved and stays down. */
+    private fun holdTheFanSlider() {
+        rule.setContent {
+            ThorPanelScreen(
+                state = fan,
+                callbacks = ThorPanelCallbacks(
+                    onSelectFanMode = { fanCalls += "mode $it" },
+                    onCustomFanSpeedChange = { _, temporary -> fanCalls += if (temporary) "drag" else "save" },
+                ),
+            )
+        }
+        rule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo(73f, 0f..100f))).performTouchInput {
+            down(center)
+            repeat(4) { moveBy(Offset(20f, 0f)) }
+        }
+        rule.waitForIdle()
+        assertEquals("drag", fanCalls.last())
+    }
+
+    @Test
+    fun aFanModePickedWithAFingerOnTheSliderStays() {
+        holdTheFanSlider()
+        rule.onNodeWithText("Quiet").performTouchInput {
+            down(1, center)
+            up(1)
+        }
+        rule.waitForIdle()
+        assertEquals("mode 1", fanCalls.last())
+    }
+
+    @Test
+    fun aFanModeFromAShortcutStaysWithAFingerOnTheSlider() {
+        holdTheFanSlider()
+        fan = fan.copy(fanMode = 1)
+        rule.waitForIdle()
+        assertEquals("drag", fanCalls.last())
+    }
+
+    @Test
+    fun aFanDialogThatClosesUnderTheFingerSavesTheSpeed() {
+        holdTheFanSlider()
+        fan = fan.copy(activeDialog = null)
+        rule.waitForIdle()
+        assertEquals("save", fanCalls.last())
+    }
+
     @Test
     fun fanDialogOmitsThorsOwnCaptionForVoimathorModes() {
         rule.setContent {
@@ -275,9 +331,6 @@ class PanelDialogsUiTest {
         // Every theme is offered, the same list in both styles; the stock ones come last.
         rule.onNodeWithText("Stock Dark").assertExists()
         rule.onNodeWithText("Sakura").assertExists()
-
-        // There is no OS theme toggle
-        rule.onAllNodesWithText("Inject Theme Colors into OS").assertCountEquals(0)
 
         // Accent swatch row is shown for Dark OLED (102)
         val amber = PanelThemes.ACCENT_PRESETS.first { it.name == "Amber" }
@@ -327,7 +380,6 @@ class PanelDialogsUiTest {
             )
         }
         rule.onNodeWithText("Capture Screenshot").assertIsDisplayed()
-        rule.onAllNodesWithText("Set as default").assertCountEquals(0)
         rule.onNodeWithText("Join Both Screens").assertIsDisplayed()
         rule.onNodeWithText("Capture Bottom Screen").performClick()
         rule.mainClock.advanceTimeBy(500)
@@ -349,21 +401,13 @@ class PanelDialogsUiTest {
         rule.onAllNodesWithText("Capture Bottom Screen").assertCountEquals(0)
     }
 
-    /** The panel is touched, and in touch mode a row takes no focus that would scroll the list to it. */
-    @OptIn(ExperimentalComposeUiApi::class)
     @Test
-    fun theThemeListOpensAtTheThemeInUseWhenTouched() {
-        val touch = object : InputModeManager {
-            override val inputMode = InputMode.Touch
-            override fun requestInputMode(inputMode: InputMode) = inputMode == InputMode.Touch
-        }
+    fun theThemeListOpensAtTheThemeInUse() {
         rule.setContent {
-            CompositionLocalProvider(LocalInputModeManager provides touch) {
-                ThorPanelScreen(
-                    state = ThorPanelUiState(activeDialog = PanelDialog.ThemeMode, themeId = PanelThemeId.STOCK_DARK),
-                    callbacks = ThorPanelCallbacks(),
-                )
-            }
+            ThorPanelScreen(
+                state = ThorPanelUiState(activeDialog = PanelDialog.ThemeMode, themeId = PanelThemeId.STOCK_DARK),
+                callbacks = ThorPanelCallbacks(),
+            )
         }
         rule.onNodeWithText("Stock Dark").assertIsDisplayed()
     }

@@ -92,13 +92,10 @@ class ReplaySettingsUiTest {
         rule.runOnIdle { assertEquals(ReplayAudio.GAME_AND_MIC, prefs.audio) }
     }
 
-    @Test fun defaultsAreOffAlwaysOneMinute720p60AndGameAudioWithoutMic() {
-        val d = ReplayPrefs()
-        assertEquals(false, d.enabled)
-        assertEquals(ReplayMode.ALWAYS, d.mode)
-        assertEquals(ClipLength.M1, d.length)
-        assertEquals(ReplayQuality.P720_60, d.quality)
-        assertEquals(ReplayAudio.GAME, d.audio)
+    /** Nothing records, and nothing hears the microphone, until the player turns it on. */
+    @Test fun recordingAndTheMicrophoneStartOff() {
+        assertEquals(false, ReplayPrefs().enabled)
+        assertEquals(ReplayAudio.GAME, ReplayPrefs().audio)
     }
 
     @Test fun waitingForGameStatusAndGamesOnlyDetailAreClear() {

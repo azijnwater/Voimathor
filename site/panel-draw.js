@@ -30,7 +30,7 @@ export function look(theme) {
   const c = palettes[theme], { primaryBackground: bg, panelBackground: card, fourth, primary: ink, secondary: soft, accent } = c;
   const dark = luminance(bg) < .2, deep = dark ? bg : ink;
   return { bg, card, fourth, ink, soft, accent, dark, border: c.cardBorder, selected: c.panelBackgroundSelected,
-    on: contrast(deep,accent) > contrast('#ffffff',accent) ? deep : '#ffffff',
+    on: contrast('#ffffff',accent) >= 4.5 || contrast('#ffffff',accent) >= contrast(deep,accent) ? '#ffffff' : deep,
     sheet: dark ? c.dialogBackground || fourth : card, dimmed: dark ? '#ffffff2e' : '#0000001a',
     rings: [c.cpuBase,c.gpuBase,c.pwrBase,c.ramBase].map(color => color || accent) };
 }
@@ -171,15 +171,13 @@ export function paint(canvas, theme, { glide, pressed } = { glide: (_,goal) => g
   }
 
   function status({ status: y, x: left }, { wifi, bluetooth, editing }) {
-    const percent = measure('96%',15,700), battery = percent+29, below = measure(say('3 h 15 min left'),10);
-    // The time left is the wider of the two, so the battery sits a little further in.
-    const middle = W-left-Math.max(battery,below)/2, right = middle+battery/2, x = right-battery, top = y-7;
+    const percent = measure('96%',15,700), right = W-left, x = right-percent-29, top = y-7;
     text('16:14',left+6,y,15,{ weight: 700, align: 'left' });
     text('96%',right,y,15,{ weight: 700, align: 'right' });
     box(x,y-3.15,1.75,6.3,ink,.87);
     ring(x+2.59,top+.98,21.71,12.04,ink,1.4,.87);
     box(x+4.55+17.79*.04,top+2.94,17.79*.96,8.12,soft,.43);
-    text(say('3 h 15 min left'),middle,y+18.4,10,{ color: soft });
+    text(say('3 h 15 min left'),right,y+18.4,10,{ color: soft, align: 'right' });
     if (wifi) icon('status_wifi_3',x-18.5,y,17,ink);
     if (bluetooth) icon('bluetooth',x-(wifi ? 45 : 18),y,16,ink);
     if (!editing) return;
@@ -250,7 +248,7 @@ export function paint(canvas, theme, { glide, pressed } = { glide: (_,goal) => g
     const all = [['CPU',String(cpu),'MHz',cpu/3200],['GPU',String(gpu),'MHz',gpu/719],
       [say('PWR'),power.toFixed(2),'W',power/25],['RAM',ram.toFixed(2),'GB',ram/16]];
     const columns = w/h > 1.9 ? 4 : 2, pad = h < 70 ? 6 : 12;
-    const cw = (w-2*pad)/columns, ch = (h-2*pad)/(4/columns), d = Math.min(cw,ch), line = .055*d;
+    const cw = (w-2*pad)/columns, ch = (h-2*pad)/(4/columns), d = Math.min(cw-6,columns === 2 ? ch-6 : ch), line = .055*d;
     all.forEach(([title,value,unit,part],i) => {
       const u = x+pad+(i%columns+.5)*cw, v = y+pad+(Math.floor(i/columns)+.5)*ch, r = (d-line)/2;
       arc(u,v,r,fourth,line);

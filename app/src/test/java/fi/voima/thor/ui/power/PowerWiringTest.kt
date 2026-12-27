@@ -82,6 +82,8 @@ class PowerPagesLogicTest {
         assertEquals(
             "Auto favours Smooth · Rest the fastest core Off", gameSummary(GameSettings("p", priority = Priority.SMOOTH, park = false), s, 120),
         )
+        assertEquals("Power limit 8 W", gameSummary(GameSettings("p", wattLimit = 8), s, 120))
+        assertEquals("Power limit Off", gameSummary(GameSettings("p", wattLimit = 0), s, 120))
         assertEquals("Default", gameModeName(null, s))
         assertEquals("Thor's own", gameModeName(GameMode.Stock, s))
         assertEquals("Saved profile", gameModeName(GameMode.Setup("gone"), s))

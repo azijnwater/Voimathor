@@ -68,13 +68,6 @@ object OledIdleAutoDim {
         setupCompanionActive: Boolean,
     ): Boolean = enabled && !tileEditActive && !setupPreviewActive && !setupCompanionActive
 
-    /** Returns true when [nowMs] has reached or exceeded [timeoutMs] since [lastInteractionMs]. */
-    fun shouldDim(
-        lastInteractionMs: Long,
-        nowMs: Long,
-        timeoutMs: Long = IDLE_TIMEOUT_MS,
-    ): Boolean = (nowMs - lastInteractionMs) >= timeoutMs
-
     /** Remaining milliseconds until idle dim engages (0 when already past timeout). */
     fun remainingMs(
         lastInteractionMs: Long,

@@ -14,7 +14,7 @@ import java.util.PriorityQueue
  * A helper over a fake Thor: file writes land in [fs] (except [stuck] paths, which keep their value), and
  * `settings` commands work on [settings]. A write to a [failing] path or a [failing] command reports failure and
  * changes nothing. Records every batch, fan target and ledger push. [stop] hands back with the last ledger push, as
- * the real helper does when power lets go.
+ * the real helper does when power lets go, and like it changes nothing when only reads and commands came before.
  */
 class FakePort(val fs: FakeFs = FakeThor.fs()) : PowerPort {
     val settings = mutableMapOf<String, String>()
@@ -28,12 +28,14 @@ class FakePort(val fs: FakeFs = FakeThor.fs()) : PowerPort {
     val pushes = mutableListOf<HandBackState>()
     var onApply: (List<Step>) -> Unit = {}
     var connected = false
+    private var held = false
     var started = false
     var startCount = 0
     private var listener: (HelperStatus) -> Unit = {}
 
     fun status(s: HelperStatus) {
         connected = s is HelperStatus.Up
+        held = false
         listener(s)
     }
 
@@ -51,6 +53,7 @@ class FakePort(val fs: FakeFs = FakeThor.fs()) : PowerPort {
     override fun stop(): HandBackState? {
         started = false
         if (!connected) return null
+        if (!held) return HandBackState().also { connected = false }
         val t = Tables.read(fs)
         val state = pushes.lastOrNull() ?: HandBackState()
         val plan = PowerPlans.handBack(t.policies, t.gpu, t.possible, state)
@@ -59,11 +62,14 @@ class FakePort(val fs: FakeFs = FakeThor.fs()) : PowerPort {
         return PowerPlans.restored(state, t.policies, plan, outcomes.map { it.ok })
     }
 
+    override fun screen(on: Boolean) = Unit
+
     override fun watch(onStatus: (HelperStatus) -> Unit) {
         listener = onStatus
     }
 
     override fun apply(steps: List<Step>): Result<List<StepOutcome>> = guard {
+        held = true
         onApply(steps)
         batches += steps
         steps.map { step ->
@@ -87,12 +93,18 @@ class FakePort(val fs: FakeFs = FakeThor.fs()) : PowerPort {
 
     override fun shell(command: String) = guard {
         shells += command
-        run(command).second
+        if (command in failing) null else run(command).second
     }
 
-    override fun fan(duty: Int?) = guard { fans += duty }
+    override fun fan(duty: Int?) = guard {
+        held = true
+        fans += duty
+    }
 
-    override fun ledger(state: HandBackState) = guard { pushes += state }
+    override fun ledger(state: HandBackState) = guard {
+        held = true
+        pushes += state
+    }
 
     private fun <T> guard(block: () -> T): Result<T> =
         if (connected) Result.success(block()) else Result.failure(IOException("not connected"))

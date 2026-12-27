@@ -5,10 +5,15 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Thermostat
+import fi.voima.thor.core.LocalLanguage
 import fi.voima.thor.R
 import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings as AndroidSettings
 import fi.voima.thor.panel.host.PowerPanelContract
+import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,11 +24,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.power.device.FanPlans
@@ -72,8 +81,7 @@ internal fun shownModes(current: PowerMode, advanced: Boolean): List<PowerMode> 
 internal fun powerReason(manage: Boolean, gameHeld: Boolean, gamesWithOwnSettings: Int): String? = when {
     !manage -> str(R.string.manage_power_is_off_so_the_thors_own)
     gameHeld -> str(R.string.a_games_own_settings_apply_until_it_closes)
-    gamesWithOwnSettings == 1 -> str(R.string.t_1_game_has_its_own_settings)
-    gamesWithOwnSettings > 1 -> str(R.string.x_games_have_their_own_settings, gamesWithOwnSettings)
+    gamesWithOwnSettings > 0 -> plural(R.plurals.games_have_their_own_settings, gamesWithOwnSettings)
     else -> null
 }
 
@@ -84,32 +92,80 @@ internal const val NO_DATA = "–"
 @Composable
 fun HomeScreen(@Suppress("UNUSED_PARAMETER") core: VoimaCore, go: (AppRoute) -> Unit) {
     val ctx = LocalContext.current
-    // Collected only while Home is started: the sampler ticks once a second while someone collects it.
-    val t by remember { VoimaPower.sample(ctx) }.collectAsStateWithLifecycle()
-    val power = remember { VoimaPower.of(ctx) }
+    val power = remember(ctx) { VoimaPower.of(ctx) }
     val st by power.state.collectAsStateWithLifecycle()
+    val resumeCount = rememberResumeCount()
+    val sleepSettings by remember(ctx) { VoimaSleep.settings(ctx) }.collectAsStateWithLifecycle()
+    val sleepSummary = remember(ctx, sleepSettings, resumeCount, LocalLanguage.current) { VoimaSleep.summary(ctx) }
 
-    HomeLiveStatsSection(sample = t, onOpenDeviceHealth = { go(AppRoute(Dest.SYSTEM, SystemPage.HEALTH.name)) })
+    HomeLiveStats(onOpenDeviceHealth = { go(AppRoute(Dest.SYSTEM, SystemPage.HEALTH.name)) })
     if (st.blocked == Blocked.LITE) {
         Section(str(R.string.power_and_fan)) { Txt(LITE_POWER, Modifier.padding(vertical = 12.dp)) }
         Section(str(R.string.sleep)) {
-            NavRow(str(R.string.sleep), icon = Icons.Rounded.Bedtime, value = VoimaSleep.summary(ctx)) { go(AppRoute(Dest.SLEEP)) }
+            NavRow(str(R.string.sleep), icon = Icons.Rounded.Bedtime, value = sleepSummary) { go(AppRoute(Dest.SLEEP)) }
         }
         return
     }
+    val stockFan = if (st.settings.manage) null else rememberThorsFan(resumeCount)
+    val fanName = if (st.settings.manage) st.settings.fanMode?.let(Banner::fanName) else stockFan
     Section(str(R.string.power_mode)) {
         PowerModeChips()
         val games = st.settings.games.size
-        NavRow(str(R.string.games), value = if (games == 0) str(R.string.none_set_up) else if (games == 1) str(R.string.t_1_game) else str(R.string.x_games, games), icon = Icons.Rounded.SportsEsports) {
+        NavRow(str(R.string.games), value = if (games == 0) str(R.string.none_set_up) else plural(R.plurals.games, games), icon = Icons.Rounded.SportsEsports) {
             go(AppRoute(Dest.POWER, PowerTab.GAMES.name))
         }
     }
     Section(str(R.string.fan_and_sleep)) {
-        NavRow(str(R.string.fan), icon = Icons.Rounded.Air, value = homeFanSummary(t, if (st.settings.manage) st.settings.fanMode?.let(Banner::fanName) else thorsFan(ctx))) {
-            go(AppRoute(Dest.POWER, PowerTab.FAN.name))
-        }
-        NavRow(str(R.string.sleep), icon = Icons.Rounded.Bedtime, value = VoimaSleep.summary(ctx)) { go(AppRoute(Dest.SLEEP)) }
+        HomeFanRow(fan = fanName) { go(AppRoute(Dest.POWER, PowerTab.FAN.name)) }
+        NavRow(str(R.string.sleep), icon = Icons.Rounded.Bedtime, value = sleepSummary) { go(AppRoute(Dest.SLEEP)) }
     }
+}
+
+/** Counts resumes after a pause so system reads refresh on return without duplicating the first composition's read. */
+@Composable
+private fun rememberResumeCount(): Int {
+    var count by remember { mutableIntStateOf(0) }
+    val paused = remember { BooleanArray(1) }
+    LifecycleResumeEffect(Unit) {
+        if (paused[0]) {
+            paused[0] = false
+            count++
+        }
+        onPauseOrDispose { paused[0] = true }
+    }
+    return count
+}
+
+/** Read again when it changes: the bottom panel can switch the fan mode while Home stays open on the top screen. */
+@Composable
+private fun rememberThorsFan(resumeCount: Int): String? {
+    val ctx = LocalContext.current
+    var changes by remember { mutableIntStateOf(0) }
+    DisposableEffect(ctx) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                changes++
+            }
+        }
+        ctx.contentResolver.registerContentObserver(AndroidSettings.System.getUriFor(FanPlans.KEY_MODE), false, observer)
+        onDispose { ctx.contentResolver.unregisterContentObserver(observer) }
+    }
+    return remember(ctx, resumeCount, changes, LocalLanguage.current) { thorsFan(ctx) }
+}
+
+@Composable
+private fun HomeLiveStats(onOpenDeviceHealth: () -> Unit) {
+    val ctx = LocalContext.current
+    // Collected only while Home is started: the sampler ticks once a second while someone collects it.
+    val t by remember(ctx) { VoimaPower.sample(ctx) }.collectAsStateWithLifecycle()
+    HomeLiveStatsSection(sample = t, onOpenDeviceHealth = onOpenDeviceHealth)
+}
+
+@Composable
+private fun HomeFanRow(fan: String?, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val t by remember(ctx) { VoimaPower.sample(ctx) }.collectAsStateWithLifecycle()
+    NavRow(str(R.string.fan), icon = Icons.Rounded.Air, value = homeFanSummary(t, fan), onClick = onClick)
 }
 
 /** The Thor's own fan mode, which runs while Manage power is off, named as on the panel. */

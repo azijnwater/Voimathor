@@ -5,9 +5,20 @@
 #include "../../main/cpp/voima_panel_daemon.cpp"
 #undef main
 
+// The input library with a fake ioctl: a real event node needs root.
+#include <jni.h>
+#include <linux/input.h>
+#include <sys/ioctl.h>
+static int fakeIoctl(int fd, unsigned long request, void* arg);
+#define ioctl fakeIoctl
+#include "../../main/cpp/voima_input.cpp"
+#undef ioctl
+
 #include <cstdarg>
 
-extern "C" int __android_log_print(int, const char*, const char*, ...) { return 0; }
+int logLines = 0;
+
+extern "C" int __android_log_print(int, const char*, const char*, ...) { return ++logLines; }
 
 namespace {
 
@@ -36,6 +47,14 @@ struct Fakes {
     int tccDelayMs = 0;
     bool broadcastWaits = false;
     std::thread::id tccThread;
+
+    int64_t fakeNowMs = 10'000;
+    std::unordered_map<pid_t, std::pair<std::string, char>> fakeProcs;
+    int findPidsCalls = 0;
+    int tccCalls = 0;
+    bool tccBlocks = false;
+    bool releaseTcc = false;
+    bool tccEntered = false;
 } fakes;
 
 void record(const std::string& s) {
@@ -81,11 +100,56 @@ void fakeRestore(DaemonContext&, const char* reason) {
 
 bool fakeTccRunning(DaemonContext&) {
     sleepMs(fakes.tccDelayMs);
-    std::lock_guard<std::mutex> l(fakes.mu);
+    std::unique_lock<std::mutex> l(fakes.mu);
     fakes.tccThread = std::this_thread::get_id();
+    fakes.tccCalls++;
+    fakes.tccEntered = true;
     fakes.log.push_back("tcc-check");
     fakes.cv.notify_all();
+    int64_t deadline = nowMonotonicMs() + 3'000;
+    while (fakes.tccBlocks && !fakes.releaseTcc) {
+        if (nowMonotonicMs() > deadline) break;
+        fakes.cv.wait_for(l, std::chrono::milliseconds(5));
+    }
     return fakes.tccRunning;
+}
+
+int64_t fakeClock() {
+    std::lock_guard<std::mutex> l(fakes.mu);
+    return fakes.fakeNowMs;
+}
+
+std::string fakeReadProcCmdline(pid_t pid) {
+    std::lock_guard<std::mutex> l(fakes.mu);
+    auto it = fakes.fakeProcs.find(pid);
+    return (it == fakes.fakeProcs.end()) ? std::string{} : it->second.first;
+}
+
+char fakeReadProcState(pid_t pid) {
+    std::lock_guard<std::mutex> l(fakes.mu);
+    auto it = fakes.fakeProcs.find(pid);
+    return (it == fakes.fakeProcs.end()) ? '\0' : it->second.second;
+}
+
+std::vector<pid_t> fakeFindPids(const std::string& target) {
+    std::lock_guard<std::mutex> l(fakes.mu);
+    fakes.findPidsCalls++;
+    std::vector<pid_t> out;
+    for (const auto& kv : fakes.fakeProcs) {
+        if (kv.second.first == target) out.push_back(kv.first);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+int fakeKillPid(pid_t pid, int sig) {
+    std::lock_guard<std::mutex> l(fakes.mu);
+    auto it = fakes.fakeProcs.find(pid);
+    if (it == fakes.fakeProcs.end()) return -1;
+    if (sig == SIGSTOP) it->second.second = 'T';
+    else if (sig == SIGCONT) it->second.second = 'S';
+    else if (sig == SIGKILL) fakes.fakeProcs.erase(it);
+    return 0;
 }
 
 bool fakeBroadcastWaits(DaemonContext&) {
@@ -105,6 +169,13 @@ void resetFakes() {
     fakes.tccRunning = false;
     fakes.tccDelayMs = 0;
     fakes.broadcastWaits = false;
+    fakes.fakeNowMs = 10'000;
+    fakes.fakeProcs.clear();
+    fakes.findPidsCalls = 0;
+    fakes.tccCalls = 0;
+    fakes.tccBlocks = false;
+    fakes.releaseTcc = false;
+    fakes.tccEntered = false;
 }
 
 std::vector<std::string> logSnapshot() {
@@ -152,6 +223,7 @@ struct Harness {
         {
             std::lock_guard<std::mutex> l(fakes.mu);
             fakes.releaseSuppress = true;
+            fakes.releaseTcc = true;
             fakes.cv.notify_all();
         }
         worker.join();
@@ -1018,6 +1090,10 @@ void testKeyboardKeysAndMap() {
     for (int k : {0, KEY_POWER, KEY_SLEEP, KEY_SYSRQ, KEY_VOLUMEUP, KEY_WAKEUP}) CHECK(!isKeyboardKey(k));
     CHECK(withStandInForQ("type FULL\n\nkey A {\n}\n") == "type FULL\n\nmap key 183 Q\n\nkey A {\n}\n");
     CHECK(withStandInForQ("nothing here").empty());
+    // This computer has no Android key map to start from.
+    int before = logLines;
+    CHECK(!writeKeyMap());
+    CHECK(logLines == before + 1);
 }
 
 void testInputMethodRestoreDecision() {
@@ -1031,6 +1107,328 @@ void testInputMethodRestoreDecision() {
     for (const char* bad : {"", "nopackage", "a.b/", "--user/0", "a.b/c;reboot", "a.b/c d"}) CHECK(!isValidInputMethodId(bad));
 }
 
+// ---- The gamepad reader's mask ----
+
+struct MaskCall {
+    int calls = 0;
+    int fd = -1;
+    unsigned long request = 0;
+    unsigned char arg[16] = {};
+    uint64_t types = 0;
+    int fails = 0;
+} maskCall;
+
+void testKeyMaskLetsOnlyKeysThrough() {
+    maskCall = {};
+    CHECK(passKeysOnly(7) == 0);
+    CHECK(maskCall.calls == 1);
+    CHECK(maskCall.fd == 7);
+    CHECK(maskCall.request == 0x40104593);
+    // Little-endian: type EV_SYN, 8 bytes of codes, then their address.
+    const unsigned char start[8] = {0, 0, 0, 0, 8, 0, 0, 0};
+    CHECK(memcmp(maskCall.arg, start, sizeof(start)) == 0);
+    for (int type = 0; type < EV_CNT; ++type) CHECK(((maskCall.types >> type) & 1) == (type == EV_KEY ? 1u : 0u));
+}
+
+void testKeyMaskReportsWhyItFailed() {
+    for (int error : {EINVAL, ENODEV, EACCES}) {
+        maskCall = {};
+        maskCall.fails = error;
+        CHECK(passKeysOnly(7) == error);
+    }
+    // The real ioctl on what is no event node.
+    input_mask mask{};
+    int fd = open("/dev/null", O_RDONLY);
+    CHECK(ioctl(fd, EVIOCSMASK, &mask) == -1 && errno == ENOTTY);
+    close(fd);
+}
+
+void installFakeProcSeams(DaemonContext& ctx) {
+    ctx.clockOp = fakeClock;
+    ctx.readProcCmdlineOp = fakeReadProcCmdline;
+    ctx.readProcStateOp = fakeReadProcState;
+    ctx.findPidsOp = fakeFindPids;
+    ctx.killOp = fakeKillPid;
+}
+
+bool waitForVerifyDone(DaemonContext& ctx, uint64_t expected, int timeoutMs = 5'000) {
+    std::unique_lock<std::mutex> lock(ctx.mu);
+    return ctx.cv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&]() {
+        return ctx.verifyDone >= expected;
+    });
+}
+
+void testStockActiveRunningSkipsDumpsysAndCachesPid() {
+    Harness h;
+    installFakeProcSeams(h.ctx);
+    setSuppressionActive(h.ctx, false);
+    const std::string pkg = h.ctx.stockPkg;
+    {
+        std::lock_guard<std::mutex> l(fakes.mu);
+        fakes.fakeProcs[4242] = {pkg, 'S'};
+        fakes.tccRunning = false;
+    }
+
+    // Key-down: scans /proc once, caches PID even with takeover off, skips dumpsys.
+    CHECK(isStockAssistantActive(h.ctx));
+    CHECK(fakes.tccCalls == 0);
+    CHECK(fakes.findPidsCalls == 1);
+    CHECK(h.ctx.cachedStockPid == 4242);
+
+    // Key-up: hits cachedStockPid directly with 0 dumpsys calls and 0 /proc scans.
+    CHECK(isStockAssistantActive(h.ctx));
+    CHECK(fakes.tccCalls == 0);
+    CHECK(fakes.findPidsCalls == 1);
+
+    // Process respawned under a new PID: falls back to /proc scan, updates cache, still skips dumpsys.
+    {
+        std::lock_guard<std::mutex> l(fakes.mu);
+        fakes.fakeProcs.erase(4242);
+        fakes.fakeProcs[5151] = {pkg, 'S'};
+        fakes.tccRunning = true;
+    }
+    CHECK(isStockAssistantActive(h.ctx));
+    CHECK(fakes.tccCalls == 0);
+    CHECK(fakes.findPidsCalls == 2);
+    CHECK(h.ctx.cachedStockPid == 5151);
+
+    CHECK(isStockAssistantActive(h.ctx));
+    CHECK(fakes.tccCalls == 0);
+    CHECK(fakes.findPidsCalls == 2);
+}
+
+void testWakeUnlockReusesVerifiedCleanCacheWithinTtl() {
+    Harness h;
+    installFakeProcSeams(h.ctx);
+    const std::string pkg = h.ctx.stockPkg;
+    {
+        std::lock_guard<std::mutex> l(fakes.mu);
+        fakes.fakeProcs[4242] = {pkg, 'T'};
+        fakes.tccRunning = false;
+        fakes.fakeNowMs = 10'000;
+    }
+    {
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        h.ctx.cachedStockPid = 4242;
+    }
+
+    CHECK(setStockFrozenForBroadcast(h.ctx, false, true));
+    CHECK(setStockFrozenForBroadcast(h.ctx, true));
+    CHECK(waitForVerifyDone(h.ctx, 1));
+    CHECK(fakes.tccCalls == 1);
+    CHECK(fakes.findPidsCalls == 0);
+    {
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        CHECK(h.ctx.verifiedCleanPid == 4242);
+        CHECK(h.ctx.verifiedCleanAtMs == 10'000);
+    }
+
+    // Post-wake check 500 ms later reuses the verified-clean state: 0 dumpsys, 0 /proc scans.
+    {
+        std::lock_guard<std::mutex> l(fakes.mu);
+        fakes.fakeNowMs = 10'500;
+    }
+    CHECK(!isStockAssistantActive(h.ctx));
+    CHECK(fakes.tccCalls == 1);
+    CHECK(fakes.findPidsCalls == 0);
+
+    // Still valid just before the 2 s TTL boundary.
+    {
+        std::lock_guard<std::mutex> l(fakes.mu);
+        fakes.fakeNowMs = 11'999;
+    }
+    CHECK(!isStockAssistantActive(h.ctx));
+    CHECK(fakes.tccCalls == 1);
+    CHECK(fakes.findPidsCalls == 0);
+}
+
+void testVerifiedCleanCacheNeverMasksTccServicesAfterThawOrExpiry() {
+    // 1) Thaw clears verified-clean; a stopped ('T') PID with TccServices running after thaw
+    //    without a clean verify must still run dumpsys and report active.
+    {
+        Harness h;
+        installFakeProcSeams(h.ctx);
+        const std::string pkg = h.ctx.stockPkg;
+        {
+            std::lock_guard<std::mutex> l(fakes.mu);
+            fakes.fakeProcs[4242] = {pkg, 'T'};
+            fakes.tccRunning = false;
+            fakes.fakeNowMs = 10'000;
+        }
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            h.ctx.cachedStockPid = 4242;
+        }
+
+        CHECK(setStockFrozenForBroadcast(h.ctx, false, true));
+        CHECK(setStockFrozenForBroadcast(h.ctx, true));
+        CHECK(waitForVerifyDone(h.ctx, 1));
+        CHECK(h.ctx.verifiedCleanPid == 4242);
+
+        // Next thaw clears the cache immediately.
+        CHECK(setStockFrozenForBroadcast(h.ctx, false, true));
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            CHECK(h.ctx.verifiedCleanPid == -1);
+            CHECK(h.ctx.verifiedCleanAtMs == 0);
+        }
+
+        // Simulate TccServices starting during thaw and remaining registered after SIGSTOP before verify completes.
+        {
+            std::lock_guard<std::mutex> l(fakes.mu);
+            fakes.fakeProcs[4242].second = 'T';
+            fakes.tccRunning = true;
+            fakes.fakeNowMs = 10'200;
+        }
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            h.ctx.broadcastThawed = false;
+        }
+        int tccBefore = fakes.tccCalls;
+        CHECK(isStockAssistantActive(h.ctx));
+        CHECK(fakes.tccCalls == tccBefore + 1);
+    }
+
+    // 2) After the 2 s TTL expires, a stopped PID must re-run dumpsys and detect TccServices.
+    {
+        Harness h;
+        installFakeProcSeams(h.ctx);
+        const std::string pkg = h.ctx.stockPkg;
+        {
+            std::lock_guard<std::mutex> l(fakes.mu);
+            fakes.fakeProcs[4242] = {pkg, 'T'};
+            fakes.tccRunning = false;
+            fakes.fakeNowMs = 20'000;
+        }
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            h.ctx.cachedStockPid = 4242;
+        }
+        requestStockVerify(h.ctx);
+        CHECK(waitForVerifyDone(h.ctx, 1));
+        CHECK(h.ctx.verifiedCleanPid == 4242);
+
+        {
+            std::lock_guard<std::mutex> l(fakes.mu);
+            fakes.fakeNowMs = 22'000;
+            fakes.tccRunning = true;
+        }
+        int tccBefore = fakes.tccCalls;
+        CHECK(isStockAssistantActive(h.ctx));
+        CHECK(fakes.tccCalls == tccBefore + 1);
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            CHECK(h.ctx.verifiedCleanPid == -1);
+            CHECK(h.ctx.verifiedCleanAtMs == 0);
+        }
+    }
+
+    // 3) Suppression-off, resume, and dirty verifyRequested each clear verified-clean.
+    {
+        Harness h;
+        installFakeProcSeams(h.ctx);
+        const std::string pkg = h.ctx.stockPkg;
+        {
+            std::lock_guard<std::mutex> l(fakes.mu);
+            fakes.fakeProcs[4242] = {pkg, 'T'};
+            fakes.tccRunning = false;
+            fakes.fakeNowMs = 30'000;
+        }
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            h.ctx.cachedStockPid = 4242;
+        }
+
+        requestStockVerify(h.ctx);
+        CHECK(waitForVerifyDone(h.ctx, 1));
+        CHECK(h.ctx.verifiedCleanPid == 4242);
+
+        setSuppressionActive(h.ctx, false);
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            CHECK(h.ctx.verifiedCleanPid == -1);
+            CHECK(h.ctx.verifiedCleanAtMs == 0);
+        }
+
+        setSuppressionActive(h.ctx, true);
+        requestStockVerify(h.ctx);
+        CHECK(waitForVerifyDone(h.ctx, 2));
+        CHECK(h.ctx.verifiedCleanPid == 4242);
+
+        CHECK(resumeStockAndWait(h.ctx));
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            CHECK(h.ctx.verifiedCleanPid == -1);
+            CHECK(h.ctx.verifiedCleanAtMs == 0);
+        }
+
+        requestStockVerify(h.ctx);
+        CHECK(waitForVerifyDone(h.ctx, 3));
+        CHECK(h.ctx.verifiedCleanPid == 4242);
+
+        // Dirty verifyRequested clears verified-clean and re-suppresses.
+        {
+            std::lock_guard<std::mutex> l(fakes.mu);
+            fakes.tccRunning = true;
+        }
+        requestStockVerify(h.ctx);
+        CHECK(waitForVerifyDone(h.ctx, 4));
+        CHECK(waitForLog("suppress-start"));
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            CHECK(h.ctx.verifiedCleanPid == -1);
+            CHECK(h.ctx.verifiedCleanAtMs == 0);
+        }
+    }
+
+    // 4) A thaw arriving while verifyRequested is in flight prevents stale caching even if refrozen before verify finishes.
+    {
+        Harness h;
+        installFakeProcSeams(h.ctx);
+        const std::string pkg = h.ctx.stockPkg;
+        {
+            std::lock_guard<std::mutex> l(fakes.mu);
+            fakes.fakeProcs[4242] = {pkg, 'T'};
+            fakes.tccRunning = false;
+            fakes.tccBlocks = true;
+            fakes.fakeNowMs = 40'000;
+        }
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            h.ctx.cachedStockPid = 4242;
+        }
+
+        requestStockVerify(h.ctx);
+        {
+            std::unique_lock<std::mutex> l(fakes.mu);
+            CHECK(fakes.cv.wait_for(l, std::chrono::milliseconds(3'000), []() { return fakes.tccEntered; }));
+        }
+
+        // Thaw bumps stockVerifyGeneration; even if broadcastThawed flips back before tccRunningOp returns,
+        // the in-flight verify result is stale and must not populate verifiedCleanPid.
+        CHECK(setStockFrozenForBroadcast(h.ctx, false, false));
+        {
+            std::lock_guard<std::mutex> l(fakes.mu);
+            fakes.fakeProcs[4242].second = 'T';
+        }
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            h.ctx.broadcastThawed = false;
+        }
+        {
+            std::lock_guard<std::mutex> l(fakes.mu);
+            fakes.releaseTcc = true;
+            fakes.cv.notify_all();
+        }
+        CHECK(waitForVerifyDone(h.ctx, 1));
+        {
+            std::lock_guard<std::mutex> lock(h.ctx.mu);
+            CHECK(h.ctx.verifiedCleanPid == -1);
+            CHECK(h.ctx.verifiedCleanAtMs == 0);
+        }
+    }
+}
+
 void testAynButtonBit() {
     uint8_t bits[KEY_MAX / 8 + 1] = {};
     CHECK(!isKeyBitSet(bits, KEY_F24));
@@ -1042,7 +1440,24 @@ void testAynButtonBit() {
 
 }  // namespace
 
+static int fakeIoctl(int fd, unsigned long request, void* arg) {
+    ++maskCall.calls;
+    maskCall.fd = fd;
+    maskCall.request = request;
+    memcpy(maskCall.arg, arg, sizeof(maskCall.arg));
+    uint64_t codes = 0;
+    memcpy(&codes, maskCall.arg + 8, sizeof(codes));
+    memcpy(&maskCall.types, reinterpret_cast<const void*>(codes), sizeof(maskCall.types));
+    errno = maskCall.fails;
+    return maskCall.fails ? -1 : 0;
+}
+
 int main() {
+    testKeyMaskLetsOnlyKeysThrough();
+    testKeyMaskReportsWhyItFailed();
+    testStockActiveRunningSkipsDumpsysAndCachesPid();
+    testWakeUnlockReusesVerifiedCleanCacheWithinTtl();
+    testVerifiedCleanCacheNeverMasksTccServicesAfterThawOrExpiry();
     testAynButtonBit();
     testLostKeyboardConnectionReleasesEverything();
     testKeyboardRecords();

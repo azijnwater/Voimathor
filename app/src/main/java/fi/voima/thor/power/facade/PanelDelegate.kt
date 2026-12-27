@@ -88,7 +88,7 @@ class PanelDelegate(
     override val performanceScopeNote: StateFlow<String?> = combine(core.state, Words.language) { st, _ ->
         when {
             st.game == null -> null
-            st.settings.perGame && st.settings.quickMenuScope == fi.voima.thor.power.store.QuickMenuScope.THIS_GAME -> str(R.string.this_game)
+            QuickMenu.thisGame(st.settings, st.game) -> str(R.string.this_game)
             else -> str(R.string.all_games)
         }
     }.stateIn(scope, SharingStarted.Eagerly, null)
@@ -119,7 +119,7 @@ class PanelDelegate(
         }
     }
 
-    override fun setCustomFanSpeed(speed: Int) = core.setFanSlider(speed)
+    override fun setCustomFanSpeed(speed: Int, temporary: Boolean) = core.setFanSlider(speed, save = !temporary)
 
     override fun onScreensSwapped() = screensSwapped()
 

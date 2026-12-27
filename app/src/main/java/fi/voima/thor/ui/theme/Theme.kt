@@ -23,7 +23,6 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import fi.voima.thor.core.variableFont
 import fi.voima.thor.R
-import fi.voima.thor.core.settings.AppTheme
 import fi.voima.thor.core.settings.VoimaSettings
 
 /**

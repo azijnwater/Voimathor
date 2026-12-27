@@ -78,7 +78,8 @@ sealed interface ConfigImportResult {
  * updater).
  *
  * Excludes transient runtime state/logs and never touches Android permissions or user media; [NOT_BACKED_UP] lists
- * every stored value left out and why. A value missing from a backup (one written before it existed) stays as it is.
+ * every stored value left out and why. A value missing from a backup, as in one written before it existed, gets its default,
+ * except the ones that are null then in [ParsedBackup] and [PanelBackup]: those stay as they are.
  */
 object AppConfigBackup {
     const val FORMAT = "voimathor-config"
@@ -111,6 +112,7 @@ object AppConfigBackup {
         PanelPrefs.KEY_KEYGUARD_SAVED_IME_PIN_MODE to "Saved to put the Thor back; belongs to this boot",
         PanelPrefs.KEY_LAST_UNLOCKED_IME_PIN_MODE to "Saved to put the Thor back; belongs to this boot",
         PanelPrefs.KEY_LAST_IME_PIN_BOOT_COUNT to "Saved to put the Thor back; belongs to this boot",
+        ChargeLimiter.KEY_RELEASE_AFTER_LID to "Saved to put the Thor back; belongs to the lid as it is now",
     )
 
     fun suggestedFileName(date: LocalDate = LocalDate.now()): String =
@@ -173,6 +175,7 @@ object AppConfigBackup {
                 appTheme = parsed.appTheme ?: it.appTheme,
                 buttonLook = parsed.buttonLook ?: it.buttonLook,
                 sounds = parsed.sounds ?: it.sounds,
+                betterSpeakers = parsed.betterSpeakers ?: it.betterSpeakers,
             )
         }
         if (parsed.stopWifiDebugLog != stoppedWifiLog) WifiDebugLog.applySetting(app)
@@ -186,20 +189,21 @@ object AppConfigBackup {
         // 3. Panel (PanelPrefs mirrors every write to both CE and DE; PanelLayoutStore writes DE)
         applyPanel(context, PanelRuntime.get(app), parsed.panel)
 
-        // 4. Power. Targets from a backup written before they were fixed rates keep the fps they ran at.
+        // 4. Replay (the save folders aren't in a backup, so the ones picked on this install stay). Before power: an old
+        // backup's quick menu buttons move from there into these shortcuts on another thread, as soon as power has them.
+        ReplaySettings.get(app).update { parsed.replay.copy(clipTree = it.clipTree, shotTree = it.shotTree) }
+
+        // 5. Power. Targets from a backup written before they were fixed rates keep the fps they ran at.
         val power = if (parsed.fixedTargets) parsed.power else fixTargets(parsed.power, VoimaPower.of(app).state.value.screenHz)
         VoimaPower.of(app).replaceSettings(power)
         VoimaPower.of(app).store.markTargetsFixed()
         parsed.chargeLimit?.let { ChargeLimiter.get(app).setCap(it) }
 
-        // 5. Sleep
+        // 6. Sleep
         VoimaSleep.replaceSettings(app, parsed.sleep)
 
-        // 6. Lights
+        // 7. Lights
         VoimaLights.of(app).replaceSettings(parsed.lights)
-
-        // 7. Replay (the save folders aren't in a backup, so the ones picked on this install stay)
-        ReplaySettings.get(app).update { parsed.replay.copy(clipTree = it.clipTree, shotTree = it.shotTree) }
 
         return ConfigImportResult.Success
     }
@@ -211,6 +215,56 @@ object AppConfigBackup {
             onFailure = { ConfigImportResult.Error(it.message ?: str(R.string.this_file_isnt_a_valid_voimathor_backup)) },
         )
 
+    // ---- The look: what a shared setup can change ------------------------------------------------------------------
+
+    /** The wallpaper of a look or a backup saved without one. Older backups say nothing then. */
+    internal const val NO_WALLPAPER = "NONE"
+
+    /** The pages of a look whose parts are at their fixed places. A backup leaves them out. */
+    internal const val FIXED_PAGES = ""
+
+    /** The keys of a backup's panel section that a shared setup can set. */
+    private val LOOK_KEYS = arrayOf(
+        "layout", "tiles", "themeId", "panelStyle", "customAccentArgb", "panelFont", "customTheme",
+        "overlayTransparencyPercent", "overlayCardTransparencyPercent", "overlayBlurPercent", "wallpaper", "wallpaperSoften",
+    )
+
+    /** How the panel looks and what the sticks show, as a backup holds it. A photo is not in it. */
+    internal fun exportLook(context: Context): JSONObject {
+        val app = context.applicationContext
+        val runtime = PanelRuntime.get(app)
+        val panel = JSONObject(exportPanel(runtime), LOOK_KEYS)
+        panel.getJSONObject("layout").let { if (!it.has("pages")) it.put("pages", FIXED_PAGES) }
+        return JSONObject()
+            .put("panel", panel)
+            .put("lights", JSONObject(exportLights(VoimaLights.of(app).store.value), arrayOf("manage", "look")))
+    }
+
+    /** Puts [look], in the form of [exportLook], over the player's own. What it leaves out stays, and so does the start page. */
+    internal fun applyLook(context: Context, look: JSONObject) {
+        val app = context.applicationContext
+        look.optJSONObject("panel")?.let { panel ->
+            val runtime = PanelRuntime.get(app)
+            val all = exportPanel(runtime)
+            for (key in panel.keys()) {
+                val inside = key == "layout" || key == "customTheme"
+                all.put(key, if (inside) all.getJSONObject(key).putAll(panel.getJSONObject(key)) else panel.get(key))
+            }
+            val p = parsePanel(all)
+            if (panel.optString("wallpaper") == NO_WALLPAPER) PanelWallpaper.remove(app, runtime.prefs)
+            applyPanelLook(app, runtime, p.copy(layout = p.layout.copy(startPage = runtime.layout.value.startPage)))
+        }
+        look.optJSONObject("lights")?.let { lights ->
+            val core = VoimaLights.of(app)
+            val all = exportLights(core.store.value)
+            lights.optJSONObject("look")?.let { all.getJSONObject("look").putAll(it) }
+            if (lights.has("manage")) all.put("manage", lights.optBoolean("manage"))
+            core.replaceSettings(parseLights(all))
+        }
+    }
+
+    private fun JSONObject.putAll(other: JSONObject) = apply { other.keys().forEach { put(it, other.get(it)) } }
+
     // ---- Export helpers --------------------------------------------------------------------------------------------
 
     private fun exportCore(s: Settings) = JSONObject().apply {
@@ -219,6 +273,7 @@ object AppConfigBackup {
         put("appTheme", s.appTheme.name)
         put("buttonLook", s.buttonLook.name)
         put("sounds", s.sounds)
+        put("betterSpeakers", s.betterSpeakers)
     }
 
     private fun exportUpdater(updater: Updater) = JSONObject().apply {
@@ -227,23 +282,25 @@ object AppConfigBackup {
         updater.pickedChannel?.let { put("channel", it.key) }
     }
 
+    internal fun exportLayout(layout: PanelLayout) = JSONObject().apply {
+        put("columns", layout.columns)
+        put("rows", layout.rows)
+        put("toggleNames", layout.toggleNames)
+        put("fpsCard", layout.fpsCard)
+        put("readouts", layout.readouts.name)
+        put("displayModes", layout.displayModes)
+        put("brightness", layout.brightness)
+        put("volume", layout.volume)
+        put("startPage", layout.startPage.name)
+        layout.pages?.let { put("pages", PanelGrid.encode(it)) }
+        put("hidden", JSONArray(layout.hidden.sorted()))
+    }
+
     private fun exportPanel(runtime: PanelRuntime): JSONObject {
         val layout = runtime.layout.value
         val prefs = runtime.prefs
         return JSONObject().apply {
-            put("layout", JSONObject().apply {
-                put("columns", layout.columns)
-                put("rows", layout.rows)
-                put("toggleNames", layout.toggleNames)
-                put("fpsCard", layout.fpsCard)
-                put("readouts", layout.readouts.name)
-                put("displayModes", layout.displayModes)
-                put("brightness", layout.brightness)
-                put("volume", layout.volume)
-                put("startPage", layout.startPage.name)
-                layout.pages?.let { put("pages", PanelGrid.encode(it)) }
-                put("hidden", JSONArray(layout.hidden.sorted()))
-            })
+            put("layout", exportLayout(layout))
             put("tiles", JSONObject().apply {
                 prefs.getString(PanelPrefs.KEY_QUICK_TILE_ORDER)?.let { put("order", it) }
                 prefs.getString(PanelPrefs.KEY_DISABLED_QUICK_TILES)?.let { put("disabled", it) }
@@ -278,6 +335,8 @@ object AppConfigBackup {
             put("showLedBrightnessSlider", runtime.showLedBrightnessSlider)
             put("showSwapScreensButton", runtime.showSwapScreensButton)
             put("swapStayApps", JSONArray(runtime.swapStayApps.sorted()))
+            put("homeAppTop", runtime.homeAppTop.orEmpty())
+            put("homeAppBottom", runtime.homeAppBottom.orEmpty())
             put("keyboardForTextFields", runtime.keyboardForTextFields)
             put("showEditButton", runtime.showEditButton)
             put("showTasksButton", runtime.showTasksButton)
@@ -295,8 +354,9 @@ object AppConfigBackup {
             put("recordMicrophone", runtime.recordMicrophone)
             put("recordFps", runtime.recordFps)
             put("mediaIsland", prefs.getBoolean(MediaAccess.ENABLED, false))
-            // A photo stays on this Thor; one of Voimathor's own is only a name.
-            WallpaperPreset.of(prefs.getLong(PanelWallpaper.VERSION, 0))?.let { put("wallpaper", it.name) }
+            // A photo stays on this Thor and isn't mentioned; one of Voimathor's own is only a name.
+            val wallpaper = prefs.getLong(PanelWallpaper.VERSION, 0)
+            (if (wallpaper == 0L) NO_WALLPAPER else WallpaperPreset.of(wallpaper)?.name)?.let { put("wallpaper", it) }
             put("wallpaperSoften", prefs.getBoolean(PanelWallpaper.SOFTEN, true))
         }
     }
@@ -309,6 +369,7 @@ object AppConfigBackup {
         put("chargeLimit", cap.percent ?: 0)
         put("priority", s.priority.name)
         put("park", s.park)
+        put("wattLimit", s.wattLimit)
         put("customCpu", JSONObject().apply {
             s.customLimits.cpuKhz.toSortedMap().forEach { (policy, khz) -> put(policy.toString(), khz) }
         })
@@ -428,6 +489,9 @@ object AppConfigBackup {
         val showSwapScreensButton: Boolean,
         /** Null in a backup from before it existed: the choice on this Thor stays. */
         val swapStayApps: Set<String>?,
+        /** Empty for Android's own; null in a backup from before it existed: the choice on this Thor stays. */
+        val homeAppTop: String?,
+        val homeAppBottom: String?,
         val keyboardForTextFields: Boolean?,
         val showEditButton: Boolean,
         val showTasksButton: Boolean,
@@ -448,6 +512,7 @@ object AppConfigBackup {
         /** Null in backups written before the value was backed up: it stays as it is. */
         val mediaIsland: Boolean?,
         val wallpaper: WallpaperPreset?,
+        val noWallpaper: Boolean,
         val wallpaperSoften: Boolean?,
     )
 
@@ -456,6 +521,7 @@ object AppConfigBackup {
         /** Null when the backup predates the switch: the switch stays as it is. */
         val advancedSettings: Boolean?,
         val sounds: Boolean?,
+        val betterSpeakers: Boolean?,
         /** Null when the backup predates the choice: it stays as it is. */
         val language: AppLanguage?,
         val appTheme: AppTheme?,
@@ -501,6 +567,7 @@ object AppConfigBackup {
             stopWifiDebugLog = coreObj.optBoolean("stopWifiDebugLog", false),
             advancedSettings = if (coreObj.has("advancedSettings")) coreObj.optBoolean("advancedSettings") else null,
             sounds = if (coreObj.has("sounds")) coreObj.optBoolean("sounds") else null,
+            betterSpeakers = if (coreObj.has("betterSpeakers")) coreObj.optBoolean("betterSpeakers") else null,
             language = if (coreObj.has("language")) AppLanguage.of(coreObj.optString("language")) else null,
             appTheme = if (coreObj.has("appTheme")) AppTheme.parse(coreObj.optString("appTheme")) else null,
             buttonLook = if (coreObj.has("buttonLook")) ButtonLook.parse(coreObj.optString("buttonLook")) else null,
@@ -516,10 +583,9 @@ object AppConfigBackup {
         )
     }
 
-    private fun parsePanel(o: JSONObject): PanelBackup {
-        val lo = o.optJSONObject("layout") ?: JSONObject()
+    internal fun parseLayout(lo: JSONObject): PanelLayout {
         val dLayout = PanelLayout()
-        val layout = PanelLayout(
+        return PanelLayout(
             columns = lo.optInt("columns", dLayout.columns),
             rows = lo.optInt("rows", dLayout.rows),
             toggleNames = lo.optBoolean("toggleNames", dLayout.toggleNames),
@@ -532,9 +598,12 @@ object AppConfigBackup {
             pages = PanelGrid.decode(lo.optStringOrNull("pages")),
             hidden = lo.optJSONArray("hidden")?.let { a -> (0 until a.length()).mapTo(mutableSetOf()) { a.getString(it) } }.orEmpty(),
         )
+    }
+
+    private fun parsePanel(o: JSONObject): PanelBackup {
         val tiles = o.optJSONObject("tiles")
         return PanelBackup(
-            layout = layout,
+            layout = parseLayout(o.optJSONObject("layout") ?: JSONObject()),
             tileOrder = tiles?.optStringOrNull("order"),
             disabledTiles = tiles?.optStringOrNull("disabled"),
             knownTiles = tiles?.optStringOrNull("known"),
@@ -564,6 +633,8 @@ object AppConfigBackup {
             showLedBrightnessSlider = o.optBoolean("showLedBrightnessSlider", true),
             showSwapScreensButton = o.optBoolean("showSwapScreensButton", true),
             swapStayApps = o.optJSONArray("swapStayApps")?.let { a -> (0 until a.length()).mapTo(mutableSetOf()) { a.getString(it) } },
+            homeAppTop = if (o.has("homeAppTop")) o.getString("homeAppTop") else null,
+            homeAppBottom = if (o.has("homeAppBottom")) o.getString("homeAppBottom") else null,
             keyboardForTextFields = if (o.has("keyboardForTextFields")) o.getBoolean("keyboardForTextFields") else null,
             showEditButton = o.optBoolean("showEditButton", true),
             showTasksButton = o.optBoolean("showTasksButton", true),
@@ -582,6 +653,7 @@ object AppConfigBackup {
             recordFps = if (o.optInt("recordFps", 60) == 30) 30 else 60,
             mediaIsland = o.optBooleanOrNull("mediaIsland"),
             wallpaper = WallpaperPreset.entries.find { it.name == o.optString("wallpaper") },
+            noWallpaper = o.optString("wallpaper") == NO_WALLPAPER,
             wallpaperSoften = o.optBooleanOrNull("wallpaperSoften"),
         )
     }
@@ -624,6 +696,7 @@ object AppConfigBackup {
             frameShare = o.optStringOrNull("frameShare")?.let { enumOrNull<FrameShare>(it) } ?: d.frameShare,
             priority = o.optStringOrNull("priority")?.let { enumOrNull<Priority>(it) } ?: d.priority,
             park = o.optBoolean("park", d.park),
+            wattLimit = o.optInt("wattLimit", d.wattLimit),
             customLimits = Limits(
                 cpuKhz = cpuMap,
                 gpuKhz = if (o.has("customGpu") && !o.isNull("customGpu")) o.optInt("customGpu", -1).takeIf { it > 0 } else null,
@@ -724,7 +797,7 @@ object AppConfigBackup {
         )
     }
 
-    private fun applyPanel(context: Context, runtime: PanelRuntime, p: PanelBackup) {
+    private fun applyPanelLook(context: Context, runtime: PanelRuntime, p: PanelBackup) {
         runtime.setLayout(p.layout)
         val prefs = runtime.prefs
         prefs.putString(PanelPrefs.KEY_QUICK_TILE_ORDER, p.tileOrder)
@@ -739,6 +812,15 @@ object AppConfigBackup {
         runtime.overlayTransparencyPercent = p.overlayTransparencyPercent
         runtime.overlayCardTransparencyPercent = p.overlayCardTransparencyPercent
         runtime.overlayBlurPercent = p.overlayBlurPercent
+        p.wallpaper?.let { PanelWallpaper.pick(context, prefs, it) }
+        // Only one of Voimathor's own goes away: a photo couldn't be brought back.
+        if (p.noWallpaper && prefs.getLong(PanelWallpaper.VERSION, 0) < 0) prefs.putLong(PanelWallpaper.VERSION, 0)
+        p.wallpaperSoften?.let { prefs.putBoolean(PanelWallpaper.SOFTEN, it) }
+    }
+
+    private fun applyPanel(context: Context, runtime: PanelRuntime, p: PanelBackup) {
+        applyPanelLook(context, runtime, p)
+        val prefs = runtime.prefs
         runtime.oledPixelShift = p.oledPixelShift
         runtime.oledIdleAutoDim = p.oledIdleAutoDim
         runtime.replaceStockPreferred = p.replaceStockPreferred
@@ -754,6 +836,8 @@ object AppConfigBackup {
         runtime.showLedBrightnessSlider = p.showLedBrightnessSlider
         runtime.showSwapScreensButton = p.showSwapScreensButton
         p.swapStayApps?.let { runtime.swapStayApps = it }
+        p.homeAppTop?.let { runtime.homeAppTop = it.ifBlank { null } }
+        p.homeAppBottom?.let { runtime.homeAppBottom = it.ifBlank { null } }
         p.keyboardForTextFields?.let { runtime.keyboardForTextFields = it }
         runtime.showEditButton = p.showEditButton
         runtime.showTasksButton = p.showTasksButton
@@ -771,8 +855,6 @@ object AppConfigBackup {
         runtime.recordMicrophone = p.recordMicrophone
         runtime.recordFps = p.recordFps
         p.mediaIsland?.let { prefs.putBoolean(MediaAccess.ENABLED, it) }
-        p.wallpaper?.let { PanelWallpaper.pick(context, prefs, it) }
-        p.wallpaperSoften?.let { prefs.putBoolean(PanelWallpaper.SOFTEN, it) }
     }
 
     /** [s] with every frame target read as a share of a [screenHz] screen moved to the fixed rate it ran at. */

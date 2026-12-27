@@ -1,6 +1,9 @@
 package fi.voima.thor.panel.root
 
-import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.BrokenAacEncoder
+import fi.voima.thor.replay.capture.AudioPlatform
+import fi.voima.thor.replay.capture.CHANNELS
+import fi.voima.thor.replay.capture.PcmSource
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,11 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowStatFs
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
-class ManualScreenRecorderStopTest {
-    @get:Rule val folder = TemporaryFolder()
-
+class ManualScreenRecorderPhaseTest {
     @Test fun aRecordingIsBusyUntilItsFileIsFinished() {
         val phase = RecorderPhase()
         val first = phase.begin()!!
@@ -80,12 +79,18 @@ class ManualScreenRecorderStopTest {
         assertEquals(ManualScreenRecorder.REASON_UNFINISHED, after("user", true) { false })
         assertEquals(ManualScreenRecorder.REASON_UNFINISHED, after("user", true) { error("extractor unavailable") })
     }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class ManualScreenRecorderStopTest {
+    @get:Rule val folder = TemporaryFolder()
 
     /** No display can be mirrored here, so the start fails after the file is open. */
     @Test fun aStartThatFailsLeavesNoFileAndCanBeTriedAgain() {
         ShadowStatFs.registerStats(folder.root, 1_000_000, 900_000, 900_000)
         val file = File(folder.root, "Voimathor_1.mp4")
-        val recorder = ManualScreenRecorder { ApplicationProvider.getApplicationContext() }
+        val recorder = ManualScreenRecorder { SilentMic }
 
         repeat(2) {
             assertFalse(recorder.start(ScreenRecordState.RECORD_TARGET_TOP, false, false, 60, file.path))
@@ -94,5 +99,28 @@ class ManualScreenRecorderStopTest {
             if (!System.getProperty("os.name").orEmpty().startsWith("Windows")) assertFalse("an empty video stays behind", file.exists())
             assertEquals(null, recorder.getState().outputPath)
         }
+    }
+
+    /** Without its sound the recording goes on, so nothing else would let go of the encoder until it ends. */
+    @Config(shadows = [BrokenAacEncoder::class])
+    @Test fun aSoundEncoderThatRefusesTheFormatIsReleased() {
+        ShadowStatFs.registerStats(folder.root, 1_000_000, 900_000, 900_000)
+        BrokenAacEncoder.refuses = true
+        try {
+            ManualScreenRecorder { SilentMic }.start(ScreenRecordState.RECORD_TARGET_TOP, false, true, 60, File(folder.root, "Voimathor_2.mp4").path)
+            assertEquals(1, BrokenAacEncoder.opened)
+            assertEquals(1, BrokenAacEncoder.released)
+        } finally {
+            BrokenAacEncoder.reset()
+        }
+    }
+
+    private object SilentMic : AudioPlatform, PcmSource {
+        override val channels = CHANNELS
+        override fun openLoopback(): PcmSource? = null
+        override fun openMic(): PcmSource = this
+        override fun readNow(dst: ShortArray, max: Int) = 0
+        override fun readBlocking(dst: ShortArray, count: Int) = 0
+        override fun close() = Unit
     }
 }

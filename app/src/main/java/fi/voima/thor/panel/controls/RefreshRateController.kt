@@ -115,9 +115,6 @@ class RefreshRateController(
     private var pendingTargetHz: Float? = null
     private var pendingTask: MainLooperScheduler.Cancellable? = null
 
-    val isHighRefreshRate: Boolean
-        get() = _currentRefreshRateHz.value >= HIGH_RATE_THRESHOLD_HZ
-
     /**
      * Re-reads hardware refresh rate and max supported rate.
      * If a deferred write is still pending, preserves the pending target as the UI state.

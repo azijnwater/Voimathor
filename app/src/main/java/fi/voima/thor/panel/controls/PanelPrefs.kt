@@ -43,6 +43,16 @@ class PanelPrefs(
     /** Increments on every mutation so observers can react to changes in-process. */
     val revision: StateFlow<Long> = _revision.asStateFlow()
 
+    private val _uiRevision = MutableStateFlow(0L)
+    /** Increments on preference mutations that affect the panel's rendered UI state. */
+    internal val uiRevision: StateFlow<Long> = _uiRevision.asStateFlow()
+
+    private var tileOrderRevision: Long = 0L
+    private var tileOrderCacheRevision: Long = -1L
+    private var tileOrderCachePrefs: SharedPreferences? = null
+    private var tileOrderCacheSupported: Set<String>? = null
+    private var tileOrderCacheState: TileOrderState? = null
+
     constructor(context: Context) : this(AndroidStores(context.applicationContext))
 
     private constructor(stores: AndroidStores) : this(
@@ -124,13 +134,45 @@ class PanelPrefs(
 
     fun remove(key: String) = mutateLocked(key) { it.remove(key) }
 
-    /** Clears all persisted panel preferences across both CE and DE storage and bumps [revision]. */
+    /**
+     * Clears all persisted panel preferences across both CE and DE storage and bumps [revision]. Only what the Thor
+     * is still owed stays: these are its own values, and nothing else remembers them.
+     */
     fun clearAll() = synchronized(lock) {
-        if (isUserUnlocked()) {
-            runCatching { ceProvider().edit().clear().commit() }
+        val owed = runCatching { owedToThorLocked() }.getOrDefault(emptyMap())
+        fun wipe(store: SharedPreferences) {
+            val editor = store.edit().clear()
+            for ((key, value) in owed) putAny(editor, key, value)
+            editor.commit()
         }
-        runCatching { deProvider().edit().clear().commit() }
+        if (isUserUnlocked()) {
+            runCatching { wipe(ceProvider()) }
+        }
+        runCatching { wipe(deProvider()) }
+        tileOrderRevision++
+        tileOrderCacheState = null
         _revision.value += 1
+        _uiRevision.value += 1
+    }
+
+    /** The Thor's own values that Voimathor changed and hasn't put back yet, with the flags that say so. */
+    private fun owedToThorLocked(): Map<String, Any?> {
+        val all = activeReadPrefsLocked().all
+        val keys = buildSet {
+            if (all[KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE] == true) {
+                add(KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE)
+                add(KEY_SAVED_CHARGING_POWER_LIMIT)
+            }
+            if (all[KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE] == true) {
+                add(KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE)
+                add(KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK)
+                add(KEY_SAVED_ENABLE_SYSTEM_KEY_FOCUS_LOCK)
+            }
+            for (key in listOf(KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE, KEY_KEYGUARD_SAVED_IME_PIN_MODE)) {
+                if ((all[key] as? Int ?: -1) >= 0) add(key)
+            }
+        }
+        return all.filterKeys { it in keys }
     }
 
     // --- Typed accessors for Thor hardware / panel control state ---
@@ -166,6 +208,11 @@ class PanelPrefs(
     var savedChargingPowerLimit: Int
         get() = getInt(KEY_SAVED_CHARGING_POWER_LIMIT, 0)
         set(value) = putInt(KEY_SAVED_CHARGING_POWER_LIMIT, value)
+
+    /** [level] is to be put back. In one edit with its flag: without the flag a reset wipes the level. */
+    fun oweChargingPowerLimit(level: Int) = mutateLocked(KEY_SAVED_CHARGING_POWER_LIMIT, KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE) {
+        it.putInt(KEY_SAVED_CHARGING_POWER_LIMIT, level).putBoolean(KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE, true)
+    }
 
     var savedDualScreenImePinMode: Int
         get() = getInt(KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE, -1)
@@ -245,15 +292,32 @@ class PanelPrefs(
         return deProvider()
     }
 
+    internal var tileOrderNormalizeCount: Int = 0
+        private set
+
     fun tileOrder(supported: Set<String>): TileOrderState = synchronized(lock) {
         val prefs = activeReadPrefsLocked()
+        val cached = tileOrderCacheState
+        if (cached != null &&
+            tileOrderCacheRevision == tileOrderRevision &&
+            tileOrderCachePrefs === prefs &&
+            tileOrderCacheSupported == supported
+        ) {
+            return@synchronized cached
+        }
+        tileOrderNormalizeCount++
         TileOrder.normalize(
             prefs.getString(KEY_QUICK_TILE_ORDER, null),
             prefs.getString(KEY_DISABLED_QUICK_TILES, null),
             prefs.getString(KEY_KNOWN_QUICK_TILES, null),
             supported,
             pageStartsCsv = prefs.getString(KEY_QUICK_TILE_PAGE_STARTS, null),
-        )
+        ).also { normalized ->
+            tileOrderCacheRevision = tileOrderRevision
+            tileOrderCachePrefs = prefs
+            tileOrderCacheSupported = supported.toSet()
+            tileOrderCacheState = normalized
+        }
     }
 
     fun updateTiles(supported: Set<String>, change: (TileOrderState) -> TileOrderState): TileOrderState =
@@ -270,6 +334,11 @@ class PanelPrefs(
         }
 
     private fun mutateLocked(vararg keys: String, applyOp: (SharedPreferences.Editor) -> Unit) = synchronized(lock) {
+        if (keys.any { it in TILE_ORDER_KEYS }) {
+            tileOrderRevision++
+            tileOrderCacheState = null
+        }
+        val bumpsUiRevision = !keys.all { it in SLIDER_PERSISTENCE_KEYS }
         if (isUserUnlocked()) {
             val ce = runCatching { ceProvider() }.getOrNull()
             if (ce != null) {
@@ -278,6 +347,7 @@ class PanelPrefs(
                 ce.edit().apply(applyOp).apply()
                 de.edit().apply(applyOp).apply()
                 _revision.value += 1
+                if (bumpsUiRevision) _uiRevision.value += 1
                 return@synchronized
             }
         }
@@ -291,10 +361,13 @@ class PanelPrefs(
             putStringSet(KEY_DE_DIRTY_KEYS, dirtyKeys)
         }.apply()
         _revision.value += 1
+        if (bumpsUiRevision) _uiRevision.value += 1
     }
 
     private fun mergeDirtyDeIntoCeLocked(ce: SharedPreferences, de: SharedPreferences) {
         if (!de.getBoolean(KEY_DE_DIRTY, false)) return
+        tileOrderRevision++
+        tileOrderCacheState = null
         val dirtyKeys = de.getStringSet(KEY_DE_DIRTY_KEYS, emptySet()).orEmpty()
         val deAll = de.all
         val ceEditor = ce.edit()
@@ -356,6 +429,18 @@ class PanelPrefs(
         private const val KEY_DE_DIRTY_KEYS = "__de_dirty_keys"
 
         private val INTERNAL_KEYS = setOf(KEY_DE_DIRTY, KEY_DE_DIRTY_KEYS)
+        private val TILE_ORDER_KEYS = setOf(
+            KEY_QUICK_TILE_ORDER,
+            KEY_DISABLED_QUICK_TILES,
+            KEY_KNOWN_QUICK_TILES,
+            KEY_QUICK_TILE_PAGE_STARTS,
+        )
+        // Persisted mirrors of slider state already emitted by ThorSystemControls.state.
+        private val SLIDER_PERSISTENCE_KEYS = setOf(
+            KEY_DUAL_BRIGHTNESS_ACTIVE,
+            KEY_DUAL_VOLUME_ACTIVE,
+            KEY_DUAL_VOLUME_PERCENT,
+        )
 
         const val KEY_QUICK_TILE_ORDER = "quick_tile_order"
         const val KEY_DISABLED_QUICK_TILES = "disabled_quick_tiles"
@@ -372,6 +457,8 @@ class PanelPrefs(
         const val KEY_SHOW_LED_BRIGHTNESS_SLIDER = "show_led_brightness_slider"
         const val KEY_SHOW_SWAP_SCREENS_BUTTON = "show_swap_screens_button"
         const val KEY_SWAP_STAY_APPS = "swap_stay_apps"
+        const val KEY_HOME_APP_TOP = "home_app_top"
+        const val KEY_HOME_APP_BOTTOM = "home_app_bottom"
         const val KEY_KEYBOARD_FOR_TEXT_FIELDS = "keyboard_for_text_fields"
         const val KEY_SHOW_EDIT_BUTTON = "show_edit_button"
         const val KEY_SHOW_TASKS_BUTTON = "show_tasks_button"

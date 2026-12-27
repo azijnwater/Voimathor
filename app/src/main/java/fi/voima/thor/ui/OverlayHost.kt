@@ -25,7 +25,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 
 /** Lifecycle for a ComposeView that lives in a WindowManager window instead of an Activity. */
-private class WindowOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
+internal class WindowOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
     private val registry = LifecycleRegistry(this)
     private val saved = SavedStateRegistryController.create(this)
     override val lifecycle: Lifecycle get() = registry

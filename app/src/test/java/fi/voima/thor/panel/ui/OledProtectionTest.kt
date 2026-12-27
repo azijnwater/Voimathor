@@ -44,10 +44,6 @@ class OledProtectionTest {
         assertEquals(60_000L, OledIdleAutoDim.IDLE_TIMEOUT_MS)
         assertEquals(0.70f, OledIdleAutoDim.DIM_SCRIM_ALPHA, 0.001f)
 
-        assertFalse(OledIdleAutoDim.shouldDim(lastInteractionMs = 1_000L, nowMs = 60_999L))
-        assertTrue(OledIdleAutoDim.shouldDim(lastInteractionMs = 1_000L, nowMs = 61_000L))
-        assertTrue(OledIdleAutoDim.shouldDim(lastInteractionMs = 1_000L, nowMs = 90_000L))
-
         assertEquals(15_000L, OledIdleAutoDim.remainingMs(lastInteractionMs = 10_000L, nowMs = 55_000L))
         assertEquals(0L, OledIdleAutoDim.remainingMs(lastInteractionMs = 10_000L, nowMs = 70_000L))
         assertEquals(0L, OledIdleAutoDim.remainingMs(lastInteractionMs = 10_000L, nowMs = 100_000L))

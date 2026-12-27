@@ -1,9 +1,14 @@
 package fi.voima.thor.core.settings
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.core.ButtonPress
+import fi.voima.thor.core.ShortcutAction
+import fi.voima.thor.core.ShortcutPick
 import fi.voima.thor.dual.Assistant
+import fi.voima.thor.dual.ControllerShortcuts
 import fi.voima.thor.lights.ChargingRule
 import fi.voima.thor.lights.Effect
 import fi.voima.thor.lights.InGameLights
@@ -39,6 +44,7 @@ import fi.voima.thor.power.store.OverlayPosition
 import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.Priority
 import fi.voima.thor.power.store.QuickMenuScope
+import fi.voima.thor.replay.CaptureShortcuts
 import fi.voima.thor.replay.ClipLength
 import fi.voima.thor.replay.ReplayAudio
 import fi.voima.thor.replay.ReplayPrefs
@@ -47,6 +53,7 @@ import fi.voima.thor.replay.ReplaySettings
 import fi.voima.thor.sleep.SleepHost
 import fi.voima.thor.sleep.SleepSettings
 import fi.voima.thor.sleep.VoimaSleep
+import fi.voima.thor.timeToGoWrong
 import fi.voima.thor.ui.setup.seedStarterPanelIfFresh
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.core.WifiDebugLog
@@ -54,6 +61,7 @@ import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.root.RootTransport
 import fi.voima.thor.update.UpdateChannel
 import fi.voima.thor.update.Updater
+import fi.voima.thor.waitUntil
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -83,7 +91,6 @@ class AppConfigResetAndBackupTest {
         ctx = ApplicationProvider.getApplicationContext()
         VoimaSettings.resetForTest()
         ReplaySettings.resetForTest()
-        AppConfigResetter.resetAll(ctx)
     }
 
     @Test
@@ -181,6 +188,43 @@ class AppConfigResetAndBackupTest {
 
         assertEquals(0, android.provider.Settings.System.getInt(ctx.contentResolver, "is_charging_separation", -1))
         assertEquals(18, android.provider.Settings.System.getInt(ctx.contentResolver, "charging_limit_power_limit", -1))
+        assertFalse("nothing left to give back", runtime.prefs.contains(PanelPrefs.KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE))
+        assertFalse(runtime.prefs.contains(PanelPrefs.KEY_SAVED_CHARGING_POWER_LIMIT))
+    }
+
+    @Test
+    fun resetAllKeepsTheChargingPowerLimitOwedWhileDirectPowerSupplyIsOn() {
+        val runtime = PanelRuntime.get(ctx)
+        val resolver = ctx.contentResolver
+        runtime.controls.setChargingSeparation(false)
+        android.provider.Settings.System.putInt(resolver, "charging_limit_power_limit", 18)
+        assertTrue(runtime.controls.setChargingSeparation(true))
+        assertEquals(0, android.provider.Settings.System.getInt(resolver, "charging_limit_power_limit", -1))
+
+        AppConfigResetter.resetAll(ctx)
+
+        assertEquals("the player turned it on", 1, android.provider.Settings.System.getInt(resolver, "is_charging_separation", -1))
+        assertTrue(runtime.controls.setChargingSeparation(false))
+        assertEquals(0, android.provider.Settings.System.getInt(resolver, "is_charging_separation", -1))
+        assertEquals(18, android.provider.Settings.System.getInt(resolver, "charging_limit_power_limit", -1))
+    }
+
+    /** The limit turned it on, the closed lid turned it off, and the charger was pulled: the level is still to be given back. */
+    @Test
+    fun resetAllRestoresTheChargingPowerLimitTheLidStillHolds() {
+        val runtime = PanelRuntime.get(ctx)
+        android.provider.Settings.System.putInt(ctx.contentResolver, "charging_limit_power_limit", 18)
+        android.provider.Settings.System.putInt(ctx.contentResolver, "is_charging_separation", 0)
+        runtime.controls.setChargingSeparation(true)
+        android.provider.Settings.System.putInt(ctx.contentResolver, "is_charging_separation", 0)
+        ctx.getSharedPreferences(fi.voima.thor.power.charge.ChargeLimiter.FILE, Context.MODE_PRIVATE).edit()
+            .putInt("cap", 80).putBoolean("release_after_lid", true).commit()
+
+        AppConfigResetter.resetAll(ctx)
+
+        assertEquals(0, android.provider.Settings.System.getInt(ctx.contentResolver, "is_charging_separation", -1))
+        assertEquals(18, android.provider.Settings.System.getInt(ctx.contentResolver, "charging_limit_power_limit", -1))
+        assertTrue(ctx.getSharedPreferences(fi.voima.thor.power.charge.ChargeLimiter.FILE, Context.MODE_PRIVATE).all.isEmpty())
     }
 
     @Test
@@ -311,8 +355,7 @@ class AppConfigResetAndBackupTest {
             null
         }
         fun awaitSent(vararg commands: String) {
-            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-            while (sent.size < commands.size && System.nanoTime() < end) Thread.sleep(10)
+            waitUntil("${commands.size} commands") { sent.size >= commands.size }
             assertEquals(commands.toList(), sent.toList())
         }
         try {
@@ -323,7 +366,7 @@ class AppConfigResetAndBackupTest {
             AppConfigBackup.importJson(ctx, backup)
             awaitSent(WifiDebugLog.CMD_STOP)
             AppConfigBackup.importJson(ctx, backup)
-            Thread.sleep(200)
+            timeToGoWrong(200)
             awaitSent(WifiDebugLog.CMD_STOP)
 
             AppConfigResetter.resetAll(ctx)
@@ -367,6 +410,72 @@ class AppConfigResetAndBackupTest {
         root.getJSONObject("power").put("customGpu", 0)
         assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, root.toString()))
         assertNull(VoimaPower.of(ctx).store.value.customLimits.gpuKhz)
+    }
+
+    /** A backup from a build where the quick menu had buttons of its own, next to one shortcut in the list. */
+    private fun backupWithTheQuickMenusOwnButtons(): String {
+        val root = JSONObject(AppConfigBackup.exportJson(ctx))
+        root.getJSONObject("power").put("quickMenu", true).put("shortcut", org.json.JSONArray(listOf(314, 315)))
+        root.getJSONObject("replay")
+            .put("shortcuts", org.json.JSONArray("""[{"id":1,"action":"SAVE_CLIP","buttons":[310,311]}]"""))
+        // Something to write in the step after power.
+        root.getJSONObject("sleep").put("wifiOff", !VoimaSleep.settings(ctx).value.wifiOff)
+        return root.toString()
+    }
+
+    private fun assertBothShortcutsAreThere() {
+        val list = ReplaySettings.get(ctx).value.shortcuts
+        assertEquals(ShortcutPick(ShortcutAction.QUICK_MENU), CaptureShortcuts.find(list, setOf(314, 315), ButtonPress.CLICK)?.action)
+        assertEquals(ShortcutPick(ShortcutAction.SAVE_CLIP), CaptureShortcuts.find(list, setOf(310, 311), ButtonPress.HOLD)?.action)
+        assertEquals(2, list.size)
+    }
+
+    private fun awaitTheMoveOutOfPower() =
+        waitUntil("the quick menu's buttons to leave power") { VoimaPower.of(ctx).store.value.shortcut.isEmpty() }
+
+    /** The buttons move into the shortcuts on another thread, here before the restore reaches Sleep. */
+    @Test
+    fun anOldBackupKeepsTheQuickMenusButtonsWhenTheyMoveDuringTheRestore() {
+        val json = backupWithTheQuickMenusOwnButtons()
+        ControllerShortcuts.installForTest(ctx, supported = false)
+        var moved = false
+        val sleepPrefs = ctx.getSharedPreferences("voima_sleep", Context.MODE_PRIVATE)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            if (!moved) awaitTheMoveOutOfPower()
+            moved = true
+        }
+        sleepPrefs.registerOnSharedPreferenceChangeListener(listener)
+        try {
+            assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, json))
+        } finally {
+            sleepPrefs.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+
+        assertTrue("the restore has to write Sleep after the move", moved)
+        assertBothShortcutsAreThere()
+    }
+
+    @Test
+    fun aRestoreCutOffHalfwayKeepsTheQuickMenusButtonsAndCanBeDoneAgain() {
+        val json = backupWithTheQuickMenusOwnButtons()
+        val sleepPrefs = ctx.getSharedPreferences("voima_sleep", Context.MODE_PRIVATE)
+        val cut = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> error("cut off") }
+        sleepPrefs.registerOnSharedPreferenceChangeListener(cut)
+        try {
+            assertTrue(runCatching { AppConfigBackup.importJson(ctx, json) }.isFailure)
+        } finally {
+            sleepPrefs.unregisterOnSharedPreferenceChangeListener(cut)
+        }
+
+        // The next start reads what was stored and moves the buttons.
+        ReplaySettings.resetForTest()
+        ControllerShortcuts.installForTest(ctx, supported = false)
+        awaitTheMoveOutOfPower()
+        assertBothShortcutsAreThere()
+
+        assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, json))
+        awaitTheMoveOutOfPower()
+        assertBothShortcutsAreThere()
     }
 
     private fun populateAllStores() {
@@ -434,6 +543,7 @@ class AppConfigResetAndBackupTest {
                 frameShare = FrameShare.HALF,
                 priority = Priority.BALANCED,
                 park = true,
+                wattLimit = 9,
                 customLimits = Limits(mapOf(0 to 1_400_000), 450_000),
                 customGovernor = CustomGovernor.POWER_SAVE,
                 selectedSetup = savedSetup.id,

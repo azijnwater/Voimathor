@@ -9,6 +9,7 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import fi.voima.thor.BuildConfig
 import fi.voima.thor.core.Thor
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -34,8 +36,9 @@ import java.io.File
 
 /**
  * Keeps Voimathor at the newest GitHub release of its [channel]. Every [TICK_MS] under the app's foreground service it
- * checks (when the app has just started, after a failure, and once a day). With auto-update on it downloads a newer
- * release and verifies it (size, SHA-256, package, version, signing key). It never installs on its own: a downloaded
+ * checks (when the app has just started, after a failure, and once a day; a start within a day after an answer of
+ * "nothing newer" skips it). With auto-update on it downloads a newer release, less and less often while that fails,
+ * and verifies it (size, SHA-256, package, version, signing key). It never installs on its own: a downloaded
  * release is [waiting] for the user's [install], asked in Voimathor's window or, when that is closed, by a
  * notification. Installing replaces the running app; Android then sends MY_PACKAGE_REPLACED and BootReceiver starts the
  * services again.
@@ -52,6 +55,7 @@ class Updater internal constructor(
     enabled: Boolean = !BuildConfig.DEBUG,
     private val device: UpdaterDevice = AndroidUpdaterDevice(app),
     val installed: Version = Version.parse(BuildConfig.VERSION_NAME) ?: Version(0, 0, 0),
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val dir = File(app.cacheDir, "updates")
@@ -87,8 +91,11 @@ class Updater internal constructor(
 
     private val _snooze = MutableStateFlow(prefs.getString(KEY_SNOOZE, null)?.let { Snooze(it, prefs.getLong(KEY_SNOOZE_UNTIL, 0)) })
 
-    /** The release waiting for the user's Install, or null. The window asks about it; so does the notification. */
-    val waiting: StateFlow<Release?> = combine(_state, _channel, _snooze) { s, c, z -> askFor(s, c, z, System.currentTimeMillis()) }
+    /**
+     * The release waiting for the user's Install, or null. The window asks about it; so does the notification. Kept
+     * during a check, which most often finds the same one.
+     */
+    val waiting: StateFlow<Release?> = combine(_state.filter { it != UpdateState.Checking }, _channel, _snooze) { s, c, z -> askFor(s, c, z, now()) }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     /** The [Release.key] the notification is posted for. */
@@ -105,6 +112,11 @@ class Updater internal constructor(
             }
         }
     }
+
+    /** The APK that didn't download, how many times in a row, and when the schedule may try it again. Used under [busy]. */
+    private var failedApk: ReleaseApk? = null
+    private var failures = 0
+    private var retryAtMs = 0L
 
     /** True while Voimathor's window is resumed; the notification is not posted then. */
     @Volatile var windowOpen = false
@@ -149,7 +161,12 @@ class Updater internal constructor(
     /** The Updates row's Check now. Skipped while a check, download or install runs. */
     fun checkNow() {
         if (off != null) return
-        scope.launch { exclusive { check() } }
+        scope.launch {
+            exclusive {
+                failedApk = null
+                check()
+            }
+        }
     }
 
     /**
@@ -157,11 +174,13 @@ class Updater internal constructor(
      */
     fun install(confirmedKey: String): Job? {
         if (off != null) return null
-        dismissNotice(confirmedKey)
         return scope.launch {
             exclusive(wait = true) {
                 // The notification can outlive the process: a fresh one has not checked yet.
                 if (_state.value.let { it is UpdateState.Idle || it is UpdateState.Failed }) check()
+                // Nothing is known, without a network for one: the notification stays, to try again.
+                if (_state.value is UpdateState.Failed) return@exclusive
+                dismissNotice(confirmedKey)
                 // A check may have replaced the offer while the dialog or notification was on screen.
                 val state = _state.value
                 val release = state.offered() ?: return@exclusive
@@ -180,9 +199,11 @@ class Updater internal constructor(
     /** Snooze the release shown, even if its notification outlived the process that checked for it. */
     fun later(key: String) {
         dismissNotice(key)
-        val snooze = Snooze(key, System.currentTimeMillis() + CHECK_INTERVAL_MS)
+        val snooze = Snooze(key, now() + CHECK_INTERVAL_MS)
         prefs.edit().putString(KEY_SNOOZE, snooze.key).putLong(KEY_SNOOZE_UNTIL, snooze.untilMs).apply()
         _snooze.value = snooze
+        // The notification is gone, so it may come back when the snooze ends.
+        if (posted == key) posted = null
     }
 
     /** Runs [block] alone. Without [wait] it is skipped while something else runs. */
@@ -201,43 +222,66 @@ class Updater internal constructor(
         }
     }
 
-    private suspend fun tick() {
+    internal suspend fun tick() {
+        // [waiting] doesn't see time pass: it is worked out again when the snooze goes.
+        if (_snooze.value?.holds(now()) == false) _snooze.value = null
         // Check when the app has just started, after a failure, and once a day.
         val s = _state.value
-        if (s is UpdateState.Idle || s is UpdateState.Failed || checkDue(System.currentTimeMillis(), prefs.getLong(KEY_LAST_CHECK, 0))) {
-            if (s !is UpdateState.Installing) check()
+        val due = checkDue(now(), prefs.getLong(KEY_LAST_CHECK, 0))
+        if (s is UpdateState.Idle && !due && prefs.getString(KEY_UP_TO_DATE, null) == upToDateKey(_channel.value)) {
+            _state.value = UpdateState.UpToDate
+        } else if (s is UpdateState.Idle || s is UpdateState.Failed || due) {
+            if (s !is UpdateState.Installing) check(keepOffer = true)
         }
         if (!_autoUpdate.value) return
         val available = (_state.value as? UpdateState.Available)?.release
-        if (available != null && available.key != prefs.getString(KEY_REJECTED, null)) fetch(available, confirmed = false)
+        if (available != null && available.key != prefs.getString(KEY_REJECTED, null)) {
+            if (available.apk == failedApk && SystemClock.elapsedRealtime() < retryAtMs) return
+            fetch(available, confirmed = false)
+        }
         notifyWhenIdle()
     }
 
     /** Posts the notification for what is waiting, once, at a moment that interrupts nothing. */
-    private fun notifyWhenIdle() {
-        val ask = askFor(_state.value, _channel.value, _snooze.value, System.currentTimeMillis()) ?: return
+    internal fun notifyWhenIdle() {
+        val ask = askFor(_state.value, _channel.value, _snooze.value, now()) ?: return
         if (ask.key == posted) return
-        if (!notifyNow(_autoUpdate.value, device.screenOn(), windowOpen, device.top())) return
+        // Check cheap conditions before device.top(), which queries the top screen through root.
+        if (!_autoUpdate.value || windowOpen || !device.screenOn()) return
+        if (!notifyNow(autoUpdate = true, screenOn = true, appWindowOpen = false, top = device.top())) return
         Log.i(TAG, "notify ${ask.key}")
         UpdateNotice.post(app, ask)
         posted = ask.key
     }
 
-    private fun check() {
+    /** Asks GitHub. With [keepOffer] a check that fails leaves the release that was offered before it. */
+    private fun check(keepOffer: Boolean = false) {
+        val before = _state.value
         _state.value = UpdateState.Checking
-        _state.value = try {
+        val found = try {
             val channel = _channel.value
             val newest = github.newest(channel)
             // The installed nightly's own release may carry a way back to Stable.
             val own = if (channel == UpdateChannel.STABLE && newest != null && newest.version < installed) ownRelease() else null
-            prefs.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
-            offer(installed, channel, newest, own, switchLater = prefs.getString(KEY_SWITCH_LATER, null) == installed.toString())
+            val answer = offer(installed, channel, newest, own, switchLater = prefs.getString(KEY_SWITCH_LATER, null) == installed.toString())
+            prefs.edit().putLong(KEY_LAST_CHECK, now())
+                .putString(KEY_UP_TO_DATE, if (answer == UpdateState.UpToDate) upToDateKey(channel) else null).apply()
+            answer
         } catch (f: UpdateFailure) {
             UpdateState.Failed(f.problem, f.detail)
         } catch (e: org.json.JSONException) {
             UpdateState.Failed(UpdateProblem.BAD_RELEASE, e.message)
         }
+        _state.value = when {
+            keepOffer && found is UpdateState.Failed && before.offered() != null -> before
+            // Downloaded and verified already.
+            found is UpdateState.Available && before is UpdateState.Ready && found.release.key == before.release.key &&
+                found.release.apk == before.release.apk && fileFor(found.release).isFile -> UpdateState.Ready(found.release)
+            else -> found
+        }
     }
+
+    private fun upToDateKey(channel: UpdateChannel) = "$installed ${channel.key}"
 
     /** The installed version's release, or null when it is missing or unreadable (then there is no way back). */
     private fun ownRelease(): Release? = try {
@@ -267,6 +311,7 @@ class Updater internal constructor(
                 }
             }
             verify(file, release)
+            failedApk = null
             if (!confirmed) _state.value = UpdateState.Ready(release)
             true
         } catch (f: UpdateFailure) {
@@ -275,6 +320,10 @@ class Updater internal constructor(
                 // Don't download a release that can never install again on every tick.
                 prefs.edit().putString(KEY_REJECTED, release.key).apply()
             }
+            // 15 minutes, 30, an hour and so on, up to a day.
+            failures = if (release.apk == failedApk) failures + 1 else 1
+            failedApk = release.apk
+            retryAtMs = SystemClock.elapsedRealtime() + (TICK_MS shl (failures - 1).coerceAtMost(7)).coerceAtMost(CHECK_INTERVAL_MS)
             _state.value = UpdateState.Failed(f.problem, f.detail)
             false
         } catch (_: SettingsFormatDiffers) {
@@ -330,8 +379,11 @@ class Updater internal constructor(
 
     private fun removeOldDownloads() {
         dir.listFiles()?.forEach { f ->
-            val v = Version.parse(f.name.removeSuffix(".part").removeSuffix(".apk").removeSuffix(STABLE_SUFFIX))
-            if (f.name.endsWith(".part") || v == null || v <= installed) f.delete()
+            val name = f.name.removeSuffix(".part").removeSuffix(".apk")
+            val v = Version.parse(name.removeSuffix(STABLE_SUFFIX))
+            // The way back to Stable is below the installed nightly, and is wanted as long as Stable is picked.
+            val wayBack = name.endsWith(STABLE_SUFFIX) && v != null && v < installed && _channel.value == UpdateChannel.STABLE
+            if (f.name.endsWith(".part") || v == null || v <= installed && !wayBack) f.delete()
         }
     }
 
@@ -342,6 +394,8 @@ class Updater internal constructor(
         private const val PREFS = "voima_update"
         private const val KEY_AUTO = "autoUpdate"
         private const val KEY_LAST_CHECK = "lastCheck"
+        /** The installed version and channel for which the last check found nothing newer. */
+        private const val KEY_UP_TO_DATE = "upToDate"
         private const val KEY_REJECTED = "rejectedVersion"
         private const val KEY_CHANNEL = "channel"
         private const val KEY_SNOOZE = "snoozed"

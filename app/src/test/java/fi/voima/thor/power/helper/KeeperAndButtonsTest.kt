@@ -14,6 +14,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 
+private const val TICK_MS = 100L
+
 class FanKeeperTest {
     private class Node(var duty: Int?, var state: String? = "1") : DutyNode {
         val writes = mutableListOf<Int>()
@@ -38,8 +40,8 @@ class FanKeeperTest {
     private val keeper = FanKeeper(node, 50_000, clock.now)
 
     private fun runFor(ms: Long) {
-        repeat((ms / FanKeeper.TICK_MS).toInt()) {
-            clock.ms += FanKeeper.TICK_MS
+        repeat((ms / TICK_MS).toInt()) {
+            clock.ms += TICK_MS
             keeper.tick()
         }
     }
@@ -84,11 +86,11 @@ class FanKeeperTest {
         keeper.target(25_000)
         assertTrue(node.writes.isEmpty())
         node.duty = 24_999
-        clock.ms += FanKeeper.TICK_MS
+        clock.ms += TICK_MS
         keeper.tick()
         assertEquals(25_000, node.duty)
         assertEquals(1, keeper.rewrites)
-        clock.ms += FanKeeper.TICK_MS
+        clock.ms += TICK_MS
         keeper.tick()
         assertEquals(1, keeper.rewrites)
     }
@@ -98,7 +100,7 @@ class FanKeeperTest {
         runFor(600)
         val mine = node.writes.last()
         node.duty = 25_000
-        clock.ms += FanKeeper.TICK_MS
+        clock.ms += TICK_MS
         keeper.tick()
         assertTrue(node.writes.last() <= mine + 2_500)
         assertTrue(node.writes.last() >= mine)
@@ -139,7 +141,7 @@ class FanKeeperTest {
         // Vendor fan service cuts state=0, duty=0 ~625ms after Power before ACTION_SCREEN_OFF arrives.
         node.state = "0"
         node.duty = 0
-        clock.ms += FanKeeper.TICK_MS
+        clock.ms += TICK_MS
         keeper.tick()
 
         assertEquals("1", node.state)
@@ -150,7 +152,7 @@ class FanKeeperTest {
 
         // Next tick sees state=1 and duty=50000 intact -> no redundant writes.
         node.log.clear()
-        clock.ms += FanKeeper.TICK_MS
+        clock.ms += TICK_MS
         keeper.tick()
         assertTrue(node.log.isEmpty())
         assertEquals(1, keeper.rewrites)
@@ -193,7 +195,7 @@ class FanKeeperTest {
         // Something switches the fan on: the guard switches it back off rather than holding state 1.
         node.state = "1"
         node.duty = 15_000
-        runFor(FanKeeper.TICK_MS)
+        runFor(TICK_MS)
         assertEquals(0, node.duty)
         assertEquals("0", node.state)
         assertEquals(listOf("duty=0", "state=0"), node.log)
@@ -209,7 +211,7 @@ class FanKeeperTest {
         assertEquals("1", node.state)
         // Once spinning, the 40 ms guard holds state 1 again.
         node.state = "0"
-        runFor(FanKeeper.TICK_MS)
+        runFor(TICK_MS)
         assertEquals("1", node.state)
     }
 

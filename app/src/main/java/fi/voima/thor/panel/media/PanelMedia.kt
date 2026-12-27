@@ -96,11 +96,15 @@ data class RemotePlayback(val name: String?, val volumePercent: Int?) {
 
 enum class MediaCommand { PREVIOUS, PLAY_PAUSE, NEXT, VOLUME_DOWN, VOLUME_UP }
 
-private fun MediaController.remotePlayback(metadata: MediaMetadata?): RemotePlayback? {
-    val info = playbackInfo ?: return null
-    if (info.playbackType != MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE) return null
-    val sessionExtras = extras
-    val playbackExtras = playbackState?.extras
+private fun remotePlayback(
+    info: MediaController.PlaybackInfo?,
+    metadata: MediaMetadata?,
+    playback: PlaybackState,
+    extras: Lazy<Bundle?>,
+): RemotePlayback? {
+    if (info?.playbackType != MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE) return null
+    val sessionExtras = extras.value
+    val playbackExtras = playback.extras
     val name = listOf("android.mediaRemoteDevice", "com.spotify.music.extras.TARGET_DEVICE").firstNotNullOfOrNull { key ->
         (metadata?.getText(key) ?: sessionExtras?.getCharSequence(key) ?: playbackExtras?.getCharSequence(key))?.toString()?.trim()?.ifEmpty { null }
     }
@@ -119,8 +123,8 @@ internal class PanelMedia(
 ) : MediaSessionManager.OnActiveSessionsChangedListener {
     private val manager = context.getSystemService(MediaSessionManager::class.java)
     private val component = ComponentName(context, MediaAccess::class.java)
-    private var controllers = emptyList<MediaController>()
-    private var current: MediaController? = null
+    private var players = emptyList<Player>()
+    private var current: Player? = null
     var track by mutableStateOf<MediaTrack?>(null)
         private set
     private val main = Handler(Looper.getMainLooper())
@@ -140,11 +144,53 @@ internal class PanelMedia(
 
     private data class TrackKey(val session: MediaSession.Token, val id: String?, val title: String, val artist: String)
 
-    private val callback = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: MediaMetadata?) = refresh(metadataChanged = true)
-        override fun onPlaybackStateChanged(state: PlaybackState?) = refresh()
-        override fun onAudioInfoChanged(info: MediaController.PlaybackInfo) = refresh()
-        override fun onExtrasChanged(extras: Bundle?) = refresh()
+    /**
+     * A session and what it said last. Each read asks the system on the main thread, so a value is read once, when it is
+     * first needed, and then comes with its change.
+     */
+    private inner class Player(val controller: MediaController) : MediaController.Callback() {
+        var state: PlaybackState? = null
+            private set
+        var metadata: Lazy<MediaMetadata?> = readMetadata()
+            private set
+        var info: Lazy<MediaController.PlaybackInfo?> = lazy { controller.playbackInfo }
+            private set
+        var extras: Lazy<Bundle?> = lazy { controller.extras }
+            private set
+
+        private fun readMetadata(): Lazy<MediaMetadata?> = lazy { controller.metadata }
+
+        fun follow() {
+            controller.registerCallback(this)
+            // After registering, so no change falls in between.
+            state = controller.playbackState
+        }
+
+        /** Metadata can hold a large cover, so only the player on the island keeps it. */
+        fun dropMetadata() {
+            if (metadata.isInitialized()) metadata = readMetadata()
+        }
+
+        override fun onMetadataChanged(new: MediaMetadata?) {
+            metadata = lazyOf(new)
+            refresh(newMetadata = this)
+        }
+
+        override fun onPlaybackStateChanged(new: PlaybackState?) {
+            state = new
+            refresh()
+        }
+
+        override fun onAudioInfoChanged(new: MediaController.PlaybackInfo) {
+            info = lazyOf(new)
+            refresh()
+        }
+
+        override fun onExtrasChanged(new: Bundle?) {
+            extras = lazyOf(new)
+            refresh()
+        }
+
         override fun onSessionDestroyed() = reload()
     }
 
@@ -185,28 +231,32 @@ internal class PanelMedia(
     }
 
     override fun onActiveSessionsChanged(controllers: List<MediaController>?) {
-        this.controllers.forEach { it.unregisterCallback(callback) }
-        this.controllers = controllers.orEmpty()
-        this.controllers.forEach { it.registerCallback(callback) }
+        val before = players
+        players = controllers.orEmpty().map { new ->
+            before.firstOrNull { it.controller.sessionToken == new.sessionToken } ?: Player(new).also { it.follow() }
+        }
+        (before - players.toSet()).forEach { it.controller.unregisterCallback(it) }
         refresh()
     }
 
-    private fun refresh(metadataChanged: Boolean = false) {
-        val controller = selectSession(
-            items = controllers,
+    private fun refresh(newMetadata: Player? = null) {
+        val player = selectSession(
+            items = players,
             current = current,
-            stateOf = { it.playbackState?.state },
-            sameSession = { a, b -> a.sessionToken == b.sessionToken },
+            stateOf = { it.state?.state },
+            sameSession = { a, b -> a === b },
         )
-        current = controller
-        val playback = controller?.playbackState
-        if (controller == null || playback == null) {
+        current = player
+        players.forEach { if (it !== player) it.dropMetadata() }
+        val playback = player?.state
+        if (player == null || playback == null) {
             // Some players pass through a stopped or paused state between tracks; hide only if it lasts.
             if (track != null && !main.hasCallbacks(hide)) main.postDelayed(hide, HIDE_DELAY_MS)
             return
         }
         main.removeCallbacks(hide)
-        val metadata = controller.metadata
+        val controller = player.controller
+        val metadata = player.metadata.value
         val description = metadata?.description
         val title = description?.title?.toString().orEmpty()
         val artist = description?.subtitle?.toString().orEmpty()
@@ -222,7 +272,7 @@ internal class PanelMedia(
             title = title.ifBlank { previous?.title ?: str(R.string.media) },
             artist = if (title.isBlank()) previous?.artist.orEmpty() else artist,
             playerPackage = playerPackage,
-            remote = controller.remotePlayback(metadata),
+            remote = remotePlayback(player.info.value, metadata, playback, player.extras),
             sessionToken = controller.sessionToken,
             art = previous?.art,
             loadingArt = previous?.loadingArt ?: true,
@@ -245,7 +295,7 @@ internal class PanelMedia(
             else -> TrackKey(controller.sessionToken, id, title, artist)
         }
         if (metadata != null || last == null) {
-            artwork.update(key, metadata ?: MediaMetadata.Builder().build(), metadataChanged)
+            artwork.update(key, metadata ?: MediaMetadata.Builder().build(), metadataChanged = newMetadata === player)
         }
     }
 
@@ -281,7 +331,7 @@ internal class PanelMedia(
     }
 
     fun command(command: MediaCommand) {
-        val controller = current ?: return
+        val controller = current?.controller ?: return
         val controls = controller.transportControls
         when (command) {
             MediaCommand.VOLUME_DOWN, MediaCommand.VOLUME_UP -> {

@@ -1,0 +1,8 @@
+{
+  "format": "voimathor-shared-setups",
+  "version": 1,
+  "setups": [
+    { "id": "aurora-sliders", "kind": "panel", "version": 1, "name": "Aurora sliders", "by": "Sample player" },
+    { "id": "fast-game", "kind": "game", "version": 1, "name": "A kind this version doesn't know", "by": "Sample player" }
+  ]
+}

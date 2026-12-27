@@ -2,15 +2,22 @@ package fi.voima.thor.panel.model
 
 import fi.voima.thor.core.ButtonPress
 import fi.voima.thor.power.device.InputDeviceList
+import fi.voima.thor.power.games.Banner
 
 /** One shortcut as the gate sees it: the buttons, how they are pressed, and [ms], a hold's length or two presses' gap. */
 data class GateShortcut(val codes: Set<Int>, val press: ButtonPress, val ms: Long)
 
 /**
  * What the gate goes by. With [homeNeedsTwo] the Thor itself goes home only on two presses, so one press that no shortcut
- * uses would do nothing anyway.
+ * uses would do nothing anyway. With [homePicked] the player picked a Home app for a screen, so the app answers Home.
  */
-data class GateRules(val shortcuts: List<GateShortcut> = emptyList(), val homeNeedsTwo: Boolean = false, val recording: Boolean = false) {
+data class GateRules(
+    val shortcuts: List<GateShortcut> = emptyList(),
+    val homeNeedsTwo: Boolean = false,
+    val recording: Boolean = false,
+    val homePicked: Boolean = false,
+) {
+    internal val homeInShortcut = shortcuts.any { ButtonGate.HOME in it.codes }
     internal val combinations = shortcuts.map { it.codes }.filter { it.size > 1 }
 
     internal fun alone(code: Int, press: ButtonPress) = shortcuts.firstOrNull { it.press == press && it.codes.size == 1 && code in it.codes }
@@ -32,6 +39,8 @@ data class GateRules(val shortcuts: List<GateShortcut> = emptyList(), val homeNe
  * - One to press twice reaches the game the first time, so it has no delay there. Home waits for the second press.
  * - Select, Start and Home can begin a combination: they are kept until it is clear that they don't. The other buttons of a
  *   combination are held in games all the time, so they always go through at once.
+ * - With a Home app picked and no shortcut on Home, the press itself goes home. Where the Thor wants two presses it gets the
+ *   first one, and says so, and the second goes home.
  *
  * The press and the release get the same answer: with only the release kept, the button would stay down for everything that
  * reads the gamepad. Every press of a heard button also goes to [report], which times the shortcuts.
@@ -40,6 +49,8 @@ class ButtonGate(private val now: () -> Long, private val later: (Long, Runnable
     private class Down(val code: Int, val at: Long, val kept: Boolean, val reported: Boolean, var claimed: Boolean) {
         /** The game was told after all, so it must be told of the release too. */
         var passed = false
+        /** The second press of Home, where one does nothing. */
+        var homeAgain = false
     }
 
     @Volatile var rules = GateRules()
@@ -47,10 +58,15 @@ class ButtonGate(private val now: () -> Long, private val later: (Long, Runnable
     /** Gives the game a kept press or release. With [soon] another press waits for it, which must not arrive first. */
     @Volatile var pass: (code: Int, down: Boolean, soon: Boolean) -> Unit = { _, _, _ -> }
     @Volatile var goHome: () -> Unit = {}
+    /** Home needs a second press, within [HOME_AGAIN_MS]. */
+    @Volatile var askAgain: () -> Unit = {}
 
     private val downs = LinkedHashMap<Int, Down>()
     private val tappedAt = HashMap<Int, Long>()
+    private var homeAt: Long? = null
     private val homeWait = Runnable { goHome() }
+    /** When a press of Home was let go that needs a second one. */
+    private var homeOnceAt: Long? = null
 
     /** True when the system must not get this press. [closesPanel]: it closes the panel, and does nothing else. */
     @Synchronized fun down(code: Int, closesPanel: Boolean = false): Boolean {
@@ -70,7 +86,9 @@ class ButtonGate(private val now: () -> Long, private val later: (Long, Runnable
         val starts = code in STARTERS && r.combinations.any { code in it }
         val click = r.alone(code, ButtonPress.CLICK) != null
         val hold = r.alone(code, ButtonPress.HOLD) != null
-        val claimed = closesPanel || r.recording || second || complete || click
+        val opensHome = code == HOME && !closesPanel && opensHome(r)
+        if (opensHome) goHome()
+        val claimed = closesPanel || r.recording || second || complete || click || opensHome
         val kept = claimed || when {
             code == HOME -> starts || hold || r.alone(code, ButtonPress.TWICE) != null
             others.isEmpty() || larger -> starts || hold
@@ -78,6 +96,10 @@ class ButtonGate(private val now: () -> Long, private val later: (Long, Runnable
         }
         val down = Down(code, now(), kept, reported, claimed)
         downs[code] = down
+        if (code == HOME) {
+            down.homeAgain = homeOnceAt?.let { now() - it <= HOME_AGAIN_MS } == true
+            homeOnceAt = null
+        }
         // Some games want Start or Select held.
         if (kept && !claimed && !hold && code != HOME) later(GIVE_BACK_MS, Runnable { stillDown(down) })
         return kept
@@ -100,6 +122,10 @@ class ButtonGate(private val now: () -> Long, private val later: (Long, Runnable
                 pass(code, true, false)
                 later(PASSED_TAP_MS, Runnable { pass(code, false, false) })
             }
+            twice == null && r.homeNeedsTwo && !d.homeAgain -> {
+                homeOnceAt = now()
+                askAgain()
+            }
             twice == null || lasted > TAP_MS && !r.homeNeedsTwo -> goHome()
             !r.homeNeedsTwo -> later(twice.ms, homeWait)
         }
@@ -114,6 +140,17 @@ class ButtonGate(private val now: () -> Long, private val later: (Long, Runnable
         downs.values.filter { it.passed }.forEach { pass(it.code, false, false) }
         downs.clear()
         tappedAt.clear()
+        homeAt = null
+        homeOnceAt = null
+    }
+
+    private fun opensHome(r: GateRules): Boolean {
+        if (!r.homePicked || r.homeInShortcut || r.recording) return false
+        if (!r.homeNeedsTwo) return true
+        val before = homeAt
+        // Also after the second: the Thor still waits for one, and would go to its own home on a third.
+        homeAt = now()
+        return before != null && now() - before <= HOME_AGAIN_MS
     }
 
     private fun isSecond(r: GateRules, code: Int): Boolean {
@@ -148,6 +185,9 @@ class ButtonGate(private val now: () -> Long, private val later: (Long, Runnable
 
         /** The longest the first of two presses may last. */
         const val TAP_MS = 300L
+
+        /** How soon the second press of Home must follow: while the message asks for it. The Thor itself takes two that are a second apart. */
+        const val HOME_AGAIN_MS = Banner.SHOW_MS
 
         /** A button kept for a combination is given to the game after this long. */
         const val GIVE_BACK_MS = 250L

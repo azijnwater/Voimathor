@@ -16,19 +16,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -51,7 +47,6 @@ private val PANEL_H = 468.dp
  * never takes the live panel's page requests. [island] opens the media island on setup's sample track, and
  * [height] shows only the panel's top part, in the panel's own dp.
  */
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun PanelPreview(
     width: Dp = 290.dp,
@@ -67,7 +62,6 @@ internal fun PanelPreview(
         uiState.copy(
             wallpaperVersion = 0,
             activeTab = 1,
-            focusable = false,
             activeDialog = null,
             pageRequest = null,
             initialQuickTogglePage = page ?: uiState.initialQuickTogglePage,
@@ -86,13 +80,8 @@ internal fun PanelPreview(
                 drawCircle(muted, size.width * 0.55f, Offset(size.width, size.height))
             }
         }
-        // A picture holds no focus targets, so D-pad search passes over it to the next real element. Its own
-        // focusables are off (focusable = false) and its clickables see touch mode, which keeps them unfocusable.
         Box(Modifier.panelAt(width, height)) {
-            CompositionLocalProvider(
-                LocalTextStyle provides remember { Typography().bodyLarge },
-                LocalInputModeManager provides TouchOnly,
-            ) {
+            CompositionLocalProvider(LocalTextStyle provides remember { Typography().bodyLarge }) {
                 // A whole panel is the heaviest thing on its page, so the page comes first and this a frame later. The size
                 // is fixed above, so nothing moves.
                 var ready by remember { mutableStateOf(false) }
@@ -134,24 +123,13 @@ internal fun EditablePanel(width: Dp) {
     val uiState by runtime.uiState.collectAsState()
     val callbacks = remember(runtime) { runtime.callbacks.copy(onEditDone = null) }
     Box(Modifier.clip(RoundedCornerShape(14.dp)).panelAt(width)) {
-        CompositionLocalProvider(
-            LocalTextStyle provides remember { Typography().bodyLarge },
-            LocalInputModeManager provides TouchOnly,
-        ) {
+        CompositionLocalProvider(LocalTextStyle provides remember { Typography().bodyLarge }) {
             ThorPanelScreen(
                 state = uiState.copy(
-                    wallpaperVersion = 0, focusable = false, activeDialog = null, oledPixelShift = false, oledIdleAutoDim = false,
+                    wallpaperVersion = 0, activeDialog = null, oledPixelShift = false, oledIdleAutoDim = false,
                 ),
                 callbacks = callbacks,
             )
         }
     }
-}
-
-/** Keeps clickables in the preview unfocusable: they only take focus outside touch mode. */
-private object TouchOnly : InputModeManager {
-    override val inputMode: InputMode = InputMode.Touch
-
-    @ExperimentalComposeUiApi
-    override fun requestInputMode(inputMode: InputMode): Boolean = false
 }

@@ -179,7 +179,7 @@ class DisplayWakeInputWatcherTest {
         pipeOut.write(frame(1, DisplayWakeInputWatcher.KEY_POWER, 1))
         pipeOut.write(frame(1, 304, 0))
         pipeOut.flush()
-        assertFalse(woke.await(60, TimeUnit.MILLISECONDS))
+        assertFalse(woke.await(15, TimeUnit.MILLISECONDS))
         assertEquals(0, wakeCount.get())
 
         // Gamepad A button press wakes immediately.

@@ -10,6 +10,7 @@ import fi.voima.thor.panel.host.PowerPanelContract
 import fi.voima.thor.panel.host.ReplayPanelContract
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.root.screenshotSavedText
+import fi.voima.thor.waitUntil
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -47,11 +48,7 @@ class PanelLanguageTest {
 
     /** Part of the panel's state is built on background threads. */
     private fun assertNamed(runtime: PanelRuntime) {
-        val end = System.nanoTime() + 5_000_000_000
-        while (shown(runtime) != expected(runtime) && System.nanoTime() < end) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(10)
-        }
+        runCatching { waitUntil("the names", between = shadowOf(Looper.getMainLooper())::idle) { shown(runtime) == expected(runtime) } }
         assertEquals(expected(runtime), shown(runtime))
     }
 

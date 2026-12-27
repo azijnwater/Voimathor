@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +59,10 @@ fun SetupCompanionScreen(
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier.fillMaxSize()) {
-        state.kind.scene?.let { SetupScenery(rememberSceneChange(it, state.stepIndex), Voima.Dark, Modifier.fillMaxSize()) }
+        state.kind.scene?.let {
+            val light = skyFrom(Color(state.stickLeftArgb), Color(state.stickRightArgb), state.stickBrightness)
+            SetupScenery(rememberSceneChange(it, state.stepIndex), Voima.Dark, Modifier.fillMaxSize(), light.takeIf { state.kind == SetupCompanionKind.LIGHTS })
+        }
         AnimatedContent(
             targetState = state,
             contentKey = { it.kind },
@@ -87,7 +89,7 @@ fun SetupCompanionScreen(
 }
 
 /** What Voima does on a step. A new [cue] starts the movement again. */
-private data class SealAct(val mood: SealMood, val cue: Any? = null, val left: Color = Color.Transparent, val right: Color = Color.Transparent)
+private data class SealAct(val mood: SealMood, val cue: Any? = null, val left: Color = Color.Transparent, val right: Color = Color.Transparent, val wear: SealWear? = null)
 
 /** Voima in its one place on this screen, or on the way to or from there. */
 @Composable
@@ -104,7 +106,7 @@ private fun SettledSeal(state: SetupCompanionState, modifier: Modifier) {
         SetupCompanionKind.SLEEP -> SealAct(if (state.sleepEnabled) SealMood.SLEEPY else SealMood.PATIENT)
         SetupCompanionKind.FINISH -> SealAct(SealMood.CHEERING)
         else -> SealAct(SealMood.WAVING)
-    }
+    }.copy(wear = state.kind.scene?.wear)
     // It leaves in the pose it had, and takes the new one out of sight.
     val leaving by remember { derivedStateOf { SealStage.flight?.leaving == true } }
     val here by remember { derivedStateOf { SealStage.flight.let { it == null || it.height != null } } }
@@ -112,21 +114,19 @@ private fun SettledSeal(state: SetupCompanionState, modifier: Modifier) {
     if (!leaving) last[0] = act
     val shown = last[0]
     if (!here) return
-    key(shown.cue) {
-        SealCompanion(
-            shown.mood,
-            modifier.padding(top = SEAL_TOP.dp).graphicsLayer {
-                val height = SealStage.flight?.height ?: 0f
-                // Below its place Voima squashes instead of sinking.
-                translationY = -height.coerceAtLeast(0f) * (SEAL_TOP + SEAL + 30).dp.toPx()
-                val squash = (-height).coerceIn(0f, 0.3f)
-                scaleX = 1f + squash
-                scaleY = 1f - squash
-                transformOrigin = TransformOrigin(0.5f, 0.84f)
-            },
-            size = SEAL.dp, glowLeft = shown.left, glowRight = shown.right,
-        )
-    }
+    SealCompanion(
+        shown.mood,
+        modifier.padding(top = SEAL_TOP.dp).graphicsLayer {
+            val height = SealStage.flight?.height ?: 0f
+            // Below its place Voima squashes instead of sinking.
+            translationY = -height.coerceAtLeast(0f) * (SEAL_TOP + SEAL + 30).dp.toPx()
+            val squash = (-height).coerceIn(0f, 0.3f)
+            scaleX = 1f + squash
+            scaleY = 1f - squash
+            transformOrigin = TransformOrigin(0.5f, 0.84f)
+        },
+        size = SEAL.dp, glowLeft = shown.left, glowRight = shown.right, wear = shown.wear, alive = true, cue = shown.cue,
+    )
 }
 
 private const val SEAL = 260
@@ -134,6 +134,12 @@ private const val SEAL = 260
 /** Dim sticks still show their colour here; at 0 % they are out. */
 private fun glow(brightness: Float) = if (brightness <= 0f) 0f else brightness.coerceIn(0.15f, 1f)
 private const val SEAL_TOP = 104
+
+/** The northern lights in the colours of the sticks. With the sticks dim or off there is still a sky. */
+internal fun skyFrom(left: Color, right: Color, brightness: Float): Pair<Color, Color> {
+    val alpha = 0.45f + 0.55f * brightness.coerceIn(0f, 1f)
+    return left.copy(alpha = alpha) to right.copy(alpha = alpha)
+}
 
 /** What a step says, under Voima. */
 @Composable

@@ -34,9 +34,14 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.VoimaCore
+import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.power.store.FrameShare
+import fi.voima.thor.power.store.GameMode
+import fi.voima.thor.power.store.GameSettings
+import fi.voima.thor.power.store.Priority
 import fi.voima.thor.power.store.QuickMenuScope
 import fi.voima.thor.ui.AppNav
 import fi.voima.thor.ui.AppRoute
@@ -71,6 +76,7 @@ class PowerNavigationUiTest {
     private val core get() = VoimaPower.of(ctx)
     private val settings get() = core.state.value.settings
     private val game = InstalledApp("com.example.game", "Example Game")
+    private val limitLine = "Not while charging. Some games can still use more."
 
     @After fun tearDown() {
         core.deleteAllSetups()
@@ -146,6 +152,39 @@ class PowerNavigationUiTest {
         }
     }
 
+    /** Off is the top of the slider: one step left is the highest limit, and going right from there is Off again. */
+    @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-369dpi")
+    @Test fun thePowerLimitStepsDownFromOff() {
+        fi.voima.thor.core.settings.VoimaSettings.get(ctx).update { it.copy(advancedSettings = true) }
+        rule.setContent { VoimaTheme { AppShell(VoimaCore.get(LocalContext.current), start = Dest.POWER) {} } }
+        fun row() = rule.onNode(hasText("Power limit") and hasClickAction())
+        row().performScrollTo().requestFocus()
+        rule.onNodeWithText(limitLine).assertDoesNotExist()
+        row().performKeyInput { pressKey(Key.DirectionLeft) }
+        rule.onNodeWithText("15 W").assertExists()
+        rule.onNodeWithText(limitLine).assertExists()
+        rule.waitUntil(3000) { settings.wattLimit == 15 }
+        row().performKeyInput { pressKey(Key.DirectionRight) }
+        rule.waitUntil(3000) { settings.wattLimit == 0 }
+        rule.onNodeWithText(limitLine).assertDoesNotExist()
+    }
+
+    /** A game's limit says when it doesn't hold, as the global one does. */
+    @Test fun aGamesPowerLimitSaysWhenItDoesNotHold() {
+        rule.setContent {
+            VoimaTheme {
+                val st by core.state.collectAsStateWithLifecycle()
+                Column(Modifier.verticalScroll(rememberScrollState())) { GameEditor(core, st, game, GameSettings(game.packageName, wattLimit = 6)) {} }
+            }
+        }
+        rule.onNodeWithText(limitLine).assertExists()
+        click("Power limit")
+        // The list under the row; Rest the fastest core above it can have an Off too.
+        rule.onAllNodesWithText("Off").onLast().performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText(limitLine).assertDoesNotExist()
+    }
+
     /** Every inherited choice names the global value it follows now. */
     @Test fun inheritedChoicesNameTheGlobalValue() {
         rule.setContent {
@@ -157,6 +196,50 @@ class PowerNavigationUiTest {
         rule.onNodeWithText("Use global (Auto)").assertExists()
         rule.onNodeWithText("Use global (${if (settings.overlay) "Show" else "Hide"})").assertExists()
         assertTrue(rule.onAllNodesWithText("Use global (", substring = true).fetchSemanticsNodes().size >= 3)
+    }
+
+    /** Shows the editor with a global mode that hides the target, the parking and the priority. */
+    private fun editInMax(existing: GameSettings?) {
+        core.setMode(PowerMode.MAX)
+        rule.waitUntil(3000) { settings.mode == PowerMode.MAX }
+        rule.setContent {
+            VoimaTheme {
+                val st by core.state.collectAsStateWithLifecycle()
+                Column(Modifier.verticalScroll(rememberScrollState())) { GameEditor(core, st, game, existing) {} }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("Target fps").assertDoesNotExist()
+    }
+
+    @Test fun aGameIsAddedWhileTheGlobalModeIsNotAuto() {
+        editInMax(null)
+        click("Save")
+        rule.waitUntil(3000) { game.packageName in settings.games }
+    }
+
+    /** The global mode can go back to Auto at any time, and the game then needs what it had. */
+    @Test fun savingAGameKeepsWhatTheGlobalModeHides() {
+        val before = GameSettings(game.packageName, fan = FanMode.QUIET, share = FrameShare.HALF, park = false, priority = Priority.SMOOTH, wattLimit = 8)
+        core.saveGame(before)
+        rule.waitUntil(3000) { settings.games[game.packageName] == before }
+        editInMax(before)
+        click("Show")
+        click("Save")
+        rule.waitUntil(3000) { settings.games[game.packageName]?.overlay == true }
+        assertEquals(before.copy(overlay = true), settings.games[game.packageName])
+    }
+
+    /** A game with a mode of its own that has no target doesn't get one. */
+    @Test fun aGameWithItsOwnModeStoresNoTarget() {
+        val max = GameSettings(game.packageName, mode = GameMode.Of(PowerMode.MAX))
+        core.saveGame(max)
+        rule.waitUntil(3000) { settings.games[game.packageName] == max }
+        editInMax(max)
+        click("Show")
+        click("Save")
+        rule.waitUntil(3000) { settings.games[game.packageName]?.overlay == true }
+        assertEquals(max.copy(overlay = true), settings.games[game.packageName])
     }
 
     /** With larger text the three answers no longer fit beside each other; the last one goes to a line of its own. */

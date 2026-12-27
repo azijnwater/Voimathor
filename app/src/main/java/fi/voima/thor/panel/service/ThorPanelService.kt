@@ -26,12 +26,11 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
-import android.util.Log
 import android.view.ViewConfiguration
 import androidx.core.app.NotificationCompat
 import fi.voima.thor.R
-import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
+import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.panel.keyboard.KeyboardHost
 import fi.voima.thor.ui.MainActivity
 import fi.voima.thor.panel.controls.MappingServiceBinder
@@ -50,9 +49,12 @@ import fi.voima.thor.panel.overlay.PanelOverlayHost
 import fi.voima.thor.panel.overlay.attachPreferringPrivilegedType
 import fi.voima.thor.power.overlay.Notices
 import fi.voima.thor.power.overlay.PrivilegedAttach
+import fi.voima.thor.panel.overlay.ExtraDim
+import fi.voima.thor.panel.overlay.ExtraDimHost
 import fi.voima.thor.panel.overlay.ScreenBlankingHost
 import fi.voima.thor.panel.root.ScreenRecordQueryResult
 import fi.voima.thor.panel.root.ScreenRecordState
+import fi.voima.thor.replay.Replay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -63,9 +65,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -118,6 +122,7 @@ class ThorPanelService : Service() {
     private lateinit var runtime: PanelRuntime
     private lateinit var overlayHost: PanelOverlayHost
     private lateinit var blankingHost: ScreenBlankingHost
+    private lateinit var dimHost: ExtraDimHost
     private var keyboard: KeyboardHost? = null
     private var mappingBinder: MappingServiceBinder? = null
 
@@ -188,6 +193,11 @@ class ThorPanelService : Service() {
             isTouchLocked = { runtime.controls.state.value.touchLock },
             onWokenByKey = { wakePress.wokenByKey(SystemClock.elapsedRealtime()) },
         )
+        dimHost = ExtraDimHost(
+            context = applicationContext,
+            installSession = { runtime.bridge.installWindowSessionProxy() },
+            onFailed = { runtime.controls.extraDimFailed() },
+        )
         runtime.bridge.installWindowSessionProxy()
         Notices.attachPanel(
             context = applicationContext,
@@ -227,7 +237,7 @@ class ThorPanelService : Service() {
         runtime.onRequestKeyboard = { keyboard?.toggle() }
 
         runtime.onRequestDismissOverlay = { immediate ->
-            hideOverlay(immediate = immediate)
+            if (immediate) hideOverlay(immediate = true) else closePanel()
         }
         runtime.onRequestReshowOverlay = { tab ->
             showOverlay(forcedTab = tab, immediate = true)
@@ -392,10 +402,10 @@ class ThorPanelService : Service() {
                 }
             }
             PanelServiceAction.TOGGLE_OVERLAY -> toggleOverlay()
-            PanelServiceAction.SHOW_OVERLAY -> showOverlay(forcedTab = null)
-            PanelServiceAction.SHOW_MODE -> showOverlay(forcedTab = 0)
-            PanelServiceAction.SHOW_SETTINGS -> showOverlay(forcedTab = 1)
-            PanelServiceAction.HIDE_OVERLAY -> hideOverlay(immediate = false)
+            PanelServiceAction.SHOW_OVERLAY -> openPanel(forcedTab = null)
+            PanelServiceAction.SHOW_MODE -> openPanel(forcedTab = 0)
+            PanelServiceAction.SHOW_SETTINGS -> openPanel(forcedTab = 1)
+            PanelServiceAction.HIDE_OVERLAY -> closePanel()
             PanelServiceAction.STOP_SCREEN_RECORD -> stopScreenRecord("user")
             PanelServiceAction.HARDWARE_KEY -> {
                 val actionDown = intent?.getBooleanExtra(EXTRA_KEY_ACTION_DOWN, false) ?: false
@@ -434,6 +444,8 @@ class ThorPanelService : Service() {
         postWakeStockCheckJob?.cancel()
 
         if (::runtime.isInitialized) {
+            // The runtime outlives the service, and the next one must not start dimmed.
+            runtime.controls.setExtraDim(false)
             runtime.prefs.writeAsync { runtime.bridge.watchExternalBrightness(null) }
             runtime.onRequestDismissOverlay = null
             runtime.onRequestReshowOverlay = null
@@ -461,7 +473,9 @@ class ThorPanelService : Service() {
         }
         if (::blankingHost.isInitialized) {
             blankingHost.releaseAll()
+            Replay.onTopScreenCovered(false)
         }
+        if (::dimHost.isInitialized) dimHost.release()
         Notices.detachPanel()
         if (::serviceScope.isInitialized) {
             serviceScope.cancel()
@@ -475,9 +489,24 @@ class ThorPanelService : Service() {
 
     /** False when it should have opened and the lock screen is on. */
     private fun toggleOverlay(): Boolean {
-        if (!overlayHost.isShowing) return showOverlay(forcedTab = null)
-        hideOverlay(immediate = false)
+        if (!panelOpen) return openPanel(forcedTab = null)
+        closePanel()
         return true
+    }
+
+    /** Whether the player's panel is what the bottom screen shows, and not setup's part. */
+    private val panelOpen: Boolean
+        get() = overlayHost.staysOpen && (!runtime.setupHasBottom || runtime.panelOverSetup.value)
+
+    /** As [showOverlay], but over setup's part of the bottom screen when that is up. */
+    private fun openPanel(forcedTab: Int?): Boolean {
+        if (!runtime.setupHasBottom || !overlayHost.staysOpen || runtime.controls.isLockScreenOn()) return showOverlay(forcedTab)
+        runtime.showPanelOverSetup(true, forcedTab)
+        return true
+    }
+
+    private fun closePanel() {
+        if (runtime.setupHasBottom && overlayHost.staysOpen) runtime.showPanelOverSetup(false) else hideOverlay(immediate = false)
     }
 
     /**
@@ -489,7 +518,7 @@ class ThorPanelService : Service() {
             hideOverlay(immediate = true)
             return false
         }
-        keyboard?.close("closed: the panel opened", animate = false)
+        keyboard?.close("closed: the panel opened", animate = false, panelOpens = true)
         // Explicit show wakes displays out of OLED-off mode first if active.
         if (blankingHost.isDisplaysOff) {
             blankingHost.setDisplaysOff(false)
@@ -500,13 +529,15 @@ class ThorPanelService : Service() {
                 runtime.controls.setDisplayMode(DisplayMode.DUAL)
             }
         }
-        runtime.prepareForOverlayOpen(forcedTab = forcedTab)
+        // Turned around on its way out, it comes back as it was.
+        if (forcedTab != null || !overlayHost.isShowing) runtime.prepareForOverlayOpen(forcedTab = forcedTab)
         mappingBinder?.connect()
         overlayHost.show(
             blurPercent = runtime.overlayBlurPercent,
             backgroundTransparencyPercent = runtime.overlayTransparencyPercent,
             dualModeTouchLocked = isDualModeTouchLocked(),
             immediate = immediate,
+            onFailed = runtime::cancelPreparedOverlayOpen,
         )
         return true
     }
@@ -551,8 +582,9 @@ class ThorPanelService : Service() {
 
     private fun handleHardwareKeyEvent(keyActionDown: Boolean, isLongPress: Boolean) {
         val nowElapsedMs = SystemClock.elapsedRealtime()
+        if (keyActionDown && !isLongPress && runtime.setupHasBottom) runtime.aynPressesInSetup.update { it + 1 }
         if (runtime.takesOverStock) {
-            // A press opens the panel and a hold covers the bottom screen; both windows need the worker.
+            // A press opens the panel and a hold covers the bottom screen; both need the worker.
             if (keyActionDown && !isLongPress) runtime.bridge.worker.startAhead()
             dispatchHardwareKeyEvent(
                 keyActionDown = keyActionDown,
@@ -580,8 +612,9 @@ class ThorPanelService : Service() {
     private fun onButton(name: String, down: Boolean): Boolean {
         val code = ButtonGate.NAMES[name] ?: return false
         if (!down) return runtime.buttonGate.up(code)
-        val closesPanel = code == ButtonGate.HOME && overlayHost.isShowing && !blankingHost.isBottomBlanked
-        if (closesPanel) mainHandler.post { hideOverlay(immediate = false) }
+        val closesPanel = code == ButtonGate.HOME && overlayHost.isShowing && !blankingHost.isBottomBlanked &&
+            (!runtime.setupHasBottom || runtime.panelOverSetup.value)
+        if (closesPanel) mainHandler.post { closePanel() }
         return runtime.buttonGate.down(code, closesPanel)
     }
 
@@ -597,6 +630,8 @@ class ThorPanelService : Service() {
                 PanelEvents.record("AYN button", "press: wake the displays")
                 blankingHost.setDisplaysOff(false)
             }
+            // The hold that turned the displays off ends here. Left as it is, it would take the next press with it.
+            if (!keyActionDown) buttonState = buttonState.copy(consumed = false)
             return
         }
         // A press after a wait that is due but late is a press of its own.
@@ -711,7 +746,7 @@ class ThorPanelService : Service() {
                 }
             }
             AynButtonAction.PRESS -> if (keyboard?.isOpen == true || runtime.hwPressAction?.action == ShortcutAction.PANEL) {
-                PanelEvents.record("AYN button", "$gesture: ${if (keyboard?.isOpen == true) "close the keyboard" else if (overlayHost.isShowing) "close the panel" else "open the panel"}")
+                PanelEvents.record("AYN button", "$gesture: ${if (keyboard?.isOpen == true) "close the keyboard" else if (panelOpen) "close the panel" else "open the panel"}")
                 pressPanel(pressedAtMs)
             } else {
                 runPicked(gesture, runtime.hwPressAction)
@@ -743,7 +778,7 @@ class ThorPanelService : Service() {
         recordingPollJob?.cancel()
         recordingPollJob = serviceScope.launch(Dispatchers.IO) {
             while (isActive) {
-                delay(RECORDING_POLL_INTERVAL_MS)
+                delay(recordingPollIntervalMs)
                 val query = runtime.bridge.getScreenRecordStateResult()
                 when (query) {
                     ScreenRecordQueryResult.TransactFailed -> continue
@@ -853,6 +888,7 @@ class ThorPanelService : Service() {
                         hideOverlay(immediate = true)
                     }
                     if (mode != DisplayMode.DUAL) keyboard?.close("closed: one screen", animate = false)
+                    Replay.onTopScreenCovered(mode == DisplayMode.BOTTOM_ONLY)
                     blankingHost.applyDisplayMode(mode) { failedMode ->
                         if (failedMode != DisplayMode.DUAL) {
                             runtime.prefs.writeAsync {
@@ -861,6 +897,22 @@ class ThorPanelService : Service() {
                             }
                         }
                     }
+                }
+        }
+
+        // Extra Dim -> a black layer over both screens.
+        serviceScope.launch {
+            runtime.controls.state
+                .map { it.extraDim }
+                .distinctUntilChanged()
+                .dropWhile { !it }
+                .collect { on ->
+                    val dim = if (on) ExtraDim.DARKEST else 0f
+                    dimHost.set(Thor.TOP_DISPLAY, dim)
+                    dimHost.set(Thor.BOTTOM_DISPLAY, dim)
+                    overlayHost.extraDim = dim
+                    keyboard?.extraDim = dim
+                    if (!on) runtime.prefs.writeAsync { runtime.followExtraDim() }
                 }
         }
 
@@ -978,9 +1030,10 @@ class ThorPanelService : Service() {
                         unlockingPress?.cancel()
                         appWaitsForUnlock = null
                         overlayHost.onScreenOff(shouldRestoreTouchLock = { isDualModeTouchLocked() })
+                        keyboard?.close("closed: the screen went off", animate = false)
                     }
-                    keyboard?.close("closed: the screen went off", animate = false)
                     keyboard?.reconcile()
+                    // Also when late: covers from before the sleep would leave both screens black after the wake.
                     blankingHost.onScreenOff()
                     runtime.prefs.writeAsync {
                         runtime.bridge.setInteractive(false)
@@ -1139,6 +1192,7 @@ class ThorPanelService : Service() {
         const val STOP_REASON_ERROR: String = "error"
         const val STOP_REASON_UNFINISHED: String = "unfinished"
         const val RECORDING_POLL_INTERVAL_MS: Long = 2_000L
+        @Volatile internal var recordingPollIntervalMs: Long = RECORDING_POLL_INTERVAL_MS
 
         /** Android 13's unlock animation takes 275 ms. Longer would also take presses from before the unlock. */
         const val UNLOCK_ANIMATION_MS: Long = 250L

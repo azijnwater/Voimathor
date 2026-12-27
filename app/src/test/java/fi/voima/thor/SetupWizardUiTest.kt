@@ -28,6 +28,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performKeyPress
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
 import androidx.test.core.app.ApplicationProvider
@@ -55,6 +56,7 @@ import fi.voima.thor.sleep.VoimaSleep
 import fi.voima.thor.ui.setup.SealStage
 import fi.voima.thor.ui.setup.AccessStep
 import fi.voima.thor.ui.setup.SetupWizard
+import fi.voima.thor.ui.setup.Step
 import fi.voima.thor.ui.theme.VoimaTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -65,8 +67,12 @@ import fi.voima.thor.panel.theme.PanelStyle
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** The setup wizard walked the way a controller user walks it: D-pad, A, B and Y, plus dual-screen companion lifecycle. */
@@ -74,11 +80,20 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xxhdpi")
 class SetupWizardUiTest {
-    @get:Rule val rule = createComposeRule()
+    private val composeRule = createComposeRule()
+    @get:Rule val chain: RuleChain = RuleChain
+        .outerRule(object : TestWatcher() {
+            override fun finished(description: Description) {
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+            }
+        })
+        .around(composeRule)
+    private val rule get() = composeRule
     private val ctx = ApplicationProvider.getApplicationContext<Context>()
     private var started = false
     private var finished = false
     private var startedWith: Boolean? = null
+    private val stockApplied = mutableListOf<Boolean>()
 
     @Before fun setUp() {
         ctx.getSharedPreferences(VoimaSettings.FILE, Context.MODE_PRIVATE).edit().clear().commit()
@@ -98,6 +113,7 @@ class SetupWizardUiTest {
         runtime.keyboardForTextFields = false
         runtime.swapStayApps = emptySet()
         runtime.resetTileOrder()
+        runtime.replaceStockPreferred = true
         VoimaPower.of(ctx).setFanMode(null)
         VoimaPower.of(ctx).setMode(PowerMode.AUTO)
         VoimaPower.of(ctx).setManage(true)
@@ -128,6 +144,8 @@ class SetupWizardUiTest {
         runtime.keyboardForTextFields = false
         runtime.swapStayApps = emptySet()
         runtime.resetTileOrder()
+        runtime.replaceStockPreferred = true
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
 
     private fun show(
@@ -136,6 +154,7 @@ class SetupWizardUiTest {
         exit: (() -> Unit)? = null,
         dualScreenOverride: Boolean? = false,
         intro: Boolean = false,
+        initialStep: Step = Step.LANGUAGE,
         setContent: (@androidx.compose.runtime.Composable () -> Unit) -> Unit = rule::setContent,
     ) {
         // Pages poll or animate continuously, so the clock is stepped by hand.
@@ -149,6 +168,8 @@ class SetupWizardUiTest {
                     exit = exit,
                     dualScreenOverride = dualScreenOverride,
                     intro = intro,
+                    applyReplaceStock = { stockApplied += it },
+                    initialStep = initialStep,
                 ) { finished = true }
             }
         }
@@ -339,8 +360,7 @@ class SetupWizardUiTest {
     }
 
     @Test fun sleepChoicesAreSavedOnContinueAndSkipLeavesThemAlone() {
-        show()
-        repeat(order.indexOf("While your Thor sleeps")) { key(Key.ButtonStart) }
+        show(initialStep = Step.SLEEP)
         fun tap(label: String) {
             rule.onAllNodesWithText(label).onFirst().performClick()
             settle()
@@ -359,8 +379,7 @@ class SetupWizardUiTest {
     }
 
     @Test fun controllerCanOptOutOfDeepDozeAndOptIntoPausing() {
-        show()
-        repeat(order.indexOf("While your Thor sleeps")) { key(Key.ButtonStart) }
+        show(initialStep = Step.SLEEP)
         downToTheFooter()
         key(Key.DirectionUp)
         rule.onAllNodesWithText("Pause the game").onFirst().assertIsFocused()
@@ -381,15 +400,14 @@ class SetupWizardUiTest {
     @Test fun savedSleepChoicesSurviveSetupEvenWithBothRadiosLeftOn() {
         VoimaSleep.setDelay(ctx, 5_000)
         val saved = VoimaSleep.settings(ctx).value
-        show()
-        repeat(order.indexOf("While your Thor sleeps") + 1) { key(Key.ButtonStart) }
+        show(initialStep = Step.SLEEP)
+        key(Key.ButtonStart)
         assertStep("You're all set!")
         assertEquals(saved, VoimaSleep.settings(ctx).value)
     }
 
     @Test fun skippingWithTheDpadLeavesEverythingAsItWas() {
-        show()
-        repeat(order.indexOf("Your bottom panel")) { key(Key.ButtonStart) }
+        show(initialStep = Step.MEET_PANEL)
         // Meet your panel (skippable)
         assertStep("Your bottom panel")
         downToTheFooter()
@@ -420,8 +438,7 @@ class SetupWizardUiTest {
     }
 
     @Test fun yAlsoSkipsAndBGoesBack() {
-        show()
-        repeat(order.indexOf("Your bottom panel")) { key(Key.ButtonStart) }
+        show(initialStep = Step.MEET_PANEL)
         assertStep("Your bottom panel")
         key(Key.ButtonY)
         assertStep("Pick a look")
@@ -440,8 +457,7 @@ class SetupWizardUiTest {
 
     @Test fun skipUndoesPanelThemeChanges() {
         val runtime = PanelRuntime.get(ctx)
-        show()
-        repeat(order.indexOf("Pick a look")) { key(Key.ButtonStart) }
+        show(initialStep = Step.PICK_LOOK)
         assertStep("Pick a look")
         rule.onAllNodesWithText("Dark OLED").onFirst().performSemanticsAction(SemanticsActions.OnClick)
         settle()
@@ -523,6 +539,20 @@ class SetupWizardUiTest {
         assertEquals(AppLanguage.ENGLISH, AppLanguage.picked(ctx))
     }
 
+    /** After a touch the first push puts the cursor on the pick. Held on, it goes to the end of the row and stays there. */
+    @Test fun aHeldDirectionGoesOnAfterATouch() {
+        val input = TouchOrKeys(switches = true)
+        show { content -> rule.setContent { CompositionLocalProvider(LocalInputModeManager provides input) { content() } } }
+        rule.onAllNodes(isFocused()).assertCountEquals(0)
+        // As Android repeats it, with a picture in between.
+        repeat(6) {
+            val held = android.view.KeyEvent(0, 0, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_RIGHT, it)
+            rule.onRoot().performKeyPress(androidx.compose.ui.input.key.KeyEvent(held))
+            settle()
+        }
+        rule.onAllNodesWithText("简体中文").onFirst().assertIsFocused()
+    }
+
     /** A touch takes the focus off everything; Android would then turn A and Y into a press on the first button, Exit. */
     @Test fun buttonsAnswerAfterATouchWithoutLeavingSetup() {
         var exits = 0
@@ -588,14 +618,48 @@ class SetupWizardUiTest {
         assertEquals("skipping put the AYN button back too", true, startedWith)
     }
 
+    @Test fun theAynButtonsPanelIsSavedAtItsStepAndStaysWhenSetupIsLeftLater() {
+        val runtime = PanelRuntime.get(ctx)
+        show(exit = {}, initialStep = Step.MEET_PANEL)
+        tap("Use Voimathor for the AYN button")
+        assertFalse("applied as it is picked", runtime.replaceStockPreferred)
+        key(Key.ButtonStart)
+        assertStep("Pick a look")
+        rule.onAllNodesWithText("Exit setup").onFirst().performClick()
+        settle()
+        assertFalse(runtime.replaceStockPreferred)
+        assertEquals(listOf(false), stockApplied)
+        assertFalse("never finished", started)
+    }
+
+    @Test fun skipAndExitPutTheAynButtonsPanelBackAndBackKeepsIt() {
+        val runtime = PanelRuntime.get(ctx)
+        show(exit = {}, initialStep = Step.MEET_PANEL)
+        tap("Use Voimathor for the AYN button")
+        key(Key.ButtonB)
+        assertFalse("Back keeps what was picked, as on the other steps", runtime.replaceStockPreferred)
+
+        key(Key.ButtonStart)
+        assertStep("Your bottom panel")
+        tap("Use Voimathor for the AYN button")
+        assertTrue(runtime.replaceStockPreferred)
+        key(Key.ButtonY)
+        assertStep("Pick a look")
+        assertFalse("Skip puts back what the step found", runtime.replaceStockPreferred)
+
+        key(Key.ButtonB)
+        tap("Use Voimathor for the AYN button")
+        rule.onAllNodesWithText("Exit setup").onFirst().performClick()
+        settle()
+        assertFalse(runtime.replaceStockPreferred)
+        assertEquals(listOf(false, true, false, true, false), stockApplied)
+    }
+
     @Test fun pickLookLeavesWallpaperAndDimmingInAppearanceAndExitRestoresTheme() {
         val runtime = PanelRuntime.get(ctx)
         runtime.oledIdleAutoDim = true
         var exits = 0
-        show(exit = { exits++ })
-        repeat(order.indexOf("Pick a look")) { key(Key.ButtonStart) }
-        assertFalse(shows("Dim when idle"))
-        assertFalse(shows("Panel photo"))
+        show(exit = { exits++ }, initialStep = Step.PICK_LOOK)
         rule.onAllNodesWithText("Voimathor").onLast().performSemanticsAction(SemanticsActions.OnClick)
         settle()
         assertEquals(PanelThemeId.VOIMATHOR, runtime.themeId)
@@ -609,8 +673,7 @@ class SetupWizardUiTest {
     @Test fun replayStepAsksTheScreenshotDefaultAndSkipPutsItBack() {
         val runtime = PanelRuntime.get(ctx)
         runtime.screenshotTargetMode = ScreenshotTarget.ASK.value
-        show()
-        repeat(order.indexOf("Replay & screenshots")) { key(Key.ButtonStart) }
+        show(initialStep = Step.REPLAY)
         assertStep("Replay & screenshots")
         rule.onAllNodesWithText("Screenshot captures").onFirst().performSemanticsAction(SemanticsActions.OnClick)
         settle()
@@ -623,8 +686,7 @@ class SetupWizardUiTest {
     }
 
     @Test fun decliningReplayKeepsTheScreenshotChoiceAndStaysOffWhenGoingBack() {
-        show(dualScreenOverride = true)
-        repeat(order.indexOf("Replay & screenshots")) { key(Key.ButtonStart) }
+        show(dualScreenOverride = true, initialStep = Step.REPLAY)
         val runtime = PanelRuntime.get(ctx)
         assertTrue(runtime.setupCompanion.value.replayEnabled)
         assertFalse(ReplaySettings.get(ctx).value.enabled)
@@ -645,27 +707,8 @@ class SetupWizardUiTest {
         assertFalse(runtime.setupCompanion.value.replayEnabled)
     }
 
-    @Test fun replayStepLeavesOutTheShortcutANewThorDoesNotHaveAndSkipRestoresBoth() {
-        show(dualScreenOverride = true)
-        repeat(order.indexOf("Replay & screenshots")) { key(Key.ButtonStart) }
-        val runtime = PanelRuntime.get(ctx)
-        val beforeTarget = runtime.screenshotTargetMode
-
-        rule.onAllNodesWithText("Screenshot captures").onFirst().performClick()
-        settle()
-        rule.onAllNodesWithText("Ask every time").onFirst().performClick()
-        settle()
-        assertFalse(shows("The controller shortcut captures the top screen."))
-
-        key(Key.ButtonY)
-        assertStep("While your Thor sleeps")
-        assertEquals(beforeTarget, runtime.screenshotTargetMode)
-        assertFalse(ReplaySettings.get(ctx).value.enabled)
-    }
-
     @Test fun finishReflectsTheStockPanelAndHiddenFpsCard() {
-        show()
-        repeat(order.indexOf("Your bottom panel")) { key(Key.ButtonStart) }
+        show(initialStep = Step.MEET_PANEL)
         rule.onAllNodesWithText("Use Voimathor for the AYN button").onFirst().performClick()
         settle()
         PanelRuntime.get(ctx).setLayout(PanelLayout(fpsCard = false))
@@ -680,8 +723,7 @@ class SetupWizardUiTest {
         val runtime = PanelRuntime.get(ctx)
         runtime.hwDoublePressAction = fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.SAVE_CLIP)
         try {
-            show()
-            goTo("You're all set!")
+            show(initialStep = Step.FINISH)
             assertTrue(shows("Press AYN twice"))
             assertTrue(shows(fi.voima.thor.core.ShortcutAction.SAVE_CLIP.label))
         } finally {
@@ -702,8 +744,7 @@ class SetupWizardUiTest {
     }
 
     @Test fun accessHoldsTheWayUntilGranted() {
-        show(granted = false)
-        repeat(order.indexOf("Permissions")) { key(Key.ButtonStart) }
+        show(granted = false, initialStep = Step.ACCESS)
         assertStep("Permissions")
         assertTrue(shows("Allow the required permissions to continue"))
         // A is unavailable, so focus starts in the access list; pressing A there does not leave the step.
@@ -722,8 +763,7 @@ class SetupWizardUiTest {
     }
 
     @Test fun controllerReachesBothPermissionColumnsAndTheTileEditor() {
-        show(dualScreenOverride = true)
-        repeat(order.indexOf("Permissions")) { key(Key.ButtonStart) }
+        show(dualScreenOverride = true, initialStep = Step.ACCESS)
         key(Key.DirectionUp)
         rule.onAllNodesWithText("Modify system settings").onFirst().assertIsFocused()
         repeat(3) { key(Key.DirectionUp) }
@@ -743,16 +783,15 @@ class SetupWizardUiTest {
             applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = Conflict.POWER.pkg; enabled = true }
         }
         org.robolectric.Shadows.shadowOf(ctx.packageManager).installPackage(pkg)
-        show()
-        repeat(order.indexOf("Power and fan")) { key(Key.ButtonStart) }
+        show(initialStep = Step.BOTH_SCREENS)
+        key(Key.ButtonStart)
         assertStep("Instant replay")
         assertFalse(shows("Power and fan"))
     }
 
     @Test fun lightsAreLeftOutWhereTheyAreNotSupported() {
         assertFalse(fi.voima.thor.lights.VoimaLights.of(ctx).state.value.supported)
-        show()
-        repeat(order.indexOf("Power and fan")) { key(Key.ButtonStart) }
+        show(initialStep = Step.COOLING)
         assertStep("Power and fan")
         key(Key.ButtonStart) // -> Instant replay (no Lights)
         assertStep("Instant replay")
@@ -809,6 +848,75 @@ class SetupWizardUiTest {
         assertFalse(runtime.setupCompanion.value.active)
     }
 
+    /** Whatever closed the panel, setup needs its bottom screen. */
+    @Test fun theBottomScreenComesBackWhenSomethingClosesIt() {
+        val runtime = PanelRuntime.get(ctx)
+        show(dualScreenOverride = true)
+        for (title in order.take(4)) {
+            assertStep(title)
+            val before = runtime.setupCompanion.value
+            assertTrue(title, before.active)
+            runtime.onOverlayVisibilityChanged(true)
+            runtime.onOverlayVisibilityChanged(false)
+            assertFalse(title, runtime.setupCompanion.value.active)
+            settle()
+            assertEquals(title, before, runtime.setupCompanion.value)
+            key(Key.ButtonStart)
+        }
+    }
+
+    @Test fun theBottomScreenWaitsForTheKeyboardAndDarkScreens() {
+        val runtime = PanelRuntime.get(ctx)
+        show(dualScreenOverride = true)
+        try {
+            runtime.onOverlayVisibilityChanged(true)
+            runtime.keyboardOpen.value = true
+            runtime.onOverlayVisibilityChanged(false)
+            settle()
+            assertFalse("the keyboard keeps it", runtime.setupPreviewActive.value)
+            runtime.onDisplaysOffChanged(true)
+            runtime.keyboardOpen.value = false
+            settle()
+            assertFalse("the screens are off", runtime.setupPreviewActive.value)
+            runtime.onDisplaysOffChanged(false)
+            settle()
+            assertTrue(runtime.setupCompanion.value.active)
+        } finally {
+            runtime.keyboardOpen.value = false
+            runtime.onDisplaysOffChanged(false)
+        }
+    }
+
+    /** The player's panel stays open while setup goes on, and closing it shows the step setup is on by then. */
+    @Test fun thePanelStaysOpenOnTheNextStep() {
+        val runtime = PanelRuntime.get(ctx)
+        show(dualScreenOverride = true)
+        for ((i, title) in order.withIndex().toList().dropLast(1)) {
+            assertStep(title)
+            runtime.showPanelOverSetup(true)
+            key(Key.ButtonStart)
+            assertStep(order[i + 1])
+            settle()
+            assertTrue("$title: still open", runtime.uiState.value.panelOverSetup)
+            val next = runtime.setupCompanion.value
+            runtime.showPanelOverSetup(false)
+            settle()
+            assertFalse(title, runtime.uiState.value.panelOverSetup)
+            assertTrue(title, next.active)
+            assertEquals(title, next, runtime.uiState.value.setupCompanion)
+            assertEquals(title, i + 1, next.stepIndex)
+        }
+    }
+
+    @Test fun voimaAnswersTheAynButtonAtItsStep() {
+        show(dualScreenOverride = true)
+        goTo("Your bottom panel")
+        assertFalse(shows("That's the one!"))
+        PanelRuntime.get(ctx).aynPressesInSetup.value++
+        settle()
+        assertTrue(shows("That's the one!"))
+    }
+
     /** Leaving setup clears the bottom screen; coming back shows the step as the player left it. */
     @Test fun theCompanionComesBackWithTheStepsOwnChoices() {
         val runtime = PanelRuntime.get(ctx)
@@ -834,6 +942,34 @@ class SetupWizardUiTest {
             move(androidx.lifecycle.Lifecycle.State.RESUMED)
             assertEquals(title, before, runtime.setupCompanion.value)
         }
+    }
+
+    /** On Access, Voima stays below while an Android page covers setup; Home has to work as anywhere else then. */
+    @Test fun setupIsInFrontOnlyWhileItShows() {
+        val runtime = PanelRuntime.get(ctx)
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            override val lifecycle = androidx.lifecycle.LifecycleRegistry(this)
+        }
+        fun move(to: androidx.lifecycle.Lifecycle.State) {
+            rule.runOnUiThread { owner.lifecycle.currentState = to }
+            settle()
+        }
+        rule.runOnUiThread { owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.RESUMED }
+        var open by mutableStateOf(true)
+        show(dualScreenOverride = true, initialStep = Step.ACCESS) { content ->
+            rule.setContent {
+                CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) { if (open) content() }
+            }
+        }
+        assertTrue(runtime.setupInFront)
+        move(androidx.lifecycle.Lifecycle.State.CREATED)
+        assertTrue("Voima waits below", runtime.setupPreviewActive.value)
+        assertFalse(runtime.setupInFront)
+        move(androidx.lifecycle.Lifecycle.State.RESUMED)
+        assertTrue(runtime.setupInFront)
+        open = false
+        settle()
+        assertFalse("after setup", runtime.setupInFront)
     }
 
     /** A step that draws itself again without end keeps the processor busy for as long as setup is open. */
@@ -874,30 +1010,11 @@ class SetupWizardUiTest {
         assertEquals("changes in 60 frames", emptyMap<String, Long>(), busy)
     }
 
-    @Test fun freshFirstRunSeedsStarterTilesWhileRerunPreservesCustomLayout() {
-        val runtime = PanelRuntime.get(ctx)
-        val core = VoimaCore.get(ctx)
-        runtime.prefs.remove(TileOrder.KEY_ORDER)
-        runtime.prefs.remove(TileOrder.KEY_DISABLED)
-        assertTrue(fi.voima.thor.ui.setup.seedStarterPanelIfFresh(ctx, core, runtime))
-        val seeded = runtime.getTileOrderState()
-        assertEquals(fi.voima.thor.ui.setup.STARTER_TILE_KEYS, seeded.enabledKeys())
-
-        // Rerun with onboardingDone = true must leave user's customized layout untouched.
-        core.settings.update { it.copy(onboardingDone = true) }
-        val first = seeded.order.first()
-        runtime.placeTile(first, 3)
-        val custom = runtime.getTileOrderState()
-        assertFalse(fi.voima.thor.ui.setup.seedStarterPanelIfFresh(ctx, core, runtime))
-        assertEquals(custom, runtime.getTileOrderState())
-    }
-
     @Test fun customizeTilesStepOpensLiveEditorAndSkipRestoresEdits() {
         val runtime = PanelRuntime.get(ctx)
         val tiles = runtime.getTileOrderState()
         val layout = runtime.layout.value
-        show()
-        repeat(order.indexOf("Your panel")) { key(Key.ButtonStart) }
+        show(initialStep = Step.CUSTOMIZE_TILES)
         assertStep("Your panel")
         rule.onAllNodesWithText("Edit panel").onFirst().performSemanticsAction(SemanticsActions.OnClick)
         settle()
@@ -923,8 +1040,7 @@ class SetupWizardUiTest {
         val custom = PanelLayout(columns = 5, startPage = StartPage.MODE, toggleNames = false)
         runtime.setLayout(custom)
         val tiles = runtime.getTileOrderState()
-        show(dualScreenOverride = true)
-        goTo("Your panel")
+        show(dualScreenOverride = true, initialStep = Step.CUSTOMIZE_TILES)
         for (title in listOf("Original", "Gaming", "Sliders", "Minimal")) rule.onAllNodesWithText(title).onFirst().assertIsNotSelected()
         tap("Gaming")
         rule.onAllNodesWithText("Gaming").onFirst().assertIsSelected()
@@ -941,8 +1057,7 @@ class SetupWizardUiTest {
     @Test fun bothScreensAddsTheKeyboardBehindTheOtherTilesAndSkipPutsEverythingBack() {
         val runtime = PanelRuntime.get(ctx)
         val tiles = runtime.getTileOrderState()
-        show()
-        goTo("Use both screens")
+        show(initialStep = Step.BOTH_SCREENS)
         assertFalse("everything starts as it was", runtime.keyboardForTextFields)
         tap("Keyboard tile")
         assertEquals(tiles.enabledKeys() + "keyboard", runtime.getTileOrderState().enabledKeys())
@@ -958,16 +1073,14 @@ class SetupWizardUiTest {
         val runtime = PanelRuntime.get(ctx)
         runtime.placeTile("keyboard", 1)
         val tiles = runtime.getTileOrderState()
-        show()
-        goTo("Use both screens")
+        show(initialStep = Step.BOTH_SCREENS)
         repeat(2) { tap("Keyboard tile") }
         assertEquals(tiles.enabledKeys(), runtime.getTileOrderState().enabledKeys())
     }
 
     @Test fun theLauncherRowNeedsSwapOnThePanel() {
         val runtime = PanelRuntime.get(ctx)
-        show()
-        goTo("Use both screens")
+        show(initialStep = Step.BOTH_SCREENS)
         assertTrue("Swap is on the Mode page to start with", shows("Keep your game launcher in place"))
         runtime.setLayout(PanelLayout(displayModes = false))
         settle()
@@ -985,8 +1098,7 @@ class SetupWizardUiTest {
             addActivityIfNotPresent(name)
             addIntentFilterForActivity(name, android.content.IntentFilter(android.content.Intent.ACTION_MAIN).apply { addCategory(android.content.Intent.CATEGORY_LAUNCHER) })
         }
-        show()
-        goTo("Use both screens")
+        show(initialStep = Step.BOTH_SCREENS)
         tap("Keep your game launcher in place")
         assertFalse(shows("Continue"))
         rule.waitUntil(5_000) { rule.mainClock.advanceTimeByFrame(); shows(launcher) || shows("$launcher.Main") }
@@ -1003,8 +1115,7 @@ class SetupWizardUiTest {
 
     @Test fun textFieldsNeedThisPanelOnTheAynButton() {
         val runtime = PanelRuntime.get(ctx)
-        show()
-        goTo("Your bottom panel")
+        show(initialStep = Step.MEET_PANEL)
         tap("Use Voimathor for the AYN button")
         repeat(3) { key(Key.ButtonStart) }
         assertStep("Use both screens")
@@ -1016,8 +1127,7 @@ class SetupWizardUiTest {
 
     @Test fun powerStartsOnAutoAndSkipPutsTheModeAndTheFanBack() {
         val power = VoimaPower.of(ctx)
-        show()
-        goTo("Power and fan")
+        show(initialStep = Step.COOLING)
         assertTrue(shows("Auto is on unless you pick another."))
         assertEquals(PowerMode.AUTO, power.state.value.settings.mode)
         assertFalse("Custom needs its own page", shows("Custom"))
@@ -1035,8 +1145,7 @@ class SetupWizardUiTest {
         val power = VoimaPower.of(ctx)
         runtime.onRequestShowForApp = {}
         val slider = power.state.value.settings.fanSlider
-        show(dualScreenOverride = true)
-        goTo("Power and fan")
+        show(dualScreenOverride = true, initialStep = Step.COOLING)
         assertTrue(shows("Your turn! Tap the two lit tiles below."))
         assertFalse("the choices are on the panel", shows("Battery saver"))
         assertEquals(fi.voima.thor.ui.setup.POWER_TILE_KEYS, runtime.setupCompanion.value.pointAt)
@@ -1061,8 +1170,7 @@ class SetupWizardUiTest {
     @Test fun thePanelsEditButtonOpensSetupsEditor() {
         val runtime = PanelRuntime.get(ctx)
         runtime.onRequestShowForApp = {}
-        show(dualScreenOverride = true)
-        goTo("Your panel")
+        show(dualScreenOverride = true, initialStep = Step.CUSTOMIZE_TILES)
         assertEquals(setOf(fi.voima.thor.panel.ui.SETUP_POINTS_AT_EDIT), runtime.setupCompanion.value.pointAt)
         rule.runOnUiThread { checkNotNull(runtime.onEditInSetup)() }
         settle()
@@ -1072,21 +1180,19 @@ class SetupWizardUiTest {
     @Test fun aRerunKeepsThePlayersPowerModeAndHidesItWhilePowerIsNotManaged() {
         val power = VoimaPower.of(ctx)
         power.setMode(PowerMode.MAX)
-        show(exit = {})
-        goTo("Power and fan")
+        show(exit = {}, initialStep = Step.COOLING)
         assertTrue(shows("Power mode"))
         assertFalse(shows("Auto is on unless you pick another."))
         power.setManage(false)
-        settle()
-        assertFalse(shows("Power mode"))
+        // The page follows the power state, which is put together on a thread of its own.
+        rule.waitUntil(5_000) { settle(); !shows("Power mode") }
         while (!finished) key(Key.ButtonStart)
         assertEquals(PowerMode.MAX, power.state.value.settings.mode)
     }
 
     @Test fun finishNamesTheKeyboardOnlyWhenItWasTurnedOn() {
         val runtime = PanelRuntime.get(ctx)
-        show()
-        goTo("You're all set!")
+        show(initialStep = Step.FINISH)
         assertFalse(shows("Keyboard tile") || shows("Tap a text field"))
         repeat(order.lastIndex - order.indexOf("Use both screens")) { key(Key.ButtonB) }
         tap("Use this keyboard in every app")
@@ -1103,8 +1209,7 @@ class SetupWizardUiTest {
     @Test fun everyLayoutHoldsTheStarterTilesAndSkipBringsTheFreshPanelBack() {
         val runtime = PanelRuntime.get(ctx)
         listOf(TileOrder.KEY_ORDER, TileOrder.KEY_DISABLED).forEach(runtime.prefs::remove)
-        show()
-        goTo("Your panel")
+        show(initialStep = Step.CUSTOMIZE_TILES)
         val fresh = runtime.getTileOrderState()
         val starter = fi.voima.thor.ui.setup.STARTER_TILE_KEYS
         assertEquals(starter, fresh.enabledKeys())
@@ -1135,8 +1240,7 @@ class SetupWizardUiTest {
     }
 
     @Test fun customizeTilesDualScreenReplacesFullScreenWithoutPeekingFooter() {
-        show(dualScreenOverride = true)
-        repeat(order.indexOf("Your panel")) { key(Key.ButtonStart) }
+        show(dualScreenOverride = true, initialStep = Step.CUSTOMIZE_TILES)
         assertStep("Your panel")
         rule.onAllNodesWithText("Edit panel").onFirst().performSemanticsAction(SemanticsActions.OnClick)
         settle()

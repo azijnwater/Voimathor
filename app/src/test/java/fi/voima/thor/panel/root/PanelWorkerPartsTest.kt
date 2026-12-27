@@ -36,7 +36,7 @@ class PanelWorkerPartsTest {
 
     @Test(timeout = 10_000) fun aCommandThatHangsIsKilled() {
         val hung = FakeProcess(ByteArray(0), null)
-        assertNull(hung.outputWithin(100))
+        assertNull(hung.outputWithin(25))
         assertTrue(hung.wasKilled)
     }
 

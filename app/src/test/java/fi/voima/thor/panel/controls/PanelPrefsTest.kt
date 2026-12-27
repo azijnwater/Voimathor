@@ -182,6 +182,57 @@ class PanelPrefsTest {
     }
 
     @Test
+    fun `clearAll keeps only what the Thor is still owed, in both stores`() {
+        val ce = InMemorySharedPreferences()
+        val de = InMemorySharedPreferences()
+        val prefs = PanelPrefs(ceProvider = { ce }, deProvider = { de }, isUserUnlocked = { true })
+        prefs.tempFahrenheit = true
+        prefs.dualVolumePercent = 70
+        prefs.lastUnlockedImePinMode = 1
+        prefs.lastImePinBootCount = 5
+        prefs.savedChargingPowerLimit = 18
+        prefs.chargingSeparation9vOverrideActive = true
+        prefs.savedDualScreenFocusLock = 1
+        prefs.savedEnableSystemKeyFocusLock = 1
+        prefs.singleScreenFocusOverrideActive = true
+        prefs.savedDualScreenImePinMode = 2
+        prefs.keyguardSavedImePinMode = 1
+
+        prefs.clearAll()
+
+        val owed = mapOf<String, Any?>(
+            PanelPrefs.KEY_SAVED_CHARGING_POWER_LIMIT to 18,
+            PanelPrefs.KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE to true,
+            PanelPrefs.KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK to 1,
+            PanelPrefs.KEY_SAVED_ENABLE_SYSTEM_KEY_FOCUS_LOCK to 1,
+            PanelPrefs.KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE to true,
+            PanelPrefs.KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE to 2,
+            PanelPrefs.KEY_KEYGUARD_SAVED_IME_PIN_MODE to 1,
+        )
+        assertEquals(owed, ce.all.toMap())
+        assertEquals(owed, de.all.toMap())
+    }
+
+    @Test
+    fun `clearAll leaves nothing once everything was given back`() {
+        val ce = InMemorySharedPreferences()
+        val de = InMemorySharedPreferences()
+        val prefs = PanelPrefs(ceProvider = { ce }, deProvider = { de }, isUserUnlocked = { true })
+        prefs.savedChargingPowerLimit = 18
+        prefs.chargingSeparation9vOverrideActive = false
+        prefs.savedDualScreenFocusLock = 1
+        prefs.savedEnableSystemKeyFocusLock = 1
+        prefs.singleScreenFocusOverrideActive = false
+        prefs.savedDualScreenImePinMode = -1
+        prefs.keyguardSavedImePinMode = -1
+
+        prefs.clearAll()
+
+        assertTrue(ce.all.isEmpty())
+        assertTrue(de.all.isEmpty())
+    }
+
+    @Test
     fun `a new panel is in AYN Style, and a chosen style stays`() {
         val ce = InMemorySharedPreferences()
         fun prefs() = PanelPrefs(ceProvider = { ce }, deProvider = { InMemorySharedPreferences() }, isUserUnlocked = { true })

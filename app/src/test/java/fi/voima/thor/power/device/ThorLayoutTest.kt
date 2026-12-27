@@ -154,7 +154,6 @@ class ThorLayoutTest {
         assertEquals(listOf(0, 7), CpuList.parse("0,-1,1-2-3,5-2,0-999999999,7"))
         val fs = FakeThor.fs().apply { files["/sys/devices/system/cpu/online"] = "0-6" }
         assertEquals((0..7).toList(), ThorLayout.possible(fs))
-        assertEquals((0..6).toList(), ThorLayout.onlineCpus(fs))
     }
 
     @Test fun fanPeriodAndDutyPercent() {

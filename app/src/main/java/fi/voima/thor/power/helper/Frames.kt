@@ -122,8 +122,8 @@ class FrameReader(
             sinceNs = newest
             if (w.frames == 0L) {
                 if (++staleLatency >= STALE_READS) {
+                    // [sinceNs] stays: a game that stands still is found again, with the frames already counted.
                     layer = null
-                    sinceNs = 0
                     staleLatency = 0
                 }
             } else {

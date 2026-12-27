@@ -10,6 +10,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import android.view.SurfaceControl
+import fi.voima.thor.core.Thor
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.panel.controls.DisplayBrightnessInfo
 import fi.voima.thor.panel.controls.ScreenCastInfo
@@ -39,6 +40,8 @@ class PanelWorkerClient(
     @Volatile private var lastSpawnElapsedMs: Long = 0L
     @Volatile private var screenOn = true
     @Volatile private var brightnessListener: ((Int) -> Unit)? = null
+    /** The worker ended while the screen is on, or none came for the brightness as the screen went on. With the screen off it may end. */
+    @Volatile var onEnded: (() -> Unit)? = null
     /** The panel shows game fps. A worker that starts meanwhile is told, whoever started it. */
     @Volatile private var fpsWanted = false
     /** How often [getGameFps] may still start a worker, so one that never comes up is not tried for as long as the panel is open. */
@@ -119,7 +122,11 @@ class PanelWorkerClient(
             return false
         }
         val linked = runCatching {
-            binder.linkToDeath({ activeBinder.compareAndSet(binder, null); restartIfNeeded() }, 0)
+            binder.linkToDeath({
+                activeBinder.compareAndSet(binder, null)
+                if (screenOn) onEnded?.invoke()
+                restartIfNeeded()
+            }, 0)
         }.isSuccess
         if (!linked) return false
         return transact(binder, WorkerProtocol.TX_REGISTER_CLIENT, { data ->
@@ -134,18 +141,30 @@ class PanelWorkerClient(
     }
 
     fun setInteractive(interactive: Boolean): Boolean {
+        val wakes = interactive && !screenOn
         screenOn = interactive
         val binder = activeBinder.get()?.takeIf { it.isBinderAlive }
         val sent = binder != null && transact(binder, WorkerProtocol.TX_SET_INTERACTIVE, { data ->
             data.writeInt(if (interactive) 1 else 0)
         }, { true }) == true
-        if (interactive && brightnessListener != null) registerBrightnessCallback()
+        val waited = wakes && brightnessListener != null && onEnded != null && waitUntilAStartIsAllowed()
+        if (interactive && brightnessListener != null && !registerBrightnessCallback()) onEnded?.invoke()
+        // Nobody told about a screen that was turned up during the wait.
+        else if (waited) listOf(Thor.TOP_DISPLAY, Thor.BOTTOM_DISPLAY).forEach { brightnessListener?.invoke(it) }
         return sent
+    }
+
+    /** The second of two quick wakes comes too soon for another start, which [onEnded] would take for a worker that is gone. True if it had to wait. */
+    private fun waitUntilAStartIsAllowed(): Boolean {
+        val left = lastSpawnElapsedMs + SPAWN_COOLDOWN_MS - SystemClock.elapsedRealtime()
+        if (isConnected || left <= 0) return false
+        SystemClock.sleep(minOf(left, SPAWN_COOLDOWN_MS))
+        return true
     }
 
     /**
      * Reports brightness changes on the Thor's two screens, whoever made them, to [listener] on a binder
-     * thread; `null` stops. Only active while [listener] is set (typically while the panel overlay is visible);
+     * thread; `null` stops. Only active while [listener] is set (while the panel is open or Extra Dim is on);
      * passing `null` unpins the worker without spawning one.
      */
     fun watchBrightness(listener: ((Int) -> Unit)?): Boolean {
@@ -245,9 +264,12 @@ class PanelWorkerClient(
         }, { it.readInt() != 0 }) == true
 
     /**
-     * Sends the IWindowSession transaction [code] with [data] to [sessionBinder] from the UID 0 worker, copying
-     * the live parcels both ways (they hold Binders and fds). True when the worker delivered it and [reply]
-     * holds the session's reply, false when the worker refused it, null when no worker could be reached.
+     * Sends the IWindowSession transaction [code] with [data] to [sessionBinder] as root, copying the live parcels both
+     * ways (they hold Binders and fds). The root helper does it when it answers, and else the worker, which this starts and
+     * waits for. True when it was delivered and [reply] holds the session's reply, false when the worker refused it, null
+     * when no worker could be reached.
+     *
+     * With [workerNext] the window needs the worker before its first frame, so it goes there straight away.
      */
     fun relayWindowSessionTransact(
         sessionBinder: IBinder,
@@ -255,7 +277,13 @@ class PanelWorkerClient(
         data: Parcel,
         reply: Parcel?,
         flags: Int,
+        workerNext: Boolean = false,
     ): Boolean? {
+        val helper = if (workerNext) null else HelperRelay.answering()
+        if (helper != null) {
+            if (WindowSessionRelay.send(helper, sessionBinder, code, data, reply, flags) == true) return true
+            if (!helper.isBinderAlive) HelperRelay.drop(helper)
+        }
         val binder = ensureConnected() ?: return null
         return WindowSessionRelay.send(binder, sessionBinder, code, data, reply, flags)
             .also { if (it == null && !binder.isBinderAlive) activeBinder.compareAndSet(binder, null) }
@@ -296,6 +324,12 @@ class PanelWorkerClient(
     fun clearAllRecentTasks(): Int {
         val binder = ensureConnected() ?: return -1
         return transact(binder, WorkerProtocol.TX_CLEAR_ALL_RECENT_TASKS, {}, { it.readInt() }) ?: -1
+    }
+
+    /** How many apps were closed, -1 when that failed. */
+    fun closeBackgroundApps(): Int {
+        val binder = ensureConnected() ?: return -1
+        return transact(binder, WorkerProtocol.TX_CLOSE_BACKGROUND_APPS, {}, { it.readInt() }) ?: -1
     }
 
     fun setFpsTrackingActive(active: Boolean): Boolean {
@@ -343,21 +377,40 @@ class PanelWorkerClient(
         }) == true
     }
 
-    /** Has the worker write PNGs into files the app opened; see [WorkerProtocol.TX_CAPTURE_SCREENSHOT]. */
-    fun captureScreenshot(
-        targetMode: Int,
+    /** Has the worker take the pixels and keep them under [id] until [saveScreenshot], which has to follow. */
+    fun takeScreenshot(id: Int, targetMode: Int): Boolean {
+        val binder = ensureConnected() ?: return false
+        return transact(binder, WorkerProtocol.TX_CAPTURE_SCREENSHOT, { data ->
+            data.writeInt(id)
+            data.writeInt(targetMode)
+        }, { it.readInt() != 0 }) == true
+    }
+
+    /** Has the worker write PNGs into files the app opened; see [WorkerProtocol.TX_SAVE_SCREENSHOT]. */
+    fun saveScreenshot(
+        id: Int,
         top: ParcelFileDescriptor?,
         bottom: ParcelFileDescriptor?,
         both: ParcelFileDescriptor?,
-    ): Boolean {
-        val binder = ensureConnected() ?: return false
-        return transact(binder, WorkerProtocol.TX_CAPTURE_SCREENSHOT, { data ->
-            data.writeInt(targetMode)
+    ): ShotAnswer {
+        // A worker that starts now doesn't have the pixels.
+        val binder = activeBinder.get()?.takeIf { it.isBinderAlive } ?: return ShotAnswer(false, null)
+        return transact(binder, WorkerProtocol.TX_SAVE_SCREENSHOT, { data ->
+            data.writeInt(id)
             for (f in listOf(top, bottom, both)) {
                 data.writeInt(if (f != null) 1 else 0)
                 if (f != null) data.writeFileDescriptor(f.fileDescriptor)
             }
-        }, { it.readInt() != 0 }) == true
+        }, { reply ->
+            ShotAnswer(
+                saved = reply.readInt() != 0,
+                recording = when (reply.readInt()) {
+                    WorkerProtocol.RECORDING_YES -> true
+                    WorkerProtocol.RECORDING_NO -> false
+                    else -> null
+                },
+            )
+        }) ?: ShotAnswer(false, null)
     }
 
     fun getScreenCastState(): ScreenCastInfo? {
@@ -505,8 +558,8 @@ class PanelWorkerClient(
         }) == true
 
     /**
-     * Starts a worker for a window that is about to open. Adding the window waits for one on the main thread, so what
-     * is started before that is not waited for. Returns at once.
+     * Starts a worker for a window that is about to open and needs one. Without the root helper, adding the window waits
+     * for it on the main thread, so what is started before that is not waited for. Returns at once.
      */
     fun startAhead() {
         if (isConnected) return
@@ -604,6 +657,9 @@ class PanelWorkerClient(
         }
     }
 }
+
+/** [recording]: whether something records or casts the screen, null when that isn't known. */
+data class ShotAnswer(val saved: Boolean, val recording: Boolean?)
 
 sealed interface ScreenRecordQueryResult {
     data class Ok(val state: ScreenRecordState) : ScreenRecordQueryResult

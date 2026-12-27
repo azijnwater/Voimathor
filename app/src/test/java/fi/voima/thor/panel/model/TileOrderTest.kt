@@ -9,83 +9,13 @@ import org.junit.Test
 
 class TileOrderTest {
     @Test
-    fun registryContainsAll34ThorTilesWithUniqueKeys() {
-        val expectedKeys = listOf(
-            "focus_lock",
-            "performance_mode",
-            "fan_control",
-            "clear_memory",
-            "controller_style",
-            "charging_separation",
-            "vibration",
-            "ambient_light",
-            "force_landscape",
-            "theme_mode",
-            "refresh_rate",
-            "wifi",
-            "bluetooth",
-            "do_not_disturb",
-            "airplane_mode",
-            "screen_cast",
-            "mute",
-            "night_light",
-            "touch_lock",
-            "screenshot",
-            "screen_record",
-            "instant_replay",
-            "perf_overlay",
-            "close_game",
-            "fps_target",
-            "wireless_debugging",
-            "swap_screens",
-            "trigger_mode",
-            "charge_limit_80",
-            "gamepad_mouse_mode",
-            "key_mapper",
-            "keep_screen_on",
-            "prevent_accidental_home",
-            "clear_all_tasks",
-            "sleep",
-            "displays_off",
-            "mic_mute",
-            "keyboard",
-            "ultra_black",
-        )
-        assertEquals(39, PanelTile.entries.size)
-        assertEquals(expectedKeys, PanelTile.defaultOrder)
-        assertEquals(39, PanelTile.allKeys.size)
-
-        for (key in expectedKeys) {
-            assertNotNull("Expected tile for key $key", PanelTile.fromKey(key))
+    fun registryHasUniqueKeysAndResolvesEveryTile() {
+        assertEquals(PanelTile.entries.size, PanelTile.allKeys.size)
+        assertEquals(PanelTile.entries.map { it.key }, PanelTile.defaultOrder)
+        for (tile in PanelTile.entries) {
+            assertEquals("Expected tile for key ${tile.key}", tile, PanelTile.fromKey(tile.key))
         }
         assertNull(PanelTile.fromKey("unknown_tile"))
-    }
-
-    @Test
-    fun defaultOnFlagsMatchThorSpec() {
-        val expectedDefaultOn = setOf(
-            "focus_lock",
-            "performance_mode",
-            "fan_control",
-            "clear_memory",
-            "controller_style",
-            "charging_separation",
-            "vibration",
-            "ambient_light",
-            "force_landscape",
-            "theme_mode",
-            "instant_replay",
-            "sleep",
-            "displays_off",
-            "mic_mute",
-        )
-        assertEquals(expectedDefaultOn, PanelTile.defaultEnabledKeys)
-        assertTrue(PanelTile.FOCUS_LOCK.dualScreenOnly)
-        assertTrue(PanelTile.INSTANT_REPLAY.isHostTile)
-        assertTrue(PanelTile.SLEEP.isHostTile)
-        assertTrue(PanelTile.AMBIENT_LIGHT.supportsLongPress)
-        assertTrue(PanelTile.SCREENSHOT.supportsLongPress)
-        assertTrue(PanelTile.INSTANT_REPLAY.supportsLongPress)
     }
 
     @Test

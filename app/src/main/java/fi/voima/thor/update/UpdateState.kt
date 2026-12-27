@@ -3,6 +3,7 @@ package fi.voima.thor.update
 import androidx.annotation.StringRes
 import fi.voima.thor.R
 import fi.voima.thor.core.str
+import fi.voima.thor.ui.EnglishLines
 
 /** Where the updater is. One value at a time; the Updates row shows it. */
 sealed interface UpdateState {
@@ -56,7 +57,13 @@ fun notifyNow(autoUpdate: Boolean, screenOn: Boolean, appWindowOpen: Boolean, to
     autoUpdate && screenOn && !appWindowOpen && top == TopApp.None
 
 /** A "Later" on [key] ([Release.key]): neither the notification nor the window asks about it before [untilMs]. */
-data class Snooze(val key: String, val untilMs: Long)
+data class Snooze(val key: String, val untilMs: Long) {
+    /**
+     * Not when it ends further ahead than a Later can reach: the clock was set back since. A small correction right after
+     * Later doesn't end it.
+     */
+    fun holds(nowMs: Long): Boolean = untilMs - nowMs in 1..2 * Updater.CHECK_INTERVAL_MS
+}
 
 /**
  * The release to ask the user about, or null: a downloaded one ([UpdateState.Ready]) that [channel] takes, or a way
@@ -68,7 +75,7 @@ fun askFor(state: UpdateState, channel: UpdateChannel, snooze: Snooze?, nowMs: L
         is UpdateState.Available -> state.release.takeIf { it.toStable }
         else -> null
     } ?: return null
-    return release.takeUnless { snooze != null && snooze.key == release.key && nowMs in 0 until snooze.untilMs }
+    return release.takeUnless { snooze != null && snooze.key == release.key && snooze.holds(nowMs) }
 }
 
 /**
@@ -116,7 +123,7 @@ fun UpdateState.row(): UpdateRow = when (this) {
     is UpdateState.Installing -> UpdateRow(if (release.toStable) str(R.string.switching_to_stable_x, release.version) else str(R.string.installing_x, release.version), null, null)
     is UpdateState.Failed -> UpdateRow(
         // What to do comes first: the row cuts off a long text at its end.
-        problem.title, listOfNotNull(problem.fix, detail?.takeIf { it.isNotBlank() }?.sentence()).joinToString(" "), UpdateAction.CHECK,
+        problem.title, listOfNotNull(problem.fix, detail?.takeIf { it.isNotBlank() }?.let { EnglishLines(R.array.update_problems).of(it).sentence() }).joinToString(" "), UpdateAction.CHECK,
     )
 }
 

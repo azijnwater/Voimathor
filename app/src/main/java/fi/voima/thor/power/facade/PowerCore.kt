@@ -1,6 +1,7 @@
 package fi.voima.thor.power.facade
 
 import fi.voima.thor.R
+import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.ProblemLog
@@ -98,7 +99,7 @@ interface PowerEnv {
 /** Saved setups import's outcome: "Imported N setups", or why nothing was. */
 sealed interface ImportResult {
     data class Imported(val count: Int) : ImportResult {
-        val text: String get() = if (count == 1) str(R.string.imported_1_setup) else str(R.string.imported_x_setups, count)
+        val text: String get() = plural(R.plurals.profiles_imported, count)
     }
     data class Failed(val reason: String) : ImportResult
 
@@ -161,6 +162,7 @@ class PowerCore(
             a.cooling == b.cooling &&
             a.notRendering == b.notRendering &&
             a.capLifted == b.capLifted &&
+            a.powerLimited == b.powerLimited &&
             sameFrameGenForState(a.frameGen, b.frameGen)
     }
 
@@ -215,13 +217,19 @@ class PowerCore(
         val b = env.blocked()
         blocked.value = b
         grants.value = env.grants()
+        // Also while blocked: the pages still save targets then, and those must not be moved later.
+        if (!started) store.migrateFrameTargets(env.screenHz())
         if (b != null) {
-            if (started) engine.setRun(false)
+            if (started) {
+                engine.setRun(false)
+            } else if (store.ledger.fanDriven && (b == Blocked.STANDALONE || b == Blocked.SETUP)) {
+                // The last process ended before it could give AYN the fan back.
+                engine.start(run = false, env.screenOn())
+            }
             return false
         }
         if (!started) {
             started = true
-            store.migrateFrameTargets(env.screenHz())
             engine.start(store.value.manage, env.screenOn())
             onFirstStart()
         } else {
@@ -320,7 +328,7 @@ class PowerCore(
     /** Resets power settings to clean defaults and stops active engine management. */
     @Synchronized fun reset() {
         clearPending()
-        store.reset(clearLedger = !started)
+        store.reset(clearLedger = !started && !store.ledger.fanDriven)
         blocked.value = env.blocked()
         if (started) {
             engine.previewFan(null)
@@ -332,6 +340,7 @@ class PowerCore(
     fun setFrameShare(share: FrameShare) = store.setFrameShare(share).also { changed() }
     fun setPriority(priority: Priority) = store.setPriority(priority).also { changed() }
     fun setPark(on: Boolean) = store.setPark(on).also { changed() }
+    fun setWattLimit(watts: Int) = store.setWattLimit(watts).also { changed() }
 
     /** Stores one cluster's limit, moved to the nearest real frequency. */
     fun setCustomCpu(policy: Int, khz: Int) {
@@ -366,8 +375,8 @@ class PowerCore(
     fun setFanBatteryGuard(on: Boolean) = store.setFanBatteryGuard(on).also { changed() }
     fun previewFan(percent: Int?) = engine.previewFan(percent)
 
-    /** The panel's slider: Custom with a flat curve at [percent]. */
-    fun setFanSlider(percent: Int) = store.setFanSlider(percent).also { changed() }
+    /** The panel's slider: Custom with a flat curve at [percent]. The fan follows a drag's steps too, which don't [save]. */
+    fun setFanSlider(percent: Int, save: Boolean = true) = store.setFanSlider(percent, save).also { changed() }
 
     /** Returns the grant to ask for first, or null when it was set. */
     fun setPerGame(on: Boolean): Grant? = turnOnWithGrants(PendingSetting.PER_GAME, on, store::setPerGame)
@@ -446,7 +455,8 @@ class PowerCore(
     }
 
     fun onRealWake() {
-        if (running) engine.onRealWake()
+        // Also while blocked, or the lower clocks of the sleep would stay once power is back.
+        if (started) engine.onRealWake()
     }
 
     /** The power diagnostics text. Reads the device; call it off the main thread. */

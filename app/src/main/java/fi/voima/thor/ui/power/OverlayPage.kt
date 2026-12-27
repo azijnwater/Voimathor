@@ -17,20 +17,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.power.facade.PowerCore
 import fi.voima.thor.power.facade.PowerState
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.power.store.OverlayElement
 import fi.voima.thor.power.store.OverlayLayout
 import fi.voima.thor.power.store.QuickMenuScope
-import fi.voima.thor.power.store.ShortcutButtons
 import fi.voima.thor.ui.components.CheckChip
 import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.Section
@@ -41,7 +38,6 @@ import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.percent
 import fi.voima.thor.ui.theme.VoimaType
-import kotlinx.coroutines.flow.StateFlow
 
 /** The overlay's elements, grouped by what they measure. */
 private val overlayGroups: List<Pair<String, List<Pair<OverlayElement, String>>>> get() = listOf(

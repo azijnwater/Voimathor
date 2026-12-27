@@ -47,6 +47,4 @@ object Thor {
     const val BOTTOM_DISPLAY = 4
 
     const val STOCK_ASSISTANT = "com.odin.dualscreen.assistant"
-    const val STOCK_ASSISTANT_SERVICE = "$STOCK_ASSISTANT/.services.TccServices"
-    const val STOCK_ASSISTANT_BOOT = "$STOCK_ASSISTANT/.receivers.BootBroadcastReceiver"
 }

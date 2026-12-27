@@ -6,22 +6,19 @@ import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performKeyInput
-import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import fi.voima.thor.lights.LightSettings
@@ -87,8 +84,7 @@ private class PanelWithLights(private val ctx: Context) {
     }
 }
 
-/** The tile opens the Lights dialog; every row works from the D-pad. No native graphics, so focus holds. */
-@OptIn(ExperimentalTestApi::class)
+/** The tile opens the Lights dialog, and every row works by touch. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w468dp-h538dp-xhdpi")
 class LightsDialogUiTest {
@@ -98,74 +94,54 @@ class LightsDialogUiTest {
 
     @After fun tearDown() = panel.close()
 
-    private fun key(k: Key) {
-        rule.onNode(isFocused(), useUnmergedTree = true).performKeyInput { pressKey(k) }
-        rule.waitForIdle()
-    }
-
-    /** The focused node, which shows [text] itself or in a child (the slider's label isn't merged into it). */
-    private fun focusedShows(text: String): SemanticsNodeInteraction =
-        rule.onNode(isFocused() and (hasText(text) or hasAnyDescendant(hasText(text))), useUnmergedTree = true).assertExists()
-
     private fun open() {
         panel.show(rule)
         // The tile names the selected preset and is lit while the sticks are on.
-        rule.onNodeWithText(Presets.MY_COLOURS).performClick()
+        rule.onNodeWithText("My colors").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Sticks").assertExists()
     }
 
     private val keys get() = rule.runOnIdle { panel.lights.sys.keys.toMap() }
 
-    @Test fun theTileOpensTheDialogWithTheSelectedChipMarkedAndFocused() {
+    @Test fun theTileOpensTheDialogWithTheSelectedChipMarked() {
         open()
-        focusedShows(Presets.MY_COLOURS).assertIsSelected()
+        rule.onNode(hasText("My colors") and isSelected()).assertExists()
         rule.onNode(hasText("Thor blue") and isSelected()).assertDoesNotExist()
     }
 
-    @Test fun theDpadWalksTheDialogAndAPicksAPresetWithTheDialogOpen() {
+    @Test fun aChipPicksAPresetWithTheDialogOpen() {
         open()
-        key(Key.DirectionRight)
-        focusedShows("Thor blue")
-        key(Key.DirectionDown)
-        focusedShows("Ember")
-        key(Key.ButtonA)
+        rule.onNodeWithText("Ember").performClick()
         // The look goes to the helper at once, which plays it on the sticks.
         rule.runOnIdle { assertTrue(panel.lights.sys.log.last { it.startsWith("look ") }.startsWith("look STATIC #ffFF5A00,#ffFF1E00")) }
         // Still open, Ember now marked, and the preview names it.
-        focusedShows("Ember").assertIsSelected()
-        rule.onNode(hasText(Presets.MY_COLOURS) and isSelected()).assertDoesNotExist()
+        rule.onNode(hasText("Ember") and isSelected()).assertExists()
+        rule.onNode(hasText("My colors") and isSelected()).assertDoesNotExist()
 
-        repeat(2) { key(Key.DirectionDown) }
-        focusedShows("Battery")
-        key(Key.DirectionDown)
-        focusedShows("Open Lights on top screen")
-        key(Key.ButtonA)
+        rule.onNodeWithText("Open Lights on top screen").performClick()
+        rule.waitForIdle()
         assertEquals(1, panel.opened)
         rule.onNodeWithText("Sticks").assertDoesNotExist()
     }
 
-    @Test fun upReachesTheSliderAndTheSticksSwitch() {
+    @Test fun theSticksSwitchTurnsThemOffAndOn() {
         open()
-        key(Key.DirectionUp)
-        focusedShows("Brightness")
-        key(Key.DirectionLeft)
-        assertEquals("0.9", keys[LightSettings.KEY_BRIGHTNESS])
-        focusedShows("Brightness")
-        key(Key.DirectionUp)
-        focusedShows("Sticks")
-        key(Key.ButtonA)
+        rule.onNodeWithText("Sticks").performClick()
         assertEquals("0,0", keys[LightSettings.KEY_ENABLED])
         // The tile and the preview line both say so.
         rule.onAllNodesWithText("Lights off", useUnmergedTree = true).assertCountEquals(2)
-        key(Key.ButtonA)
+        rule.onNodeWithText("Sticks").performClick()
         assertEquals("1,1", keys[LightSettings.KEY_ENABLED])
     }
 
-    @Test fun bClosesTheDialog() {
+    @Test fun theSliderSetsTheBrightness() {
         open()
-        key(Key.ButtonB)
-        rule.onNodeWithText("Sticks").assertDoesNotExist()
+        // The dialog is drawn over the page, so its slider is the last one.
+        rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo), useUnmergedTree = true)
+            .onLast().performTouchInput { click(center) }
+        rule.waitForIdle()
+        assertEquals("0.5", keys[LightSettings.KEY_BRIGHTNESS])
     }
 }
 
@@ -183,7 +159,7 @@ class LightsDialogRenderTest {
 
     @After fun tearDown() = panel.close()
 
-    private fun render(name: String, tile: String = Presets.MY_COLOURS, before: () -> Unit = {}) {
+    private fun render(name: String, tile: String = "My colors", before: () -> Unit = {}) {
         val dir = System.getenv("VOIMA_SHOTS")
         assumeTrue(dir != null)
         before()

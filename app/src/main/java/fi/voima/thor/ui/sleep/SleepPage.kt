@@ -32,7 +32,10 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.ui.Alignment
+import fi.voima.thor.core.LocalLanguage
 import fi.voima.thor.R
+import fi.voima.thor.core.plural
+import fi.voima.thor.core.Words
 import fi.voima.thor.core.str
 import fi.voima.thor.core.ReportScrub
 import fi.voima.thor.core.Thor
@@ -67,8 +70,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -77,7 +82,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.sleep.AppStatus
+import fi.voima.thor.sleep.BatteryView
 import fi.voima.thor.sleep.LidChange
+import fi.voima.thor.sleep.LogGroup
 import fi.voima.thor.sleep.LogKind
 import fi.voima.thor.sleep.SleepApps
 import fi.voima.thor.sleep.SleepSession
@@ -86,6 +93,8 @@ import fi.voima.thor.sleep.SleepStatus
 import fi.voima.thor.sleep.VoimaSleep
 import fi.voima.thor.sleep.WakeCause
 import fi.voima.thor.sleep.WokenBy
+import fi.voima.thor.ui.EnglishLines
+import fi.voima.thor.ui.components.dropsIn
 import fi.voima.thor.ui.components.holdsFocus
 import fi.voima.thor.ui.components.DropPill
 import fi.voima.thor.ui.components.showAll
@@ -116,9 +125,13 @@ import fi.voima.thor.ui.components.Stepper
 import fi.voima.thor.ui.components.SubPageHeader
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.setup.EmptySpot
+import fi.voima.thor.ui.setup.SealMood
+import fi.voima.thor.ui.setup.SealWear
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -141,20 +154,45 @@ fun SleepPage(@Suppress("UNUSED_PARAMETER") core: VoimaCore) {
     val ctx = LocalContext.current
     val s by remember { VoimaSleep.settings(ctx) }.collectAsState()
     var polled by remember { mutableStateOf(Polled(null, VoimaSleep.standaloneInstalled(ctx))) }
+    var battery by remember { mutableStateOf<BatteryView?>(null) }
+    var log by remember { mutableStateOf<List<LogGroup>?>(null) }
     var child by fi.voima.thor.ui.rememberChild()
     val sub = SubPage.entries.find { it.name == child }
+    val subState = rememberUpdatedState(sub)
 
-    // Device and app state is slow to read (root, other apps): poll it off the main thread while the page is visible.
+    // Device and app state is slow to read (root, other apps): poll only what the visible page needs, off the main thread.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             VoimaSleep.pageShown(ctx)
             try {
-                while (true) {
-                    polled = withContext(Dispatchers.IO) {
-                        Polled(runCatching { VoimaSleep.status(ctx) }.getOrNull() ?: polled.status, VoimaSleep.standaloneInstalled(ctx))
+                snapshotFlow { subState.value }.collectLatest { current ->
+                    while (true) {
+                        when (current) {
+                            null -> {
+                                val next = withContext(Dispatchers.IO) {
+                                    Polled(
+                                        runCatching { VoimaSleep.status(ctx) }.getOrNull() ?: polled.status,
+                                        VoimaSleep.standaloneInstalled(ctx),
+                                    )
+                                }
+                                polled = next
+                                next.status?.let {
+                                    battery = it.battery
+                                    log = it.log
+                                }
+                            }
+                            SubPage.BATTERY -> {
+                                withContext(Dispatchers.IO) { runCatching { VoimaSleep.batteryView(ctx) }.getOrNull() }
+                                    ?.let { battery = it }
+                            }
+                            SubPage.ACTIVITY -> {
+                                withContext(Dispatchers.IO) { runCatching { VoimaSleep.activityLog(ctx) }.getOrNull() }
+                                    ?.let { log = it }
+                            }
+                        }
+                        delay(3_000)
                     }
-                    delay(3_000)
                 }
             } finally {
                 VoimaSleep.pageHidden(ctx)
@@ -165,8 +203,8 @@ fun SleepPage(@Suppress("UNUSED_PARAMETER") core: VoimaCore) {
 
     when (sub) {
         null -> TopLevel(s, status, polled.standalone, { polled = polled.copy(status = status?.copy(pendingRestore = null)) }) { child = it.name }
-        SubPage.BATTERY -> Battery(status) { child = null }
-        SubPage.ACTIVITY -> Activity(status) { child = null }
+        SubPage.BATTERY -> Battery(battery) { child = null }
+        SubPage.ACTIVITY -> Activity(log) { child = null }
     }
 }
 
@@ -330,8 +368,7 @@ private fun PauseApps(paused: Set<String>, needsRoot: String?) {
             DropPill(
                 when (paused.size) {
                     0 -> str(R.string.none)
-                    1 -> str(R.string.one_app)
-                    else -> str(R.string.x_apps, paused.size)
+                    else -> plural(R.plurals.apps, paused.size)
                 },
                 open,
             )
@@ -341,7 +378,7 @@ private fun PauseApps(paused: Set<String>, needsRoot: String?) {
             val apps by produceState<List<InstalledApp>?>(null, installed) {
                 value = withContext(Dispatchers.IO) { installed?.filter { it.packageName in paused || VoimaSleep.canPause(ctx, it.packageName) } }
             }
-            Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+            Column(Modifier.fillMaxWidth().dropsIn().padding(top = 2.dp)) {
                 apps?.let { AppToggles(it, paused) { pkg, on -> VoimaSleep.setPaused(ctx, pkg, on) } }
                     ?: Txt(str(R.string.loading_apps), style = VoimaType.Muted)
             }
@@ -502,12 +539,11 @@ private fun AppToggle(title: String, a: AppStatus, on: Boolean, onChange: (Boole
 // ---- Battery -----------------------------------------------------------------------------------------------------
 
 @Composable
-private fun Battery(status: SleepStatus?, back: () -> Unit) {
+private fun Battery(b: BatteryView?, back: () -> Unit) {
     val ctx = LocalContext.current
     var confirmClear by remember { mutableStateOf(false) }
     var cleared by remember { mutableStateOf(false) }
     SubPageHeader(str(R.string.sleep), SubPage.BATTERY.title, back)
-    val b = status?.battery
     if (b == null) {
         Section("") { Txt(str(R.string.reading_the_battery), style = VoimaType.Muted) }
         return
@@ -534,7 +570,7 @@ private fun Battery(status: SleepStatus?, back: () -> Unit) {
                 icon = Icons.Rounded.HourglassBottom,
             )
             Txt(
-                str(R.string.from_x_x_of_3_hours_or_more_without, a.sessions, if (a.sessions == 1) "sleep" else "sleeps"),
+                plural(R.plurals.from_sleeps_of_3_hours_or_more, a.sessions),
                 style = VoimaType.Muted,
             )
         }
@@ -585,27 +621,36 @@ internal fun endedBy(ctx: Context, by: WokenBy): String = when (by.cause) {
     )
 }
 
+/** "82% to 79%, used 3.0% (150 mAh)". Without what it used when it charged. */
+internal fun batteryUse(s: SleepSession): String {
+    val from = percent(s.startPercent)
+    val to = percent(s.endPercent)
+    val used = s.drainPercent.takeIf { !s.charged && it > 0 }?.let { percent(it) }
+    val mah = s.drainMah?.takeIf { !s.charged }?.toInt()
+    return when {
+        used != null && mah != null -> str(R.string.x_to_x_used_x_x_mah, from, to, used, mah)
+        used != null -> str(R.string.x_to_x_used_x, from, to, used)
+        mah != null -> str(R.string.x_to_x_x_mah, from, to, mah)
+        else -> str(R.string.x_to_x, from, to)
+    }
+}
+
 @Composable
 private fun LastSleep(last: SleepSession) {
     Section(str(R.string.last_sleep)) {
+        SleepSky(last)
         SettingRow(str(R.string.t_when), str(R.string.x_for_x, dateTime(last.startedAt), duration(last.durationMs)), icon = Icons.Rounded.Schedule)
         SettingRow(
             str(R.string.battery_2),
-            buildString {
-                append(str(R.string.x_to_x, percent(last.startPercent), percent(last.endPercent)))
-                if (!last.charged) {
-                    last.drainPercent.takeIf { it > 0 }?.let { append(str(R.string.used_x, percent(it))) }
-                    last.drainMah?.let { append(str(R.string.x_mah, it.toInt())) }
-                }
-            },
+            batteryUse(last),
             icon = Icons.Rounded.BatteryStd,
         )
         last.drainPerHour?.let {
-            SettingRow(str(R.string.drain), str(R.string.x_an_hour, percent(it, 2)) + if (last.notCountedReason != null) str(R.string.not_in_the_7_day_average) else "", icon = Icons.AutoMirrored.Rounded.TrendingDown)
+            SettingRow(str(R.string.drain), str(if (last.notCountedReason != null) R.string.x_an_hour_not_in_the_7_day_average else R.string.x_an_hour, percent(it, 2)), icon = Icons.AutoMirrored.Rounded.TrendingDown)
         }
         last.deepSleepPercent?.let { SettingRow(str(R.string.deep_sleep), str(R.string.x_of_the_time, percent(it)), icon = Icons.Rounded.NightsStay) }
         last.wokenBy?.let { SettingRow(str(R.string.end), endedBy(LocalContext.current, it), icon = Icons.Rounded.WbSunny) }
-        if (last.falseWakes > 0) SettingRow(str(R.string.woke_with_the_lid_closed), str(R.string.x_times_sent_back_to_sleep, last.falseWakes), icon = Icons.Rounded.Laptop)
+        if (last.falseWakes > 0) SettingRow(str(R.string.woke_with_the_lid_closed), plural(R.plurals.times_sent_back_to_sleep, last.falseWakes), icon = Icons.Rounded.Laptop)
         last.notCountedReason?.let { Txt(it, style = VoimaType.Muted) }
     }
 }
@@ -613,17 +658,17 @@ private fun LastSleep(last: SleepSession) {
 // ---- Activity ----------------------------------------------------------------------------------------------------
 
 @Composable
-private fun Activity(status: SleepStatus?, back: () -> Unit) {
+private fun Activity(log: List<LogGroup>?, back: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var copying by remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(setOf<Long>()) }
-    val text = remember { SleepLogText() }
+    val text = remember(LocalLanguage.current) { EnglishLines(R.array.sleep_log) }
     SubPageHeader(str(R.string.sleep), SubPage.ACTIVITY.title, back)
     Section(str(R.string.recent)) {
-        val groups = status?.log.orEmpty()
-        if (status == null) Txt(str(R.string.reading), style = VoimaType.Muted)
-        else if (groups.isEmpty()) Txt(str(R.string.nothing_yet_turn_the_screen_off_once_and), style = VoimaType.Muted)
+        val groups = log.orEmpty()
+        if (log == null) Txt(str(R.string.reading), style = VoimaType.Muted)
+        else if (groups.isEmpty()) EmptySpot(SealMood.SLEEPY, str(R.string.nothing_yet_turn_the_screen_off_once_and), SealWear.NIGHTCAP)
         groups.forEach { g ->
             val open = g.startedAt in expanded
             val steps = remember(g) { g.steps.map(text::of) }
@@ -633,7 +678,7 @@ private fun Activity(status: SleepStatus?, back: () -> Unit) {
                 if (open) null else activityPreview(steps),
                 onClick = { expanded = if (open) expanded - g.startedAt else expanded + g.startedAt },
             )
-            if (open) Txt(steps.joinToString("\n"), Modifier.padding(bottom = 8.dp), style = VoimaType.Muted)
+            if (open) Txt(steps.joinToString("\n"), Modifier.dropsIn().padding(bottom = 8.dp), style = VoimaType.Muted)
         }
     }
     if (fi.voima.thor.ui.components.advanced()) Section(str(R.string.diagnostics)) {
@@ -655,7 +700,7 @@ private fun Activity(status: SleepStatus?, back: () -> Unit) {
 internal fun activityPreview(steps: List<String>): String = when (steps.size) {
     0 -> str(R.string.no_steps)
     1 -> steps[0]
-    else -> str(R.string.x_x_more_press_to_show_all, steps[0], steps.size - 1)
+    else -> plural(R.plurals.more_steps, steps.size - 1, steps[0])
 }
 
 private fun kindLabel(kind: LogKind): String = when (kind) {
@@ -692,8 +737,8 @@ private fun clock(minutes: Int) = String.format(Locale.US, "%02d:%02d", minutes 
 
 private fun hours(h: Double): String = duration((h * 3_600_000).toLong())
 
-private fun dateTime(ms: Long): String =
-    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(ms))
+internal fun dateTime(ms: Long): String =
+    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT, Words.locale).format(java.util.Date(ms))
 
 private fun ago(ms: Long): String {
     val minutes = ((System.currentTimeMillis() - ms) / 60_000).coerceAtLeast(0)
@@ -701,6 +746,6 @@ private fun ago(ms: Long): String {
         minutes < 1 -> str(R.string.just_now)
         minutes < 60 -> str(R.string.x_min_ago, minutes)
         minutes < 48 * 60 -> str(R.string.x_h_ago, minutes / 60)
-        else -> str(R.string.x_days_ago, minutes / (24 * 60))
+        else -> plural(R.plurals.days_ago, (minutes / (24 * 60)).toInt())
     }
 }

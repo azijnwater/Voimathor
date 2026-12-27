@@ -108,6 +108,55 @@ class PowerCoreTest {
         assertEquals(Blocked.SETUP, core.state.await { it.blocked == Blocked.SETUP }.blocked)
     }
 
+    @Test fun aFanLeftBehindGoesBackWhileAnotherPowerAppIsInstalled() {
+        store.editLedger { it.fan(5) }
+        env.blocked = Blocked.LITE
+        core.start()
+        assertTrue("nothing on a Thor Lite", engine.calls.isEmpty())
+        env.blocked = Blocked.STANDALONE
+        assertFalse(core.start())
+        assertEquals(listOf("start false true"), engine.calls)
+        assertEquals(0, firstStarts)
+        env.blocked = null
+        assertTrue(core.start())
+        assertEquals("start true true", engine.calls.last())
+    }
+
+    @Test fun aResetKeepsAFanThatIsStillLeftBehind() {
+        env.blocked = Blocked.STANDALONE
+        store.editLedger { it.fan(5) }
+        core.reset()
+        assertTrue(store.ledger.fanDriven)
+        assertEquals(5, store.ledger.fanBefore)
+    }
+
+    @Test fun aWakeWhileBlockedStillEndsTheSleepClocks() {
+        core.start()
+        core.onSleepStarted()
+        env.blocked = Blocked.STANDALONE
+        core.start()
+        core.onRealWake()
+        assertEquals(listOf("sleep", "run false", "wake"), engine.calls.takeLast(3))
+    }
+
+    @Test fun aTargetPickedWhileBlockedIsNotMovedLater() {
+        val prefs = context.getSharedPreferences("old-targets", Context.MODE_PRIVATE)
+        prefs.edit().putString("frame_share", "MATCH").commit()
+        val old = PowerStore(prefs)
+        val core = PowerCore(
+            old, engine, env, helper, auto, game, tables, MutableStateFlow(PowerSample()), CoroutineScope(Dispatchers.Unconfined),
+        )
+        env.hz = 60
+        env.blocked = Blocked.STANDALONE
+        assertFalse(core.start())
+        assertEquals("the 60 fps it ran at", FrameShare.HALF, old.value.frameShare)
+        core.setFrameShare(FrameShare.QUARTER)
+        core.setFrameShare(FrameShare.HALF)
+        env.blocked = null
+        assertTrue(core.start())
+        assertEquals(FrameShare.HALF, old.value.frameShare)
+    }
+
     @Test fun startIsSafeToRepeatAndStopsWhenBlockedLater() {
         assertTrue(core.start())
         assertTrue(core.start())
@@ -264,7 +313,7 @@ class PowerCoreTest {
             listOf("Auto", "Quiet", "Balanced", "Performance", "Your own speed", "Thor's own", "Off"),
             panel.fanOptions.map { it.label },
         )
-        panel.setCustomFanSpeed(65)
+        panel.setCustomFanSpeed(65, temporary = false)
         assertEquals(FanMode.CUSTOM, store.value.fanMode)
         assertTrue(store.value.fanSliderOn)
         assertEquals(65, panel.fanSpeed.await { it == 65 })
@@ -368,6 +417,29 @@ class PowerCoreTest {
         assertEquals(PanelIds.MAX, panel.performanceMode.await { it == PanelIds.MAX })
     }
 
+    @Test fun panelNoteSaysWhereAPickGoesAndTheModeIsTheOneInEffect() {
+        owner()
+        store.setPerGame(false)
+        env.grants = Grants(usageAccess = true)
+        game.value = "com.g"
+        core.state.await { it.game == "com.g" }
+        val panel = PanelDelegate(core, MutableStateFlow(null), CoroutineScope(Dispatchers.Unconfined))
+        assertEquals("This game", panel.performanceScopeNote.await { it != null })
+        assertEquals(PanelIds.BALANCED, panel.performanceMode.value)
+        HostPanelTiles.fpsTile(core.state.value).let { assertEquals(FrameShare.MATCH to false, it.share to it.auto) }
+
+        panel.setPerformanceMode(PanelIds.MAX)
+        assertEquals(PanelIds.MAX, panel.performanceMode.await { it == PanelIds.MAX })
+        assertEquals("This game", panel.performanceScopeNote.value)
+
+        store.setPerGame(false)
+        store.setQuickMenuScope(QuickMenuScope.ALL_GAMES)
+        assertEquals("All games", panel.performanceScopeNote.await { it == "All games" })
+        panel.setPerformanceMode(PanelIds.SAVER)
+        assertEquals(PanelIds.SAVER, panel.performanceMode.await { it == PanelIds.SAVER })
+        assertEquals("All games", panel.performanceScopeNote.value)
+    }
+
     @Test fun panelWithNoGameInFrontWritesTheGlobalsInThisGameScope() {
         owner()
         val panel = PanelDelegate(core, MutableStateFlow(null), CoroutineScope(Dispatchers.Unconfined))
@@ -433,6 +505,23 @@ class PowerCoreTest {
             // Non-finite FPS does not throw.
             auto.value = status(realFps = Double.NaN, outputFps = 60.0)
             assertEquals(steadyEmissions + 3, emissions)
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test fun stateFollowsThePowerLimitWhileTheGpuLevelStays() {
+        val held = AutoStatus(
+            "com.g", "com.g", FrameTarget.resolve(FrameShare.HALF, 120), 3, 500,
+            parked = false, cooling = false, notRendering = false, powerLimited = true,
+        )
+        // One collector throughout: a new one could compose the state afresh and hide a missed change.
+        val job = CoroutineScope(Dispatchers.Unconfined + SupervisorJob()).launch { core.state.collect {} }
+        try {
+            auto.value = held
+            assertEquals(true, core.state.value.auto?.powerLimited)
+            auto.value = held.copy(powerLimited = false)
+            assertEquals(false, core.state.value.auto?.powerLimited)
         } finally {
             job.cancel()
         }

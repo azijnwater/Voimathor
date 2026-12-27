@@ -1,5 +1,6 @@
 package fi.voima.thor.ui
 
+import fi.voima.thor.core.LocalLanguage
 import fi.voima.thor.core.Words
 import fi.voima.thor.core.str
 import android.os.Bundle
@@ -42,7 +43,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -58,6 +58,7 @@ import fi.voima.thor.panel.overlay.PanelOverlayHost
 import fi.voima.thor.R
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.core.Thor
+import fi.voima.thor.core.FollowsLanguage
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.core.settings.AppConfigResetter
 import fi.voima.thor.service.VoimaService
@@ -162,14 +163,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // The language may have been picked in Android's settings, which recreates this window.
         Words.refresh()
         // A recreated window still holds the intent it was opened with; the saved page is where the player is.
         if (savedInstanceState == null) handle(intent)
         val core = VoimaCore.get(this)
         val previous = Changelog.recordOpen(this, core.settings.state.value.onboardingDone)
         VoimaService.start(this)
-        setContent {
+        setContent { FollowsLanguage {
             VoimaTheme {
                 SystemBars()
                 val settings by core.settings.state.collectAsState()
@@ -218,7 +218,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                     )
-                    val changes = remember(since) {
+                    val changes = remember(since, LocalLanguage.current) {
                         since?.let { Changelog.highlights(Changelog.read(this@MainActivity), it, BuildConfig.VERSION_CODE) }.orEmpty()
                     }
                     if (changes.isEmpty()) UpdatePrompt(opens.value)
@@ -228,7 +228,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        }
+        } }
+    }
+
+    /** The language can also be picked in Android's settings. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        Words.refresh()
     }
 
     companion object {

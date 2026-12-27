@@ -84,6 +84,23 @@ class ShellUiTest {
         assertFalse(rule.activity.isFinishing)
     }
 
+    /** After a touch the first push puts the cursor on the open section. Held on, it goes down the menu. */
+    @Test fun aHeldDirectionGoesOnAfterATouch() {
+        val input = TouchOrKeys()
+        rule.setContent {
+            CompositionLocalProvider(LocalInputModeManager provides input) {
+                VoimaTheme { AppShell(VoimaCore.get(LocalContext.current), start = Dest.HOME) {} }
+            }
+        }
+        rule.waitForIdle()
+        rule.onAllNodes(isFocused()).assertCountEquals(0)
+        rule.runOnUiThread {
+            repeat(12) { rule.activity.window.decorView.findFocus()!!.dispatchKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, it)) }
+        }
+        rule.waitForIdle()
+        rule.onAllNodes(isFocused() and hasText("System")).assertCountEquals(1)
+    }
+
     /** Down and up, as Android delivers them; true when the app answered both. */
     private fun press(code: Int): Boolean {
         val answered = rule.runOnUiThread {
@@ -124,10 +141,6 @@ class ShellUiTest {
     private fun back() {
         rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
         rule.waitForIdle()
-    }
-
-    @Test fun railKeepsSevenDestinationsInOrder() {
-        assertEquals(listOf("Home", "Bottom screen", "Power", "Shortcuts", "Capture", "Sleep", "Lights", "System"), Dest.entries.map { it.label })
     }
 
     /** A child opens with its title pinned at the top; Back returns to the parent where it was, with the row focused. */

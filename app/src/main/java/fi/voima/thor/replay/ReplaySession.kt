@@ -9,6 +9,7 @@ import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Process
 import android.os.StatFs
+import android.os.SystemClock
 import android.util.Log
 import fi.voima.thor.core.root.RootClient
 import java.io.BufferedInputStream
@@ -79,8 +80,8 @@ class ReplaySession(
 
     /** The capture process needs about a second to start its VM; keep trying for a few. */
     private fun connect(name: String): LocalSocket? {
-        val deadline = System.currentTimeMillis() + CONNECT_WAIT_MS
-        while (System.currentTimeMillis() < deadline && !stopping) {
+        val deadline = SystemClock.elapsedRealtime() + CONNECT_WAIT_MS
+        while (SystemClock.elapsedRealtime() < deadline && !stopping) {
             val s = LocalSocket()
             try {
                 s.connect(LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT))
@@ -97,7 +98,7 @@ class ReplaySession(
         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
         var problem: ReplayProblem = ReplayProblem.Stopped
         var recording = false
-        var lastSpaceCheck = System.currentTimeMillis()
+        var lastSpaceCheck = SystemClock.elapsedRealtime()
         var samplesSinceCheck = 0
         val cachePath = app.cacheDir.path
         // In-memory rings do not write to disk while recording, so skip periodic StatFs polling.
@@ -124,7 +125,7 @@ class ReplaySession(
                 if (!more) break
                 if (statFs != null && ++samplesSinceCheck >= SPACE_CHECK_SAMPLES) {
                     samplesSinceCheck = 0
-                    val now = System.currentTimeMillis()
+                    val now = SystemClock.elapsedRealtime()
                     if (now - lastSpaceCheck > SPACE_CHECK_MS) {
                         lastSpaceCheck = now
                         statFs.restat(cachePath)

@@ -10,6 +10,7 @@ import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.panel.root.PanelWorkerClient
 import fi.voima.thor.panel.root.ScreenRecordState
 import fi.voima.thor.panel.root.WorkerProtocol
+import fi.voima.thor.waitUntil
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
@@ -68,15 +69,13 @@ class RecordingNotificationTest {
     private val worker = RecordingWorker()
     private val client = PanelWorkerClient(app, RootClient(transport = { PanelWorkerClient.onBinderReceived(worker); null }))
 
-    @After fun dropWorker() = client.shutdown()
+    @After fun dropWorker() {
+        ThorPanelService.recordingPollIntervalMs = ThorPanelService.RECORDING_POLL_INTERVAL_MS
+        client.shutdown()
+    }
 
     private fun until(what: String, done: () -> Boolean) {
-        val end = System.nanoTime() + 20_000_000_000L
-        while (!done()) {
-            assertTrue("timed out waiting for $what", System.nanoTime() < end)
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(20)
-        }
+        waitUntil(what, seconds = 20, between = shadowOf(Looper.getMainLooper())::idle, done = done)
         shadowOf(Looper.getMainLooper()).idle()
     }
 
@@ -84,6 +83,7 @@ class RecordingNotificationTest {
         .getNotification(ThorPanelService.NOTIFICATION_ID)
 
     @Test fun followingARecordingLeavesItsNotificationAlone() {
+        ThorPanelService.recordingPollIntervalMs = 25L
         ShadowSystemClock.advanceBy(Duration.ofSeconds(2))
         assertNotNull(client.ensureConnected())
         val runtime = PanelRuntime.get(app)

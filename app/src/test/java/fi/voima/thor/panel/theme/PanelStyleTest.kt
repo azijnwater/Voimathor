@@ -1,8 +1,15 @@
 package fi.voima.thor.panel.theme
 
+import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.core.AppLanguage
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class PanelStyleTest {
     @Test
     fun voimaStyleUsesSentenceCaseButKeepsNamesAcronymsAndUnits() {
@@ -17,6 +24,20 @@ class PanelStyleTest {
     @Test
     fun aynStyleLeavesLabelsAlone() {
         assertEquals("Stick Lights", PanelStyle.AYN.label("Stick Lights"))
+    }
+
+    /** Capitals inside a sentence are right in German, and a capital on every word is English only. */
+    @Test
+    fun otherLanguagesKeepTheirCapitals() {
+        AppLanguage.pick(ApplicationProvider.getApplicationContext(), AppLanguage.CHINESE)
+        try {
+            assertEquals("Licht der Sticks", PanelStyle.VOIMA.label("Licht der Sticks"))
+            assertEquals("Oscuro clásico", PanelStyle.titleCase("Oscuro clásico"))
+        } finally {
+            AppLanguage.pick(ApplicationProvider.getApplicationContext(), AppLanguage.SYSTEM)
+        }
+        assertEquals("Stick lights", PanelStyle.VOIMA.label("Stick Lights"))
+        assertEquals("Stock Dark", PanelStyle.titleCase("Stock dark"))
     }
 
     @Test

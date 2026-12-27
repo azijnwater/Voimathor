@@ -41,8 +41,8 @@ object VoimaLights {
 
     fun state(context: Context): StateFlow<LightsState> = of(context).state
 
-    /** Notifies stick lights whether a game is currently in the foreground. */
-    fun setInGame(context: Context, inGame: Boolean) = of(context).setInGame(inGame)
+    /** Tells the stick lights which game is in front, or null. */
+    fun setGame(context: Context, pkg: String?) = of(context).setGame(pkg)
 
     /** Triggers a brief green confirmation flash when Instant Replay saves a clip. */
     fun onReplaySaved(context: Context) = of(context).onReplaySaved()

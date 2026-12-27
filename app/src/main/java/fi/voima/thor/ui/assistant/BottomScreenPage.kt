@@ -2,6 +2,9 @@ package fi.voima.thor.ui.assistant
 
 import androidx.annotation.StringRes
 import fi.voima.thor.R
+import fi.voima.thor.core.Thor
+import fi.voima.thor.core.listed
+import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.runtime.Composable
@@ -24,8 +28,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.panel.model.PanelLayout
-import fi.voima.thor.panel.model.PanelPart
-import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.model.TileOrder
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.ui.LocalNav
@@ -41,6 +43,7 @@ import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.focusOnReturn
 import fi.voima.thor.ui.getValue
 import fi.voima.thor.ui.rememberChild
+import fi.voima.thor.ui.screens.changeTarget
 import fi.voima.thor.ui.setValue
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.launch
@@ -48,7 +51,9 @@ import kotlinx.coroutines.launch
 enum class AssistantTab(@StringRes private val labelRes: Int) {
     EDIT_PANEL(R.string.edit_panel),
     APPEARANCE(R.string.appearance),
-    SWAP_SCREENS(R.string.swap_screens);
+    SWAP_SCREENS(R.string.swap_screens),
+    HOME_TOP(R.string.home_app_on_the_top_screen),
+    HOME_BOTTOM(R.string.home_app_on_the_bottom_screen);
 
     val label: String get() = str(labelRes)
 }
@@ -80,6 +85,14 @@ fun BottomScreenPage() {
         when (open) {
             AssistantTab.APPEARANCE -> AppearancePage(panel, snap)
             AssistantTab.SWAP_SCREENS -> SwapScreensPage(panel, snap)
+            AssistantTab.HOME_TOP -> HomeAppPage(snap.homeAppTop, other = snap.homeAppBottom, Thor.TOP_DISPLAY) { app ->
+                panel.write { homeAppTop = app }
+                child = null
+            }
+            AssistantTab.HOME_BOTTOM -> HomeAppPage(snap.homeAppBottom, other = snap.homeAppTop, Thor.BOTTOM_DISPLAY) { app ->
+                panel.write { homeAppBottom = app }
+                child = null
+            }
             AssistantTab.EDIT_PANEL -> PanelEditorPage(panel, snap, tile = nav?.route?.key) { child = null }
         }
         return
@@ -91,7 +104,7 @@ fun BottomScreenPage() {
         NavRow(
             AssistantTab.APPEARANCE.label,
             icon = Icons.Rounded.Palette,
-            value = snap.panelStyle.title + str(R.string.list_separator) + themeLabel(PanelThemeId.migrate(snap.themeId)),
+            value = listed(listOf(snap.panelStyle.title, themeLabel(PanelThemeId.migrate(snap.themeId)))),
             modifier = Modifier.focusOnReturn(AssistantTab.APPEARANCE.name),
         ) { child = AssistantTab.APPEARANCE.name }
         if (swapOnPanel(snap, layout)) {
@@ -101,6 +114,17 @@ fun BottomScreenPage() {
                 value = stayingSummary(snap.swapStayApps),
                 modifier = Modifier.focusOnReturn(AssistantTab.SWAP_SCREENS.name),
             ) { child = AssistantTab.SWAP_SCREENS.name }
+        }
+        listOf(
+            Triple(AssistantTab.HOME_TOP, snap.homeAppTop, Thor.TOP_DISPLAY),
+            Triple(AssistantTab.HOME_BOTTOM, snap.homeAppBottom, Thor.BOTTOM_DISPLAY),
+        ).forEach { (tab, picked, display) ->
+            NavRow(
+                tab.label,
+                icon = Icons.Rounded.Home,
+                value = homeAppName(picked, display) ?: str(R.string.androids_own),
+                modifier = Modifier.focusOnReturn(tab.name).run { if (tab == AssistantTab.HOME_TOP) changeTarget("home-apps") else this },
+            ) { child = tab.name }
         }
     }
     MediaSettings(panel, snap.revision)
@@ -131,8 +155,10 @@ private fun PanelCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatusDot(if (connected) Status.OK else Status.WARN)
                     Txt(
-                        str(R.string.x_tiles_on, tiles) + (if (pages == 1) str(R.string.t_1_page) else str(R.string.x_pages, pages)) +
-                            if (connected) "" else str(R.string.panel_not_connected),
+                        str(
+                            if (connected) R.string.x_on_x else R.string.x_on_x_panel_not_connected,
+                            plural(R.plurals.tiles, tiles), plural(R.plurals.pages, pages),
+                        ),
                         style = VoimaType.Muted,
                     )
                 }

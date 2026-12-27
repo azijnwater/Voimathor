@@ -302,8 +302,8 @@ legend strong { color: #466282; font-weight: 700; margin-left: 9px }
 .above output.empty span { order: 1; opacity: .72 }
 @keyframes caret { 50% { border-color: transparent } }
 .screen.above .voima { position: absolute; left: 90%; bottom: 0; width: auto; height: 96cqh; margin-left: -48cqh; transform-origin: 50% 100% }
-.fish, .pointer { position: absolute; opacity: 0; transition: opacity .2s }
-.fish { width: calc(52 * var(--u)); translate: -50% -50%; transition: opacity .2s, left .35s cubic-bezier(.3,1.4,.5,1), top .35s }
+.fish, .pointer { position: absolute; left: 0; top: 0; opacity: 0; transition: opacity .2s }
+.fish { width: calc(52 * var(--u)); transition: opacity .2s, translate .35s cubic-bezier(.3,1.4,.5,1) }
 .pointer { width: max(16px, calc(25 * var(--u))); transform-origin: 0 0 }
 :is(.pointing, .playing) output { opacity: 0 }
 .pointing .pointer, :is(.pointing, .playing) .fish { opacity: 1 }
@@ -369,6 +369,7 @@ kbd { font: inherit; border-radius: 50px; background: white; padding: .37em 1.1e
 #lite { background: linear-gradient(#ffc862, #ffe3a3 42%, #fff5da); color: #46310c }
 .worksite { background: url(art/works.svg) center / 100% 100% no-repeat }
 #lite .stamp { color: #9a5200 }
+#lite:not(:has(.stamp)) .download { margin-top: 26px }
 #lite .download { background: #47331a; color: #ffe9b4; box-shadow: 0 4px 0 #d08a20, 0 10px 20px #7a4b0a40 }
 #lite .download:hover { background: #5b4324 }
 #lite :focus-visible { outline-color: #47331a }
@@ -400,7 +401,7 @@ kbd { font: inherit; border-radius: 50px; background: white; padding: .37em 1.1e
 }
 .timeline details:first-child:before, .timeline details[open]:before { background: #ffba52; box-shadow: 0 0 0 5px var(--snow), 0 0 0 7px #ffba5266 }
 .timeline summary { display: grid; grid-template-columns: 1fr auto; gap: 5px 20px; padding: 18px 0; font-size: 18px; letter-spacing: 0; line-height: 1.4 }
-.timeline summary span { color: var(--blue); font-size: 16px; font-weight: 900 }
+.timeline summary > span:first-child { color: var(--blue); font-size: 16px; font-weight: 900 }
 .timeline time { font-size: 14px; color: var(--text); font-weight: 700; margin-left: 9px; white-space: nowrap }
 .timeline summary:after { grid-area: 1 / 2 / 3 }
 .timeline h4 { margin: .75em 0 .4em }
@@ -472,8 +473,18 @@ footer .brand { margin-right: auto }
 .credits summary:hover { color: var(--blue) }
 .credits p { position: absolute; width: min(90%, 424px); right: max(5%, calc(50% - 590px)); font-size: 15px; padding: 18px; border-radius: 20px; background: white; box-shadow: 0 8px 18px #102d541a }
 .credits p a { color: var(--blue); text-decoration: underline }
-.notfound { min-height: 100vh; display: grid; place-items: center; text-align: center; background: var(--waves) center bottom / 100% 25vh no-repeat, var(--sky); padding: 5vw 5vw 24vh }
+.notfound { position: relative; overflow: hidden; min-height: 100vh; display: grid; place-items: center; text-align: center; background: var(--waves) center bottom / 100% 25vh no-repeat, var(--sky); padding: 5vw 5vw 34vh }
 .notfound h1 { font-size: clamp(30px,5vw,66px) }
+/* The floe broke off with Voima on it. It drifts out and back, and Voima keeps looking around for the way. */
+.adrift { --wide: clamp(190px, 31vh, 330px); position: absolute; bottom: 6vh; left: calc(50% - var(--wide) / 2); width: var(--wide); aspect-ratio: 1.32; background: url(art/floe.svg) center bottom / contain no-repeat; animation: adrift 5.5s ease-in-out infinite alternate, swell 5.5s -2.75s ease-in-out infinite alternate, rock 2.75s ease-in-out infinite alternate }
+.adrift img { position: absolute; bottom: 11%; left: 25%; width: 50%; height: auto; transform-origin: 50% 90%; animation: search 5.5s ease-in-out infinite }
+.adrift i { position: absolute; inset: auto 6% -5%; height: 16%; border: 3px solid #ffffffb0; border-radius: 50%; animation: wash 3.6s ease-out infinite }
+/* Across, up and down and leaning each have their own beat, so the floe only rests where it turns around. */
+@keyframes adrift { from { translate: -22vw 0 } to { translate: 22vw 0 } }
+@keyframes swell { from { transform: translateY(-7px) } to { transform: translateY(9px) } }
+@keyframes rock { from { rotate: -2deg } to { rotate: 2deg } }
+@keyframes search { 0%, 18%, 52%, 70%, 100% { transform: none } 26%, 44% { transform: translateX(-9%) rotate(-13deg) } 78%, 92% { transform: translateX(9%) rotate(13deg) } }
+@keyframes wash { from { transform: scale(.7); opacity: 0 } 14% { opacity: .85 } to { transform: scale(1.35); opacity: 0 } }
 .notfound p, .notfound a { margin: 1.2em auto }
 [data-theme=dark] {
   --ink: #f2faff;
@@ -684,7 +695,14 @@ html { scroll-behavior: smooth; scroll-padding-top: calc(var(--header) + 4px) }
 .editions article:is(:hover,:focus-within) img { transform: translateY(-6px) rotate(-2deg) }
 .parcel:hover img { transform: translateY(-12%) rotate(9deg) }
 .questions:has(details[open]) .guide img { transform: rotate(-7deg) }
+[data-away] :is(.rotor,.floe,.guide i,.rest img,.rings i,.above output i) { animation-play-state: paused }
 details[open] > :is(p,h4,ul), .scene div { animation: appear .24s ease-out }
+/* An answer opens and closes at the height it has. The credits lie over the page and move nothing. */
+@supports (interpolate-size: allow-keywords) {
+  :root { interpolate-size: allow-keywords }
+  details:not(.credits)::details-content { height: 0; overflow: clip; transition: height .24s cubic-bezier(.2,.8,.3,1), content-visibility .24s allow-discrete }
+  details[open]:not(.credits)::details-content { height: auto }
+}
 @keyframes drift { 50% { translate: 0 -7px } }
 @keyframes glow { to { filter: hue-rotate(135deg) } }
 @keyframes appear { from { opacity: 0; translate: 0 5px } }

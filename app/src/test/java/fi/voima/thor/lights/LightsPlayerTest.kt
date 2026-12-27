@@ -1,6 +1,8 @@
 package fi.voima.thor.lights
 
 import fi.voima.thor.core.helper.FakeSettings
+import fi.voima.thor.timeToGoWrong
+import fi.voima.thor.waitUntil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -130,6 +132,27 @@ class LightsPlayerTest {
         assertEquals(writesAtReading + 1, colours().size)
     }
 
+    /** Every write costs Android and AYN's settings app several ms of CPU, so a change that adds writes shows here. */
+    @Test fun writesInAMinuteOfTheMovingEffects() {
+        fun writes(look: Look, beat: Boolean = false): Int {
+            val before = colours().size
+            player.play(look, ms, beat)
+            runUntil(ms + 59_999)
+            return colours().size - before
+        }
+        fun atEachSpeed(effect: Effect) = Speed.entries.map { writes(Look(effect = effect, speed = it)) }
+
+        // Without the skip every one of these but a steady Temperature writes each frame.
+        val frames = 60 * LightsPlayer.FPS
+        assertEquals("Cycle: each frame is a visible step", listOf(frames, frames, frames), atEachSpeed(Effect.CYCLE))
+        assertEquals("Breathe", listOf(461, 481, 541), atEachSpeed(Effect.BREATHE))
+        player.inputs(80, charging = true, brightness = "1.0", sticks = "1,1")
+        assertEquals("the charging beat", 451, writes(Look(), beat = true))
+        player.inputs(10, charging = false, brightness = "1.0", sticks = "1,1")
+        assertEquals("a low battery", 481, writes(Look(effect = Effect.BATTERY)))
+        assertEquals("a steady Temperature, one a reading", 12, writes(Look(effect = Effect.TEMPERATURE)))
+    }
+
     @Test fun stopWritesNothingMore() {
         player.play(Look(effect = Effect.CYCLE), ms, beat = false)
         runUntil(ms + 500)
@@ -144,7 +167,7 @@ class LightsPlayerTest {
     @Test fun inputsRedrawTheBatteryColour() {
         player.play(Look(effect = Effect.BATTERY), ms, beat = false)
         player.step(ms)
-        player.inputs(50, charging = false)
+        player.inputs(50, charging = false, brightness = "1.0", sticks = "1,1")
         assertNull(player.step(ms))
         assertEquals(listOf(StickPair.both(Scales.GREEN).keyValue, StickPair.both(Scales.AMBER).keyValue), colours())
     }
@@ -156,7 +179,7 @@ class LightsPlayerTest {
 
         // 20 battery ticks while static must not trigger Settings.System colour writes.
         for (pct in 99 downTo 80) {
-            player.inputs(pct, charging = false)
+            player.inputs(pct, charging = false, brightness = "1.0", sticks = "1,1")
             assertNull(player.step(ms))
         }
         assertEquals(1, colours().size)
@@ -165,7 +188,7 @@ class LightsPlayerTest {
         player.play(Look(effect = Effect.BATTERY), ms, beat = false)
         assertNull(player.step(ms))
         val afterBatteryPlay = colours().size
-        player.inputs(80, charging = false)
+        player.inputs(80, charging = false, brightness = "1.0", sticks = "1,1")
         assertNull(player.step(ms))
         assertEquals(afterBatteryPlay, colours().size)
 
@@ -173,7 +196,7 @@ class LightsPlayerTest {
         player.play(Look(effect = Effect.STATIC), ms, beat = true)
         player.step(ms)
         val beforeBeatUpdate = colours().size
-        player.inputs(20, charging = true)
+        player.inputs(20, charging = true, brightness = "1.0", sticks = "1,1")
         player.step(ms)
         assertEquals(beforeBeatUpdate + 1, colours().size)
     }
@@ -232,14 +255,10 @@ class LightsPlayerTest {
         val real = FakeSettings()
         val p = LightsPlayer(real, { System.nanoTime() / 1_000_000 }, { null })
         p.play(Look(effect = Effect.CYCLE, speed = Speed.FAST), System.nanoTime() / 1_000_000, beat = false)
-        val deadline = System.currentTimeMillis() + 5_000
-        while (real.writes(LightSettings.KEY_COLOR).size < 3) {
-            check(System.currentTimeMillis() < deadline) { "no frames" }
-            Thread.sleep(10)
-        }
+        waitUntil("frames") { real.writes(LightSettings.KEY_COLOR).size >= 3 }
         p.stop()
         val count = real.writes(LightSettings.KEY_COLOR).size
-        Thread.sleep(150)
+        timeToGoWrong(150) // A frame takes 100 ms.
         assertEquals(count, real.writes(LightSettings.KEY_COLOR).size)
         assertEquals(setOf(LightsPlayer.THREAD), real.threads.toSet())
     }

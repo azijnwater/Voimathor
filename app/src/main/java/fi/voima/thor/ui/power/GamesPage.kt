@@ -13,10 +13,12 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import fi.voima.thor.core.LocalLanguage
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import android.content.Intent
@@ -60,21 +62,26 @@ import fi.voima.thor.ui.components.TextInputRow
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.advanced
+import fi.voima.thor.ui.setup.EmptySpot
+import fi.voima.thor.ui.setup.SealMood
+import fi.voima.thor.ui.setup.SealWear
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal data class InstalledApp(val packageName: String, val label: String)
 
-/** Every app with an icon in a launcher but Voimathor, by name; null while they load. */
+/** Every app with an icon in a launcher but Voimathor, by name; null while they load. [launchers]: also those without an icon. */
 @Composable
-internal fun rememberInstalledApps(): List<InstalledApp>? {
+internal fun rememberInstalledApps(launchers: Boolean = false): List<InstalledApp>? {
     val ctx = LocalContext.current
     DisposableEffect(Unit) { onDispose { AppIcons.clear() } }
-    val apps by produceState<List<InstalledApp>?>(null) {
+    val apps by produceState<List<InstalledApp>?>(null, LocalLanguage.current) {
         value = withContext(Dispatchers.IO) {
             val pm = ctx.packageManager
-            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), PackageManager.MATCH_ALL)
+            fun starts(category: String, flags: Int = 0) = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category), PackageManager.MATCH_ALL or flags)
+            // Below 0 is Android's stand-in launcher for while the Thor starts.
+            (starts(Intent.CATEGORY_LAUNCHER) + if (launchers) starts(Intent.CATEGORY_HOME, PackageManager.MATCH_DEFAULT_ONLY).filter { it.priority >= 0 } else emptyList())
                 .asSequence()
                 .map { it.activityInfo }
                 .filter { it.packageName != ctx.packageName }
@@ -123,7 +130,7 @@ internal fun GamesPage(core: PowerCore, st: PowerState) {
                 }
             }
         }
-        if (s.games.isEmpty()) Txt(str(R.string.no_game_has_its_own_settings_yet_add_one), style = VoimaType.Muted)
+        if (s.games.isEmpty()) EmptySpot(SealMood.PLAYFUL, str(R.string.no_game_has_its_own_settings_yet_add_one), SealWear.SHADES)
     }
     Section(str(R.string.add_game)) {
         val q = query.trim()
@@ -139,7 +146,7 @@ internal fun GamesPage(core: PowerCore, st: PowerState) {
         }
         AppRows(shown) { editing = it.packageName }
         if (shown.isEmpty()) {
-            Txt(if (q.isNotEmpty()) str(R.string.no_app_called_x, q) else str(R.string.every_app_already_has_its_own_settings), style = VoimaType.Muted)
+            if (q.isNotEmpty()) EmptySpot(SealMood.PEEKING, str(R.string.no_app_called_x, q)) else EmptySpot(SealMood.PROUD, str(R.string.every_app_already_has_its_own_settings))
         }
     }
 }
@@ -152,7 +159,7 @@ internal fun AppRows(apps: List<InstalledApp>, onPick: (InstalledApp) -> Unit) {
     }
 }
 
-/** Search and a switch per app. Shows the apps in [chosen] first. */
+/** Search and a switch per app. Shows the apps in [chosen] first, also uninstalled ones: only here can they be taken out. */
 @Composable
 internal fun AppToggles(apps: List<InstalledApp>, chosen: Set<String>, onChange: (String, Boolean) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -160,15 +167,17 @@ internal fun AppToggles(apps: List<InstalledApp>, chosen: Set<String>, onChange:
     val first = remember { chosen }
     TextInputRow(str(R.string.search), query, placeholder = str(R.string.app_name_hint)) { query = it }
     val q = query.trim()
+    val gone = remember(apps) { first - apps.map { it.packageName }.toSet() }
     val shown = remember(apps, q) {
-        apps.filter { it.label.contains(q, ignoreCase = true) }.sortedByDescending { it.packageName in first }
+        (apps + gone.map { InstalledApp(it, it) }).filter { it.label.contains(q, ignoreCase = true) }.sortedByDescending { it.packageName in first }
     }
     shown.take(rowsToBuild(shown.size, shown)).forEach { app ->
         key(app.packageName) {
-            ToggleRow(app.label, app.packageName in chosen, app = app.packageName) { on -> onChange(app.packageName, on) }
+            val detail = if (app.packageName in gone) str(R.string.not_installed) else null
+            ToggleRow(app.label, app.packageName in chosen, detail, app = app.packageName) { on -> onChange(app.packageName, on) }
         }
     }
-    if (shown.isEmpty() && q.isNotEmpty()) Txt(str(R.string.no_app_called_x, q), style = VoimaType.Muted)
+    if (shown.isEmpty() && q.isNotEmpty()) EmptySpot(SealMood.PEEKING, str(R.string.no_app_called_x, q))
 }
 
 /** What a game with its own settings uses: "Auto 60 fps · Fan Sport", "Max", "30 fps · Priority Smooth". */
@@ -176,9 +185,10 @@ internal fun gameSummary(g: GameSettings, s: PowerSettings, screenHz: Int?): Str
     val mode = g.mode
     if (mode != null) add(Banner.modeText(mode, g.share ?: s.frameShare, s, screenHz))
     else g.share?.let { add(FrameTarget.resolve(it, screenHz).label) }
-    g.fan?.let { add(str(R.string.fan_3) + Banner.fanName(it)) }
-    g.priority?.let { add(str(R.string.priority) + " " + priorityName(it)) }
-    g.park?.let { add(str(R.string.park_big_cores) + " " + onOff(it)) }
+    g.fan?.let { add(str(R.string.fan_x, Banner.fanName(it))) }
+    g.priority?.let { add(str(R.string.auto_favours_x, priorityName(it))) }
+    g.park?.let { add(str(R.string.rest_the_fastest_core_x, onOff(it))) }
+    g.wattLimit?.let { add(str(R.string.power_limit_x, wattLimitName(it))) }
     g.overlay?.let { add(if (it) str(R.string.overlay_shown) else str(R.string.overlay_hidden)) }
 }.joinToString(" · ").ifEmpty { str(R.string.t_default) }
 
@@ -202,6 +212,7 @@ internal fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, exis
     var share by rememberSaveable(app.packageName) { mutableStateOf(start.share ?: s.frameShare) }
     var park by rememberSaveable(app.packageName) { mutableStateOf(start.park) }
     var priority by rememberSaveable(app.packageName) { mutableStateOf(start.priority) }
+    var wattLimit by rememberSaveable(app.packageName) { mutableStateOf(start.wattLimit) }
     var overlay by rememberSaveable(app.packageName) { mutableStateOf(start.overlay) }
     var confirmRemove by remember(app.packageName) { mutableStateOf(false) }
 
@@ -212,14 +223,17 @@ internal fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, exis
         add(GameMode.Stock)
     }
     val auto = (mode ?: GameMode.Of(s.mode)) == GameMode.Of(PowerMode.AUTO)
+    // A game that follows the global mode keeps its own values while that mode hides them: it can be Auto again at any time.
+    val keep = mode == null || auto
     fun draft() = GameSettings(
         pkg = app.packageName,
         mode = mode,
         fan = fan,
-        share = share.takeIf { auto },
-        park = park.takeIf { auto },
-        priority = priority.takeIf { auto },
+        share = share.takeIf { keep },
+        park = park.takeIf { keep },
+        priority = priority.takeIf { keep },
         overlay = overlay,
+        wattLimit = wattLimit.takeIf { keep },
     )
     // What Save would write on entry; any difference from it is unsaved. Saved like the draft, so a window rebuilt for a new
     // text size or language still asks before the draft is lost.
@@ -263,6 +277,16 @@ internal fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, exis
                 ChoiceRow(str(R.string.priority), null, listOf<Priority?>(null) + Priority.entries, priority, { it?.let(::priorityName) ?: inherited(priorityName(s.priority)) }, icon = Icons.Rounded.Balance) {
                     priority = it
                 }
+            }
+            if (advanced || wattLimit != null) {
+                ChoiceRow(
+                    str(R.string.power_limit),
+                    wattLimitDetail(wattLimit ?: s.wattLimit),
+                    listOf(null, 0) + PowerSettings.WATT_LIMITS.reversed(),
+                    wattLimit,
+                    { it?.let(::wattLimitName) ?: inherited(wattLimitName(s.wattLimit)) },
+                    icon = Icons.Rounded.VerticalAlignTop,
+                ) { wattLimit = it }
             }
         }
         ChoiceRow(

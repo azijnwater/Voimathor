@@ -21,6 +21,7 @@ import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.ui.PanelWallpaper
+import fi.voima.thor.panel.ui.WallpaperPreset
 import fi.voima.thor.power.charge.ChargeCap
 import fi.voima.thor.power.charge.ChargeLimiter
 import fi.voima.thor.power.device.CustomGovernor
@@ -74,12 +75,11 @@ class AppConfigBackupCoverageTest {
     @Before fun setUp() {
         VoimaSettings.resetForTest()
         ReplaySettings.resetForTest()
-        AppConfigResetter.resetAll(ctx)
     }
 
     private val setup = SavedSetup("s1", "Quiet RPG", mapOf(0 to 1_500_000), 500_000)
 
-    private val core = Settings(sounds = false, onboardingDone = true, stopWifiDebugLog = true, advancedSettings = true, appTheme = AppTheme.DARK, buttonLook = ButtonLook.PLAYSTATION)
+    private val core = Settings(sounds = false, betterSpeakers = true, onboardingDone = true, stopWifiDebugLog = true, advancedSettings = true, appTheme = AppTheme.DARK, buttonLook = ButtonLook.PLAYSTATION)
 
     private val layout = PanelLayout(
         columns = 5, rows = 3, toggleNames = false, fpsCard = false, readouts = Readouts.LINE,
@@ -93,6 +93,7 @@ class AppConfigBackupCoverageTest {
         frameShare = FrameShare.THIRD,
         priority = Priority.SMOOTH,
         park = false,
+        wattLimit = 8,
         customLimits = Limits(mapOf(0 to 1_400_000), 450_000),
         customGovernor = CustomGovernor.POWER_SAVE,
         selectedSetup = setup.id,
@@ -125,6 +126,7 @@ class AppConfigBackupCoverageTest {
                 park = false,
                 priority = Priority.SMOOTH,
                 overlay = true,
+                wattLimit = 6,
             ),
         ),
         setups = listOf(setup),
@@ -183,6 +185,8 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_SHOW_LED_BRIGHTNESS_SLIDER to false,
         PanelPrefs.KEY_SHOW_SWAP_SCREENS_BUTTON to false,
         PanelPrefs.KEY_SWAP_STAY_APPS to "com.example.frontend,com.example.other",
+        PanelPrefs.KEY_HOME_APP_TOP to "com.example.frontend",
+        PanelPrefs.KEY_HOME_APP_BOTTOM to "com.example.notes",
         PanelPrefs.KEY_KEYBOARD_FOR_TEXT_FIELDS to true,
         PanelPrefs.KEY_SHOW_EDIT_BUTTON to false,
         PanelPrefs.KEY_SHOW_TASKS_BUTTON to false,
@@ -305,6 +309,46 @@ class AppConfigBackupCoverageTest {
         assertEquals(AppTheme.LIGHT, VoimaSettings.get(ctx).value.appTheme)
         assertTrue(runtime.prefs.getBoolean(MediaAccess.ENABLED, false))
         assertEquals(ChargeCap.P80, ChargeLimiter.get(ctx).cap.value)
+    }
+
+    private var wallpaper: Long
+        get() = runtime.prefs.getLong(PanelWallpaper.VERSION, 0)
+        set(value) { runtime.prefs.putLong(PanelWallpaper.VERSION, value) }
+
+    private fun load(json: String) = assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, json))
+
+    @Test fun aBackupWithoutAWallpaperTakesVoimathorsOwnAway() {
+        wallpaper = 0
+        val json = AppConfigBackup.exportJson(ctx)
+        PanelWallpaper.pick(ctx, runtime.prefs, WallpaperPreset.SUNSET)
+
+        load(json)
+
+        assertEquals(0L, wallpaper)
+    }
+
+    /** A photo is on this Thor only, so a backup can't bring it back. */
+    @Test fun aBackupWithoutAWallpaperLeavesAPhoto() {
+        wallpaper = 0
+        val json = AppConfigBackup.exportJson(ctx)
+        wallpaper = 3
+
+        load(json)
+
+        assertEquals(3L, wallpaper)
+    }
+
+    @Test fun aBackupThatNamesNoKnownWallpaperLeavesThePresentOne() {
+        val sunset = -WallpaperPreset.SUNSET.id.toLong()
+        wallpaper = 3
+        val withAPhoto = AppConfigBackup.exportJson(ctx)
+        val older = JSONObject(withAPhoto).apply { getJSONObject("panel").remove("wallpaper") }.toString()
+        val newer = JSONObject(withAPhoto).apply { getJSONObject("panel").put("wallpaper", "FROM_A_NEWER_VERSION") }.toString()
+        for (json in listOf(withAPhoto, older, newer)) {
+            wallpaper = sunset
+            load(json)
+            assertEquals(sunset, wallpaper)
+        }
     }
 
     private fun put(key: String, value: Any) = when (value) {

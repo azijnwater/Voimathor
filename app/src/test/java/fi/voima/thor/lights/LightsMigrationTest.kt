@@ -78,7 +78,7 @@ class LightsMigrationTest {
         powerFile("STOCK")
         val s = migrate().settings
         val mine = s.presets.single()
-        assertEquals("My colours", mine.name)
+        assertEquals("My colors", mine.name)
         assertEquals(ownersLook, mine.look)
         assertFalse(mine.builtIn)
         assertEquals(mine, s.selected)

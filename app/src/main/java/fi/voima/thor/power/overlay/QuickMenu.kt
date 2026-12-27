@@ -63,7 +63,10 @@ object QuickMenu {
     private val FANS = FanMode.PROFILES
 
     /** Whether changes go to [game]'s own entry: This game scope with a game in front. */
-    private fun thisGame(s: PowerSettings, game: String?): Boolean = game != null && s.quickMenuScope == QuickMenuScope.THIS_GAME
+    fun thisGame(s: PowerSettings, game: String?): Boolean = game != null && s.quickMenuScope == QuickMenuScope.THIS_GAME
+
+    /** [game]'s own entry in This game scope, while Per-game settings are on: off, the globals are in effect. */
+    private fun own(s: PowerSettings, game: String?): GameSettings? = if (s.perGame && thisGame(s, game)) s.games[game] else null
 
     /** Writes [entry], turning per-game settings on when needed. */
     private fun gameWrites(s: PowerSettings, entry: GameSettings): List<PowerWrite> =
@@ -71,13 +74,11 @@ object QuickMenu {
 
     private fun entry(s: PowerSettings, game: String): GameSettings = s.games[game] ?: GameSettings(game)
 
-    /** The mode shown and changed for [game] (null: none in front): its own in This game scope when it has one, else the global. */
-    fun scopedMode(s: PowerSettings, game: String?): GameMode =
-        game?.takeIf { thisGame(s, it) }?.let { s.games[it]?.mode } ?: GameMode.Of(s.mode)
+    /** The mode shown for [game] (null: none in front): its [own] when it has one, else the global. */
+    fun scopedMode(s: PowerSettings, game: String?): GameMode = own(s, game)?.mode ?: GameMode.Of(s.mode)
 
-    /** The frame target shown and changed for [game], by the same rule as [scopedMode]. */
-    fun scopedShare(s: PowerSettings, game: String?): FrameShare =
-        game?.takeIf { thisGame(s, it) }?.let { s.games[it]?.share } ?: s.frameShare
+    /** The frame target shown for [game], by the same rule as [scopedMode]. */
+    fun scopedShare(s: PowerSettings, game: String?): FrameShare = own(s, game)?.share ?: s.frameShare
 
     /** Sets [mode] for [game] under the saved scope: its own entry in This game, else the global mode. */
     fun modeWrites(s: PowerSettings, game: String?, mode: PowerMode): List<PowerWrite> =
@@ -90,6 +91,7 @@ object QuickMenu {
     fun rows(s: PowerSettings, game: String, screenHz: Int?): List<QuickRow> {
         val thisGame = thisGame(s, game)
         val entry = entry(s, game)
+        val own = own(s, game)
         fun forGame(e: GameSettings) = gameWrites(s, e)
 
         val scope = QuickRow(
@@ -124,7 +126,7 @@ object QuickMenu {
             FANS.indexOf(s.fanMode).takeIf { it >= 0 },
         )
 
-        val overlayOn = if (thisGame) entry.overlay ?: s.overlay else s.overlay
+        val overlayOn = own?.overlay ?: s.overlay
         val overlay = QuickRow(
             QuickRowId.OVERLAY, str(R.string.overlay),
             listOf(false, true).map { on ->
@@ -147,7 +149,7 @@ object QuickMenu {
         )
 
         val priorities = Priority.entries
-        val priority = if (thisGame) entry.priority ?: s.priority else s.priority
+        val priority = own?.priority ?: s.priority
         val priorityRow = QuickRow(
             QuickRowId.PRIORITY, str(R.string.priority),
             priorities.map { p ->
@@ -156,7 +158,7 @@ object QuickMenu {
             priorities.indexOf(priority),
         )
 
-        val park = if (thisGame) entry.park ?: s.park else s.park
+        val park = own?.park ?: s.park
         val parkRow = QuickRow(
             QuickRowId.PARK, str(R.string.park_big_cores),
             listOf(true, false).map { on ->

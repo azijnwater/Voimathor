@@ -1,11 +1,9 @@
 package fi.voima.thor.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,7 +51,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import fi.voima.thor.lights.VoimaLights
-import fi.voima.thor.ui.components.ChipShape
 import fi.voima.thor.ui.components.RowIcon
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.focusClick
@@ -61,10 +58,14 @@ import fi.voima.thor.ui.setup.AppScenery
 import fi.voima.thor.ui.setup.Arrival
 import fi.voima.thor.ui.setup.SceneChange
 import fi.voima.thor.ui.setup.SealMood
+import fi.voima.thor.ui.setup.SealPoses
+import fi.voima.thor.ui.setup.SealWear
 import fi.voima.thor.ui.setup.SetupScene
 import fi.voima.thor.ui.setup.arrival
 import fi.voima.thor.ui.setup.drawVoima
+import fi.voima.thor.ui.setup.soft
 import fi.voima.thor.ui.setup.stripSky
+import fi.voima.thor.ui.setup.wear
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaTheme
 import fi.voima.thor.ui.theme.VoimaType
@@ -72,6 +73,8 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
@@ -100,9 +103,13 @@ internal class Pose(val across: Float, val up: Float, val turn: Float, val stret
 
 /** One switch between sections: the place arrives, Voima goes along and the page comes in from the same side. */
 @Stable
-internal class SectionMove(from: Dest?, private val to: Dest, private val start: Pose?) {
+internal class SectionMove(from: Dest?, private val to: Dest, before: SectionMove?) {
+    private val start: Pose? = before?.seen
     val forward = from == null || to.ordinal > from.ordinal
-    val change = SceneChange(from?.place?.scene, to.place.scene, forward)
+    val change: SceneChange = SceneChange(from?.place?.scene, to.place.scene, forward, before?.change)
+    private val poses: SealPoses = before?.poses ?: SealPoses()
+    /** The move this one interrupts, for the light it was in. */
+    private var under: SectionMove? = before?.takeIf { it.change.progress < 1f }?.also { it.under = null }
     val arrival get() = change.to.arrival
     private val old = from?.place?.mood
     private val oldAir = from?.place?.air
@@ -116,7 +123,7 @@ internal class SectionMove(from: Dest?, private val to: Dest, private val start:
     suspend fun run() = coroutineScope {
         launch { change.run() }
         launch { drift.animateTo(1f, tween(DRIFT_MS, easing = LinearEasing)) }
-        launch { page.animateTo(1f, spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = 0.001f)) }
+        launch { page.animateTo(1f, Motion.travel(0.001f)) }
         clock.animateTo(END, tween(((END - clock.value) * 1000).toInt(), easing = LinearEasing))
     }
 
@@ -125,7 +132,8 @@ internal class SectionMove(from: Dest?, private val to: Dest, private val start:
         // Pale enough in the light theme that the grey headings read as well as on the plain page.
         fun lit(air: Long) = if (dark) lerp(surface, Color(air), 0.15f) else lerp(surface, lerp(Color(air), Color.White, 0.60f), 0.80f)
         val now = lit(to.place.air)
-        return oldAir?.let { lerp(lit(it), now, change.progress.coerceIn(0f, 1f)) } ?: now
+        if (oldAir == null || change.progress >= 1f) return now
+        return lerp(under?.ground(surface, dark) ?: lit(oldAir), now, change.progress.coerceIn(0f, 1f))
     }
 
     /** That light over the page, gone halfway down, and what blows through it. Behind the rail and the cards. */
@@ -197,9 +205,15 @@ internal class SectionMove(from: Dest?, private val to: Dest, private val start:
             arrival == Arrival.NIGHTFALL && x > 0.5f -> SealMood.SLEEPY
             else -> SealMood.PLAYING
         }
+        // Dressed for the new place once the old one is out of sight, and a look at the page as it comes in.
+        val clothes = if (x < 0.5f && change.from != null) change.from.wear else change.to.wear
+        val glance = ((t - TRIP) / (END - TRIP)).coerceIn(0f, 1f).let { sin(soft(it) * PI).toFloat() }
+        // A hat needs room under the edge of the screen. The feet stay where they are.
+        val tall = if (clothes == null || clothes == SealWear.SCARF || clothes == SealWear.SHADES) 1f else 0.86f
         drawVoima(
-            mood, ((t - TRIP) / (END - TRIP)).coerceIn(0f, 1f), spot + Offset(pose.across * size.width, -pose.up * span), span,
+            mood, soft(((t - TRIP) / (END - TRIP)).coerceIn(0f, 1f)), spot + Offset(pose.across * size.width, -pose.up * span + 0.33f * span * (1f - tall)), span * tall,
             turn = pose.turn, stretch = pose.stretch, shadow = pose.turn == 0f && abs(pose.up) < 0.05f, glowLeft = left, glowRight = right,
+            wear = clothes, look = Offset(-1.3f * glance, 1.1f * glance), poses = poses, now = t,
         )
     }
 
@@ -212,7 +226,7 @@ internal class SectionMove(from: Dest?, private val to: Dest, private val start:
                 val gone = if (forward) -1.0f else 0.2f
                 val back = if (forward) 0.2f else -1.0f
                 val turnAt = if (forward) 0.68f else 0.32f
-                val across = if (x < turnAt) gone * (x / turnAt).let { it * (0.35f + 0.65f * it) } else back * (1f - (x - turnAt) / (1f - turnAt)).let { it * (0.35f + 0.65f * it) }
+                val across = if (x < turnAt) gone * (x / turnAt).let { it * it } else back * (1f - (x - turnAt) / (1f - turnAt)).let { it * it }
                 val flying = arrival == Arrival.GUST
                 Pose(across, if (flying) 0.16f * sin(x * PI).toFloat() + 0.10f * sin(x * 6 * PI).toFloat() else 0.12f * abs(sin(x * 5 * PI)).toFloat(), across * (if (flying) 1080f else 1440f))
             }
@@ -222,15 +236,16 @@ internal class SectionMove(from: Dest?, private val to: Dest, private val start:
                 Pose(side * 0.045f * k, 0.55f * sin(k * 0.9f * PI).toFloat() - 1.5f * k * k, side * 150f * k)
             } else {
                 val k = (x - 0.45f) / 0.55f
-                Pose(-side * 0.05f * (1f - k), -1.1f * (1f - k) * (1f - k) + 0.45f * sin(k * PI).toFloat(), -side * 40f * (1f - k), 1.08f)
+                Pose(-side * 0.05f * (1f - k), -1.1f * (1f - k) * (1f - k) + 0.45f * sin(k * PI).toFloat(), -side * 40f * (1f - k), 1f + 0.08f * (1f - k))
             }
             // Up out of sight, and slowly down with the night.
-            Arrival.NIGHTFALL -> if (x < 0.3f) Pose(0f, 1.4f * (x / 0.3f) * (x / 0.3f), 0f, 1.1f) else {
+            Arrival.NIGHTFALL -> if (x < 0.3f) (x / 0.3f).let { Pose(0f, 1.4f * it * it, 0f, 1f + 0.1f * it) } else {
                 val k = (x - 0.3f) / 0.7f
-                Pose(0.03f * sin(k * 2 * PI).toFloat(), 1.3f * (1f - k) * (1f - k), 14f * sin(k * 2 * PI).toFloat())
+                val sway = sin(k * 2 * PI).toFloat() * (1f - k) * 1.5f
+                Pose(0.03f * sway, 1.3f * (1f - k) * (1f - k), 14f * sway)
             }
             // A roll out along the ground and back.
-            Arrival.LIGHT -> sin(x * PI).toFloat().let { Pose(-0.17f * it, 0.10f * abs(sin(x * 4 * PI)).toFloat(), -720f * it) }
+            Arrival.LIGHT -> sin(soft(x) * PI).toFloat().let { Pose(-0.17f * it, 0.10f * abs(sin(x * 4 * PI)).toFloat(), -720f * it) }
         }
     }
 
@@ -240,7 +255,8 @@ internal class SectionMove(from: Dest?, private val to: Dest, private val start:
     fun Modifier.pageArrives(): Modifier = graphicsLayer {
         val left = 1f - page.value
         if (left == 0f) return@graphicsLayer
-        alpha = (page.value * 1.6f).coerceIn(0f, 1f)
+        // Seen from its first frame: the page before it is gone by then, and an empty one would blink.
+        alpha = (0.4f + page.value).coerceIn(0f, 1f)
         when (arrival) {
             Arrival.CLOUDS, Arrival.SNOW, Arrival.GUST -> translationX = left * (if (forward) 1 else -1) * size.width * 0.28f
             Arrival.WAVE -> translationY = left * size.height * 0.35f
@@ -262,7 +278,7 @@ internal fun Modifier.arrives(move: SectionMove): Modifier = with(move) { this@a
 @Composable
 internal fun rememberSectionMove(dest: Dest): SectionMove {
     val last = remember { arrayOfNulls<Pair<Dest, SectionMove>>(1) }
-    val move = remember(dest) { SectionMove(last[0]?.first, dest, last[0]?.second?.seen).also { last[0] = dest to it } }
+    val move = remember(dest) { SectionMove(last[0]?.first, dest, last[0]?.second).also { last[0] = dest to it } }
     LaunchedEffect(move) { move.run() }
     return move
 }
@@ -288,9 +304,10 @@ internal fun AppBar(dest: Dest, move: SectionMove, compact: Boolean, close: () -
                 Txt(if (compact) dest.label else "Voimathor", style = VoimaType.Title.copy(fontSize = 20.sp, lineHeight = 26.sp), maxLines = 1)
                 Spacer(Modifier.weight(1f))
                 // Closes the window only; the services (panel, power, sleep) keep running.
+                val label = CloseLabel
                 Box(
                     Modifier.size(30.dp).focusClick(CircleShape, onClick = close)
-                        .semantics { contentDescription = CloseLabel },
+                        .semantics { contentDescription = label },
                     contentAlignment = Alignment.Center,
                 ) { RowIcon(Icons.Rounded.Close, size = 24.dp) }
             }
@@ -335,21 +352,40 @@ private fun stickColours(shown: Boolean): Pair<Color, Color> {
 private val BAR_HEIGHT = 44.dp
 private val SEAL = 50.dp
 
-/** The rail's selected mark, which glides from item to item. */
+/**
+ * The rail's selected mark. It slides to the next item, and jumps when it couldn't be there in time: while a shoulder button is
+ * held, and from one end of the rail to the other.
+ */
 @Stable
-internal class GlidingPill {
+internal class GlidingPill(private val now: () -> Long = SystemClock::uptimeMillis) {
     val top = Animatable(-1f)
     var size = Size.Zero
+        private set
+    private var movedAt = 0L
+
+    /** To [y] in a rail of height [rail]. */
+    fun move(y: Float, rail: Int, item: Size, scope: CoroutineScope) {
+        val first = size.width != item.width
+        size = item
+        if (top.targetValue == y) return
+        val soon = now() - movedAt < STEPS_MS
+        movedAt = now()
+        // At once, and not in the next frame, so the mark never shows behind the item's colour.
+        if (first || soon || abs(y - top.value) > 0.75f * rail) scope.launch(start = CoroutineStart.UNDISPATCHED) { top.snapTo(y) }
+        else scope.launch { top.animateTo(y, Motion.slide()) }
+    }
+
+    private companion object {
+        /** Steps closer together than this are one movement. A held button repeats every 50 ms. */
+        const val STEPS_MS = 250L
+    }
 }
 
 @Composable
 internal fun Modifier.pillStop(pill: GlidingPill): Modifier {
     val scope = rememberCoroutineScope()
     return onPlaced { at ->
-        val y = at.positionInParent().y
-        val first = pill.size == Size.Zero || pill.size.width != at.size.width.toFloat()
-        pill.size = Size(at.size.width.toFloat(), at.size.height.toFloat())
-        if (pill.top.targetValue != y) scope.launch { if (first) pill.top.snapTo(y) else pill.top.animateTo(y, spring(0.78f, Spring.StiffnessMediumLow)) }
+        pill.move(at.positionInParent().y, at.parentLayoutCoordinates?.size?.height ?: 0, Size(at.size.width.toFloat(), at.size.height.toFloat()), scope)
     }
 }
 

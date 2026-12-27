@@ -104,7 +104,7 @@ internal fun canEditOnBothScreens(context: Context, displayMode: Int): Boolean {
 @Composable
 internal fun PanelRuntime.displayMode(): Int {
     val modes = remember(this) { controls.state.map { it.displayMode }.distinctUntilChanged() }
-    return modes.collectAsState(controls.state.value.displayMode).value
+    return modes.collectAsState(remember(this) { controls.state.value.displayMode }).value
 }
 
 /**
@@ -128,7 +128,7 @@ internal fun PanelEditorPage(
     val both = bothScreens ?: remember(context, displayMode) { canEditOnBothScreens(context, displayMode) }
     val edit by editor.state.collectAsState()
     val ui by remember(runtime) { runtime.uiState.map { it.activeTab }.distinctUntilChanged() }
-        .collectAsState(runtime.uiState.value.activeTab)
+        .collectAsState(remember(runtime) { runtime.uiState.value.activeTab })
     val layout by runtime.layout.collectAsState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val close by rememberUpdatedState(onClose)

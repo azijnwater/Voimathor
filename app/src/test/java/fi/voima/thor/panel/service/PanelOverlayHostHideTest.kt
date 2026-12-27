@@ -2,6 +2,7 @@ package fi.voima.thor.panel.service
 
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.view.View
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.overlay.PanelOverlayHost
@@ -11,6 +12,7 @@ import fi.voima.thor.panel.ui.ThorPanelUiState
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.After
 import org.junit.Before
@@ -18,8 +20,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDisplayManager
 import org.robolectric.shadows.ShadowLooper
+import java.time.Duration
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -85,6 +89,28 @@ class PanelOverlayHostHideTest {
 
         assertTrue(host.isShowing)
         assertEquals(listOf(true, false, true), visibility)
+    }
+
+    @Test
+    fun showDuringExitComesBackFromWhereItIs() {
+        val field = PanelOverlayHost::class.java.getDeclaredField("rootView").apply { isAccessible = true }
+        val view = field.get(host) as View
+        host.hide()
+        assertFalse(host.staysOpen)
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        repeat(8) { ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS) }
+        val at = view.translationY
+        assertTrue("$at", at > 0f)
+        host.show(blurPercent = 0, backgroundTransparencyPercent = 0, dualModeTouchLocked = false)
+
+        assertTrue(host.staysOpen)
+        assertEquals(at, view.translationY, 0.01f)
+        repeat(20) { ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS) }
+        assertSame(view, field.get(host))
+        assertEquals(0f, view.translationY, 0f)
+        assertEquals(1f, view.alpha, 0f)
+        assertEquals(listOf(true), visibility)
     }
 
     @Test

@@ -2,6 +2,7 @@ package fi.voima.thor.core
 
 import android.content.ContentResolver
 import android.net.Uri
+import java.io.InputStream
 
 /**
  * Makes [text] all that the picked file holds. The mode is named because the default one keeps what a longer file had
@@ -18,6 +19,11 @@ private const val MAX_PICKED_BYTES = 1 shl 20
 /** What the picked file holds, or null when it is too large to be one of ours. Throws when it can't be read. */
 fun ContentResolver.readPickedText(uri: Uri): String? {
     val input = openInputStream(uri) ?: error("Could not open file for reading.")
-    val bytes = input.use { it.readNBytes(MAX_PICKED_BYTES + 1) }
-    return if (bytes.size > MAX_PICKED_BYTES) null else bytes.toString(Charsets.UTF_8)
+    return input.readText(MAX_PICKED_BYTES)
+}
+
+/** All of the stream as text, or null when it is over [maxBytes]; no more than that is ever read. Closes it. */
+internal fun InputStream.readText(maxBytes: Int): String? {
+    val bytes = use { it.readNBytes(maxBytes + 1) }
+    return if (bytes.size > maxBytes) null else bytes.toString(Charsets.UTF_8)
 }

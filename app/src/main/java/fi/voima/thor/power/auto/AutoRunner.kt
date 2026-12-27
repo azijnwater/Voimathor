@@ -74,13 +74,13 @@ interface MainDisplay {
 }
 
 /** Auto's settings for one game: its own over the global ones. */
-data class AutoPlan(val share: FrameShare, val priority: Priority, val park: Boolean) {
+data class AutoPlan(val share: FrameShare, val priority: Priority, val park: Boolean, val wattLimit: Int = 0) {
     companion object {
         /** Null when Auto isn't in effect for [pkg]. */
         fun of(s: PowerSettings, pkg: String): AutoPlan? {
             val own = s.games[pkg]?.takeIf { s.perGame }
             if ((own?.mode ?: GameMode.Of(s.mode)) != GameMode.Of(PowerMode.AUTO)) return null
-            return AutoPlan(own?.share ?: s.frameShare, own?.priority ?: s.priority, own?.park ?: s.park)
+            return AutoPlan(own?.share ?: s.frameShare, own?.priority ?: s.priority, own?.park ?: s.park, own?.wattLimit ?: s.wattLimit)
         }
     }
 }
@@ -100,6 +100,8 @@ data class AutoStatus(
     val frameGen: FrameGen? = null,
     /** Voimathor's frame cap is off for frame generation: held off while it's on, or lifted to check for it. */
     val capLifted: Boolean = false,
+    /** The power limit keeps the GPU from going faster. */
+    val powerLimited: Boolean = false,
 ) {
     /** The cap is off because frame generation is on and hands over more frames than the target. */
     val frameGenPaces: Boolean get() = frameGen != null && capLifted
@@ -186,7 +188,7 @@ class AutoRunner(
         val slowest = host.gpu()?.floor ?: 0
         val controller = AutoController(
             slowest, target.fps, plan.priority, plan.park,
-            startLevel = memory.startLevel(key, target.fps), fromMemory = remembered != null,
+            startLevel = memory.startLevel(key, target.fps), fromMemory = remembered != null, wattLimit = plan.wattLimit,
         )
         lastStat = null
         return Session(pkg, key, plan, hz, target, controller, t, t, frameGenOn).also { session = it }
@@ -195,6 +197,7 @@ class AutoRunner(
     private fun follow(s: Session, plan: AutoPlan, t: Long) {
         if (plan.priority != s.plan.priority) s.controller.setPriority(plan.priority)
         if (plan.park != s.plan.park) s.controller.setPark(plan.park)
+        if (plan.wattLimit != s.plan.wattLimit) s.controller.setWattLimit(plan.wattLimit)
         var hz = s.hz
         if (t - s.refreshAt >= REFRESH_MS) {
             s.refreshAt = t
@@ -240,6 +243,7 @@ class AutoRunner(
                 repeats = window?.repeats ?: 0,
                 frameGen = gen?.multiplier,
                 realFps = gen?.realFps,
+                drawW = r.wholeDrawW,
             ),
         )
         if (s.controller.memoryMissed && !s.forgot) {
@@ -250,7 +254,7 @@ class AutoRunner(
         host.setAuto(AutoOutput(s.pkg, out.gpuLevel, out.park, s.cap))
         _status.value = AutoStatus(
             s.pkg, s.key, s.target, out.gpuLevel, gpu?.let { it.khz(out.gpuLevel.coerceIn(0, it.slowest)) / 1000 },
-            out.park, out.cooling, out.notRendering, gen, capLifted = s.cap == null,
+            out.park, out.cooling, out.notRendering, gen, capLifted = s.cap == null, powerLimited = out.limited,
         )
     }
 

@@ -23,7 +23,7 @@ enum class BatteryHealth(@StringRes private val textRes: Int) {
 }
 
 data class BatteryReport(
-    /** `charge_full` over `charge_full_design`. */
+    /** `charge_full` over `charge_full_design`, at most 100: the Thor's own estimate of full can pass the design. */
     val healthPercent: Int?,
     val designMah: Int?,
     val cycles: Int?,
@@ -216,7 +216,7 @@ class DeviceReader(
         val design = designUah(long("$BATTERY/charge_full_design"), full)
         return BatteryReport(
             healthPercent = if (full != null && design != null && design > 0) {
-                (full * 100.0 / design).takeIf { it <= 125.0 }?.roundToInt()?.takeIf { it > 0 }
+                (full * 100.0 / design).takeIf { it <= 125.0 }?.roundToInt()?.takeIf { it > 0 }?.coerceAtMost(100)
             } else {
                 null
             },

@@ -47,8 +47,8 @@ class LightsPanel(
         }
     }
 
-    override fun setSticks(on: Boolean) = acted { core.setSticks(on) }
-    override fun setBrightness(percent: Int) = acted { core.setBrightness(percent) }
+    override fun setSticks(on: Boolean) = acted { core.setSticks(on, forThisGame = true) }
+    override fun setBrightness(percent: Int) = acted { core.setBrightness(percent, forThisGame = true) }
 
     /** Picking a preset turns Manage lights on; the Custom chip is the look already playing. */
     override fun pick(chipId: String) = acted { if (chipId != CUSTOM_ID) core.pick(chipId) }

@@ -28,6 +28,8 @@ class AndroidBattery(
     private val manager = app.getSystemService(BatteryManager::class.java)
     private val full = SysfsNumber(File(powerSupply, "charge_full"))
     private val design = SysfsNumber(File(powerSupply, "charge_full_design"))
+    // Hardware constant for the battery pack; cache once read.
+    @Volatile private var cachedDesign: Long? = null
 
     override fun read(): BatteryNow {
         val sticky = BatteryReading.read(app)
@@ -37,7 +39,7 @@ class AndroidBattery(
             chargeUah = runCatching { manager.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) }
                 .getOrNull()?.takeIf { it > 0 },
             fullUah = full.read(),
-            designRawUah = design.read(),
+            designRawUah = cachedDesign ?: design.read()?.also { cachedDesign = it },
         )
     }
 

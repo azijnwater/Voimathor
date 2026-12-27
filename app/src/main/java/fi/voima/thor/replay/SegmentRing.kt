@@ -13,7 +13,8 @@ import java.util.EnumMap
 import java.util.IdentityHashMap
 
 /**
- * The replay buffer: encoded video and audio samples stored as rolling segments, each starting on a video keyframe.
+ * The replay buffer: encoded video and audio samples stored as rolling segments. Each starts on a video keyframe, except
+ * over a still screen (below).
  *
  * Supports two storage modes:
  * - **In-memory** ([inMemory] == true, via [SegmentRing.inMemory]): stores segments in fixed-size [SlabBuffer] slabs
@@ -23,8 +24,12 @@ import java.util.IdentityHashMap
  *
  * Samples before the first keyframe are dropped. A new segment starts on the first keyframe at least [segmentUs]
  * after the current one began, or immediately when a new capture session begins via [beginSession] (preserving
- * existing segments across setting changes). The oldest segment is pruned once the next one alone still reaches
+ * existing segments across setting changes). The oldest segment is pruned once a later one has a keyframe at least
  * [windowUs] back from the newest sample, so buffer usage stays at about [windowUs] + [segmentUs] of stream.
+ *
+ * A still screen sends no frames, and so no keyframes, for as long as it lasts. Its sound then gets segments of its own.
+ * The one with the last picture stays, and sound older than [windowUs] goes. Frames after it go on in the newest segment
+ * until the next keyframe, so that one can have frames that build on an earlier segment.
  *
  * A save takes a [ClipPlan] (pinning the segments it names) and reads them lock-free while recording goes on;
  * segments pruned while a plan is out are reclaimed when the last plan is released. All methods are thread-safe.
@@ -48,6 +53,7 @@ class SegmentRing(
         val keyframes = ArrayList<KeyPoint>()
         var bytes = 0L
         var hasAudio = false
+        var hasVideo = false
         var pins = 0
         var doomed = false
     }
@@ -143,6 +149,8 @@ class SegmentRing(
         if (track == Track.VIDEO && key && (current == null || adjPts - current.startUs >= segmentUs)) {
             val vFmt = sessionFormats[Track.VIDEO] ?: current?.videoFormat ?: return
             rotate(adjPts, vFmt, sessionFormats[Track.AUDIO])
+        } else if (track == Track.AUDIO && current != null && adjPts - maxOf(current.startUs, lastVideoUs) >= segmentUs) {
+            rotate(adjPts, current.videoFormat, sessionFormats[Track.AUDIO])
         }
         writeSampleToCurrent(track, adjPts, key, data, size)
     }
@@ -203,6 +211,7 @@ class SegmentRing(
         seg.bytes = endOffset
         if (ptsUs > newestUs) newestUs = ptsUs
         if (track == Track.VIDEO) {
+            seg.hasVideo = true
             lastVideoUs = ptsUs
         } else {
             seg.hasAudio = true
@@ -343,11 +352,20 @@ class SegmentRing(
     }
 
     private fun prune() {
-        while (segments.size >= 2 && segments[1].startUs <= newestUs - windowUs) {
-            val old = segments.removeFirst()
-            old.doomed = true
-            if (old.pins == 0) reclaimSegment(old)
+        val horizonUs = newestUs - windowUs
+        while ((1 until segments.size).any { i -> segments[i].keyframes.firstOrNull()?.let { it.ptsUs <= horizonUs } == true }) {
+            drop(segments.removeFirst())
         }
+        // The first one has the picture a clip starts with. Frames after it build on it, but old sound can go.
+        var i = 1
+        while (i + 1 < segments.size && segments[i + 1].startUs <= horizonUs) {
+            if (segments[i].hasVideo) i++ else drop(segments.removeAt(i))
+        }
+    }
+
+    private fun drop(old: Segment) {
+        old.doomed = true
+        if (old.pins == 0) reclaimSegment(old)
     }
 
     private fun acquireSlab(): ByteArray = slabPool.removeLastOrNull() ?: run {
@@ -361,8 +379,10 @@ class SegmentRing(
             if (closed) {
                 buf.clear()
             } else {
+                // The next segment needs about as many as the largest one here. More would only lie around.
+                val keep = minOf(MAX_POOLED_SLABS, segments.maxOfOrNull { it.slabs?.slabCount ?: 0 } ?: 0)
                 buf.drainSlabs { slab ->
-                    if (slabPool.size < MAX_POOLED_SLABS) slabPool.addLast(slab)
+                    if (slabPool.size < keep) slabPool.addLast(slab)
                 }
             }
         }
@@ -370,6 +390,11 @@ class SegmentRing(
 
     companion object {
         const val DEFAULT_SEGMENT_US = 10_000_000L
+        /**
+         * Shorter in memory, where a segment costs no file: up to one more than the clip length is held. Keyframes come every
+         * 2 s, so this makes 4 s segments even when one is a little early.
+         */
+        const val MEMORY_SEGMENT_US = 3_000_000L
         /** Gaps up to 250 ms across a capture restart are preserved verbatim; larger or non-monotonic jumps are bridged. */
         const val MAX_NATURAL_GAP_US = 250_000L
         /** Bridged step (~1 frame at 30 fps) inserted between sessions when compacting a restart gap. */
@@ -378,7 +403,7 @@ class SegmentRing(
         private const val MAX_POOLED_SLABS = 80
 
         /** Creates an in-memory slab-backed [SegmentRing] with zero disk writes during recording. */
-        fun inMemory(windowUs: Long, segmentUs: Long = DEFAULT_SEGMENT_US): SegmentRing =
+        fun inMemory(windowUs: Long, segmentUs: Long = MEMORY_SEGMENT_US): SegmentRing =
             SegmentRing(dir = null, windowUs = windowUs, segmentUs = segmentUs)
 
         /** Computes the PTS offset applied to a new session so timestamps stay monotonic and free of long restart freezes. */
@@ -426,6 +451,7 @@ internal class SlabBuffer(private val slabSize: Int = SLAB_SIZE) {
     private val slabs = ArrayList<ByteArray>()
     var size: Long = 0L
         private set
+    val slabCount: Int get() = slabs.size
 
     fun write(src: ByteArray, srcOff: Int, len: Int, allocate: () -> ByteArray) {
         var remaining = len
@@ -591,6 +617,18 @@ class ClipPlan(
         get() {
             val target = formats[Track.VIDEO] ?: return false
             return pieces.any { !it.videoFormat.videoMatches(target) }
+        }
+
+    /**
+     * Pieces in a row with the same video format, for one decoder each. After a still screen a piece can start on a frame
+     * that builds on the piece before it, so a decoder of its own couldn't read it.
+     */
+    internal val videoRuns: List<List<Piece>>
+        get() = buildList<MutableList<Piece>> {
+            for (p in pieces) {
+                val run = lastOrNull()
+                if (run != null && run.last().videoFormat.videoMatches(p.videoFormat)) run += p else add(mutableListOf(p))
+            }
         }
 
     /** True when the clip has an audio track but some pieces lack matching audio (silence fill needed). */

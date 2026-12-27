@@ -36,6 +36,12 @@ function paint() {
   });
 }
 
+// What moves on its own waits while its part of the page is out of sight.
+const away = new IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) target.toggleAttribute('data-away', !isIntersecting);
+});
+for (const part of document.querySelectorAll('main > section, footer')) away.observe(part);
+
 window.addEventListener('scroll', paint, { passive: true });
 window.addEventListener('resize', paint);
 new ResizeObserver(paint).observe(document.body);

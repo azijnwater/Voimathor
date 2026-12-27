@@ -1,0 +1,31 @@
+{
+  "format": "voimathor-shared-setup",
+  "version": 1,
+  "name": "Aurora sliders",
+  "by": "Sample player",
+  "panel": {
+    "layout": {
+      "columns": 4,
+      "rows": 2,
+      "toggleNames": true,
+      "pages": "screens,0,0,10,5;gauges,0,5,10,5|tiles,0,0,6,7;brightness,6,0,2,7;volume,8,0,2,7;fps,0,7,6,3;temp,6,7,2,3;fan,8,7,2,3",
+      "hidden": ["ram"]
+    },
+    "tiles": {
+      "order": "wifi,bluetooth,performance_mode,fan_control,vibration,ambient_light",
+      "disabled": "vibration",
+      "pageStarts": "fan_control"
+    },
+    "themeId": 106,
+    "panelStyle": 1,
+    "panelFont": 0,
+    "overlayTransparencyPercent": 20,
+    "overlayCardTransparencyPercent": 10,
+    "overlayBlurPercent": 50,
+    "wallpaper": "LIGHTS",
+    "wallpaperSoften": false
+  },
+  "lights": {
+    "look": { "effect": "BREATHE", "same": false, "left": "#00E6FF", "right": "#3F6BFF", "speed": "SLOW" }
+  }
+}

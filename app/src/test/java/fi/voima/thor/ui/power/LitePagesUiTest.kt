@@ -5,9 +5,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.BuiltFor
 import fi.voima.thor.core.ThorModel
 import fi.voima.thor.core.VoimaCore
+import fi.voima.thor.lights.LightsUiFakes
 import fi.voima.thor.ui.lights.LITE_LIGHTS
 import fi.voima.thor.ui.lights.LightsPage
 import fi.voima.thor.ui.screens.HomeScreen
@@ -45,6 +47,18 @@ class LitePagesUiTest {
         rule.onNodeWithText(LITE_POWER).assertExists()
         rule.onNodeWithText("Power mode").assertDoesNotExist()
         rule.onNodeWithText("Balanced").assertDoesNotExist()
+    }
+
+    /** No game is ever noticed here, so the choice would do nothing. */
+    @Test fun lightsLeaveOutWhileGaming() {
+        LightsUiFakes.install(ApplicationProvider.getApplicationContext())
+        try {
+            rule.setContent { VoimaTheme { Column { LightsPage() } } }
+            rule.onNodeWithText("While charging").assertExists()
+            rule.onNodeWithText("While gaming").assertDoesNotExist()
+        } finally {
+            LightsUiFakes.uninstall()
+        }
     }
 
     @Test fun lightsSayHowToMakeThemAppear() {

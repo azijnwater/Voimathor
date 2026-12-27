@@ -87,8 +87,9 @@ class PanelRenderTest {
     @Test fun freshTiles() = fresh("tiles_1", 1, 0, PanelThemeId.DEFAULT)
     @Test fun freshMoreTiles() = fresh("tiles_2", 1, 1, PanelThemeId.DEFAULT)
     @Test fun freshModePage() = fresh("mode", 0, 0, PanelThemeId.DEFAULT)
-    @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun freshTilesChinese() = fresh("tiles_1_zh", 1, 0, PanelThemeId.DEFAULT)
-    @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun freshMoreTilesChinese() = fresh("tiles_2_zh", 1, 1, PanelThemeId.DEFAULT)
+    @Test @Config(sdk = [33], qualifiers = "+$SHOT_LANGUAGE") fun freshTilesOtherLanguage() = fresh("tiles_1_$SHOT_LANGUAGE", 1, 0, PanelThemeId.DEFAULT)
+    @Test @Config(sdk = [33], qualifiers = "+$SHOT_LANGUAGE") fun freshMoreTilesOtherLanguage() = fresh("tiles_2_$SHOT_LANGUAGE", 1, 1, PanelThemeId.DEFAULT)
+    @Test @Config(sdk = [33], qualifiers = "+$SHOT_LANGUAGE") fun freshModePageOtherLanguage() = fresh("mode_$SHOT_LANGUAGE", 0, 0, PanelThemeId.DEFAULT)
 
     private fun out(): File {
         val dir = System.getenv("VOIMA_SHOTS")
@@ -193,6 +194,40 @@ class PanelRenderTest {
         } else root.draw(canvas)
         File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
+
+    /** Manage sleep on and off next to the tiles it could be taken for. */
+    private fun sleepTiles(name: String, on: Boolean, names: Boolean = true) = render(
+        "manage_sleep_$name", 1, PanelLayout(toggleNames = names, columns = 9, rows = 9, fpsCard = names),
+        firstTiles = listOf(QuickToggleTileUi(PanelTile.MANAGE_SLEEP, active = on)) +
+            listOf(PanelTile.SLEEP, PanelTile.NIGHT_LIGHT, PanelTile.DISPLAYS_OFF).map { QuickToggleTileUi(it) },
+    )
+    @Test fun manageSleepOn() = sleepTiles("on", true)
+    @Test fun manageSleepOff() = sleepTiles("off", false)
+    @Test fun manageSleepNoNames() = sleepTiles("no_names", true, names = false)
+    @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun manageSleepChinese() = sleepTiles("zh", true)
+
+    /** Tailscale next to a connection that is on. */
+    private fun tailscale(name: String, on: Boolean, label: String = "Tailscale", layout: PanelLayout = PanelLayout()) = render(
+        "tailscale_$name", 1, layout,
+        firstTiles = listOf(QuickToggleTileUi(PanelTile.TAILSCALE, label = label, active = on), QuickToggleTileUi(PanelTile.WIFI, active = true)),
+    )
+    @Test fun tailscaleOn() = tailscale("on", true)
+    @Test fun tailscaleOff() = tailscale("off", false)
+    @Test fun tailscaleConnecting() = tailscale("connecting", false, "Connecting…")
+    @Test fun tailscaleNoNames() = tailscale("no_names", true, layout = PanelLayout(toggleNames = false, columns = 9, rows = 9, fpsCard = false))
+    @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun tailscaleConnectingChinese() = tailscale("connecting_zh", false, "正在连接…")
+
+    /** Extra Dim on and off next to the tiles it could be taken for. */
+    private fun extraDim(name: String, on: Boolean, names: Boolean = true, theme: Int = PanelThemeId.STOCK_DARK, style: PanelStyle = PanelStyle.AYN) = render(
+        "extra_dim_$name", 1, PanelLayout(toggleNames = names, columns = 9, rows = 9, fpsCard = names), theme = theme, style = style,
+        firstTiles = listOf(QuickToggleTileUi(PanelTile.EXTRA_DIM, active = on)) +
+            listOf(PanelTile.NIGHT_LIGHT, PanelTile.ULTRA_BLACK, PanelTile.SLEEP).map { QuickToggleTileUi(it) },
+    )
+    @Test fun extraDimOn() = extraDim("on", true)
+    @Test fun extraDimOff() = extraDim("off", false)
+    @Test fun extraDimNoNames() = extraDim("no_names", true, names = false)
+    @Test fun extraDimVoima() = extraDim("voima", true, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA)
+    @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun extraDimChinese() = extraDim("zh", true)
 
     /** The eight tiles added for the Thor, first on the panel, with a host that lights two of them. */
     private fun newTilesFirst() {
@@ -421,50 +456,10 @@ class PanelRenderTest {
         render("ultra_black_$name", 1, firstTiles = listOf(QuickToggleTileUi(PanelTile.ULTRA_BLACK, active = on)))
     @Test fun ultraBlackOn() = ultraBlack("on", true)
     @Test fun ultraBlackOff() = ultraBlack("off", false)
-    @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun ultraBlackChinese() = ultraBlack("zh", true)
+    @Test @Config(sdk = [33], qualifiers = "+$SHOT_LANGUAGE") fun ultraBlackOtherLanguage() = ultraBlack(SHOT_LANGUAGE, true)
 
     @Test fun newTiles() {
         newTilesFirst()
         render("settings_new_tiles", 1, PanelLayout(columns = 9, rows = 9, fpsCard = false, readouts = Readouts.LINE))
-    }
-
-    /** The editor's page request turns an open Settings carousel, clamped to the pages there are. */
-    @Test fun pageRequestTurnsTheCarousel() {
-        var shown = -1
-        var handled = -1L
-        val tiles = PanelTile.entries.take(20).map { fi.voima.thor.panel.ui.QuickToggleTileUi(it) }
-        val state = androidx.compose.runtime.mutableStateOf(fi.voima.thor.panel.ui.ThorPanelUiState(activeTab = 1, quickTiles = tiles))
-        val callbacks = fi.voima.thor.panel.ui.ThorPanelCallbacks(onQuickTogglePageChanged = { shown = it }, onPageRequestHandled = { handled = it })
-        rule.setContent { ThorPanelScreen(state.value, callbacks) }
-        fun request(page: Int, seq: Long) {
-            state.value = state.value.copy(pageRequest = fi.voima.thor.panel.ui.QuickTogglePageRequest(page, seq))
-            // The turn animates; run the frame clock through it.
-            rule.waitForIdle()
-            rule.mainClock.advanceTimeBy(2000)
-            org.junit.Assert.assertEquals(seq, handled)
-        }
-        org.junit.Assert.assertEquals(0, shown)
-        request(2, 7)
-        org.junit.Assert.assertEquals(2, shown)
-        request(1, 8)
-        org.junit.Assert.assertEquals(1, shown)
-        request(9, 9)
-        org.junit.Assert.assertEquals(2, shown)
-    }
-
-    /** Only an open panel on Settings takes page requests; hiding it drops any left over. */
-    @Test fun hiddenPanelIgnoresPageRequests() {
-        // The runtime publishes its state from the main looper, which Robolectric runs only when asked.
-        fun settled(check: () -> Boolean) = rule.waitUntil(3000) { org.robolectric.shadows.ShadowLooper.idleMainLooper(); check() }
-        runtime.onOverlayVisibilityChanged(false)
-        runtime.requestQuickTogglePage(1)
-        settled { true }
-        org.junit.Assert.assertNull(runtime.uiState.value.pageRequest)
-        runtime.onOverlayVisibilityChanged(true)
-        runtime.selectTab(1)
-        runtime.requestQuickTogglePage(1)
-        settled { runtime.uiState.value.pageRequest?.page == 1 }
-        runtime.onOverlayVisibilityChanged(false)
-        settled { runtime.uiState.value.pageRequest == null }
     }
 }

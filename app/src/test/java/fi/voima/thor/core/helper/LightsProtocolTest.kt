@@ -26,7 +26,8 @@ class LightsWireTest {
                 9_000_000_000L,
                 beat = true,
             ),
-            Request.LightsInputs(14, charging = true),
+            Request.LightsInputs(14, charging = true, brightness = "0.35", sticks = "1,0"),
+            Request.LightsInputs(100, charging = false, brightness = null, sticks = null),
             Request.LightsStop,
             Request.LightsPut(LightSettings.KEY_BRIGHTNESS, "0.6"),
             Request.LightsPut(LightSettings.KEY_COLOR, null),
@@ -54,7 +55,7 @@ class LightsWireTest {
 
     @Test fun badLightsRequestsGetAnError() {
         val helper = Helper(FakeDevice(), { null }, FakeClock().now, quietLights(), noInput)
-        for (line in listOf("lights-look\tSTATIC\t1", "lights-look\tGLOW\t1\t#000000\t#000000\tFAST\tKEEP\t0\t0", "lights-inputs\tx\t1", "lights-ledger\t1", "release\tfan", "lights-put\tscreen_brightness\t255")) {
+        for (line in listOf("lights-look\tSTATIC\t1", "lights-look\tGLOW\t1\t#000000\t#000000\tFAST\tKEEP\t0\t0", "lights-inputs\tx\t1\t1.0\t1,1", "lights-inputs\t50\t1", "lights-ledger\t1", "release\tfan", "lights-put\tscreen_brightness\t255")) {
             assertEquals(line, Wire.ERR, Wire.fields(helper.handle(line)).first())
         }
     }
@@ -95,15 +96,19 @@ class LightsConnectionTest {
 
     private val tasks = ConcurrentLinkedQueue<() -> Unit>()
     private val links = mutableListOf<PipeLink>()
-    private val client = HelperClient(HelperConnector { PipeLink().also { links += it } }, FakeClock().now, { _, task -> tasks += task })
+    private lateinit var serving: Thread
+    private val client = HelperClient(HelperConnector { PipeLink().also { links += it; serve(it) } }, FakeClock().now, { _, task -> tasks += task })
+
+    private fun serve(link: PipeLink) {
+        serving = Thread { helper.serve(link.helperIn, link.helperOut) }.apply { start() }
+    }
 
     private val ledger = LightsLedger(colourRecorded = true, colourBefore = "#ff00E6FF,#ff3F6BFF")
 
     private fun connect(owner: HelperOwner): Thread {
         client.start(owner)
         tasks.remove()()
-        val link = links.last()
-        return Thread { helper.serve(link.helperIn, link.helperOut) }.apply { start() }
+        return serving
     }
 
     private fun powerHandedBack() = "write /sys/devices/system/cpu/cpu7/online 1" in device.writes()
@@ -115,7 +120,7 @@ class LightsConnectionTest {
         assertTrue(client.lightsPut(LightSettings.KEY_BRIGHTNESS, "0.6").isSuccess)
         assertEquals("0.6", settings.values[LightSettings.KEY_BRIGHTNESS])
         assertTrue(client.lightsPut("screen_brightness", "1").isFailure)
-        assertTrue(client.lightsInputs(50, charging = false).isSuccess)
+        assertTrue(client.lightsInputs(50, charging = false, brightness = "0.5", sticks = "1,1").isSuccess)
         assertTrue(client.lightsLook(Look(effect = Effect.BATTERY), 1_000L, beat = false).isSuccess)
         assertTrue(client.lightsStop().isSuccess)
         client.stop(HelperOwner.LIGHTS)

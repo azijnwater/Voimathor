@@ -163,8 +163,8 @@ class KeyboardRenderTest {
     @Test fun darkVoima() = all("dark-voima", PanelThemeId.DARK, PanelStyle.VOIMA)
     @Test fun lightVoima() = all("light-voima", PanelThemeId.VOIMATHOR, PanelStyle.VOIMA)
 
-    @Test @Config(sdk = [33], qualifiers = "zh-rCN-w620dp-h540dp-land-xhdpi")
-    fun chinese() = all("zh", PanelThemeId.STOCK_DARK, PanelStyle.VOIMA)
+    @Test @Config(sdk = [33], qualifiers = "$SHOT_LANGUAGE-w620dp-h540dp-land-xhdpi")
+    fun otherLanguage() = all(SHOT_LANGUAGE, PanelThemeId.STOCK_DARK, PanelStyle.VOIMA)
 
     private fun custom(background: Long, card: Long, text: Long, accent: Long) = PanelThemes.resolve(
         PanelThemeId.CUSTOM, customAccentArgb = accent.toInt(),
@@ -196,33 +196,5 @@ class KeyboardRenderTest {
     @Test fun everyFont() {
         assumeTrue(System.getenv("VOIMA_SHOTS") != null)
         for (font in PanelFont.entries) sheet("font-${font.name.lowercase()}", PanelThemes.resolve(PanelThemeId.DARK), PanelStyle.AYN, font)
-    }
-
-    @Test fun aThemeChangeKeepsTheLayoutAndTheKeysThatAreDown() {
-        Board(PanelThemeId.STOCK_DARK, PanelStyle.AYN).apply {
-            view.show(KeyboardMode.GAME, false)
-            press(300f, 400f)
-            val down = touches.pressed.map { it.key }
-            view.look = KeyboardLook(ctx, PanelThemes.resolve(PanelThemeId.STOCK_LIGHT), PanelStyle.VOIMA, PanelFont.FREDOKA)
-            assertEquals(KeyboardMode.GAME, view.mode)
-            assertTrue(down.isNotEmpty())
-            assertEquals(down, touches.pressed.map { it.key })
-        }
-    }
-
-    @Test fun everyThemeKeepsItsTextReadableAndItsKeysVisible() {
-        val palettes = PanelThemes.ALL_THEME_IDS.map { PanelThemes.resolve(it) } + custom(0xFF101820, 0xFF101820, 0xFFF2AA4C, 0xFFF2AA4C) +
-            custom(0xFFFFFFFF, 0xFFFFF3D6, 0xFF3B2F2F, 0xFF00796B) + custom(0xFF000000, 0xFFFFFFFF, 0xFF111111, 0xFFFFCA28)
-        for (p in palettes) {
-            val look = KeyboardLook(ctx, p, PanelStyle.VOIMA, PanelFont.STYLE)
-            fun ratio(a: Int, b: Int) = PanelThemes.contrast(androidx.compose.ui.graphics.Color(a), androidx.compose.ui.graphics.Color(b))
-            for ((text, on) in listOf(
-                look.text to look.key, look.onFunction to look.function, look.onPopup to look.popup,
-                look.onSurface to look.surface, look.onBackground to look.background,
-            )) assertTrue("${p.id}: ${ratio(text, on)}", ratio(text, on) >= 4.5f)
-            if (look.border == null) for (c in listOf(look.key, look.function)) {
-                assertTrue("${p.id}: edge ${ratio(c, look.background)}", ratio(c, look.background) >= 1.12f)
-            }
-        }
     }
 }

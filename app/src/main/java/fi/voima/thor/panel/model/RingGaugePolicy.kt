@@ -85,10 +85,6 @@ object RingGaugePolicy {
         return 1f - inv * inv
     }
 
-    /** Interpolates between [from] and [to] at normalized time [t] using [easeOutQuad]. */
-    fun interpolate(from: Float, to: Float, t: Float): Float =
-        from + (to - from) * easeOutQuad(t)
-
     /**
      * Formats a ring gauge reading into at most 5 characters:
      * - `0` for zero / non-finite values

@@ -23,7 +23,7 @@ object VoimaPower {
     @Volatile private var instanceApp: Context? = null
 
     /** Optional hook notified when foreground game presence changes (e.g. for smart stick lights). */
-    @Volatile var onForegroundGameChanged: ((Context, Boolean) -> Unit)? = null
+    @Volatile var onForegroundGameChanged: ((Context, String?) -> Unit)? = null
 
     /** Optional hook notified with the foreground top-screen package (or null when neutral/off). */
     @Volatile var onForegroundAppChanged: ((Context, String?) -> Unit)? = null
@@ -65,6 +65,9 @@ object VoimaPower {
     }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     fun state(context: Context): StateFlow<PowerState> = of(context).state
+
+    /** Whether a game is open on the top screen, as power saw it within the last second. Null when it doesn't know. Starts nothing. */
+    fun gameOpen(context: Context): Boolean? = instance?.takeIf { instanceApp === context.applicationContext }?.gameOpen
 
     /** Ticks once a second while collected or while an Auto session runs (without tachometer RPM reads). */
     fun sample(context: Context): StateFlow<PowerSample> = host(context).sample
@@ -144,7 +147,7 @@ object VoimaPower {
             live.reset()
             return
         }
-        app.getSharedPreferences(fi.voima.thor.power.store.PowerStore.FILE, Context.MODE_PRIVATE).edit().clear().commit()
+        fi.voima.thor.power.store.PowerStore.open(app).reset()
         app.getSharedPreferences(fi.voima.thor.power.auto.PrefsMemoryStorage.FILE, Context.MODE_PRIVATE).edit().clear().commit()
     }
 }

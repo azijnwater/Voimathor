@@ -12,6 +12,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
 import android.os.UserManager
 import fi.voima.thor.dual.Assistant
 import fi.voima.thor.dual.ReplayPanel
@@ -19,6 +21,7 @@ import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.service.DirectBootOnboarding
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.sleep.VoimaSleep
+import fi.voima.thor.sound.VoimaSpeakers
 import fi.voima.thor.update.Updater
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -42,6 +45,8 @@ object VoimaService {
         watchStandaloneApps(context.applicationContext)
         VoimaSleep.start(context)
         VoimaLights.start(context)
+        VoimaSpeakers.start(context)
+        OwnCode.later(context)
         val settings = VoimaCore.get(context).settings.value
         val onboardingDone = settings.onboardingDone
         DirectBootOnboarding.setDone(context, onboardingDone)
@@ -100,8 +105,18 @@ class BootReceiver : BroadcastReceiver() {
                 // An update can land before first unlock, and no BOOT_COMPLETED follows it. Start only the
                 // Direct-Boot-aware panel now and the rest at unlock, never touching credential storage while locked.
                 if (isUnlocked(context)) {
-                    startUnlocked(context)
-                    Updater.reopenIfAsked(context)
+                    val app = context.applicationContext
+                    // Null when a test calls onReceive itself.
+                    val pending: BroadcastReceiver.PendingResult? = goAsync()
+                    Thread({
+                        OwnCode.beforeStart(app) {
+                            Handler(Looper.getMainLooper()).post {
+                                startUnlocked(app)
+                                Updater.reopenIfAsked(app)
+                                pending?.finish()
+                            }
+                        }
+                    }, "voima-updated").start()
                 } else {
                     if (DirectBootOnboarding.isDone(context)) Assistant.startDirectBoot(context)
                     startAtUnlock(context.applicationContext)

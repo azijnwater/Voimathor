@@ -22,6 +22,9 @@ data class DisplayBrightnessInfo(
     val known: Boolean get() = brightness.isFinite() && min.isFinite() && max.isFinite()
 }
 
+/** [message] is what to show. [recording]: whether the screen was being recorded or cast then, null when that isn't known. */
+data class SavedScreenshot(val message: String, val recording: Boolean?)
+
 data class ScreenCastInfo(
     val active: Boolean,
     val connecting: Boolean = false,
@@ -78,7 +81,9 @@ interface PrivilegedControlBackend {
 
     fun swapDisplayTasks(stay: Set<String>): Int
     fun clearRecentTasks(): Int
-    fun forceStopPackage(packageName: String): Boolean
+
+    /** Closes the player's apps that nothing uses. How many, or -1 when that failed. */
+    fun closeBackgroundApps(): Int
     fun lockScreen(): Boolean
 
     fun setWifiEnabled(enabled: Boolean): Boolean
@@ -96,8 +101,11 @@ interface PrivilegedControlBackend {
     fun getScreenCastInfo(): ScreenCastInfo?
     fun disconnectScreenCast(): Boolean
 
-    /** Saves a screenshot; success carries the message to show (where it went, when not the picked folder). */
-    fun captureScreenshot(target: ScreenshotTarget, combineBoth: Boolean): Result<String>
+    /**
+     * Takes a screenshot and returns once its pixels are in. [onSaved] gets the result later, on another thread; success
+     * carries the message to show (where it went, when not the picked folder).
+     */
+    fun captureScreenshot(target: ScreenshotTarget, combineBoth: Boolean, onSaved: (Result<SavedScreenshot>) -> Unit)
 
     fun sendInputKeyEvent(displayId: Int, keyCode: Int): Boolean
     fun runShellCommand(command: String): Result<String?>
@@ -154,9 +162,7 @@ class RootShellControlBackend(
 
     override fun clearRecentTasks(): Int = -1
 
-    override fun forceStopPackage(packageName: String): Boolean {
-        return root.exec("am force-stop ${RootClient.quote(packageName)}").isSuccess
-    }
+    override fun closeBackgroundApps(): Int = -1
 
     override fun lockScreen(): Boolean {
         return root.exec("input keyevent 223").isSuccess
@@ -198,8 +204,8 @@ class RootShellControlBackend(
 
     override fun disconnectScreenCast(): Boolean = false
 
-    override fun captureScreenshot(target: ScreenshotTarget, combineBoth: Boolean): Result<String> {
-        return Result.failure(UnsupportedOperationException("Screenshot capture requires the root helper"))
+    override fun captureScreenshot(target: ScreenshotTarget, combineBoth: Boolean, onSaved: (Result<SavedScreenshot>) -> Unit) {
+        onSaved(Result.failure(UnsupportedOperationException("Screenshot capture requires the root helper")))
     }
 
     override fun sendInputKeyEvent(displayId: Int, keyCode: Int): Boolean {

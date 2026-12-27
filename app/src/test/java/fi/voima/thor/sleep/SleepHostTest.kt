@@ -4,17 +4,23 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.core.Conflict
 import fi.voima.thor.core.root.RootExec
 import fi.voima.thor.core.settings.VoimaSettings
+import fi.voima.thor.waitUntil
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -24,11 +30,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowPowerManager
+import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.time.Duration
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -38,14 +46,21 @@ import java.util.concurrent.TimeUnit
 private class ThorShell(private val wifi: WifiManager) : RootExec {
     /** Every command with the thread that sent it. */
     val sent: MutableList<Pair<String, String>> = Collections.synchronizedList(mutableListOf())
+    /** Runs while the sleep key is being pressed. */
+    @Volatile var whilePressing: () -> Unit = {}
 
     override fun exec(command: String): Result<String?> {
         sent += command to Thread.currentThread().name
         @Suppress("DEPRECATION")
         return when {
             command.startsWith("getevent") -> Result.success("0000")
+            command == "input keyevent 223" -> Result.success(null).also { whilePressing() }
             command == "cmd wifi set-wifi-enabled disabled" -> Result.success(null).also { wifi.setWifiEnabled(false) }
             command == "cmd wifi set-wifi-enabled enabled" -> Result.success(null).also { wifi.setWifiEnabled(true) }
+            // Without an answer the switch waits out its five seconds in every sleep.
+            command.startsWith("cmd wifi set-scan-always-available") -> Result.success(null).also {
+                Settings.Global.putInt(ApplicationProvider.getApplicationContext<Context>().contentResolver, "wifi_scan_always_enabled", if (command.endsWith("enabled")) 1 else 0)
+            }
             command == "settings get global low_power" -> Result.success("0")
             else -> Result.success(null)
         }
@@ -53,6 +68,8 @@ private class ThorShell(private val wifi: WifiManager) : RootExec {
 
     fun threadsOf(command: String) = synchronized(sent) { sent.filter { it.first == command }.map { it.second } }
 }
+
+private val KEY_TIME = Regex("Sleep key at \\d\\d:\\d\\d:\\d\\d\\.\\d{3}")
 
 @RunWith(RobolectricTestRunner::class)
 class SleepHostTest {
@@ -107,6 +124,39 @@ class SleepHostTest {
         assertTrue("sleep threads stuck", done.await(10, TimeUnit.SECONDS))
     }
 
+    /** As [drain], for steps that wait for another app: time passes, broadcasts arrive, and BasicSync says it is in [mode], or nothing. */
+    private fun drainWhileBasicSyncSays(mode: BasicSyncMode?) {
+        val done = CountDownLatch(1)
+        Handler(host.lidLooper).post { Handler(host.cycleLooper).post { done.countDown() } }
+        waitUntil("the sleep threads", between = {
+            if (mode != null) context.sendBroadcast(Intent(BasicSync.STATE_CHANGED).putExtra("mode", mode.wire))
+            shadowOf(Looper.getMainLooper()).idle()
+            ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+        }) { done.count == 0L }
+    }
+
+    private fun install(pkg: String, version: String, code: Long) {
+        val info = ApplicationInfo().apply { packageName = pkg; enabled = true; nonLocalizedLabel = pkg }
+        shadowOf(context.packageManager).installPackage(
+            PackageInfo().apply { packageName = pkg; versionName = version; longVersionCode = code; applicationInfo = info },
+        )
+    }
+
+    private fun sent(action: String) = shadowOf(context as Application).broadcastIntents.count { it.action == action }
+
+    private val syncMode = PrefsSyncModeStore.open(context)
+
+    /** The sync option is on, and sleep keeps BasicSync stopped that was on Auto. */
+    private fun keepBasicSyncStopped() {
+        install(BasicSync.PACKAGE, "3.19", BasicSync.REPORTS_COUNTS)
+        syncMode.save(BasicSyncMode.AUTO)
+        host.store.update { it.copy(basicSync = true, syncAroundSleep = true) }
+        host.start()
+        drainWhileBasicSyncSays(BasicSyncMode.STOPPED)
+        assertEquals(BasicSyncMode.AUTO, syncMode.load())
+        assertEquals(0, sent(BasicSync.AUTO_MODE))
+    }
+
     private fun screen(on: Boolean, broadcast: Boolean = on) {
         shadowOf(power).setIsInteractive(on)
         context.sendBroadcast(Intent(if (broadcast) Intent.ACTION_SCREEN_ON else Intent.ACTION_SCREEN_OFF))
@@ -114,20 +164,16 @@ class SleepHostTest {
     }
 
     private fun lid(closed: Boolean) {
+        lidEvent(closed)
+        waitUntil("lid ${if (closed) "closed" else "open"}") { LidMemory.open(context).closed == closed }
+    }
+
+    private fun lidEvent(closed: Boolean) {
         val frame = ByteBuffer.allocate(InputEvent.SIZE).order(ByteOrder.LITTLE_ENDIAN)
         frame.position(16)
         frame.putShort(InputEvent.EV_SW.toShort()).putShort(InputEvent.SW_LID.toShort()).putInt(if (closed) 1 else 0)
         lidEvents.write(frame.array())
         lidEvents.flush()
-        waitFor("lid ${if (closed) "closed" else "open"}") { LidMemory.open(context).closed == closed }
-    }
-
-    private fun waitFor(what: String, condition: () -> Boolean) {
-        val until = System.currentTimeMillis() + 10_000
-        while (!condition()) {
-            assertTrue("timed out waiting for $what", System.currentTimeMillis() < until)
-            Thread.sleep(10)
-        }
     }
 
     @Test fun screenEventsGoToTheLidThreadFirstThenTheCycle() {
@@ -168,7 +214,7 @@ class SleepHostTest {
         val release = CountDownLatch(1)
         Handler(host.cycleLooper).post { release.await(20, TimeUnit.SECONDS) }
         screen(true)
-        waitFor("the sleep key") { shell.threadsOf("input keyevent 223").isNotEmpty() }
+        waitUntil("the sleep key") { shell.threadsOf("input keyevent 223").isNotEmpty() }
         assertTrue(shell.threadsOf("input keyevent 223").all { it == "voima-sleep-lid" })
         assertFalse("the cycle has not seen the screen-on yet", trace.any { it.startsWith("cycle screenOn") })
         release.countDown()
@@ -187,6 +233,38 @@ class SleepHostTest {
         drain()
         assertTrue(wifi.isWifiEnabled)
         assertEquals(1, host.sessions.history().single().falseWakes)
+    }
+
+    /**
+     * The press holds the lid thread, so a lid that opens meanwhile is heard only afterwards, and the key can't be taken back:
+     * the Thor falls asleep with the lid open. The next wake is a real one.
+     */
+    @Test fun aLidThatOpensWhileTheSleepKeyIsPressedIsHeardTooLate() {
+        screen(false)
+        drain()
+        lid(closed = true)
+        val pressing = CountDownLatch(1)
+        val lands = CountDownLatch(1)
+        shell.whilePressing = {
+            pressing.countDown()
+            lands.await(20, TimeUnit.SECONDS)
+        }
+        screen(true)
+        assertTrue(pressing.await(10, TimeUnit.SECONDS))
+        assertTrue("the time of the key is in the log before it is pressed", host.log.groups().any { g -> g.steps.any { KEY_TIME.matches(it) } })
+        lidEvent(closed = false)
+        screen(false)
+        lands.countDown()
+        waitUntil("the lid is heard") { LidMemory.open(context).closed == false }
+        drain()
+        assertEquals(1, shell.threadsOf("input keyevent 223").size)
+        assertFalse("asleep with the lid open", wifi.isWifiEnabled)
+
+        screen(true)
+        drain()
+        assertTrue(wifi.isWifiEnabled)
+        assertEquals(CycleState(), host.record.state)
+        assertEquals("no second key", 1, shell.threadsOf("input keyevent 223").size)
     }
 
     @Test fun aLidThatReadsOpenLateStillGivesWifiBack() {
@@ -222,6 +300,61 @@ class SleepHostTest {
         drain()
         assertFalse(bridge.isHeld)
         assertFalse("the delay step ran", wifi.isWifiEnabled)
+    }
+
+    @Test fun anotherSleepAppGetsBasicSyncBackInItsMode() {
+        keepBasicSyncStopped()
+        install(Conflict.SLEEP.pkg, "1", 1)
+        host.start()
+        drainWhileBasicSyncSays(BasicSyncMode.STOPPED)
+        assertEquals(1, sent(BasicSync.AUTO_MODE))
+        assertNull(syncMode.load())
+
+        // The other app is gone, and the player picked another mode meanwhile.
+        shadowOf(context.packageManager).removePackage(Conflict.SLEEP.pkg)
+        host.start()
+        drainWhileBasicSyncSays(BasicSyncMode.STARTED)
+        assertEquals(BasicSyncMode.STARTED, syncMode.load())
+    }
+
+    @Test fun manageSleepOffWithThePageClosedGivesBasicSyncItsModeBack() {
+        keepBasicSyncStopped()
+        host.control.setEnabled(false)
+        drainWhileBasicSyncSays(BasicSyncMode.STOPPED)
+        assertEquals(1, sent(BasicSync.AUTO_MODE))
+        assertNull(syncMode.load())
+    }
+
+    @Test fun aBasicSyncThatDoesNotAnswerGetsItsModeBackAtTheNextStart() {
+        keepBasicSyncStopped()
+        host.control.setEnabled(false)
+        drainWhileBasicSyncSays(null)
+        assertEquals(0, sent(BasicSync.AUTO_MODE))
+        assertEquals(BasicSyncMode.AUTO, syncMode.load())
+        host.start()
+        drainWhileBasicSyncSays(BasicSyncMode.STOPPED)
+        assertEquals(1, sent(BasicSync.AUTO_MODE))
+        assertNull(syncMode.load())
+    }
+
+    @Test fun whatKeyMapperSaidBeforeNobodyListenedIsForgotten() {
+        install(KeyMapper.PACKAGES.first(), "4.7.3", 1)
+        assertNull(host.control.setKeyMapper(true))
+        drainWhileBasicSyncSays(null)
+        context.sendBroadcast(Intent(KeyMapper.STATE_CHANGED).putExtra(KeyMapper.EXTRA_PAUSED, false))
+        drainWhileBasicSyncSays(null)
+        // The player pauses the mappings while the option is off, and nobody hears it.
+        host.control.setKeyMapper(false)
+        drainWhileBasicSyncSays(null)
+        host.control.setKeyMapper(true)
+        drainWhileBasicSyncSays(null)
+
+        screen(false)
+        drainWhileBasicSyncSays(null)
+        assertEquals("asked for proof", 1, sent(KeyMapper.PAUSE))
+        screen(true)
+        drainWhileBasicSyncSays(null)
+        assertEquals("the player paused them, not sleep", 0, sent(KeyMapper.RESUME))
     }
 
     @Test fun turningManageSleepOffGivesBackAndStopsListening() {

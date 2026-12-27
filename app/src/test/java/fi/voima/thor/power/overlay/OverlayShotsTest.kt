@@ -14,7 +14,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import fi.voima.thor.R
 import fi.voima.thor.power.device.MemInfo
 import fi.voima.thor.power.facade.PowerSample
 import fi.voima.thor.power.store.OverlayElement
@@ -96,6 +98,15 @@ class OverlayShotsTest {
     @Test fun noticeLong() = shoot("notice_long") {
         Box(Modifier.fillMaxSize().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
             NoticeView("Couldn’t save the clip: Voimathor has no root access, so it can’t write to the recordings folder")
+        }
+    }
+
+    @Test fun noticeHome() = homeAgain("notice_home")
+    @Test @Config(qualifiers = "+zh-rCN") fun noticeHomeChinese() = homeAgain("notice_home_zh")
+
+    private fun homeAgain(name: String) = shoot(name) {
+        Box(Modifier.fillMaxSize().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
+            NoticeView(stringResource(R.string.press_home_again))
         }
     }
 

@@ -108,7 +108,7 @@ internal class FanDriver(
     fun screenOff(want: FanWant?, r: Readings): Boolean {
         screenOffGuard.begin(spinning = applied == Applied.Custom && (duty ?: 0) > 0)
         val percent = screenOffGuard.percent(want, r, justOff = true)
-        if (percent > 0) return runGuard(percent, r)
+        if (percent > 0) return runGuard(percent, r).also { watchClosely(WATCH_LOOKS) }
         spinDown()
         return false
     }
@@ -135,6 +135,9 @@ internal class FanDriver(
         return false
     }
 
+    /** Whether [guard] would run the fan now. */
+    fun needed(want: FanWant?, r: Readings): Boolean = screenOffGuard.percent(want, r) > 0
+
     private fun aynRuns(r: Readings) = r.plugged && vendorFanMode().let { it != null && it != FanPlans.VENDOR_CUSTOM }
 
     private fun runGuard(percent: Int, r: Readings): Boolean {
@@ -157,8 +160,25 @@ internal class FanDriver(
     }
 
     private var aynDuty = 0
+    private var cancelWatch: (() -> Unit)? = null
+
+    /**
+     * AYN switches the fan off about 0.6 s after the screen, and the helper looks at a steady fan only every 500 ms. Each time
+     * it is told the speed it looks at once, so the fan is back before anyone hears it stop.
+     */
+    private fun watchClosely(looks: Int) {
+        cancelWatch = loop.schedule(WATCH_MS) {
+            cancelWatch = null
+            val held = duty
+            if (!guarding || held == null) return@schedule
+            port.fan(held)
+            if (looks > 1) watchClosely(looks - 1)
+        }
+    }
 
     private fun endGuard() {
+        cancelWatch?.invoke()
+        cancelWatch = null
         if (!guarding) return
         guarding = false
         aynDuty = 0
@@ -235,12 +255,13 @@ internal class FanDriver(
 
     /**
      * The first connection after power was gone: a mode other than the one power sets for [want] was picked since, or is
-     * what the helper handed back, so it replaces the recorded one. Passthrough is always power's own.
+     * what the helper handed back, so it replaces the recorded one. Passthrough is always power's own. With the screen off
+     * nobody picks a mode, and AYN sets Smart by itself when the charger goes in.
      */
     fun adoptPickedMode(want: FanWant?) {
         if (!ledger.value.fanDriven) return
         val mode = vendorFanMode()?.takeIf { it != FanPlans.VENDOR_CUSTOM } ?: return
-        if (want == FanWant.Stock && mode == FanPlans.VENDOR_SMART) return
+        if (mode == FanPlans.VENDOR_SMART && (want == FanWant.Stock || !screenOn())) return
         ledger.edit { it.copy(fanBefore = mode) }
     }
 
@@ -392,6 +413,10 @@ internal class FanDriver(
         const val RAMP_STEPS = 60
         const val RAMP_DURATION_MS = RAMP_STEP_MS * RAMP_STEPS
         const val WAKE_LOCK_MS = 5_000L
+
+        /** [watchClosely] covers the first 2 s with the screen off. */
+        const val WATCH_MS = 100L
+        const val WATCH_LOOKS = 20
 
         const val DRIFT_SOURCE = "fan-drift"
         const val DRIFT_PROBLEM = "The Thor keeps taking the fan back"

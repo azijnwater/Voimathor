@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.FilterNone
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Hotel
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,6 +78,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
@@ -89,6 +92,8 @@ import fi.voima.thor.core.ButtonPress
 import fi.voima.thor.core.ShortcutAction
 import fi.voima.thor.core.ShortcutGroup
 import fi.voima.thor.core.ShortcutPick
+import fi.voima.thor.core.VendorFirmware
+import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
 import fi.voima.thor.dual.ControllerShortcuts
 import fi.voima.thor.dual.ShortcutActions
@@ -100,11 +105,14 @@ import fi.voima.thor.replay.CaptureShortcuts.KEY_BACK
 import fi.voima.thor.replay.CaptureShortcuts.KEY_HOME
 import fi.voima.thor.replay.ControllerShortcut
 import fi.voima.thor.panel.controls.ControllerStyle
+import fi.voima.thor.panel.controls.TriggerMode
+import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.core.settings.ButtonLook
 import fi.voima.thor.core.settings.VoimaSettings
 import fi.voima.thor.replay.ReplayPrefs
 import fi.voima.thor.replay.ReplaySettings
+import fi.voima.thor.sleep.VoimaSleep
 import fi.voima.thor.ui.assistant.PanelSettings
 import fi.voima.thor.ui.assistant.PanelSettingsSnapshot
 import fi.voima.thor.ui.components.ActionPill
@@ -129,8 +137,11 @@ import fi.voima.thor.ui.components.faceButtons
 import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.components.holdsFocus
 import fi.voima.thor.ui.power.AppRows
+import fi.voima.thor.ui.power.InstalledApp
 import fi.voima.thor.ui.power.Notice
 import fi.voima.thor.ui.power.rememberInstalledApps
+import fi.voima.thor.ui.setup.EmptySpot
+import fi.voima.thor.ui.setup.SealMood
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.flow.StateFlow
@@ -154,7 +165,7 @@ internal data class ShortcutSlot(val buttons: Set<Int>, val press: ButtonPress, 
 internal class ShortcutBook(
     private val panel: PanelSettingsSnapshot,
     val shortcuts: List<ControllerShortcut>,
-    private val homeNeedsTwo: Boolean,
+    val homeNeedsTwo: Boolean,
     private val writePanel: (ButtonPress, ShortcutPick?) -> Unit,
     private val writeShortcuts: (List<ControllerShortcut>) -> Unit,
 ) {
@@ -276,6 +287,16 @@ internal fun ShortcutsContent(
             optionLabel = { if (it == ControllerStyle.XBOX) ButtonLook.XBOX.label else ButtonLook.NINTENDO.label }, icon = Icons.Rounded.SportsEsports,
         ) { runtime.callbacks.onSelectControllerStyle(it) }
         if (book.shortcuts.isNotEmpty()) ToggleRow(str(R.string.vibrate), prefs.shortcutVibration, icon = Icons.Rounded.Vibration) { on -> update { it.copy(shortcutVibration = on) } }
+        // The Thor's own settings, written as the panel's tiles write them, so both always do the same.
+        val thor by runtime.thorSettings.collectAsStateWithLifecycle(runtime.controls.state.value)
+        val firmware = remember { VendorFirmware.of(ctx) }
+        if (firmware.offers(PanelTile.PREVENT_ACCIDENTAL_HOME)) {
+            ToggleRow(str(R.string.press_home_twice_to_go_home), book.homeNeedsTwo, icon = Icons.Rounded.Home) { runtime.pressTile(PanelTile.PREVENT_ACCIDENTAL_HOME) }
+        }
+        if (firmware.offers(PanelTile.TRIGGER_MODE)) ChoiceRow(
+            str(R.string.triggers), options = TriggerMode.entries, selected = thor.triggerMode, optionLabel = { it.label }, icon = Icons.Rounded.Gamepad,
+        ) { runtime.callbacks.onSelectTriggerMode(it) }
+        ToggleRow(str(R.string.system_vibration_2), thor.vibrationEnabled, icon = Icons.Rounded.Vibration) { runtime.pressTile(PanelTile.VIBRATION) }
     }
 
     if (recording) RecordDialog(status, pressed, record, onRetry, onDismiss = { recording = false }) { buttons ->
@@ -289,6 +310,14 @@ internal fun ShortcutsContent(
         }
     }
 }
+
+private val TriggerMode.label: String get() = str(
+    when (this) {
+        TriggerMode.ANALOG -> R.string.analog
+        TriggerMode.DIGITAL -> R.string.digital
+        TriggerMode.BOTH -> R.string.both_triggers
+    },
+)
 
 /** A button's name with its three ways to press it: beside each other, or under the name on the narrow bottom screen. */
 @Composable
@@ -343,8 +372,39 @@ private fun closeIcon(name: String, y: Float, other: Float): ImageVector =
 private val CloseTopIcon by lazy { closeIcon("CloseTop", y = 3f, other = 17.5f) }
 private val CloseBottomIcon by lazy { closeIcon("CloseBottom", y = 10f, other = 2.5f) }
 
+/** Both screens, with a house in the one that is meant, as in [closeIcon]. */
+private fun homeIcon(name: String, y: Float, other: Float): ImageVector =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+        path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+            moveTo(4f, y); horizontalLineTo(20f); verticalLineTo(y + 11f); horizontalLineTo(4f); close()
+        }
+        path(fill = SolidColor(Color.Black)) {
+            house(y + 2.5f)
+            moveTo(6f, other); horizontalLineTo(18f); verticalLineTo(other + 4f); horizontalLineTo(6f); close()
+        }
+    }.build()
+
+/** 6 high, with its top at [y]. */
+private fun PathBuilder.house(y: Float) {
+    moveTo(12f, y); lineTo(16f, y + 3.4f); horizontalLineTo(14.8f); verticalLineTo(y + 6f); horizontalLineTo(9.2f); verticalLineTo(y + 3.4f); horizontalLineTo(8f); close()
+}
+
+private val HomeTopIcon by lazy { homeIcon("HomeTop", y = 3f, other = 17.5f) }
+private val HomeBottomIcon by lazy { homeIcon("HomeBottom", y = 10f, other = 2.5f) }
+private val HomeBothIcon by lazy {
+    ImageVector.Builder("HomeBoth", 24.dp, 24.dp, 24f, 24f).apply {
+        path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.6f, strokeLineJoin = StrokeJoin.Round) {
+            for (y in listOf(1.5f, 13f)) { moveTo(4f, y); horizontalLineTo(20f); verticalLineTo(y + 9.5f); horizontalLineTo(4f); close() }
+        }
+        path(fill = SolidColor(Color.Black)) { house(3.2f); house(14.7f) }
+    }.build()
+}
+
 private val ShortcutAction.icon: ImageVector get() = when (this) {
     ShortcutAction.HOME -> Icons.Rounded.Home
+    ShortcutAction.HOME_TOP -> HomeTopIcon
+    ShortcutAction.HOME_BOTTOM -> HomeBottomIcon
+    ShortcutAction.HOME_BOTH -> HomeBothIcon
     ShortcutAction.BACK -> Icons.AutoMirrored.Rounded.ArrowBack
     ShortcutAction.RECENT_APPS -> Icons.Rounded.FilterNone
     ShortcutAction.CLOSE_APP -> Icons.Rounded.Close
@@ -355,6 +415,7 @@ private val ShortcutAction.icon: ImageVector get() = when (this) {
     ShortcutAction.NOTHING -> Icons.Rounded.Block
     ShortcutAction.PANEL -> Icons.Rounded.Dashboard
     ShortcutAction.SWAP_SCREENS -> Icons.Rounded.SwapVert
+    ShortcutAction.SWITCH_CONTROLS -> Icons.Rounded.Gamepad
     ShortcutAction.BOTTOM_SCREEN -> Icons.Rounded.VisibilityOff
     ShortcutAction.KEYBOARD -> Icons.Rounded.Keyboard
     ShortcutAction.BRIGHTER -> Icons.Rounded.BrightnessHigh
@@ -362,6 +423,7 @@ private val ShortcutAction.icon: ImageVector get() = when (this) {
     ShortcutAction.ULTRA_BLACK -> Icons.Rounded.Contrast
     ShortcutAction.SCREENS_OFF -> Icons.Rounded.MobileOff
     ShortcutAction.SLEEP -> Icons.Rounded.Bedtime
+    ShortcutAction.MANAGE_SLEEP -> Icons.Rounded.Hotel
     ShortcutAction.SAVE_CLIP -> Icons.Rounded.Replay
     ShortcutAction.SCREENSHOT -> Icons.Rounded.PhotoCamera
     ShortcutAction.RECORD -> Icons.Rounded.Videocam
@@ -382,13 +444,14 @@ private val ShortcutAction.icon: ImageVector get() = when (this) {
     ShortcutAction.WIFI -> Icons.Rounded.Wifi
     ShortcutAction.BLUETOOTH -> Icons.Rounded.Bluetooth
     ShortcutAction.DO_NOT_DISTURB -> Icons.Rounded.DoNotDisturbOn
+    ShortcutAction.TAILSCALE -> Icons.Rounded.VpnKey
 }
 
 internal fun pickLabel(ctx: Context, pick: ShortcutPick): String =
     pick.app?.let { str(R.string.open_x, ShortcutActions.appName(ctx, it)) } ?: pick.action.label
 
 private fun pressLabel(press: ButtonPress, holdMs: Int): String =
-    if (press == ButtonPress.HOLD) "${press.label} ${CaptureShortcuts.holdLabel(holdMs)}" else press.label
+    if (press == ButtonPress.HOLD) str(R.string.hold_x, CaptureShortcuts.holdLabel(holdMs)) else press.label
 
 /**
  * What [picking] does. A pick is saved at once and closes the card; the way to press it, for a combination or a new button,
@@ -401,6 +464,7 @@ internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking
     val slot = book.slot(picking.buttons, picking.press)
     val single = picking.buttons.size == 1
     var choosingApp by remember { mutableStateOf(false) }
+    val tailscale = remember { VoimaSleep.tailscaleInstalled(ctx) }
     val first = remember { FocusRequester() }
     fun pick(pick: ShortcutPick?) {
         book.set(slot, pick)
@@ -423,7 +487,7 @@ internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking
             SmallButton(str(if (choosingApp) R.string.back else R.string.done)) { if (choosingApp) choosingApp = false else onClose() }
         }
         if (choosingApp) {
-            AppChoice { app -> pick(ShortcutPick(ShortcutAction.OPEN_APP, app)) }
+            AppChoice(rememberInstalledApps()) { app -> pick(ShortcutPick(ShortcutAction.OPEN_APP, app)) }
             return@Column
         }
         if (!picking.fixed) {
@@ -449,7 +513,9 @@ internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking
         ShortcutGroup.entries.forEach { group ->
             Txt(group.label, style = VoimaType.Label)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                group.actions.filter { it != ShortcutAction.NOTHING && it != slot.own?.action }.forEach { action ->
+                group.actions.filter {
+                    it != ShortcutAction.NOTHING && it != slot.own?.action && (it != ShortcutAction.TAILSCALE || tailscale || it == slot.pick?.action)
+                }.forEach { action ->
                     val on = slot.pick?.action == action
                     CheckChip(if (on) pickLabel(ctx, slot.pick!!) else action.label, on, action.icon) {
                         if (action == ShortcutAction.OPEN_APP) choosingApp = true else pick(ShortcutPick(action))
@@ -464,9 +530,9 @@ internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking
 /** AYN's mapping service doesn't ask about these, so the game always gets them. */
 private val ALSO_IN_GAMES = setOf(KEY_BACK, 312, 313)
 
+/** Search and a row per app; [apps] is null while they load. */
 @Composable
-private fun AppChoice(onPick: (String) -> Unit) {
-    val apps = rememberInstalledApps()
+internal fun AppChoice(apps: List<InstalledApp>?, onPick: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     if (apps == null) {
         Txt(str(R.string.loading_apps), style = VoimaType.Muted)
@@ -475,7 +541,7 @@ private fun AppChoice(onPick: (String) -> Unit) {
     TextInputRow(str(R.string.search), query, str(R.string.app_name_hint)) { query = it }
     val shown = apps.filter { it.label.contains(query.trim(), ignoreCase = true) }
     AppRows(shown) { onPick(it.packageName) }
-    if (shown.isEmpty()) Txt(str(R.string.no_app_called_x, query.trim()), style = VoimaType.Muted)
+    if (shown.isEmpty()) EmptySpot(SealMood.PEEKING, str(R.string.no_app_called_x, query.trim()))
 }
 
 @Composable
@@ -510,7 +576,7 @@ private fun RecordDialog(
             held = emptySet()
             when {
                 released == null -> note = str(R.string.button_release_was_missed_try_again)
-                most.size > CaptureShortcuts.MAX_BUTTONS -> note = str(R.string.use_up_to_x_buttons, CaptureShortcuts.MAX_BUTTONS)
+                most.size > CaptureShortcuts.MAX_BUTTONS -> note = plural(R.plurals.use_up_to_buttons, CaptureShortcuts.MAX_BUTTONS)
                 else -> return@LaunchedEffect onTaken(most.toSet())
             }
         }

@@ -25,6 +25,11 @@ class EmptyBattery(
         timer.schedule(nextLookMs((now.percent ?: at) - at), DelayKind.ALARM)
     }
 
+    /** After a false wake: planning anew each time would put the look off for as long as something keeps waking the Thor. */
+    fun planIfNone() {
+        if (!waiting) plan()
+    }
+
     /** The alarm: turns the Thor off and returns true, or plans the next look. [beforeOff] can take a moment, so the charger is looked at twice. */
     fun look(beforeOff: (percent: Int) -> Unit): Boolean {
         val percent = low()

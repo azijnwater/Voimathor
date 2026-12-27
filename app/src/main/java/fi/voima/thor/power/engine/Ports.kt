@@ -23,6 +23,9 @@ interface PowerPort {
     /** Lets go of the helper, which hands power back with its ledger copy. What that put back; null when none ran. */
     fun stop(): HandBackState?
 
+    /** The screen went on or off. */
+    fun screen(on: Boolean)
+
     /** [onStatus] gets every status change, on any thread. */
     fun watch(onStatus: (HelperStatus) -> Unit)
 
@@ -40,6 +43,7 @@ class HelperPort(
 ) : PowerPort {
     override fun start() = client.start(HelperOwner.POWER)
     override fun stop(): HandBackState? = client.stop(HelperOwner.POWER).mapCatching(LedgerCodec::parse).getOrNull()
+    override fun screen(on: Boolean) = client.screen(on)
     override fun watch(onStatus: (HelperStatus) -> Unit) {
         scope.launch { client.status(HelperOwner.POWER).collect { onStatus(it) } }
     }
@@ -88,6 +92,11 @@ data class Readings(
     val plugged: Boolean = false,
     /** The battery's own sensor. [batteryC] comes from Android, which can lag while the Thor sleeps. */
     val batteryZoneC: Double? = null,
+    /**
+     * All the Thor draws, in watts: from the battery when unplugged, from USB on direct power. Null in every other case. A
+     * weak charger, for one, leaves [drawW] with only the battery's part.
+     */
+    val wholeDrawW: Double? = null,
 ) {
     val hotterC: Int? get() = when {
         cpuC != null && gpuC != null -> maxOf(cpuC, gpuC)
@@ -97,6 +106,13 @@ data class Readings(
 
 fun interface Sensors {
     fun read(): Readings
+
+    /**
+     * Thermal-only read for screen-off safety checks: temperatures, thermal status, and charger state.
+     * Skips CPU usage, GPU load, fan duty, battery current, and USB input reads, and must not
+     * overwrite the screen-on sample cache.
+     */
+    fun readThermal(): Readings = read()
 }
 
 interface WakeLock {

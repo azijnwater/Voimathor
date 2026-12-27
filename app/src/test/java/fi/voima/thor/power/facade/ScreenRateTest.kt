@@ -36,7 +36,7 @@ class ScreenRateTest {
     private lateinit var core: PowerCore
 
     @Before fun start() {
-        ShadowDisplayManager.setSupportedModes(Thor.TOP_DISPLAY, mode(1, 60f), mode(2, 120f))
+        ShadowDisplayManager.setSupportedModes(Thor.TOP_DISPLAY, mode(0, 60f), mode(1, 120f))
         setRate("60.0")
         core = PowerCore(
             PowerStore(context.getSharedPreferences(PowerStore.FILE, Context.MODE_PRIVATE)), FakeEngine(),

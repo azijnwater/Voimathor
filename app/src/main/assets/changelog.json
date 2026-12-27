@@ -1,5 +1,42 @@
 [
   {
+    "version": "1.5.2",
+    "nightly": true,
+    "New": [
+      {"text": "New tiles: Manage sleep, Tailscale, and Extra Dim, which goes darker than Android's minimum."},
+      {"text": "Tap the speaker on a volume slider to mute it, and again to undo."},
+      {"text": "Better speakers in System gives the Thor's speakers a fuller, louder sound.", "open": "system"},
+      {"text": "Pick a Home app for each screen. The Home button and new shortcuts open it.", "open": "home-apps"},
+      {"text": "With Advanced settings on, set the most watts Auto may use.", "open": "power"},
+      {"text": "More shortcuts: controls to the other screen, Manage sleep, Tailscale, triggers and vibration.", "open": "shortcuts"},
+      {"text": "Turn Ultra Black on or off under System > Screens.", "open": "system"}
+    ],
+    "Changes": [
+      {"text": "Every quick press on the panel and the keyboard counts."},
+      {"text": "Tiles, sliders and cards on the panel move along with your finger."},
+      {"text": "Setup, the app and the six wallpapers have more life in them."},
+      {"text": "Change the stick lights in a game and they stay that way until it closes.", "open": "lights"},
+      {"text": "Moving stick lights use less of the processor, and instant replay less memory."},
+      {"text": "Screenshots of the bottom screen are quicker and make a sound, except during a game.", "open": "capture"},
+      {"text": "Clearer icons and text on the panel, and wide gauges no longer touch each other."}
+    ],
+    "Fixes": [
+      {"text": "After waking, Wi-Fi comes back sooner. Everything you picked for sleep turns off every time.", "open": "sleep"},
+      {"text": "Charge limit and Direct Power Supply no longer get stuck after a restart or unplugging.", "open": "power"},
+      {"text": "The fan starts sooner in games and no longer pauses when you close the lid.", "open": "fan"},
+      {"text": "Saving a game keeps its Target FPS, and power control no longer hangs.", "open": "power"},
+      {"text": "Power and sleep stay off while Thor Tuner is installed, so the two don't clash.", "open": "power"},
+      {"text": "Stick brightness follows its slider, and the Thor's own stick color is kept.", "open": "lights"},
+      {"text": "Clips are no longer black or missing the end of their sound.", "open": "capture"},
+      {"text": "Clean Memory now finds and closes the apps in the background."},
+      {"text": "The keyboard stays open after waking, and stays pinned when both screens return."},
+      {"text": "Shortcuts keep working after you change the button layout or connect a controller.", "open": "shortcuts"},
+      {"text": "Setup switches language without a flicker and keeps its bottom screen after the panel closes."},
+      {"text": "The mark in the menu keeps up when you hold LB or RB."},
+      {"text": "Many small fixes in setup, backups, updates, the FPS counter and Simplified Chinese."}
+    ]
+  },
+  {
     "version": "1.5.1",
     "nightly": true,
     "Changes": [

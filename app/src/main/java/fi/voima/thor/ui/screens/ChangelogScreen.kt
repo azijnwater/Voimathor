@@ -61,7 +61,7 @@ import fi.voima.thor.update.Changelog
 
 internal fun changeRoute(key: String): AppRoute = when (key) {
     "appearance", "wallpaper" -> AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.APPEARANCE.name, key)
-    "media", "panel-extras", "ayn-button" -> AppRoute(Dest.BOTTOM_SCREEN, key = key)
+    "home-apps", "media", "panel-extras", "ayn-button" -> AppRoute(Dest.BOTTOM_SCREEN, key = key)
     "shortcuts" -> AppRoute(Dest.SHORTCUTS)
     "capture" -> AppRoute(Dest.CAPTURE)
     "power", "charging" -> AppRoute(Dest.POWER, PowerTab.TUNE.name)

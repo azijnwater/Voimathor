@@ -12,8 +12,11 @@ object LightSettings {
     val SHARED: Set<String> = setOf(KEY_ENABLED, KEY_COLOR, KEY_BRIGHTNESS)
 }
 
-/** What the player did, for diagnostics: its frame rate now (0 while still), the last write's time and recent writes. */
-data class PlayerStats(val fps: Int, val lastWriteAt: Long?, val writesLastMinute: Int)
+/**
+ * What the player did, for diagnostics: its frame rate now (0 while still), the last frame's time, recent settings writes,
+ * and whether moving frames go to the light chip.
+ */
+data class PlayerStats(val fps: Int, val lastWriteAt: Long?, val writesLastMinute: Int, val chip: Boolean = false)
 
 /** Writes `Settings.System` values. A null value deletes the key. */
 fun interface SettingsWriter {
@@ -22,10 +25,23 @@ fun interface SettingsWriter {
 
 /**
  * Plays a look on the sticks, in the root helper. [play] replaces what plays; a static frame is written once, an
- * animated one up
- * to [FPS] times a second, skipping frames whose max per-channel RGB delta from the last write is below
- * [MIN_COLOR_DELTA] unless [KEEP_MS] has passed since the last write. The thread starts at the first [play] and sleeps
- * without a timeout whenever nothing animates, so an idle player never wakes.
+ * animated one [FPS] times a second. The thread starts at the first [play] and sleeps without a timeout whenever nothing
+ * animates, so an idle player never wakes.
+ *
+ * A frame that stands and the one an animation settles on go to the setting and to [chip]. A moving look makes its first
+ * [START_WRITES] writes to the setting alone: AYN's app switches the chip on when the setting changes, and the first frame
+ * may be the colour it already has. The frames after that go to [chip] alone, because every settings write costs CPU in
+ * `system_server` and AYN's app and a save of the settings file. AYN's app paints the setting's colour over them when the
+ * brightness, the switch or the screen changes, so no moving frame is skipped: the next one is always there within
+ * 1/[FPS] s.
+ *
+ * AYN's app reads the brightness and then takes about 50 ms to switch the power, so what it paints is older than our last
+ * frame, and a slider being dragged would flicker between the two. For [AYN_PAINTS_MS] after a change of brightness or the
+ * switch, frames go to the setting alone: one painter, in order.
+ *
+ * Without the chip's files, or once a write to them fails, moving frames go to the setting until the next [play]. There,
+ * frames whose max per-channel RGB delta from the last write is below [MIN_COLOR_DELTA] are skipped unless [KEEP_MS] has
+ * passed since the last write.
  *
  * Every write happens under [lock], so once [stop] or [handBack] returns no frame lands after it.
  *
@@ -37,6 +53,7 @@ class LightsPlayer(
     private val settings: SettingsWriter,
     private val now: () -> Long,
     private val temperatureC: () -> Double?,
+    private val chip: StickChip = StickChip(),
     private val spawn: (name: String, body: () -> Unit) -> Unit = { name, body -> Thread(body, name).apply { isDaemon = true; start() } },
 ) {
     private val lock = Object()
@@ -50,6 +67,9 @@ class LightsPlayer(
     private var heat: Heat? = null
     private var ledger = LightsLedger()
 
+    /** The brightness key's factor; null until the app or a [put] says what it is, and the chip waits for that. */
+    private var brightness: Float? = null
+
     /** A request changed what shows: the next step writes even when the frame equals the last write. */
     private var dirty = false
     private var frameBase = 0L
@@ -58,10 +78,18 @@ class LightsPlayer(
     private var wasAnimated = false
 
     private val frame = CharArray(VALUE_LENGTH)
+
+    /** What the setting holds; null when that isn't known or the chip has moved on from it. */
     private var lastWrittenPair: StickPair? = null
     private var lastWriteAt = 0L
 
-    /** Colour writes since the helper started, for diagnostics. */
+    /** Settings writes since [play]. */
+    private var lookWrites = 0
+
+    /** Until then AYN's app alone paints a moving look. */
+    private var aynPaintsUntil = Long.MIN_VALUE
+
+    /** Colour writes to the setting since the helper started, for diagnostics. */
     var writes = 0L
         get() = synchronized(lock) { field }
         private set
@@ -76,6 +104,7 @@ class LightsPlayer(
             fps = if (look != null && wasAnimated) FPS else 0,
             lastWriteAt = lastWriteAt.takeIf { writes > 0 },
             writesLastMinute = (0 until 60).sumOf { if (second - secondOf[it] < 60) perSecond[it] else 0 },
+            chip = chip.isOpen && brightness != null,
         )
     }
 
@@ -89,11 +118,16 @@ class LightsPlayer(
         nextFrameAt = frameBase
         wasAnimated = false
         dirty = true
+        lookWrites = 0
+        chip.open()
         ensureThread()
         lock.notifyAll()
     }
 
-    fun inputs(batteryPercent: Int, charging: Boolean) = synchronized(lock) {
+    /** [brightness] and [sticks] are the values of those keys, null when absent. */
+    fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?) = synchronized(lock) {
+        chip.sticks(sticks)
+        dim(brightness)
         if (battery == batteryPercent && this.charging == charging) return
         battery = batteryPercent
         this.charging = charging
@@ -101,6 +135,26 @@ class LightsPlayer(
         if (l != null && (beat || l.effect == Effect.BATTERY)) {
             dirty = true
             lock.notifyAll()
+        }
+    }
+
+    /**
+     * A new value of the brightness key. AYN's app answers one by painting the setting's colour, so a moving look puts its
+     * colour of now there first, at most once a frame.
+     */
+    private fun dim(key: String?) {
+        val next = StickChip.brightness(key)
+        if (next == brightness) return
+        brightness = next
+        letAynPaint()
+    }
+
+    private fun letAynPaint() {
+        if (look == null || !wasAnimated) return
+        aynPaintsUntil = now() + AYN_PAINTS_MS
+        if (lastWrittenPair == null) {
+            dirty = true
+            runCatching { step(now()) }
         }
     }
 
@@ -115,7 +169,13 @@ class LightsPlayer(
         require(key in LightSettings.SHARED) { "not a lights key: $key" }
         return synchronized(lock) {
             if (key == LightSettings.KEY_COLOR) lastWrittenPair = null
-            settings.put(key, value)
+            if (key == LightSettings.KEY_BRIGHTNESS) dim(value)
+            if (key == LightSettings.KEY_ENABLED) letAynPaint()
+            val ok = settings.put(key, value)
+            if (ok && key == LightSettings.KEY_ENABLED) chip.sticks(value)
+            // AYN's app doesn't hear of a value the setting already had, and the chip may show a moving look's frame.
+            if (key == LightSettings.KEY_COLOR) StickPair.parse(value)?.let(::show)
+            ok
         }
     }
 
@@ -124,10 +184,9 @@ class LightsPlayer(
     /** Hand-back in the helper: stops playing, then puts back the ledger's colour. Returns whether each write worked. */
     fun handBack(): List<Boolean> = synchronized(lock) {
         stop()
-        lastWrittenPair = null
         val l = ledger
         ledger = LightsLedger()
-        if (l.colourRecorded) listOf(settings.put(LightSettings.KEY_COLOR, l.colourBefore)) else emptyList()
+        if (l.colourRecorded) listOf(put(LightSettings.KEY_COLOR, l.colourBefore)) else emptyList()
     }
 
     /**
@@ -150,8 +209,15 @@ class LightsPlayer(
         // The frame after an animation ends is drawn too, so a fade settles on its exact last colour.
         val settling = wasAnimated && !animated
         if (dirty || reading || settling || animated && now >= nextFrameAt) {
-            // A failed write stays due and is tried again after KEEP_MS.
-            dirty = !draw(Effects.frame(look, inputs, elapsed, beat), now, force = dirty, exact = settling)
+            val pair = Effects.frame(look, inputs, elapsed, beat)
+            val started = !animated || lookWrites >= START_WRITES && now >= aynPaintsUntil
+            if (!dirty && animated && started && show(pair)) {
+                lastWrittenPair = null
+                lastWriteAt = now
+            } else {
+                // A failed write stays due and is tried again after KEEP_MS.
+                dirty = !draw(pair, now, force = dirty, exact = settling, onChip = started)
+            }
         }
         wasAnimated = animated
         var wake = if (dirty) now + KEEP_MS else Long.MAX_VALUE
@@ -170,8 +236,14 @@ class LightsPlayer(
         heat = heat?.next(t, atMs) ?: Heat.steady(t)
     }
 
-    /** False when the write failed. */
-    private fun draw(pair: StickPair, now: Long, force: Boolean, exact: Boolean = false): Boolean {
+    /** On the chip alone. False when that isn't possible. */
+    private fun show(pair: StickPair): Boolean = brightness?.let { chip.show(pair, it) } ?: false
+
+    /**
+     * Through the setting, and with [onChip] on the chip in case the setting already had this colour. False when the
+     * setting's write failed.
+     */
+    private fun draw(pair: StickPair, now: Long, force: Boolean, exact: Boolean, onChip: Boolean): Boolean {
         val prev = lastWrittenPair
         if (!force && prev != null && now - lastWriteAt < KEEP_MS) {
             if (exact) {
@@ -181,13 +253,18 @@ class LightsPlayer(
             }
         }
         encode(pair)
-        if (!settings.put(LightSettings.KEY_COLOR, String(frame))) {
+        val saved = settings.put(LightSettings.KEY_COLOR, String(frame))
+        if (onChip) show(pair)
+        if (!saved) {
             lastWrittenPair = null
+            // Nothing for AYN's app to paint, so the next frame goes to the chip.
+            aynPaintsUntil = now
             return false
         }
         lastWrittenPair = pair
         lastWriteAt = now
         writes++
+        lookWrites++
         val second = now / 1000
         val slot = (second % 60).toInt()
         if (secondOf[slot] != second) {
@@ -248,6 +325,13 @@ class LightsPlayer(
         const val KEEP_MS = 5_000L
         const val TEMP_MS = 5_000L
         const val MIN_COLOR_DELTA = 4
+        const val AYN_PAINTS_MS = 1_000L
+
+        /**
+         * The second one is another colour than the first, so AYN's app has run after it. Only a look too faint to move by
+         * [MIN_COLOR_DELTA] repeats its colour, [KEEP_MS] later, and AYN's app has run for the screen by then.
+         */
+        const val START_WRITES = 2
 
         /** Before the first temperature reading, Temperature shows its coolest colour. */
         private const val COOL_C = 35.0

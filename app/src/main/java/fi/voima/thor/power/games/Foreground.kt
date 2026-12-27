@@ -62,6 +62,10 @@ class ForegroundDetector(
     var game: String? = null
         private set
 
+    /** Whether the last look at the top screen said what is there. Without it, no [game] doesn't mean that none is open. */
+    var topKnown = false
+        private set
+
     private var candidate: String? = null
     private var neutralSince: Long? = null
     private var readTop = true
@@ -95,6 +99,7 @@ class ForegroundDetector(
             readTop = false
             val read = top.top()
             val onTop = read.getOrNull()
+            topKnown = onTop != null
             if (read.isFailure || onTop == newest.pkg) {
                 place(newest.pkg, newest.atMs)
             } else if (onTop != null) {
@@ -104,14 +109,14 @@ class ForegroundDetector(
             }
         } else if (newest == null && readTop) {
             readTop = false
-            top.top().getOrNull()?.let {
+            top.top().getOrNull().also { topKnown = it != null }?.let {
                 candidate = it
                 place(it, t)
             }
         }
         if (swapped) {
             swapped = false
-            top.top().getOrNull()?.let { placeApp(it, t) }
+            top.top().getOrNull().also { topKnown = it != null }?.let { placeApp(it, t) }
         }
         neutralSince?.let {
             if (t - it >= GRACE_MS) {
@@ -132,6 +137,7 @@ class ForegroundDetector(
 
     private fun forget() {
         game = null
+        topKnown = false
         candidate = null
         neutralSince = null
         readTop = true

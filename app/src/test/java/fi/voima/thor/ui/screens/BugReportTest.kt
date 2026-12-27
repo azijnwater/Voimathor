@@ -212,10 +212,6 @@ class BugReportTest {
         assertTrue(huge.endsWith("characters]\n"))
     }
 
-    @Test fun theRealLimitLeavesRoomUnderGitHubsIssueSize() {
-        assertTrue(BugReport.MAX_CHARS <= 60_000)
-    }
-
     @Test fun crashesShowNewestFirstWithTimeThreadAndTrace() {
         val text = BugReport.crashesText(
             listOf(

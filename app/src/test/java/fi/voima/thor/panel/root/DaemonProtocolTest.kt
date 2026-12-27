@@ -106,17 +106,6 @@ class DaemonProtocolTest {
         assertTrue(DaemonOp.isValid(DaemonOp.OPEN_KEYBOARD))
         assertTrue(DaemonOp.isValid(DaemonOp.IS_AYN_BUTTON_DOWN))
         assertFalse(DaemonOp.isValid(23))
-
-        assertTrue(DaemonOp.isSlowOp(DaemonOp.PUT_SYSTEM_SETTING))
-        assertTrue(DaemonOp.isSlowOp(DaemonOp.IS_STOCK_ASSISTANT_ACTIVE))
-        assertTrue(DaemonOp.isSlowOp(DaemonOp.SUPPRESS_STOCK_ASSISTANT))
-        assertTrue(DaemonOp.isSlowOp(DaemonOp.RESUME_STOCK_ASSISTANT))
-        assertTrue(DaemonOp.isSlowOp(DaemonOp.FORCE_STOP_PACKAGE))
-        assertTrue(DaemonOp.isSlowOp(DaemonOp.LOCK_SCREEN))
-        assertFalse(DaemonOp.isSlowOp(DaemonOp.PING))
-        assertFalse(DaemonOp.isSlowOp(DaemonOp.SET_STOCK_FROZEN_FOR_BROADCAST))
-        assertFalse(DaemonOp.isSlowOp(DaemonOp.READ_FILES_BATCH))
-        assertFalse(DaemonOp.isSlowOp(DaemonOp.SAMPLE_POWER))
     }
 
     @Test

@@ -2,6 +2,8 @@ package fi.voima.thor.ui.setup
 
 import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,8 +28,11 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.sin
 
 /** The place each setup step is in: one day on the ice, from the morning clouds to the night and the next sunrise. */
@@ -62,21 +67,56 @@ internal val Step.scene: SetupScene
         Step.FINISH -> SetupScene.SUNRISE
     }
 
-/** The moving picture behind a step. Only the drawing follows the clock, so nothing recomposes while it moves. */
+/**
+ * The moving picture behind a step. Only the drawing follows the clock, so nothing recomposes while it moves. The northern
+ * lights take the colours of the [sticks], and water answers a finger.
+ */
 @Composable
-internal fun SetupScenery(change: SceneChange, dark: Boolean, modifier: Modifier = Modifier) {
+internal fun SetupScenery(change: SceneChange, dark: Boolean, modifier: Modifier = Modifier, sticks: Pair<Color, Color>? = null) {
     var seconds by remember { mutableFloatStateOf(0f) }
+    val light = remember { SkyLight(sticks ?: SkyLight.STICKS) }
+    LaunchedEffect(sticks) { if (sticks != null) light.turn(sticks) }
+    val water = remember(change.to) { WaterTouch() }
+    val doings = remember { mutableMapOf<SetupScene, Doings>() }
+    val picks = SealStage.picks
+    val before = remember(change.to) { intArrayOf(picks) }
+    LaunchedEffect(picks) { if (picks != before[0]) { before[0] = picks; doings.of(change.to).pick(seconds) } }
     LaunchedEffect(Unit) {
         val start = withInfiniteAnimationFrameMillis { it }
         while (true) withInfiniteAnimationFrameMillis { seconds = (it - start) / 1000f }
     }
-    Canvas(modifier.clipToBounds()) {
-        fun show(scene: SetupScene) = Painter(this, dark && !scene.night, seconds).paint(scene)
-        if (change.from == null || change.progress >= 1f) return@Canvas show(change.to)
-        val arrival = ArrivalPainter(this, change, dark && !change.to.night)
-        show(change.from)
-        clipPath(arrival.shape()) { show(change.to) }
-        arrival.edge()
+    Canvas(modifier.clipToBounds().then(if (change.to.water) Modifier.touchesWater(water) else Modifier)) {
+        water.tick(seconds)
+        fun show(scene: SetupScene) = Painter(this, dark && !scene.night, seconds, light = light, water = water.takeIf { scene == change.to }, doings = doings.of(scene)).paint(scene)
+        drawChange(change, { ArrivalPainter(this, it, dark && !it.to.night) }, ::show)
+    }
+}
+
+/** The new place over the last one, or over the change that brings the last one. */
+private fun DrawScope.drawChange(change: SceneChange, painter: (SceneChange) -> ArrivalPainter, show: (SetupScene) -> Unit) {
+    if (change.from == null || change.progress >= 1f) return show(change.to)
+    val under = change.under
+    if (under != null) drawChange(under, painter, show) else show(change.from)
+    val arrival = painter(change)
+    clipPath(arrival.shape()) { show(change.to) }
+    arrival.edge()
+}
+
+private fun MutableMap<SetupScene, Doings>.of(scene: SetupScene) = getOrPut(scene) { Doings(scene) }
+
+/** Whether a finger can reach the sea there. */
+private val SetupScene.water get() = this == SetupScene.COAST || this == SetupScene.FLOES || this == SetupScene.SUNSET
+
+private fun Modifier.touchesWater(water: WaterTouch) = pointerInput(water) {
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        if (down.position.y < size.height * 0.6f) return@awaitEachGesture
+        val gap = size.height * 0.10f
+        water.touch(down.position, tap = true, gap)
+        while (true) {
+            val finger = awaitPointerEvent().changes.firstOrNull { it.id == down.id && it.pressed } ?: break
+            water.touch(finger.position, tap = false, gap)
+        }
     }
 }
 
@@ -98,13 +138,7 @@ internal fun AppScenery(change: SceneChange, dark: Boolean, ground: () -> Color,
     }
     Canvas(modifier.clipToBounds()) {
         fun show(scene: SetupScene) = Painter(this, dark && !scene.night, seconds, strip = true).paintStrip(scene)
-        if (change.from == null || change.progress >= 1f) show(change.to)
-        else {
-            val arrival = ArrivalPainter(this, change, dark && !change.to.night, size.height / 90f)
-            show(change.from)
-            clipPath(arrival.shape()) { show(change.to) }
-            arrival.edge()
-        }
+        drawChange(change, { ArrivalPainter(this, it, dark && !it.to.night, size.height / 90f) }, ::show)
         voima()
         // The page rises into the picture, so Voima stands on the page itself and dives behind it.
         drawPath(Path().apply {
@@ -121,7 +155,10 @@ internal fun stripSky(scene: SetupScene, dark: Boolean): Color =
     Color(scene.sky.first()).let { if (dark && !scene.night) lerp(it, NAVY, 0.84f - STRIP_DIM_LESS) else it }
 
 /** [scene] as a still picture, with its night kept for those that have one. */
-internal fun DrawScope.drawStill(scene: SetupScene) = Painter(this, dimmed = false, t = 0f).paint(scene)
+internal fun DrawScope.drawStill(scene: SetupScene) {
+    Painter(this, dimmed = false, t = 0f).paint(scene)
+    inhabit(scene)
+}
 
 /** How many of the scenes' own units the strip is high. */
 private const val STRIP = 135f
@@ -154,11 +191,16 @@ private val CONFETTI = listOf(Color(0xFFFF7F9D), Color(0xFFFFB443), Color(0xFF4A
 private val RAINBOW = listOf(Color(0xFFFF9DB5), Color(0xFFFFC58A), Color(0xFFFFE88F), Color(0xFFA8E6B8), Color(0xFF9CCBFF), Color(0xFFC9B1FF))
 
 /** Draws one scene. [t] is in seconds, and at 0 every scene is complete. Positions are fractions of the screen. */
-private class Painter(private val d: DrawScope, private val dimmed: Boolean, private val t: Float, private val strip: Boolean = false) {
+private class Painter(
+    private val d: DrawScope, private val dimmed: Boolean, private val t: Float, private val strip: Boolean = false,
+    private val light: SkyLight = SkyLight(SkyLight.STICKS), private val water: WaterTouch? = null, private val doings: Doings? = null,
+) {
     private val w = d.size.width
     private val h = d.size.height
     /** One dp on the Thor's top screen, larger where the screen is. */
     private val u = if (strip) h / STRIP else maxOf(w / 832f, h / 468f)
+
+    private val life by lazy { SetupLife(d, t, u, doings) { c(it) } }
 
     private fun c(color: Color, share: Float = 0.76f) =
         if (dimmed) lerp(color, NAVY.copy(alpha = color.alpha), if (strip) share - STRIP_DIM_LESS else share) else color
@@ -179,6 +221,7 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
                 cloud(0.60f, 0.05f, 0.42f, 0.75f, 31f)
                 cloud(0.80f, 0.27f, 0.60f, 1f, 27f)
                 birds(0.17f, 0.15f)
+                life.balloon(0.345f, 0.40f, 0.76f)
                 listOf(-0.10f to 0.95f, 0.16f to 0.74f, 0.38f to 0.90f, 0.62f to 0.78f, 0.80f to 1.05f)
                     .forEachIndexed { i, (x, s) -> cloud(x, 0.98f - 0.235f * s, s, 0.95f, 19f + 4 * i) }
             }
@@ -189,6 +232,8 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
                 peaks(0f, 0.86f, 0.80f)
                 peaks(1f, 0.86f, 1.02f, flip = true)
                 sea(0.855f)
+                glitter(0.13f, 0.865f, 30f, 7, Color(0xFFFFF6CF))
+                rings(0.855f)
                 floe(0.31f, 0.86f, 0.32f, 0f)
                 floe(0.60f, 0.915f, 0.42f, 0.4f)
                 glints(0.86f)
@@ -198,22 +243,31 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
                 birds(0.26f, 0.17f)
                 peaks(0f, 0.90f, 1.9f)
                 peaks(1f, 0.90f, 1.65f, flip = true)
+                life.mist(0.76f)
                 hill(0.86f, 0.035f, 0.2f)
+                life.fox(0.850f, 0.872f, 0.82f)
                 listOf(0.02f to 1.2f, 0.065f to 0.85f, 0.105f to 1.05f, 0.90f to 0.95f, 0.94f to 1.3f, 0.985f to 0.9f)
                     .forEach { (x, s) -> pine(x, 0.90f, s) }
             }
             SetupScene.SNOWFALL -> {
                 hill(0.80f, 0.045f, 0.55f, Color(0xFFD5DDFB))
                 hill(0.86f, 0.03f, 0.1f)
+                life.iglooLight(0.44f, 0.90f)
+                life.smoke(0.44f, 0.90f - 41f * u / h)
                 igloo(0.44f, 0.90f)
+                life.penguins({ x -> h * (0.86f + 0.03f * sin((x * 1.35f + 0.1f) * 2 * PI).toFloat()) }, 0.47f)
                 snowfall()
+                life.nearSnow()
             }
             SetupScene.RAINBOW -> {
-                val radius = 0.50f * w
+                val radius = 0.487f * w
                 val band = 15f * u
                 RAINBOW.forEachIndexed { i, color ->
-                    d.drawCircle(c(color).copy(alpha = 0.72f), radius - i * band, Offset(w / 2f, h * 1.06f), style = Stroke(band * 1.03f))
+                    // It fades out where the clouds begin: they are too thin to hide it, and they drift.
+                    val fade = Brush.verticalGradient(0.64f to c(color).copy(alpha = 0.72f), 0.81f to c(color).copy(alpha = 0f), startY = 0f, endY = h)
+                    d.drawCircle(fade, radius - i * band, Offset(w / 2f, h * 1.06f), style = Stroke(band * 1.03f))
                 }
+                life.shine(Offset(w / 2f, h * 1.06f), radius, band, RAINBOW.size)
                 cloud(-0.10f, 0.72f, 0.86f, 1f, 26f)
                 cloud(0.72f, 0.70f, 0.92f, 1f, 31f)
                 cloud(0.05f, 0.07f, 0.34f, 0.8f, 22f)
@@ -224,9 +278,11 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
                 sea(0.66f, listOf(Color(0xFFC5F3F4), Color(0xFF9BE3EC), Color(0xFF63C6E4)))
                 floe(-0.05f, 0.67f, 0.80f, 0.1f)
                 floe(0.80f, 0.66f, 0.90f, 0.5f)
-                floe(0.10f, 0.84f, 0.55f, 0.3f)
+                floe(0.005f, 0.84f, 0.55f, 0.3f)
                 floe(0.33f, 0.885f, 0.80f, 0.8f)
                 floe(0.72f, 0.82f, 0.45f, 0.6f)
+                rings(0.66f)
+                life.whale(0.25f, 0.865f, 0.80f)
                 glints(0.85f)
             }
             SetupScene.UNDERWATER -> underwater()
@@ -236,16 +292,20 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
                 turbine(0.075f, 0.86f, 1.12f, 0f)
                 turbine(0.925f, 0.88f, 1.35f, 0.4f)
                 turbine(0.84f, 0.82f, 0.62f, 0.2f)
+                life.kite(0.13f, 0.22f, 0.8f, Offset(0.20f, 0.90f))
                 hill(0.87f, 0.03f, 0.8f, Color(0xFFDDF6E2))
+                life.grass { x -> h * (0.87f + 0.03f * sin((x * 1.35f + 0.8f) * 2 * PI).toFloat()) }
+                d.friend(Friend.CHICK, Offset(0.196f * w, h * 0.925f), 40f * u, 0.10f * abs(wave(1.7f)), 5f * wave(3.4f), 60f + 10f * wave(1.3f)) { c(it) }
                 gusts()
+                life.seeds()
             }
             SetupScene.GLOW -> {
                 stars(0.7f)
-                veil(Color(0xFF53F5FF), 0f)
-                veil(Color(0xFFFF76BE), 0.5f, flip = true)
-                glow(0.05f, 0.80f, Color(0xFF53F5FF), 0f)
-                glow(0.95f, 0.80f, Color(0xFFFF76BE), 0.5f)
-                ridge(Color(0xFF3A2A66), Color(0xFF6B4E95))
+                aurora(light)
+                d.shootingStar(t, u)
+                glow(0.05f, 0.80f, light.at(0f), 0f)
+                glow(0.95f, 0.80f, light.at(1f), 0.5f)
+                ridge(Color(0xFF3A2A66), Color(0xFF6B4E95), light)
             }
             SetupScene.SUNSET -> {
                 sun(0.5f, 0.80f, 92f)
@@ -253,17 +313,19 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
                 cloud(0.76f, 0.10f, 0.50f, 0.85f, 33f, Color(0xFFFFE9E4))
                 birds(0.12f, 0.48f); birds(0.88f, 0.42f)
                 sea(0.83f, listOf(Color(0xFFFFC9A0), Color(0xFFF59E9A), Color(0xFFB98AC2)))
-                repeat(4) { i ->
-                    val half = (70f - i * 13f + 6f * wave(3f, i * 0.23f)) * u
-                    val y = h * (0.86f + i * 0.035f)
-                    d.drawLine(c(Color(0xFFFFF1BE)).copy(alpha = 0.8f), Offset(w / 2 - half, y), Offset(w / 2 + half, y), 4f * u, StrokeCap.Round)
-                }
+                mirrored(0.5f, 0.832f, 128f)
+                glitter(0.5f, 0.85f, 104f, 9, Color(0xFFFFF1BE))
+                life.dolphins(0.90f)
+                rings(0.83f)
             }
             SetupScene.NIGHT -> {
                 stars(1f)
-                veil(Color(0xFF43F2D3), 0f)
+                val sky = SkyLight(SkyLight.NIGHT)
+                aurora(sky)
+                d.shootingStar(t, u)
                 at(0.075f, 0.13f, 0.62f) { translate2(-268f, -17f) { drawPath(MOON, Color(0xFFF9EEAE)) } }
-                ridge(Color(0xFF24477F), Color(0xFF638ABF))
+                if (w > h * 1.4f) life.constellation(0.927f, 0.187f, 1.35f) else life.constellation(0.85f, 0.20f, 2.2f)
+                ridge(Color(0xFF152E5D), Color(0xFF638ABF), sky)
             }
             SetupScene.SUNRISE -> {
                 val centre = Offset(w / 2f, h * 0.90f)
@@ -280,7 +342,9 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
                     }
                 }
                 sun(0.5f, 0.88f, 78f)
+                life.fireworks()
                 hill(0.86f, 0.03f, 0.3f)
+                life.party { x -> h * (0.86f + 0.03f * sin((x * 1.35f + 0.3f) * 2 * PI).toFloat()) }
                 confetti()
             }
         }
@@ -337,7 +401,7 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
                 stars(1f)
                 veil(Color(0xFF43F2D3), 0f)
                 at(0.56f, 0.12f, 0.95f) { translate2(-268f, -17f) { drawPath(MOON, Color(0xFFF9EEAE)) } }
-                ridge(Color(0xFF24477F), Color(0xFF638ABF))
+                ridge(Color(0xFF152E5D), Color(0xFF638ABF))
             }
             SetupScene.GLOW -> {
                 stars(0.7f)
@@ -420,10 +484,43 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
         d.drawPath(waterline(y + 0.075f, 0.009f, 9f, 0.4f), c(Color.White).copy(alpha = 0.22f))
     }
 
-    private fun floe(x: Float, y: Float, scale: Float, shift: Float) = at(x + 0.006f * wave(8f, shift), y + 0.008f * wave(5f, shift), scale) {
-        drawPath(FLOE_SIDE, c(Color(0xFF73B9EA)))
-        drawPath(FLOE_SHINE, c(Color(0xFFA8E8FF)))
-        drawPath(FLOE_TOP, c(Color.White))
+    private fun floe(x: Float, y: Float, scale: Float, shift: Float) {
+        val lift = water?.lift(Offset((x + 0.1f * scale) * w, y * h), u) ?: 0f
+        at(x + 0.006f * wave(8f, shift), y + 0.008f * wave(5f, shift) - 0.022f * lift, scale) {
+            rotate(7f * lift, Offset(110f, 40f)) {
+                drawPath(FLOE_SIDE, c(Color(0xFF73B9EA)))
+                drawPath(FLOE_SHINE, c(Color(0xFFA8E8FF)))
+                drawPath(FLOE_TOP, c(Color.White))
+            }
+        }
+    }
+
+    private fun rings(y: Float) {
+        water?.run { d.drawRings(y * h, u, c(Color.White, 0.3f), c(Color(0xFF2F7FC4))) }
+    }
+
+    /** The sun's light on the water: a path of short strokes towards you, wider close by, that never lie still. */
+    private fun glitter(x: Float, y: Float, width: Float, rows: Int, color: Color) = repeat(rows) { i ->
+        val near = (i + 0.4f) / rows
+        val at = h * (y + (0.995f - y) * near * (0.6f + 0.4f * near))
+        val half = width * u * (0.42f + 0.58f * near) * (0.62f + 0.38f * wave(2.2f + i * 0.618f % 1f, i * 0.37f))
+        val centre = w * x + width * 0.20f * u * wave(3.4f + i * 0.37f % 1f, i * 0.618f)
+        val tone = c(color, 0.5f).copy(alpha = 0.92f - 0.4f * near)
+        val thick = (2.2f + 2.6f * near) * u
+        d.drawLine(tone, Offset(centre - half, at), Offset(centre + half, at), thick, StrokeCap.Round)
+        // Loose glints beside it.
+        val side = if (i % 2 == 0) 1f else -1f
+        val out = centre + side * (half + (16f + 9f * wave(2.7f, i * 0.29f)) * u)
+        d.drawLine(tone.copy(alpha = tone.alpha * (0.45f + 0.4f * wave(1.9f, i * 0.43f))), Offset(out - 5f * u, at), Offset(out + 5f * u, at), thick * 0.8f, StrokeCap.Round)
+    }
+
+    /** The low sun upside down in the sea. */
+    private fun mirrored(x: Float, y: Float, radius: Float) {
+        val r = radius * u
+        val gold = c(Color(0xFFFFE08A))
+        d.withTransform({ clipRect(top = y * h); translate(x * w, y * h); scale(1f, 0.72f, Offset.Zero) }) {
+            drawCircle(Brush.radialGradient(0f to gold.copy(alpha = 0.9f), 0.55f to gold.copy(alpha = 0.55f), 1f to gold.copy(alpha = 0f), center = Offset.Zero, radius = r), r, Offset.Zero)
+        }
     }
 
     private fun sparkle(x: Float, y: Float, scale: Float, shift: Float) = at(x, y, scale) {
@@ -474,13 +571,22 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
 
     private fun underwater() {
         // Seen from the side: the air above the waterline, the sea around everything below it.
-        d.drawPath(waterline(0.115f, 0.008f, 7f, 0f), down(listOf(Color(0xFFC3EFFA), Color(0xFFA2DDF2), Color(0xFF79C4E8)), 0.11f * h, h))
-        listOf(0.10f, 0.36f, 0.70f).forEachIndexed { i, x ->
-            val sway = 0.02f * wave(9f, i * 0.3f)
-            d.drawPath(Path().apply {
-                moveTo(w * (x + sway), h * 0.12f); lineTo(w * (x + 0.07f + sway), h * 0.12f)
-                lineTo(w * (x + 0.02f), h); lineTo(w * (x - 0.14f), h); close()
-            }, c(Color.White).copy(alpha = 0.20f))
+        val sea = waterline(0.115f, 0.008f, 7f, 0f)
+        d.drawPath(sea, down(listOf(Color(0xFFC3EFFA), Color(0xFFA2DDF2), Color(0xFF79C4E8)), 0.11f * h, h))
+        // The light grows out of the water under the waves, without an edge, and gets lost on the way down.
+        val beam = c(Color.White)
+        val light = Brush.verticalGradient(
+            0f to beam.copy(alpha = 0f), 0.10f to beam.copy(alpha = 0.10f), 0.28f to beam.copy(alpha = 0.32f), 1f to beam.copy(alpha = 0.02f),
+            startY = 0.115f * h, endY = 0.92f * h,
+        )
+        d.clipPath(sea) {
+            listOf(0.10f, 0.36f, 0.70f).forEachIndexed { i, x ->
+                val sway = 0.02f * wave(9f, i * 0.3f)
+                drawPath(Path().apply {
+                    moveTo(w * (x + sway + 0.004f), h * 0.1f); lineTo(w * (x + 0.074f + sway), h * 0.1f)
+                    lineTo(w * (x + 0.02f), h); lineTo(w * (x - 0.14f), h); close()
+                }, light)
+            }
         }
         repeat(18) { i ->
             val seed = i * 0.6180339f % 1f
@@ -490,6 +596,10 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
             d.drawCircle(c(Color.White).copy(alpha = 0.35f), r, at)
             d.drawCircle(c(Color.White).copy(alpha = 0.9f), r, at, style = Stroke(1.2f * u))
         }
+        life.shoal(0.80f, Color(0xFFFFE08A))
+        life.jellyfish(0.055f, 0.36f, 0.95f, Color(0xFFE79BEB), 0f)
+        life.jellyfish(0.955f, 0.57f, 0.75f, Color(0xFFFFA8C8), 0.4f)
+        life.jellyfish(0.80f, 0.17f, 0.42f, Color(0xFFB9A2F5), 0.7f)
         fish(0.06f, 0.66f, 1f, Color(0xFFFFB067), 0f)
         fish(0.93f, 0.40f, 0.8f, Color(0xFFFF8FA9), 0.5f, flip = true)
         d.drawPath(Path().apply {
@@ -520,7 +630,10 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
     private fun turbine(x: Float, base: Float, scale: Float, shift: Float) = at(x, base, scale) {
         val hub = Offset(0f, -118f)
         drawPath(Path().apply { moveTo(-4.5f, 0f); lineTo(-2f, hub.y); lineTo(2f, hub.y); lineTo(4.5f, 0f); close() }, down(SNOW, hub.y, 0f))
-        rotate((t * 75f + shift * 120f) % 360f, hub) {
+        // A choice gives them a gust: faster at once, and slowly back.
+        val picked = t - (doings?.picked ?: LONG_AGO)
+        val gust = if (picked < 4f) 480f * (1f - exp(-1.6f * picked)) else 480f
+        rotate((t * 75f + shift * 120f + gust) % 360f, hub) {
             repeat(3) { i ->
                 rotate(i * 120f + 15f, hub) {
                     drawPath(Path().apply {
@@ -561,15 +674,22 @@ private class Painter(private val d: DrawScope, private val dimmed: Boolean, pri
         drawPath(VEIL, Brush.verticalGradient(0f to color.copy(alpha = 0f), 0.75f to color.copy(alpha = 0.34f), 1f to color.copy(alpha = 0f), startY = 0f, endY = 340f))
     }
 
+    private fun aurora(light: SkyLight) {
+        d.curtain(light, t * 0.8f, 0.46f, 0.40f, 0.37f, 0.34f)
+        d.curtain(light, t, 0.66f, 0.62f, 0f, 0.60f)
+    }
+
     private fun glow(x: Float, y: Float, color: Color, shift: Float) {
         val r = (150f + 14f * wave(5f, shift)) * u
         val centre = Offset(x * w, y * h)
-        d.drawCircle(Brush.radialGradient(listOf(color.copy(alpha = 0.62f), color.copy(alpha = 0f)), centre, r), r, centre)
+        d.drawCircle(Brush.radialGradient(listOf(color.copy(alpha = 0.62f * color.alpha), color.copy(alpha = 0f)), centre, r), r, centre)
     }
 
-    private fun ridge(rock: Color, snow: Color) = d.withTransform({ scale(w / 1600f, h / 710f, Offset.Zero) }) {
+    /** With the [light] of the sky on its snow. */
+    private fun ridge(rock: Color, snow: Color, light: SkyLight? = null) = d.withTransform({ scale(w / 1600f, h / 710f, Offset.Zero) }) {
         drawPath(RIDGE, rock)
         drawPath(RIDGE_SNOW, snow)
+        if (light != null) drawPath(RIDGE_SNOW, Brush.horizontalGradient(List(5) { light.at(it / 4f).let { c -> c.copy(alpha = 0.38f * c.alpha) } }, 0f, 1600f))
     }
 
     private fun confetti() = repeat(40) { i ->

@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.offset
@@ -150,7 +149,7 @@ fun PanelStatusBar(
                 )
                 Text(
                     text = str(R.string.editing),
-                    color = palette.accent,
+                    color = palette.accentInk,
                     fontSize = 11.tsp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -193,8 +192,8 @@ fun PanelStatusBar(
                 )
             }
 
-            // The estimate hangs below the battery without moving it off the status bar's line.
-            Box(contentAlignment = Alignment.Center) {
+            // The estimate hangs below the battery without moving it off the status bar's line or away from the edge.
+            Box(contentAlignment = Alignment.CenterEnd) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -218,7 +217,7 @@ fun PanelStatusBar(
                         fontWeight = FontWeight.Normal,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.align(Alignment.BottomCenter).offset(y = 15.tdp).wrapContentWidth(unbounded = true),
+                        modifier = Modifier.align(Alignment.BottomEnd).offset(y = 15.tdp).wrapContentWidth(Alignment.End, unbounded = true),
                     )
                 }
             }
@@ -250,12 +249,11 @@ private fun PanelBatteryCanvas(
     }
 
     val boltPath = remember { Path() }
+    val label = if (charging) str(R.string.battery_x_charging, level) else str(R.string.battery_x, level)
     Canvas(
         modifier = modifier
             .size(width = 25.tdp, height = 14.tdp)
-            .semantics {
-                contentDescription = if (charging) str(R.string.battery_x_charging, level) else str(R.string.battery_x, level)
-            },
+            .semantics { contentDescription = label },
     ) {
         val w = size.width
         val h = size.height

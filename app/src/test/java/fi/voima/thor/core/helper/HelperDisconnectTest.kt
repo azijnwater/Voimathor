@@ -2,6 +2,7 @@ package fi.voima.thor.core.helper
 
 import fi.voima.thor.power.helper.BoundedDump
 import fi.voima.thor.power.helper.SurfaceDump
+import fi.voima.thor.waitUntil
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -52,15 +53,15 @@ class HelperDisconnectTest {
     @Test fun anAbandonedCallMakesLaterCallsReturnAtOnceUntilItEnds() {
         val bounded = BoundedDump(surface, 100)
         assertNull(bounded.dump(listOf("--timestats", "-dump")))
-        val started = System.nanoTime()
         assertNull(bounded.dump(listOf("--timestats", "-clear")))
-        assertTrue(System.nanoTime() - started < TimeUnit.MILLISECONDS.toNanos(50))
+        assertEquals("the second call didn't wait", 1, bounded.timeouts)
         assertEquals("the second call never reached SurfaceFlinger", 1, surface.calls.get())
 
         surface.release.countDown()
-        var waited = 0
-        while (surface.calls.get() == 1 && bounded.dump(emptyList()) == null && waited++ < 50) Thread.sleep(10)
-        assertEquals("calls go through again once the stuck one ends", 2, surface.calls.get())
+        waitUntil("calls to go through again once the stuck one ends") {
+            bounded.dump(emptyList())
+            surface.calls.get() == 2
+        }
         assertEquals(1, bounded.timeouts)
     }
 }

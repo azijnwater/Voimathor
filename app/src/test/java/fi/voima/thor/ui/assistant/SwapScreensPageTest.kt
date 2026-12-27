@@ -65,6 +65,15 @@ class SwapScreensPageTest {
         assertTrue(top("Frontend") < top("Apple"))
     }
 
+    @Test fun anUninstalledAppCanBeTakenOut() {
+        stay = setOf("f.frontend", "gone.app")
+        rule.setContent { VoimaTheme { Column { SwapScreensContent(apps, stay) { stay = it } } } }
+        rule.onNodeWithText("Not installed").assertExists()
+        assertTrue("with the chosen ones", top("gone.app") < top("Apple"))
+        rule.onNodeWithText("gone.app").performClick()
+        assertEquals(setOf("f.frontend"), stay)
+    }
+
     /** With VOIMA_SHOTS it saves pictures of the lists, wide and narrow. */
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-xhdpi")
@@ -75,6 +84,7 @@ class SwapScreensPageTest {
             shadowOf(ctx.packageManager).installPackage(PackageInfo().apply { packageName = app.packageName })
             shadowOf(ctx.packageManager).setApplicationIcon(app.packageName, GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(colours[i]) })
         }
+        stay = setOf("f.frontend", "gone.app")
         rule.setContent { VoimaTheme { Column(Modifier.background(Voima.Surface).padding(16.dp)) {
             SwapScreensContent(apps, stay) { stay = it }
             AppRows(apps) {}

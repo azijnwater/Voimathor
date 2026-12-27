@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-130 -140 260 170">
+<style>
+.back, .tail, .drop, .foam { animation: 15s linear infinite both }
+.back { animation-name: back }
+.tail { animation-name: tail; transform-origin: 26px 12px }
+.drop { animation-name: blow }
+.foam { animation-name: foam; transform-origin: 0 0 }
+@keyframes back {
+  0%, 30% { transform: translateY(100px) rotate(9deg); animation-timing-function: cubic-bezier(.2,.7,.4,1) }
+  35% { transform: translateY(-20px) rotate(4deg) }
+  41% { transform: translateY(-18px); animation-timing-function: ease-in }
+  47%, 100% { transform: translateY(100px) rotate(-9deg) }
+}
+@keyframes tail {
+  0%, 45% { transform: translateY(112px) rotate(-9deg); animation-timing-function: cubic-bezier(.2,.7,.4,1) }
+  50% { transform: rotate(-4deg) }
+  54% { transform: rotate(2deg); animation-timing-function: ease-in }
+  61%, 100% { transform: translateY(112px) rotate(8deg) }
+}
+@keyframes blow {
+  0%, 34.5% { transform: scale(.3); opacity: 0 }
+  35% { transform: scale(.3); opacity: .95; animation-timing-function: cubic-bezier(.1,.7,.5,1) }
+  38% { transform: translate(calc(var(--x) * .55), var(--y)); opacity: .9; animation-timing-function: ease-in }
+  42%, 100% { transform: translate(var(--x), calc(var(--y) * .35)) scale(1.5); opacity: 0 }
+}
+@keyframes foam { 0%, 31% { opacity: 0; transform: scaleX(.5) } 35%, 56% { opacity: .95; transform: none } 63%, 100% { opacity: 0; transform: scaleX(1.25) } }
+</style>
+<defs>
+  <clipPath id="air"><path d="M-130-140H130V2H-130Z"/></clipPath>
+  <clipPath id="body"><path d="M-80 64C-98 24 -82 -34 -34 -44C8 -52 44 -30 62 -2C74 14 90 20 106 16V64Z"/></clipPath>
+  <linearGradient id="skin" x2="0" y2="1"><stop stop-color="#5c97d6"/><stop offset=".7" stop-color="#3f78b8"/></linearGradient>
+</defs>
+<g clip-path="url(#air)">
+  <g class="back">
+    <path fill="url(#skin)" stroke="#2f5f9c" stroke-width="2.2" d="M-80 64C-98 24 -82 -34 -34 -44C8 -52 44 -30 62 -2C74 14 90 20 106 16V64Z"/>
+    <g clip-path="url(#body)">
+      <path fill="#e6f4ff" d="M-98 10C-70 20 -40 14 -18 26C0 36 4 50 6 66H-98Z"/>
+      <path fill="none" stroke="#b4d3f0" stroke-width="1.8" d="M-90 21q34 4 68 9m-63-1q34 4 68 9m-63-1q34 4 68 9"/>
+      <ellipse cx="-19" cy="-36.5" rx="33" ry="6.5" fill="#fff" opacity=".24"/>
+    </g>
+    <path fill="none" stroke="#2f5f9c" stroke-width="2.6" stroke-linecap="round" d="M-86 10C-72 19 -56 17 -44 10"/>
+    <ellipse cx="-35.5" cy="4.7" rx="6.5" ry="3.7" fill="#ff9eb5" opacity=".6"/>
+    <circle cx="-50.5" cy="-6.5" r="5" fill="#1e2430"/><circle cx="-52.2" cy="-8.4" r="1.9" fill="#fff"/>
+  </g>
+  <g class="tail"><g transform="translate(26 12)"><path fill="#2f5f9c" d="M-11 0C-9 -30 -8 -44 -14 -58C-30 -60 -50 -70 -62 -92C-40 -92 -14 -88 0 -72C14 -88 40 -92 62 -92C50 -70 30 -60 14 -58C8 -44 9 -30 11 0Z"/><path fill="#fff" opacity=".22" d="M-52 -87C-34 -86 -12 -80 -3 -68C-20 -72 -38 -76 -52 -87Z"/></g></g>
+</g>
+<g fill="#fff" transform="translate(-16 -62)">
+  <circle class="drop" r="4.0" style="--x:8px;--y:-62px;animation-delay:0.00s"/>
+  <circle class="drop" r="5.6" style="--x:-15px;--y:-58px;animation-delay:0.06s"/>
+  <circle class="drop" r="7.2" style="--x:22px;--y:-54px;animation-delay:0.12s"/>
+  <circle class="drop" r="4.0" style="--x:-29px;--y:-50px;animation-delay:0.18s"/>
+  <circle class="drop" r="5.6" style="--x:36px;--y:-46px;animation-delay:0.24s"/>
+  <circle class="drop" r="7.2" style="--x:-43px;--y:-42px;animation-delay:0.30s"/>
+  <circle class="drop" r="4.0" style="--x:50px;--y:-38px;animation-delay:0.36s"/>
+  <circle class="drop" r="5.6" style="--x:-57px;--y:-34px;animation-delay:0.42s"/>
+</g>
+<path class="foam" fill="#fff" d="M-96 3q8-9 18-4 7-9 18-3 9-8 19-1 9-7 19 0 10-8 20 0 9-7 19 0 9-7 18 1 10-7 18 2 9-4 13 5-81 8-162 0Z"/>
+</svg>

@@ -20,6 +20,7 @@ class PowerSettingsTest {
         assertEquals(FrameShare.MATCH, d.frameShare)
         assertEquals(Priority.EFFICIENT, d.priority)
         assertTrue(d.park)
+        assertEquals(0, d.wattLimit)
         assertEquals(Limits(), d.customLimits)
         assertEquals(CustomGovernor.BALANCED, d.customGovernor)
         assertNull(d.selectedSetup)

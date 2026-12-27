@@ -70,9 +70,11 @@ class FakeLightsHelper(private val sys: FakeLightsSystem) : LightsHelper {
     override fun look(look: Look, startMs: Long, beat: Boolean) = call("look ${look.effect} ${look.colours.keyValue} start=$startMs beat=$beat") {
         looks += Triple(look, startMs, beat)
     }
-    override fun inputs(batteryPercent: Int, charging: Boolean) = call("inputs $batteryPercent $charging")
+    override fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?) = call("inputs $batteryPercent $charging" + if (sticks == Hardware.STICKS_OFF) " sticks off" else "")
     override fun stopPlaying() = call("stop")
-    override fun put(key: String, value: String?) = if (connected) Result.success(sys.write("helper", key, value)) else Result.failure(Exception("down"))
+    /** Like the real client, which takes a write only from lights that hold the helper, also when power keeps it connected. */
+    override fun put(key: String, value: String?) =
+        if (connected && holding) Result.success(sys.write("helper", key, value)) else Result.failure(Exception("down"))
     override fun ledger(ledger: LightsLedger) = call("ledger ${ledger.colourBefore}")
 
     private fun call(line: String, then: () -> Unit = {}): Result<Unit> {
@@ -168,7 +170,7 @@ class LightsCoreTest {
         val moved = core.moveOver(power)!!
         assertTrue(store.value.manage)
         assertEquals(Effect.BATTERY, store.value.look.effect)
-        assertEquals(listOf(Presets.MY_COLOURS), store.value.presets.map { it.name })
+        assertEquals(listOf("My colors"), store.value.presets.map { it.name })
         assertEquals("#ff112233,#ff112233", store.ledger.colourBefore)
         assertEquals("0.6", moved.writeBrightness)
         run()
@@ -291,6 +293,68 @@ class LightsCoreTest {
         core.start()
         run()
         assertEquals(listOf("root ${LightSettings.KEY_COLOR}=#ff112233,#ff445566"), sys.log)
+    }
+
+    /** The Thor stopped with [key] on the sticks and [look] chosen, and starts at 100 % off the charger: what is then kept as its own colour. */
+    private fun keptAfterAHardStop(look: Look, key: String?): String? {
+        store.editLedger { it.clearColour().colour("#ff112233,#ff445566") }
+        store.update { it.copy(manage = true, look = look) }
+        if (key == null) sys.keys.remove(LightSettings.KEY_COLOR) else sys.keys[LightSettings.KEY_COLOR] = key
+        helper.connected = false
+        core = newCore()
+        core.setBattery(100, plugged = false)
+        core.start()
+        run()
+        up()
+        return store.ledger.colourBefore
+    }
+
+    @Test fun aBatteryColourFromAnotherLevelIsHandedBack() {
+        val look = Look(effect = Effect.BATTERY)
+        for (level in 0..100) {
+            assertEquals("$level %", "#ff112233,#ff445566", keptAfterAHardStop(look, StickPair.both(Scales.battery(level)).keyValue))
+        }
+        val breath = Effects.frame(look, Inputs(10, charging = false, Heat.steady(0.0)), 1_300)
+        assertEquals("#ff112233,#ff445566", keptAfterAHardStop(look, breath.keyValue))
+    }
+
+    @Test fun aFrameOfTheChargingBeatIsHandedBackOffTheCharger() {
+        for (effect in Effect.entries) {
+            val look = ember.copy(effect = effect, whileCharging = ChargingRule.BEAT)
+            for (ms in 0L until Effects.BEAT_MS step 200) {
+                val beat = Effects.frame(look, Inputs(60, charging = true, Heat.steady(0.0)), ms, beat = true)
+                assertEquals("$effect at $ms ms", "#ff112233,#ff445566", keptAfterAHardStop(look, beat.keyValue))
+            }
+        }
+    }
+
+    @Test fun everyLooksOwnColourIsHandedBack() {
+        for (effect in Effect.entries) for (rule in ChargingRule.entries) {
+            val look = ember.copy(effect = effect, whileCharging = rule)
+            val frame = Effects.frame(look, Inputs(80, charging = false, Heat.steady(50.0)), 700)
+            assertEquals("$effect $rule", "#ff112233,#ff445566", keptAfterAHardStop(look, frame.keyValue))
+        }
+    }
+
+    @Test fun aMissingColourIsNotAPickedOne() {
+        for (effect in Effect.entries) {
+            assertEquals("$effect", "#ff112233,#ff445566", keptAfterAHardStop(ember.copy(effect = effect), key = null))
+        }
+    }
+
+    @Test fun aPickedColourTheBatteryNeverShowsStays() {
+        val looks = listOf(
+            ember,
+            ember.copy(whileCharging = ChargingRule.BEAT),
+            Look(effect = Effect.BATTERY),
+            Look(effect = Effect.BATTERY, whileCharging = ChargingRule.BEAT),
+        )
+        // One with blue in it, and one that differs from stick to stick.
+        for (look in looks) for (picked in listOf("#ffFF00AA,#ffFF00AA", "#ffFF0000,#ff00FF00")) {
+            assertEquals("$look", picked, keptAfterAHardStop(look, picked))
+        }
+        // Without the charging rule a still look never shows the battery.
+        assertEquals("#ff00FF00,#ff00FF00", keptAfterAHardStop(ember, "#ff00FF00,#ff00FF00"))
     }
 
     @Test fun startForSetupRunsLightsBeforeSetupIsFinished() {
@@ -479,7 +543,7 @@ class LightsCoreTest {
         sys.keys[LightSettings.KEY_ENABLED] = "0,0"
         core.keyChanged(LightSettings.KEY_ENABLED)
         run()
-        assertEquals(listOf("stop", "watch colour false"), sys.log)
+        assertEquals(listOf("inputs 100 false sticks off", "stop", "watch colour false"), sys.log)
         assertEquals(InEffect.SticksOff, core.state.value.inEffect)
     }
 
@@ -559,7 +623,101 @@ class LightsCoreTest {
         core.setManage(false)
         run()
         assertEquals(FakeLightsSystem.OWNER, store.ledger.colourBefore)
-        assertEquals("Could not put back the Thor's colours", core.state.value.problem)
+        assertEquals("Could not put back the Thor's colors", core.state.value.problem)
+    }
+
+    @Test fun theColourAResetCouldNotPutBackIsPutBackAfterARestart() {
+        managed()
+        sys.keys[LightSettings.KEY_COLOR] = ember.colours.keyValue
+        helper.connected = false
+        rootWorks = false
+        core.reset()
+        run()
+        assertEquals(ember.colours.keyValue, sys.keys[LightSettings.KEY_COLOR])
+
+        rootWorks = true
+        store = LightsStore(context.getSharedPreferences(LightsStore.FILE, Context.MODE_PRIVATE))
+        core = newCore()
+        core.moveOver(context.getSharedPreferences("voima_power", Context.MODE_PRIVATE))
+        core.start()
+        run()
+        assertEquals(FakeLightsSystem.OWNER, sys.keys[LightSettings.KEY_COLOR])
+        assertTrue(store.ledger.isEmpty)
+        assertFalse(store.value.manage)
+    }
+
+    // ---- Problems --------------------------------------------------------------------------------------------------
+
+    @Test fun aFailedWriteIsShownUntilThatWriteWorks() {
+        core.start()
+        run()
+        rootWorks = false
+        core.setSticks(false)
+        run()
+        val problem = "Could not write ${LightSettings.KEY_ENABLED}"
+        assertEquals(problem, core.state.value.problem)
+        rootWorks = true
+        core.setBrightness(50)
+        run()
+        assertEquals("another write solves nothing", problem, core.state.value.problem)
+        core.setSticks(false)
+        run()
+        assertNull(core.state.value.problem)
+        assertEquals("the log keeps it", listOf(problem), core.problems.all().map { it.text })
+    }
+
+    @Test fun aMissingHelperIsNoProblemOnceNothingNeedsIt() {
+        managed()
+        helper.connected = false
+        core.helperChanged(HelperStatus.NotRunning("not running"))
+        run()
+        assertTrue(core.state.value.problem != null)
+        core.setManage(false)
+        run()
+        assertNull(core.state.value.problem)
+    }
+
+    @Test fun aMissingHelperIsShownAgainOnceAFailedWriteWorks() {
+        managed()
+        helper.connected = false
+        core.helperChanged(HelperStatus.NotRunning("not running"))
+        run()
+        val missing = core.state.value.problem
+        assertTrue(missing != null)
+        rootWorks = false
+        core.setBrightness(50)
+        run()
+        assertEquals("Could not write ${LightSettings.KEY_BRIGHTNESS}", core.state.value.problem)
+        rootWorks = true
+        core.setBrightness(60)
+        run(forMs = 1_000)
+        assertEquals(missing, core.state.value.problem)
+        assertEquals("shown again, not logged again", 2, core.problems.all().size)
+        core.setManage(false)
+        run()
+        assertNull(core.state.value.problem)
+    }
+
+    @Test fun aHelperThatIsBackSolvesItsProblemWithTheSticksOffToo() {
+        managed()
+        sys.keys[LightSettings.KEY_ENABLED] = "0,0"
+        helper.connected = false
+        core.helperChanged(HelperStatus.NotRunning("not running"))
+        run()
+        assertTrue(core.state.value.problem != null)
+        up()
+        assertNull(core.state.value.problem)
+    }
+
+    @Test fun aResetForgetsAnOlderProblem() {
+        core.start()
+        run()
+        rootWorks = false
+        core.setSticks(false)
+        run()
+        core.reset()
+        run()
+        assertNull(core.state.value.problem)
     }
 
     // ---- Shared hardware values ------------------------------------------------------------------------------------
@@ -581,6 +739,17 @@ class LightsCoreTest {
     @Test fun brightnessWithoutTheHelperWritesAtMostFourTimesASecondAndTheLastValueLands() {
         core.start()
         run()
+        dragBrightness()
+    }
+
+    @Test fun brightnessWithAHelperOnlyPowerHoldsIsLimitedToo() {
+        core.start()
+        run()
+        helper.connected = true
+        dragBrightness()
+    }
+
+    private fun dragBrightness() {
         for (p in 10..100 step 5) {
             core.setBrightness(p)
             run(50)
@@ -660,7 +829,7 @@ class LightsCoreTest {
         run()
         val st = core.state.value
         assertTrue(st.helperUp)
-        assertEquals("Battery colour while charging", st.inEffect.line)
+        assertEquals("Battery color while charging", st.inEffect.line)
         assertEquals(InEffect.Playing(ember.copy(whileCharging = ChargingRule.BEAT), beat = true), st.inEffect)
     }
 

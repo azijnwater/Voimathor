@@ -3,8 +3,11 @@ package fi.voima.thor.panel.service
 import android.app.Application
 import android.content.res.Configuration
 import android.os.Looper
+import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.panel.theme.CustomThemeColors
 import fi.voima.thor.panel.theme.PanelThemeId
+import fi.voima.thor.waitUntil
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -24,6 +27,7 @@ class PanelSystemThemeTest {
     @After fun reset() {
         night(false)
         runtime.themeId = PanelThemeId.DEFAULT
+        runtime.customThemeColors = CustomThemeColors.DEFAULT
     }
 
     @Suppress("DEPRECATION")
@@ -45,5 +49,17 @@ class PanelSystemThemeTest {
         assertTrue(runtime.uiState.value.palette.isDark)
         night(false)
         assertFalse(runtime.uiState.value.palette.isDark)
+    }
+
+    @Test fun theThorsOwnPanelIsAsLightAsTheCustomCards() {
+        fun stock() = Settings.System.getInt(app.contentResolver, "tcc_theme_mode", 0)
+        val light = CustomThemeColors.DEFAULT.copy(card = 0xFFFFFFFF.toInt(), text = 0xFF000000.toInt())
+        runtime.customThemeColors = light
+        runtime.themeId = PanelThemeId.CUSTOM
+        waitUntil("light, picked with light cards") { stock() == PanelThemeId.STOCK_LIGHT }
+        runtime.customThemeColors = CustomThemeColors.DEFAULT
+        waitUntil("dark, with the cards made dark") { stock() == PanelThemeId.STOCK_DARK }
+        runtime.customThemeColors = light
+        waitUntil("light again") { stock() == PanelThemeId.STOCK_LIGHT }
     }
 }

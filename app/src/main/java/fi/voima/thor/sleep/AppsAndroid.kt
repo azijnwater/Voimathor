@@ -46,6 +46,24 @@ class AndroidNetwork(context: Context) : NetworkCheck {
     }.getOrDefault(false)
 }
 
+/** Tailscale's VPN is up, known by its address: Android hides whose VPN it is without the location permission. Asks no root. */
+class TailscaleVpn(context: Context) {
+    private val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+
+    @Suppress("DEPRECATION")
+    fun up(): Boolean = runCatching {
+        cm.allNetworks.any { n ->
+            cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true &&
+                cm.getLinkProperties(n)?.linkAddresses.orEmpty().any { it.address.hostAddress.orEmpty().startsWith(RANGE) }
+        }
+    }.getOrDefault(false)
+
+    private companion object {
+        /** Tailscale's own IPv6 range, fd7a:115c:a1e0::/48. */
+        const val RANGE = "fd7a:115c:a1e0:"
+    }
+}
+
 class AndroidWakeLock(context: Context) : WakeLock {
     private val power = context.applicationContext.getSystemService(PowerManager::class.java)
 

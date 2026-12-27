@@ -177,6 +177,19 @@ class FanSpeedTest {
         assertEquals(35, hold.step(78.0, 78))
     }
 
+    @Test fun holdStoresNothingTheFanCannotDo() {
+        val cool = FanHold()
+        repeat(60) { cool.step(50.0, 78, currentPercent = 35) }
+        assertTrue("speeds up in the first second", cool.step(83.0, 78) > FanSpeed.MIN)
+        repeat(28) { cool.step(83.0, 78) }
+        val after30s = cool.step(83.0, 78)
+        assertTrue("$after30s", after30s >= 35)
+
+        val hot = FanHold()
+        repeat(60) { hot.step(95.0, 78, currentPercent = 80) }
+        assertTrue("slows down in the first second", hot.step(73.0, 78) < FanSpeed.MAX)
+    }
+
     @Test fun calibratedProfilesAreOrderedAndDefaultCurveMatchesBalanced() {
         assertEquals(PowerSettings.cleanCurve(FanProfiles.BALANCED_CURVE), PowerSettings.DEFAULT_CURVE)
         for (temp in listOf(48.0, 60.0, 70.0, 80.0, 90.0)) {

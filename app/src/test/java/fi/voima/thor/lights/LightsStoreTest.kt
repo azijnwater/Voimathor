@@ -161,6 +161,6 @@ class LightsStoreTest {
         assertEquals(own, LightsStore.presets(LightsStore.presetsJson(own)))
         org.robolectric.RuntimeEnvironment.setQualifiers("+en")
         fi.voima.thor.core.Words.recheck()
-        assertEquals(listOf("My colours", "Mine"), LightsStore.presets(LightsStore.presetsJson(own)).map { it.name })
+        assertEquals(listOf("My colors", "Mine"), LightsStore.presets(LightsStore.presetsJson(own)).map { it.name })
     }
 }

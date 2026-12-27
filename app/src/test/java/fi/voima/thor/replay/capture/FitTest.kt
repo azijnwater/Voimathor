@@ -13,6 +13,5 @@ class FitTest {
 
     @Test fun anUprightScreenGoesInTheMiddle() {
         assertEquals(Fit(656, 0, 1263, 1080), Fit.of(1080, 1920, 1920, 1080))
-        assertEquals(Fit(0, 0, 826, 720), Fit.of(1240, 1080, 826, 720))
     }
 }

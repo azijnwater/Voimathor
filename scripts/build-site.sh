@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Assembles the GitHub Pages site in every language: site/ plus docs/images as images/, into one folder ready to upload as it is.
+# Assembles the GitHub Pages site in every language: site/ and the release details, into one folder ready to upload as it is.
 #
-#   scripts/build-site.sh [out-dir]    (default /tmp/voimathor-site)
+#   scripts/build-site.sh [out-dir]    (default ~/.cache/voimathor/site)
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-out=${1:-/tmp/voimathor-site}
+out=${1:-${XDG_CACHE_HOME:-$HOME/.cache}/voimathor/site}
 
 # Only ever clear a folder this script made, or an empty one.
 if [[ -e "$out" ]]; then
@@ -16,10 +16,9 @@ if [[ -e "$out" ]]; then
   fi
 fi
 
-mkdir -p "$out/images"
+mkdir -p "$out"
 touch "$out/.voimathor-site"
 cp -R "$root/site/." "$out/"
-cp "$root/docs/images/"* "$out/images/"
 python3 "$root/scripts/site-releases.py" "$out" ${SITE_RELEASES:+"$SITE_RELEASES"}
 touch "$out/.nojekyll"
 echo "build-site: $out"

@@ -65,17 +65,30 @@ class InputDevices(
     /** Opens a node for its reader thread. Tests pass a pipe. */
     val open: (String) -> InputStream = ::FileInputStream,
 ) {
-    private val events: List<File>
-        get() = sysClassInput.listFiles { f -> EVENT.matches(f.name) }.orEmpty()
-            .sortedBy { it.name.removePrefix("event").toInt() }
+    @Volatile private var cachedLid: InputNode? = null
+    @Volatile private var cachedPowerButton: InputNode? = null
+
+    private fun scanEvents(): List<File> = sysClassInput.listFiles { f -> EVENT.matches(f.name) }.orEmpty()
+        .sortedBy { it.name.removePrefix("event").toInt() }
 
     /** `hall_switch` by name, else any device whose switch capabilities have SW_LID (bit 0 of the last hex word). */
-    fun lid(): InputNode? = named(LID_NAME)
-        ?: events.firstOrNull { hasLidBit(read(it, "device/capabilities/sw")) }?.let { node(it, FoundBy.SW_LID_BIT) }
+    fun lid(): InputNode? {
+        cachedLid?.let { return it }
+        val list = scanEvents()
+        return (
+            named(list, LID_NAME)
+                ?: list.firstOrNull { hasLidBit(read(it, "device/capabilities/sw")) }?.let { node(it, FoundBy.SW_LID_BIT) }
+            )?.also { cachedLid = it }
+    }
 
-    fun powerButton(): InputNode? = named(POWER_NAME) ?: named(POWER_NAME_LITE)
+    fun powerButton(): InputNode? {
+        cachedPowerButton?.let { return it }
+        val list = scanEvents()
+        return (named(list, POWER_NAME) ?: named(list, POWER_NAME_LITE))?.also { cachedPowerButton = it }
+    }
 
-    private fun named(name: String) = events.firstOrNull { read(it, "device/name") == name }?.let { node(it, FoundBy.NAME) }
+    private fun named(list: List<File>, name: String) =
+        list.firstOrNull { read(it, "device/name") == name }?.let { node(it, FoundBy.NAME) }
     private fun node(dir: File, by: FoundBy) = InputNode("$devInput/${dir.name}", by)
     private fun read(dir: File, path: String) = runCatching { File(dir, path).readText().trim() }.getOrNull()
 

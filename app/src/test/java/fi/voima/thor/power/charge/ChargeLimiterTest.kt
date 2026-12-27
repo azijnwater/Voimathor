@@ -19,6 +19,7 @@ class ChargeLimiterTest {
     private val writes = mutableListOf<Boolean>()
     private var directPower = false
     private var lidHolds = false
+    private var writesFail = false
     private var stickyBattery: Intent? = null
 
     @Before fun resetPrefs() {
@@ -27,6 +28,7 @@ class ChargeLimiterTest {
         writes.clear()
         directPower = false
         lidHolds = false
+        writesFail = false
         stickyBattery = null
     }
 
@@ -34,7 +36,7 @@ class ChargeLimiterTest {
         app = context,
         enqueueWrite = { queue.addLast(it) },
         writeSeparation = { on ->
-            directPower = on
+            if (!writesFail) directPower = on
             writes += on
         },
         showCap = {},
@@ -147,6 +149,292 @@ class ChargeLimiterTest {
         drainWrites()
         assertFalse(directPower)
         assertEquals(listOf(true, false), writes)
+    }
+
+    /** At the limit, then closed and unplugged: the lid is to give back what the limit turned on. */
+    private fun closedAndUnplugged(limiter: ChargeLimiter = newLimiter()): ChargeLimiter {
+        limiter.setCap(ChargeCap.P80)
+        limiter.onBattery(batteryIntent(level = 80, plugged = true))
+        drainWrites()
+        lidHolds = true
+        directPower = false
+        limiter.onBattery(batteryIntent(level = 81, plugged = false))
+        drainWrites()
+        return limiter
+    }
+
+    private fun lidGivesItBack(limiter: ChargeLimiter) {
+        lidHolds = false
+        directPower = true
+        limiter.onLidSeparationRestored()
+    }
+
+    @Test fun aRestartBeforeTheLidOpensStillReleasesWhatTheLimitTurnedOn() {
+        closedAndUnplugged()
+
+        val restarted = newLimiter()
+        lidGivesItBack(restarted)
+        drainWrites()
+        assertFalse(directPower)
+        restarted.onBattery(batteryIntent(level = 5, plugged = true))
+        drainWrites()
+        assertFalse("an empty battery has to charge", directPower)
+    }
+
+    @Test fun aRestartWithTheLidStillClosedKeepsTheNote() {
+        closedAndUnplugged()
+
+        val restarted = newLimiter()
+        restarted.start()
+        restarted.onBattery(batteryIntent(level = 5, plugged = true))
+        restarted.setCap(ChargeCap.P90)
+        drainWrites()
+        assertEquals("the lid holds it off", listOf(true), writes)
+        val again = newLimiter()
+        lidGivesItBack(again)
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun aRestartAfterTurningTheLimitOffWhileClosedStillReleases() {
+        closedAndUnplugged().setCap(ChargeCap.OFF)
+
+        val restarted = newLimiter()
+        restarted.start()
+        lidGivesItBack(restarted)
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun turningTheLimitOffWhileClosedOnTheChargerSurvivesARestart() {
+        val limiter = newLimiter()
+        limiter.setCap(ChargeCap.P80)
+        limiter.onBattery(batteryIntent(level = 80, plugged = true))
+        drainWrites()
+        lidHolds = true
+        directPower = false
+        limiter.setCap(ChargeCap.OFF)
+        drainWrites()
+
+        lidGivesItBack(newLimiter())
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun aRestartRightAfterTheLidGaveItBackReleasesAtTheStart() {
+        closedAndUnplugged()
+        lidHolds = false
+        directPower = true
+
+        newLimiter().start()
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun aRestartRightAfterTheLidGaveItBackReleasesWithTheLimitOffToo() {
+        closedAndUnplugged().setCap(ChargeCap.OFF)
+        lidHolds = false
+        directPower = true
+
+        newLimiter().start()
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun aRestartBeforeTheReleaseIsWrittenStillReleases() {
+        lidGivesItBack(closedAndUnplugged())
+        queue.clear()
+
+        newLimiter().start()
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun aReleaseThatFailsIsTriedAgain() {
+        val limiter = closedAndUnplugged()
+        writesFail = true
+        lidGivesItBack(limiter)
+        drainWrites()
+        assertTrue(directPower)
+
+        writesFail = false
+        limiter.onBattery(batteryIntent(level = 20, plugged = true))
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun turningTheLimitOffAfterAReleaseThatFailedTriesItAgain() {
+        val limiter = closedAndUnplugged()
+        writesFail = true
+        lidGivesItBack(limiter)
+        drainWrites()
+        assertTrue(directPower)
+
+        writesFail = false
+        limiter.setCap(ChargeCap.OFF)
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun aReleaseThatFailsAgainWithTheLimitOffIsMadeUpForAtTheNextStart() {
+        val limiter = closedAndUnplugged()
+        writesFail = true
+        lidGivesItBack(limiter)
+        drainWrites()
+        limiter.setCap(ChargeCap.OFF)
+        drainWrites()
+        assertTrue(directPower)
+
+        writesFail = false
+        newLimiter().start()
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun turnedOnByHandAfterAReleaseThatNeverWorkedSurvivesARestart() {
+        val limiter = closedAndUnplugged()
+        writesFail = true
+        lidGivesItBack(limiter)
+        limiter.setCap(ChargeCap.OFF)
+        drainWrites()
+
+        // Off and on with the tile.
+        directPower = false
+        limiter.onSetByHand()
+        directPower = true
+        limiter.onSetByHand()
+        writesFail = false
+        newLimiter().start()
+        drainWrites()
+        assertTrue("the player turned it on", directPower)
+    }
+
+    @Test fun aPressWhileTheLidHoldsItKeepsTheNote() {
+        val limiter = closedAndUnplugged()
+        limiter.onSetByHand()
+
+        lidGivesItBack(limiter)
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    /** The lid has stored that it gives it back, and its own write comes after the limit's. */
+    @Test fun unpluggedWhileTheLidIsTurningItOffIsReleasedToo() {
+        val limiter = newLimiter()
+        limiter.setCap(ChargeCap.P80)
+        limiter.onBattery(batteryIntent(level = 80, plugged = true))
+        drainWrites()
+        lidHolds = true
+        limiter.onBattery(batteryIntent(level = 80, plugged = false))
+        drainWrites()
+        assertFalse(directPower)
+
+        lidGivesItBack(limiter)
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun afterARestartUnpluggedWhileTheLidIsTurningItOffIsReleasedToo() {
+        newLimiter().run {
+            setCap(ChargeCap.P80)
+            onBattery(batteryIntent(level = 80, plugged = true))
+        }
+        drainWrites()
+
+        val restarted = newLimiter()
+        restarted.start()
+        lidHolds = true
+        restarted.onBattery(batteryIntent(level = 80, plugged = false))
+        drainWrites()
+        lidGivesItBack(restarted)
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun turnedOnByHandBeforeTheLidClosedStaysOnWhenTheLimitIsReachedInBetween() {
+        val limiter = newLimiter()
+        limiter.setCap(ChargeCap.P80)
+        limiter.onBattery(batteryIntent(level = 60, plugged = true))
+        directPower = true
+        lidHolds = true
+        directPower = false
+        limiter.onBattery(batteryIntent(level = 80, plugged = true))
+        drainWrites()
+        assertTrue("the limit is reached", directPower)
+        limiter.onBattery(batteryIntent(level = 80, plugged = false))
+        drainWrites()
+        assertFalse(directPower)
+
+        lidGivesItBack(limiter)
+        drainWrites()
+        assertTrue("the player turned it on", directPower)
+    }
+
+    @Test fun aGiveBackThatFailsAtFirstIsStillReleasedLater() {
+        val limiter = closedAndUnplugged()
+        limiter.onLidSeparationRestored()
+        drainWrites()
+
+        lidGivesItBack(limiter)
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun chargerInAndOutWhileClosedStillReleases() {
+        val limiter = closedAndUnplugged()
+        limiter.onBattery(batteryIntent(level = 81, plugged = true))
+        drainWrites()
+        assertTrue("the limit is reached", directPower)
+        limiter.onBattery(batteryIntent(level = 81, plugged = false))
+        drainWrites()
+        assertFalse(directPower)
+
+        lidGivesItBack(limiter)
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun openedAtTheLimitOnTheChargerStaysOn() {
+        val limiter = closedAndUnplugged()
+        limiter.onBattery(batteryIntent(level = 81, plugged = true))
+        drainWrites()
+
+        lidGivesItBack(limiter)
+        drainWrites()
+        assertTrue("the battery stays protected", directPower)
+        limiter.onBattery(batteryIntent(level = 75, plugged = true))
+        drainWrites()
+        assertFalse(directPower)
+    }
+
+    @Test fun turnedOnByHandAfterTheReleaseSurvivesARestart() {
+        val limiter = closedAndUnplugged()
+        lidGivesItBack(limiter)
+        drainWrites()
+        directPower = true
+
+        val restarted = newLimiter()
+        restarted.start()
+        restarted.onBattery(batteryIntent(level = 60, plugged = true))
+        drainWrites()
+        assertTrue("the player turned it on", directPower)
+    }
+
+    /** What is stored when the process ends before the unplugging was seen or saved. */
+    @Test fun unpluggedWhileVoimathorWasGoneIsReleasedToo() {
+        val limiter = newLimiter()
+        limiter.setCap(ChargeCap.P80)
+        limiter.onBattery(batteryIntent(level = 80, plugged = true))
+        drainWrites()
+        lidHolds = true
+        directPower = false
+        batteryIntent(level = 30, plugged = false)
+
+        val restarted = newLimiter()
+        restarted.start()
+        lidGivesItBack(restarted)
+        drainWrites()
+        assertFalse(directPower)
     }
 
     @Test fun turningTheLimitOffForgetsTheLid() {

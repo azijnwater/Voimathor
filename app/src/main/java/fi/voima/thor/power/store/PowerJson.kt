@@ -22,6 +22,7 @@ internal object PowerJson {
                 g.park?.let { put("park", it) }
                 g.priority?.let { put("priority", it.name) }
                 g.overlay?.let { put("overlay", it) }
+                g.wattLimit?.let { put("wattLimit", it) }
             })
         }
     }.toString()
@@ -36,6 +37,7 @@ internal object PowerJson {
             park = if (o.has("park")) o.optBoolean("park") else null,
             priority = o.str("priority")?.let { enumOrNull<Priority>(it) },
             overlay = if (o.has("overlay")) o.optBoolean("overlay") else null,
+            wattLimit = if (o.has("wattLimit")) o.optInt("wattLimit") else null,
         )
     }
 

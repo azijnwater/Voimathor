@@ -26,13 +26,13 @@ class InEffectTest {
 
     @Test fun manageOffIsTheThorsOwnColours() {
         assertEquals(InEffect.ThorsOwn, of(manage = false, charging = true))
-        assertEquals("Off: the Thor's own colours apply", InEffect.ThorsOwn.line)
+        assertEquals("Off: the Thor's own colors apply", InEffect.ThorsOwn.line)
     }
 
     @Test fun chargingBeatsOnlyWithTheBeatRule() {
         val beat = of(charging = true)
         assertEquals(InEffect.Playing(beatLook, beat = true), beat)
-        assertEquals("Battery colour while charging", beat.line)
+        assertEquals("Battery color while charging", beat.line)
         val keep = Look()
         assertEquals(InEffect.Playing(keep, beat = false), of(charging = true, look = keep))
     }

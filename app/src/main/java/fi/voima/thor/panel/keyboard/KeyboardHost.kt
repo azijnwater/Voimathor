@@ -25,6 +25,7 @@ import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.model.DisplayMode
 import fi.voima.thor.panel.overlay.DisplaySizeWatch
 import fi.voima.thor.panel.overlay.PanelOverlayHost
+import fi.voima.thor.panel.overlay.ExtraDim
 import fi.voima.thor.panel.overlay.attachPreferringPrivilegedType
 import fi.voima.thor.panel.overlay.realSize
 import fi.voima.thor.panel.overlay.trimHwuiMemory
@@ -35,6 +36,7 @@ import fi.voima.thor.panel.theme.ThorMetrics
 import fi.voima.thor.panel.ui.OledPixelShift
 import fi.voima.thor.panel.ui.ThorPanelUiState
 import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.ui.onFirstPicture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -60,12 +62,23 @@ class KeyboardHost(
     private val onOpened: () -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
-    private val io = ThreadPoolExecutor(1, 1, IDLE_THREAD_S, TimeUnit.SECONDS, LinkedBlockingQueue()) { Thread(it, "voima-keyboard") }
+    private val io = ThreadPoolExecutor(1, 1, IDLE_THREAD_S, TimeUnit.SECONDS, LinkedBlockingQueue(), { Thread(it, "voima-keyboard") }, ThreadPoolExecutor.DiscardPolicy())
         .apply { allowCoreThreadTimeOut(true) }
     private val inputMethods = InputMethodSwitch(context)
     private val startedAt = SystemClock.elapsedRealtime()
 
     private var view: KeyboardView? = null
+        set(value) {
+            field = value
+            runtime.keyboardOpen.value = value != null
+        }
+
+    /** [ExtraDim] of the bottom screen, whose layer is under this window. [lowKeys] are in the app's, under the layer. */
+    var extraDim: Float = 0f
+        set(value) {
+            field = value
+            view?.let { ExtraDim.cover(it, value) }
+        }
 
     /** The keys in the input method's own window while they show, for a field on the bottom screen. Never along with [view]. */
     private var lowKeys: KeyboardView? = null
@@ -92,6 +105,7 @@ class KeyboardHost(
 
     /** The player hasn't touched the bar yet, so what the top screen turns out to show may still pick the layout. */
     private var choosing = false
+    private val chosen = Runnable { choosing = false }
 
     /** Where to go back to when the text field is done. */
     private var returnTo: KeyboardMode? = null
@@ -99,6 +113,7 @@ class KeyboardHost(
 
     /** The player's own input method has a text field ours can't take, until it is done. */
     private var handedOver = false
+    private var lentAt = 0L
 
     /** What [apply] last asked for. Another input method while this is true was picked by someone else. */
     @Volatile private var expectOurs = false
@@ -248,7 +263,6 @@ class KeyboardHost(
     private fun open(mode: KeyboardMode, player: Boolean): Boolean {
         val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Thor.BOTTOM_DISPLAY) ?: return false
         lowKeys?.let(::onKeysGone)
-        finishLeaving()
         Words.recheck()
         val on = context.applicationContext.createDisplayContext(display)
         val wm = on.getSystemService(WindowManager::class.java) ?: return false
@@ -257,11 +271,13 @@ class KeyboardHost(
         liftTouchLock()
         val size = realSize(display, THOR_SIZE)
         val lp = PanelOverlayHost.buildOverlayLayoutParams(size.first, size.second).apply { title = "VoimathorKeyboard" }
+        ExtraDim.cover(v, extraDim)
         view = v
         windowManager = wm
         if (!attachPreferringPrivilegedType(wm, v, lp, TAG, "Keyboard")) {
             view = null
             windowManager = null
+            finishLeaving()
             restoreTouchLock()
             return false
         }
@@ -270,7 +286,7 @@ class KeyboardHost(
         byPlayer = player
         choosing = player
         returnTo = null
-        if (choosing) main.postDelayed({ choosing = false }, CHOOSE_MS)
+        if (choosing) main.postDelayed(chosen, CHOOSE_MS)
         onFieldChanged(KeyboardIme.current)
         show(mode, animate = false)
         slideIn(v)
@@ -323,9 +339,9 @@ class KeyboardHost(
 
     /**
      * Closes it, lets go of every key and gives the player's input method back. Without [hideField] Android still wants a
-     * keyboard for the field.
+     * keyboard for the field. With [panelOpens] the touch lock stays lifted: the panel puts it back when it closes.
      */
-    fun close(why: String, animate: Boolean = true, hideField: Boolean = true) {
+    fun close(why: String, animate: Boolean = true, hideField: Boolean = true, panelOpens: Boolean = false) {
         val v = view ?: return
         PanelEvents.record("Keyboard", why)
         v.release()
@@ -337,6 +353,7 @@ class KeyboardHost(
         main.removeCallbacks(shiftPixels)
         returnTo = null
         choosing = false
+        main.removeCallbacks(chosen)
         typist.forget()
         suggester?.close()
         suggester = null
@@ -353,7 +370,7 @@ class KeyboardHost(
             val restored = apply(wanted, keepOurs = forFields) || wanted
             ended?.close(restored)
         }
-        restoreTouchLock()
+        restoreTouchLock(panelOpens)
         if (animate) slideOut(v) else detach(v)
     }
 
@@ -440,6 +457,7 @@ class KeyboardHost(
     private fun lend() {
         expectOurs = false
         handedOver = true
+        lentAt = SystemClock.uptimeMillis()
         main.removeCallbacks(checkLentField)
         main.postDelayed(checkLentField, FIELD_CHECK_MS)
     }
@@ -596,10 +614,16 @@ class KeyboardHost(
         KeyboardIme.current?.handOver()
     }
 
-    /** Only Android knows when the player's own keyboard is done with a field. */
+    /** Only Android knows when the player's own keyboard is done with a field, and asking takes a root process. */
     private val checkLentField = object : Runnable {
         override fun run() {
             if (!handedOver) return
+            // Ours can't open for the next field either. Once it can, [reconcile] asks.
+            if (!runtime.keyboardForTextFields || !isOpen && !conditions().ready) {
+                handedOver = false
+                reconcile()
+                return
+            }
             val again = this
             io.execute {
                 val showing = keyboardShowing()
@@ -608,7 +632,8 @@ class KeyboardHost(
                         handedOver = false
                         reconcile()
                     } else {
-                        main.postDelayed(again, FIELD_CHECK_MS)
+                        val lent = SystemClock.uptimeMillis() - lentAt
+                        main.postDelayed(again, if (lent < LONG_FIELD_MS) FIELD_CHECK_MS else LONG_FIELD_CHECK_MS)
                     }
                 }
             }
@@ -621,15 +646,23 @@ class KeyboardHost(
     // ---- Window ----
 
     private fun slideIn(v: KeyboardView) {
-        v.translationY = ThorMetrics.THOR_BOTTOM_HEIGHT_PX * PanelOverlayHost.SLIDE_FRACTION
-        v.alpha = 0f
-        v.animate().translationY(0f).alpha(1f).setDuration(PanelOverlayHost.TRANSITION_DURATION_MS)
-            .setInterpolator(DecelerateInterpolator()).withLayer()
-            .withEndAction { if (view === v) onOpened() }
-            .start()
+        // Opened again while the last one slides away: it goes on from there, and that one stays until this one is drawn.
+        val before = leaving
+        before?.animate()?.setListener(null)?.cancel()
+        v.translationY = before?.translationY ?: (ThorMetrics.THOR_BOTTOM_HEIGHT_PX * PanelOverlayHost.SLIDE_FRACTION)
+        v.alpha = before?.alpha ?: 0f
+        v.onFirstPicture {
+            finishLeaving()
+            if (view !== v) return@onFirstPicture
+            v.animate().translationY(0f).alpha(1f).setDuration(PanelOverlayHost.TRANSITION_DURATION_MS)
+                .setInterpolator(DecelerateInterpolator()).withLayer()
+                .withEndAction { if (view === v) onOpened() }
+                .start()
+        }
     }
 
     private fun slideOut(v: KeyboardView) {
+        finishLeaving()
         leaving = v
         v.animate().translationY(ThorMetrics.THOR_BOTTOM_HEIGHT_PX * PanelOverlayHost.SLIDE_FRACTION).alpha(0f)
             .setDuration(PanelOverlayHost.TRANSITION_DURATION_MS).setInterpolator(AccelerateInterpolator()).withLayer()
@@ -675,11 +708,11 @@ class KeyboardHost(
         io.execute { runtime.bridge.setSystemProperty(ThorSystemControls.PROP_TEMP_DISABLED_TOUCH, ThorSystemControls.TOUCH_ENABLE_BOTH) }
     }
 
-    private fun restoreTouchLock() {
+    private fun restoreTouchLock(panelOpens: Boolean = false) {
         if (!touchLockLifted) return
         touchLockLifted = false
-        // An open panel lifted it too and puts it back itself.
-        if (panelShowing()) return
+        // An open panel lifted it too and puts it back itself. Its writes come from another thread, so one from here could come last.
+        if (panelOpens || panelShowing()) return
         runtime.controls.touchLockBypassActive = false
         if (!isTouchLocked()) return
         io.execute { runtime.bridge.setSystemProperty(ThorSystemControls.PROP_TEMP_DISABLED_TOUCH, ThorSystemControls.TOUCH_DISABLE_BOTTOM) }
@@ -706,6 +739,10 @@ class KeyboardHost(
         private const val CLOSE_AFTER_MS = 90L
         private const val FIELD_GONE_MS = 120L
         private const val FIELD_CHECK_MS = 2_000L
+
+        /** A keyboard that has been up this long most likely stays a while. */
+        private const val LONG_FIELD_MS = 60_000L
+        private const val LONG_FIELD_CHECK_MS = 5_000L
         private const val SETTLE_MS = 10_000L
         private const val TEXT_BEFORE = 80
         private const val EXPECTED_LIMIT = 64

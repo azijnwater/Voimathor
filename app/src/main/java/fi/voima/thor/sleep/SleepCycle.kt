@@ -36,7 +36,7 @@ interface SleepSteps {
     /** After a failed check: how long until time or the battery level could let sleep run, or null when only an event can. */
     fun recheckInMs(): Long? = null
 
-    /** Step 5, Wi-Fi still on. False means the Thor woke during it: the cycle is abandoned. */
+    /** Step 5, skipped while an earlier sleep has left Wi-Fi off. False means the Thor woke during it: the cycle is abandoned. */
     fun beforeSleepSync(log: MutableList<String>): Boolean = true
 
     /** Step 6: pause apps, recording each in [record] before its command is sent. */
@@ -97,7 +97,7 @@ class SleepCycle(
     /** Timers on the sleep thread, for trying a failed restore again while awake. */
     private val retry: Scheduler? = null,
 ) {
-    /** Called once a cycle passes its conditions, never for a skipped or cancelled one. */
+    /** Called once a cycle passes its conditions, never for a skipped or cancelled one, and again when a new process takes one over. */
     @Volatile var onSleepStarted: (() -> Unit)? = null
     /** Called on every real wake, whether or not a cycle ran, and when Manage sleep goes off during a cycle. */
     @Volatile var onRealWake: (() -> Unit)? = null
@@ -108,6 +108,10 @@ class SleepCycle(
     private var skipped = false
     /** A false wake thawed what was paused: the screen-off that ends it pauses it again. */
     private var refreeze = false
+    /** The screen came on before everything was turned off: the next screen-off does the rest. */
+    private var sleepCutShort = false
+    /** The lid closed while a wake was giving back: the rest and the after-wake sync are left to the next real wake. */
+    private var wakeCutShort = false
     private var retryTimer: Cancel? = null
 
     val state: CycleState get() = record.state
@@ -129,7 +133,15 @@ class SleepCycle(
                 log.write(LogKind.RECOVERY, lines)
             }
             device.screenOn() -> Unit
-            s.active -> emptyBattery?.plan()
+            s.active -> {
+                emptyBattery?.plan()
+                fire(onSleepStarted)
+                // The last process may have ended while it was still turning things off. All of this can be done twice.
+                sleepCutShort = true
+                val lines = mutableListOf("Back to sleep")
+                steps.stopApps(record, lines)
+                goOn(lines)
+            }
             else -> beginDelay()
         }
     }
@@ -138,6 +150,8 @@ class SleepCycle(
     @Synchronized fun stop() {
         running = false
         refreeze = false
+        sleepCutShort = false
+        wakeCutShort = false
         skipped = false
         cancelDelay()
         cancelRetry()
@@ -156,7 +170,7 @@ class SleepCycle(
     @Synchronized fun screenOff() {
         if (!running || device.screenOn()) return
         cancelRetry()
-        if (record.state.active) return freezeAgain()
+        if (record.state.active) return goOn()
         if (delayPending) return
         beginDelay()
     }
@@ -182,6 +196,7 @@ class SleepCycle(
             return steps.onFalseWake()
         }
         refreeze = false
+        sleepCutShort = false
         fire(onRealWake)
         emptyBattery?.cancel()
         val wokeInDelay = delayPending && !skipped
@@ -192,13 +207,16 @@ class SleepCycle(
             else if (wokeInDelay) log.write(LogKind.WAKE, listOf("Woke during the delay, nothing changed"))
             return
         }
-        val endedCycle = record.state.active
-        giveBackAll(lines, thawTried)
+        val endedCycle = record.state.active || wakeCutShort
+        val finished = giveBackAll(lines, thawTried, lidClosed = steps::isFalseWake)
+        wakeCutShort = endedCycle && !finished
         log.write(LogKind.WAKE, lines.ifEmpty { listOf("Nothing to give back") })
         if (!endedCycle) return
-        val after = mutableListOf<String>()
-        steps.afterWake(after)
-        if (after.isNotEmpty()) log.write(LogKind.WAKE, after)
+        if (finished) {
+            val after = mutableListOf<String>()
+            steps.afterWake(after)
+            if (after.isNotEmpty()) log.write(LogKind.WAKE, after)
+        }
         // The screen went off during it: that screen-off event waits behind this call, so start sleep here.
         if (!device.screenOn()) screenOff()
     }
@@ -219,7 +237,7 @@ class SleepCycle(
             log.write(LogKind.SLEEP, lines)
         }
         // The charger came, or the Thor could not be turned off.
-        if (off != true) freezeAgain()
+        if (off != true) goOn()
     }
 
     /** Android drops Battery Saver while plugged in, so sleep gives its own back at once. */
@@ -241,8 +259,7 @@ class SleepCycle(
         if (!record.state.active || !settings().batterySaverOn) return
         if (Item.BATTERY_SAVER in record.changes) return
         val lines = mutableListOf("Unplugged")
-        apply(Item.SAVER_THEME, false, lines)
-        apply(Item.BATTERY_SAVER, true, lines)
+        turnSaverOn(lines)
         log.write(LogKind.SLEEP, lines)
     }
 
@@ -307,15 +324,25 @@ class SleepCycle(
         skipped = false
 
         record.setActive(true)
+        wakeCutShort = false
         fire(onSleepStarted)
         val lines = mutableListOf<String>()
-        if (!steps.beforeSleepSync(lines)) {
+        // A sync would wait a minute for a network, with everything below still running.
+        val wifiLeftOff = Item.WIFI in record.changes && switches.wifi.read() != true
+        if (!wifiLeftOff && !steps.beforeSleepSync(lines)) {
             record.setActive(false)
             lines += "Woke during the sync, sleep abandoned"
             return log.write(LogKind.SLEEP, lines)
         }
         steps.stopApps(record, lines)
+        turnThingsOff(lines)
+        log.write(LogKind.SLEEP, lines.ifEmpty { listOf("Asleep, nothing to change") })
+        if (!sleepCutShort) emptyBattery?.plan()
+    }
 
+    /** Steps 7 to 9, with the wait before them. Stops as soon as the screen is on, false wake or not, and sets [sleepCutShort] then. */
+    private fun turnThingsOff(lines: MutableList<String>) {
+        refreeze = false
         val s = settings()
         val wifiWillChange = s.wifiOff && switches.wifi.read() == true
         val saverWillChange = s.batterySaverOn && !device.pluggedIn() && switches.batterySaver.read() == false
@@ -356,24 +383,37 @@ class SleepCycle(
             if (device.screenOn()) woke = true else freeze(s, lines)
         }
         if (woke) lines += "Woke before everything was changed"
-        log.write(LogKind.SLEEP, lines.ifEmpty { listOf("Asleep, nothing to change") })
-        if (!woke) emptyBattery?.plan()
+        sleepCutShort = woke
     }
 
-    /** The false wake is over and the cycle goes on: what it thawed is paused again. */
-    private fun freezeAgain() {
+    /** The screen went off during a cycle, or a new process took one over: what is still missing is done now. */
+    private fun goOn(lines: MutableList<String> = mutableListOf("Back to sleep")) {
+        if (sleepCutShort) {
+            turnThingsOff(lines)
+        } else {
+            // Unplugged while the screen was on: nothing was changed then.
+            if (settings().batterySaverOn && !device.pluggedIn() && Item.BATTERY_SAVER !in record.changes && switches.batterySaver.read() == false) {
+                turnSaverOn(lines)
+            }
+            freezeAgain(lines)
+        }
+        if (lines.size > 1) log.write(LogKind.SLEEP, lines)
+        emptyBattery?.planIfNone()
+    }
+
+    private fun turnSaverOn(lines: MutableList<String>) {
+        apply(Item.SAVER_THEME, false, lines)
+        apply(Item.BATTERY_SAVER, true, lines)
+    }
+
+    /** What a false wake thawed is paused again. */
+    private fun freezeAgain(lines: MutableList<String>) {
         if (!refreeze) return
         refreeze = false
         val s = settings()
         if (!s.pauseGame && s.pausedApps.isEmpty()) return
         pause.ms(SCREEN_OFF_TOLD_MS)
-        if (device.screenOn()) {
-            refreeze = true
-            return
-        }
-        val lines = mutableListOf("Back to sleep")
-        freeze(s, lines)
-        log.write(LogKind.SLEEP, lines)
+        if (device.screenOn()) refreeze = true else freeze(s, lines)
     }
 
     private fun freeze(s: SleepSettings, lines: MutableList<String>) {
@@ -390,16 +430,60 @@ class SleepCycle(
         switches[item]?.let { record.change(item, it, on, if (item in Item.PART_OF_A_RADIO) mutableListOf() else lines) }
     }
 
-    /** Ends the cycle and gives back every entry. What can't be given back stays as a pending restore. */
-    private fun giveBackAll(lines: MutableList<String>, thawTried: Boolean = false) {
+    /**
+     * Ends the cycle and gives back every entry. What can't be given back stays as a pending restore, and so does the rest
+     * once [lidClosed] says yes: a radio takes seconds to come on, and the Thor is about to sleep again. Then it returns false.
+     */
+    private fun giveBackAll(lines: MutableList<String>, thawTried: Boolean = false, lidClosed: () -> Boolean = { false }): Boolean {
         if (!thawTried) thaw(lines)
-        for (item in Item.SWITCHES) record.changes[item]?.let { restoreSwitch(item, it, lines) }
-        doze?.giveBack(record, lines)
-        steps.giveBack(record, lines)
+        val finished = giveBackChanges(lines) { (record.changes.keys - Item.CHARGING_SEPARATION).isNotEmpty() && lidClosed() }
         record.setActive(false)
         val pending = record.state.pending
-        if (pending.isNotEmpty()) lines += "Not given back: " + Item.labels(pending)
-        retryLater(0)
+        if (!finished) lines += "Lid closed again, the rest stays off"
+        else if (pending.isNotEmpty()) lines += "Not given back: " + Item.labels(pending)
+        if (finished) retryLater(0)
+        return finished
+    }
+
+    /**
+     * The commands for Bluetooth and Wi-Fi go out first, so nothing that hangs after them keeps the radios off. Doze ends next,
+     * because Android keeps most apps off the network until then. Bluetooth takes about 2.5 s to come on and is waited for
+     * last. The lines keep the order of [Item.SWITCHES], Doze, apps.
+     *
+     * Once [stop] says yes nothing new starts, but a radio whose command is out is still waited for. False when something stays off.
+     */
+    private fun giveBackChanges(lines: MutableList<String>, stop: () -> Boolean): Boolean {
+        var stopped = false
+        fun goesOn(): Boolean {
+            if (!stopped) stopped = stop()
+            return !stopped
+        }
+        val switchLines = Item.SWITCHES.associateWith { mutableListOf<String>() }
+        val finish = mutableMapOf<Item, () -> Unit>()
+        for (item in listOf(Item.BLUETOOTH, Item.WIFI)) {
+            val change = record.changes[item] ?: continue
+            val switch = switches[item] ?: continue
+            if (goesOn()) finish[item] = record.startRestore(item, change, switch, pause, switchLines.getValue(item))
+        }
+        val dozeLines = mutableListOf<String>()
+        if (goesOn()) doze?.giveBackDoze(record, dozeLines)
+        for ((item, said) in switchLines) {
+            if (item == Item.BLUETOOTH) continue
+            val started = finish[item]
+            if (started != null) started()
+            else record.changes[item]?.let { if (goesOn()) restoreSwitch(item, it, said) }
+        }
+        if (goesOn()) doze?.giveBackWindows(record, dozeLines)
+        val appLines = mutableListOf<String>()
+        if (goesOn()) steps.giveBack(record, appLines)
+        finish[Item.BLUETOOTH]?.invoke()
+        // Root can hang on a radio's command and miss Doze's. Left forced, Doze would keep apps offline until the next wake.
+        if (Item.DEEP_DOZE in record.changes && goesOn()) {
+            dozeLines.clear()
+            doze?.giveBack(record, dozeLines)
+        }
+        lines += switchLines.values.flatten() + dozeLines + appLines
+        return !stopped || (record.changes.keys - Item.CHARGING_SEPARATION).isEmpty()
     }
 
     private fun retryLater(round: Int) {

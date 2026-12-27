@@ -28,6 +28,10 @@ enum class ShortcutGroup(@StringRes private val labelRes: Int) {
 /** What a button can do. Stored by name, shown in this order. */
 enum class ShortcutAction(@StringRes private val labelRes: Int, val group: ShortcutGroup) {
     HOME(R.string.go_home, ShortcutGroup.APPS),
+    /** These three open what the player picked as the Home app of each screen. */
+    HOME_TOP(R.string.home_on_the_top_screen, ShortcutGroup.APPS),
+    HOME_BOTTOM(R.string.home_on_the_bottom_screen, ShortcutGroup.APPS),
+    HOME_BOTH(R.string.home_on_both_screens, ShortcutGroup.APPS),
     BACK(R.string.go_back, ShortcutGroup.APPS),
     RECENT_APPS(R.string.recent_apps, ShortcutGroup.APPS),
     /** On the screen used last. */
@@ -43,6 +47,8 @@ enum class ShortcutAction(@StringRes private val labelRes: Int, val group: Short
     /** Closes it when it is open. */
     PANEL(R.string.open_the_panel, ShortcutGroup.SCREENS),
     SWAP_SCREENS(R.string.swap_the_screens, ShortcutGroup.SCREENS),
+    /** Which screen the buttons and sticks go to. */
+    SWITCH_CONTROLS(R.string.controls_to_the_other_screen, ShortcutGroup.SCREENS),
     /** Turns it back on when it is off. */
     BOTTOM_SCREEN(R.string.bottom_screen_off, ShortcutGroup.SCREENS),
     KEYBOARD(R.string.keyboard, ShortcutGroup.SCREENS),
@@ -50,7 +56,8 @@ enum class ShortcutAction(@StringRes private val labelRes: Int, val group: Short
     DIMMER(R.string.brightness_down, ShortcutGroup.SCREENS),
     ULTRA_BLACK(R.string.ultra_black, ShortcutGroup.SCREENS),
     SCREENS_OFF(R.string.both_screens_off, ShortcutGroup.SCREENS),
-    SLEEP(R.string.sleep, ShortcutGroup.SCREENS),
+    SLEEP(R.string.sleep_now, ShortcutGroup.SCREENS),
+    MANAGE_SLEEP(R.string.manage_sleep, ShortcutGroup.SCREENS),
 
     SAVE_CLIP(R.string.save_a_replay_clip, ShortcutGroup.CAPTURE),
     SCREENSHOT(R.string.take_a_screenshot, ShortcutGroup.CAPTURE),
@@ -74,7 +81,8 @@ enum class ShortcutAction(@StringRes private val labelRes: Int, val group: Short
 
     WIFI(R.string.wi_fi, ShortcutGroup.CONNECTIONS),
     BLUETOOTH(R.string.bluetooth, ShortcutGroup.CONNECTIONS),
-    DO_NOT_DISTURB(R.string.do_not_disturb, ShortcutGroup.CONNECTIONS);
+    DO_NOT_DISTURB(R.string.do_not_disturb, ShortcutGroup.CONNECTIONS),
+    TAILSCALE(R.string.tailscale, ShortcutGroup.CONNECTIONS);
 
     val label: String get() = str(labelRes)
 

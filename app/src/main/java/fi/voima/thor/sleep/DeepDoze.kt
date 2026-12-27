@@ -34,7 +34,16 @@ class DeepDoze(private val doze: Doze) {
 
     /** Idempotent: what is no longer as sleep set it was changed by someone else (or a reboot) and is left alone. */
     fun giveBack(record: CycleRecord, lines: MutableList<String>) {
+        giveBackDoze(record, lines)
+        giveBackWindows(record, lines)
+    }
+
+    /** The part of [giveBack] that apps wait for. The windows mean nothing once Doze is over. */
+    fun giveBackDoze(record: CycleRecord, lines: MutableList<String>) {
         record.changes[Item.DEEP_DOZE]?.let { unforce(record, it, lines) }
+    }
+
+    fun giveBackWindows(record: CycleRecord, lines: MutableList<String>) {
         record.changes[Item.DOZE_WINDOWS]?.let { releaseWindows(record, it, lines) }
     }
 

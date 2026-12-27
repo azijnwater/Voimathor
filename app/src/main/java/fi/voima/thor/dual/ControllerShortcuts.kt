@@ -3,7 +3,9 @@ package fi.voima.thor.dual
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import android.content.Context
-import android.content.Intent
+import android.hardware.input.InputManager
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibratorManager
@@ -21,9 +23,11 @@ import fi.voima.thor.panel.model.GateRules
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.power.helper.HoldCombo
+import fi.voima.thor.power.overlay.Notices
 import fi.voima.thor.replay.CaptureShortcuts
 import fi.voima.thor.replay.ControllerShortcut
 import fi.voima.thor.replay.ReplaySettings
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -37,11 +41,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** Whether the controller shortcuts can work right now, for the Shortcuts page. */
 sealed interface ShortcutsStatus {
-    /** No shortcut is set and nothing is being recorded, so the button reader is off. */
+    /** No shortcut and no Home app is set and nothing is being recorded, so the helper isn't needed. */
     data object Idle : ShortcutsStatus
     data object Starting : ShortcutsStatus
     data object Ready : ShortcutsStatus
@@ -52,11 +57,15 @@ sealed interface ShortcutsStatus {
  * Runs the controller shortcuts: holds the root helper as [HelperOwner.INPUT] while a shortcut is set (or a binding is
  * being recorded), has it time the combos, and runs each shortcut's action when its combo fires. The helper reads
  * the buttons on blocked threads and ticks only while a bound combo is held, so a set shortcut costs nothing at rest,
- * and it needs neither Manage power nor Manage lights.
+ * and it needs neither Manage power nor Manage lights. A picked Home app holds the helper too: [HomeButton] asks it which
+ * screen is in use.
  */
-class ControllerShortcuts private constructor(private val app: Context, private val supported: Boolean) {
+class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constructor(
+    private val app: Context,
+    private val supported: Boolean,
+    private val client: HelperClient = HelperClient.of(app),
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val client = HelperClient.of(app)
     private val settings = ReplaySettings.get(app)
     /** Helper calls block, so they run here, in order. */
     private val loop = Executors.newSingleThreadExecutor { r -> Thread(r, "voima-shortcuts").apply { isDaemon = true } }
@@ -71,8 +80,21 @@ class ControllerShortcuts private constructor(private val app: Context, private 
     /** Presses the app passes to the game, apart from [loop] so a slow action doesn't hold them up. */
     private val pad = Executors.newSingleThreadExecutor { r -> Thread(r, "voima-pad").apply { isDaemon = true } }
 
+    /** Apart from [loop], so a call that hangs there doesn't hold up Home. */
+    private val home = Executors.newSingleThreadExecutor { r -> Thread(r, "voima-home").apply { isDaemon = true } }
+    private val homeButton = HomeButton(app, { askForHome(client::focusedDisplay) }, { askForHome { client.key(KeyEvent.KEYCODE_HOME) } })
+    private val homePicked = panel.prefs.revision.map { panel.homeAppPicked }.distinctUntilChanged()
+
     private val combos = combine(settings.state, panel.homeNeedsTwo) { s, two -> CaptureShortcuts.combos(s.shortcuts, two) }.distinctUntilChanged()
-    private val wanted = combine(combos, recording) { c, r -> supported && (c.isNotEmpty() || r) }.distinctUntilChanged()
+    private val wanted = combine(combos, recording, homePicked) { c, r, h -> supported && (c.isNotEmpty() || r || h) }.distinctUntilChanged()
+
+    /** Counts the input devices that were added while the helper reads the buttons. It has to open a new gamepad itself. */
+    private val devicesAdded = MutableStateFlow(0)
+    private val deviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = devicesAdded.update { it + 1 }
+        override fun onInputDeviceRemoved(deviceId: Int) = Unit
+        override fun onInputDeviceChanged(deviceId: Int) = Unit
+    }
 
     val status: StateFlow<ShortcutsStatus> = combine(wanted, client.status(HelperOwner.INPUT)) { want, s ->
         when {
@@ -105,6 +127,11 @@ class ControllerShortcuts private constructor(private val app: Context, private 
             }
         }
         scope.launch {
+            val devices = app.getSystemService(InputManager::class.java)
+            val main = Handler(Looper.getMainLooper())
+            wanted.collect { if (it) devices?.registerInputDeviceListener(deviceListener, main) else devices?.unregisterInputDeviceListener(deviceListener) }
+        }
+        scope.launch {
             // What each new helper is told: the combos (none while recording, so recording fires nothing), the live report and
             // the buttons that come from the app.
             val sync = ShortcutSync()
@@ -112,7 +139,7 @@ class ControllerShortcuts private constructor(private val app: Context, private 
                 // Only while the app hears of Home: a press nobody keeps would go home at once with AYN's lock off.
                 val keepLock = two && CaptureShortcuts.KEY_HOME in h && c.any { CaptureShortcuts.KEY_HOME in it.codes }
                 (s as? HelperStatus.Up)?.connection to InputWants(if (r) emptyList() else c, r, h, keepLock)
-            }.distinctUntilChanged().collect { (conn, wants) ->
+            }.combine(devicesAdded) { (conn, wants), added -> conn to wants.copy(devices = added) }.distinctUntilChanged().collect { (conn, wants) ->
                 loop.execute {
                     sync.sync(
                         conn = conn,
@@ -127,9 +154,8 @@ class ControllerShortcuts private constructor(private val app: Context, private 
             }
         }
         scope.launch {
-            // Without the helper no shortcut runs, so every press is left to the system and the game.
-            combine(settings.state, panel.homeNeedsTwo, recording, status) { s, two, r, now ->
-                if (now == ShortcutsStatus.Ready) GateRules(CaptureShortcuts.gated(s.shortcuts, two), two, r) else GateRules()
+            combine(settings.state, panel.homeNeedsTwo, recording, status, homePicked) { s, two, r, now, picked ->
+                gateRules(now, s.shortcuts, two, r, picked)
             }.distinctUntilChanged().collect {
                 panel.buttonGate.rules = it
                 panel.wantedButtons.value = it.heard
@@ -142,7 +168,9 @@ class ControllerShortcuts private constructor(private val app: Context, private 
             val passed = pad.submit { client.pass(code, down).onFailure { Log.w(TAG, "pass", it) } }
             if (soon) runCatching { passed.get(PASS_WAIT_MS, TimeUnit.MILLISECONDS) }
         }
-        panel.buttonGate.goHome = { loop.execute(::goHome) }
+        panel.buttonGate.goHome = { home.execute(homeButton::press) }
+        // With AYN's lock still on, AYN's own message shows.
+        panel.buttonGate.askAgain = { if (panel.keepsHomeLock.value) Notices.show(app, str(R.string.press_home_again)) }
         val power = VoimaPower.of(app)
         scope.launch {
             // The in-game quick menu had a shortcut of its own. A backup from then can bring one back.
@@ -189,13 +217,10 @@ class ControllerShortcuts private constructor(private val app: Context, private 
 
     private fun buttonsOf(id: Int): Collection<Int> = settings.value.shortcuts.firstOrNull { it.id == id }?.buttons.orEmpty()
 
-    private fun goHome() {
-        client.key(KeyEvent.KEYCODE_HOME).onFailure {
-            Log.w(TAG, "home", it)
-            // The helper just stopped, and the player still wants to go home.
-            val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { app.startActivity(home) }.onFailure { e -> Log.w(TAG, "home", e) }
-        }
+    /** A helper that hangs must not hold up Home, which then opens without it. */
+    private fun <T> askForHome(request: () -> Result<T>): Result<T> {
+        val asked = pad.submit(Callable { request().getOrThrow() })
+        return runCatching { asked.get(HOME_WAIT_MS, TimeUnit.MILLISECONDS) }.onFailure { asked.cancel(false) }
     }
 
     /** Starts or stops reporting held buttons for a binding; shortcuts don't fire meanwhile. */
@@ -206,7 +231,7 @@ class ControllerShortcuts private constructor(private val app: Context, private 
 
     /** Asks for the helper again after it gave up (root denied, or it kept failing). */
     fun retry() {
-        if (supported && (recording.value || settings.value.shortcuts.isNotEmpty())) client.start(HelperOwner.INPUT)
+        if (supported && (recording.value || settings.value.shortcuts.isNotEmpty() || panel.homeAppPicked)) client.start(HelperOwner.INPUT)
     }
 
     private fun fire(id: Int) {
@@ -246,6 +271,9 @@ class ControllerShortcuts private constructor(private val app: Context, private 
         /** How long the next press may wait for one the game gets first. AYN's service waits along. */
         private const val PASS_WAIT_MS = 20L
 
+        /** How long Home waits for each answer of the helper, before the app opens the Thor's own home itself. */
+        private const val HOME_WAIT_MS = 500L
+
         /** Home in the quick menu's old shortcut: BTN_MODE. */
         private const val OLD_HOME = 316
         private const val VIBRATION_SCALE = 0.6f
@@ -266,8 +294,18 @@ class ControllerShortcuts private constructor(private val app: Context, private 
     }
 }
 
-/** What the helper has to know for the shortcuts. */
-internal data class InputWants(val combos: List<HoldCombo> = emptyList(), val live: Boolean = false, val heard: Set<Int> = emptySet(), val keepLock: Boolean? = false)
+/** Without the helper no shortcut runs and no Home app opens, so every press is left to the system and the game. */
+internal fun gateRules(status: ShortcutsStatus, shortcuts: List<ControllerShortcut>, homeNeedsTwo: Boolean, recording: Boolean, homePicked: Boolean) =
+    if (status == ShortcutsStatus.Ready) GateRules(CaptureShortcuts.gated(shortcuts, homeNeedsTwo), homeNeedsTwo, recording, homePicked) else GateRules()
+
+/** What the helper has to know for the shortcuts. It looks for new gamepads when it gets the combos, so a new [devices] sends them again. */
+internal data class InputWants(
+    val combos: List<HoldCombo> = emptyList(),
+    val live: Boolean = false,
+    val heard: Set<Int> = emptySet(),
+    val keepLock: Boolean? = false,
+    val devices: Int = 0,
+)
 
 /**
  * Tracks what was last sent to the helper for [HelperOwner.INPUT].
@@ -288,12 +326,12 @@ internal class ShortcutSync {
         keptLock: Boolean = false,
     ) {
         // An earlier helper may have died with the lock off, so then either answer is news.
-        if (conn != sentTo) sent = InputWants(keepLock = if (keptLock) null else false)
+        if (conn != sentTo) sent = InputWants(keepLock = if (keptLock) null else false, devices = wants.devices)
         sentTo = conn
         if (conn == null) return
         // First, so a press isn't counted twice: from the app and from the gamepad.
         if (wants.heard != sent.heard && sendHeard(wants.heard)) sent = sent.copy(heard = wants.heard)
-        if (wants.combos != sent.combos && sendHolds(wants.combos)) sent = sent.copy(combos = wants.combos)
+        if ((wants.combos != sent.combos || wants.devices != sent.devices) && sendHolds(wants.combos)) sent = sent.copy(combos = wants.combos, devices = wants.devices)
         if (wants.keepLock != sent.keepLock && wants.keepLock != null && sendKeepLock(wants.keepLock)) sent = sent.copy(keepLock = wants.keepLock)
         if (wants.live != sent.live && sendLive(wants.live)) sent = sent.copy(live = wants.live)
     }
