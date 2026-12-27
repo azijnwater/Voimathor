@@ -112,6 +112,7 @@ nav a:hover, .tour:hover, footer a:hover { color: var(--blue) }
 h1 { font-size: clamp(64px, 7.5vw, 111px); letter-spacing: -.06em; line-height: 1.03 }
 h1 span { display: block; font-size: .48em; letter-spacing: -.04em; color: var(--blue); margin-top: .07em }
 .intro p { margin-top: 1.4em; text-wrap: pretty; max-width: 42ch; width: 93%; font-size: clamp(18px, 1.5vw, 22px); line-height: 1.48 }
+.intro p strong { display: block; margin-bottom: .55em; color: var(--ink, inherit); text-wrap: balance }
 .actions { margin-top: 32px; gap: clamp(18px, 2vw, 35px) }
 .download {
   justify-content: center;
