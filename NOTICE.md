@@ -5,6 +5,9 @@
 Voimathor's own code is free software under the GNU General Public License, version 3. The full text is in
 [LICENSE](LICENSE).
 
+The bottom panel's license is under discussion with the developer of Better Dual Screen Assistant, so please don't reuse
+that code for now.
+
 ## Third-party material
 
 | What | Source | License | Used for | Location |
@@ -35,6 +38,11 @@ The gameplay clips are captures of Hollow Knight: Silksong, Skate 3, The Legend 
 and The Witcher 3: Wild Hunt.
 The games and their artwork belong to their respective owners and are outside the app’s license.
 
-## Inspiration
+## Where Voimathor comes from
 
-Better Dual Screen Assistant, PULSE and SleepManager inspired Voimathor. It contains none of their code.
+Voimathor started as a personal app that combined the code of
+[Better Dual Screen Assistant](https://github.com/stormpanda/better-dual-screen-assistant),
+[PULSE](https://github.com/keiretrogaming/pulse) and [SleepManager](https://github.com/Baggio94/SleepManager). Their code
+was replaced before the first public version, but the replacement was based on descriptions made from it, and parts of the
+bottom panel are still very close to Better Dual Screen Assistant. An earlier version of this file said Voimathor contained
+none of their code. That was wrong.

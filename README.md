@@ -33,7 +33,8 @@ walk you through it.
 ideas start.
 
 **One app instead of three:** it does the jobs of a bottom-panel app, a power and fan app, and a sleep app, so you can
-uninstall those. The apps it took ideas from are under [Inspiration](#inspiration).
+uninstall those. The apps it started from are under
+[Where Voimathor comes from](#where-voimathor-comes-from).
 
 ## Why bother
 
@@ -189,7 +190,7 @@ The things we're proud of, all measured on a real Thor:
 - AYN's FPS counter showed 60 while the game ran at 56-58. Voimathor's followed our measurements closely.
 - Instant replay keeps up to a minute in memory, so it doesn't write to storage while it waits.
 - Animated stick lights cost under 1 % of one CPU core.
-- One app instead of three, written from scratch. No rooting needed.
+- One app instead of three. No rooting needed.
 - Turn any part off, or uninstall, and the Thor goes back to its own settings.
 - Over 2,000 automated tests.
 
@@ -250,19 +251,26 @@ other ideas and show your setup. No Discord? An
 [issue](https://github.com/azijnwater/Voimathor/issues/new/choose) works too. See [CONTRIBUTING.md](CONTRIBUTING.md) if
 you'd like to help with code.
 
-## Inspiration
+## Where Voimathor comes from
 
-Voimathor does the jobs of three apps in one, and owes its ideas to them:
+Voimathor started as a personal app that combined the code of three others:
 
-- [Better Dual Screen Assistant](https://github.com/stormpanda/better-dual-screen-assistant): the bottom-screen panel
-- [PULSE](https://github.com/keiretrogaming/pulse): power, fan and per-game control
-- [SleepManager](https://github.com/Baggio94/SleepManager): what happens while the screen is off
+- [Better Dual Screen Assistant](https://github.com/stormpanda/better-dual-screen-assistant) by stormpanda: the bottom-screen panel
+- [PULSE](https://github.com/keiretrogaming/pulse) by keiretrogaming: power, fan and per-game control
+- [SleepManager](https://github.com/Baggio94/SleepManager) by Baggio94: what happens while the screen is off
 
-Voimathor contains none of their code. It was written from scratch, and it is not affiliated with them or with AYN.
+Their code was replaced before the first public version, but the replacement was based on descriptions made from it.
+Parts of the bottom panel are still very close to Better Dual Screen Assistant. Earlier versions of this page said
+Voimathor was written from scratch and contained none of their code. That was wrong, and we're sorry.
+
+We're contacting the developers to make this right. Voimathor is not affiliated with them or with AYN.
 
 ## License
 
 Voimathor is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). Fonts and AYN's
 icons keep their own terms; see [NOTICE.md](NOTICE.md).
+
+The bottom panel's license is under discussion with the developer of Better Dual Screen Assistant, so please don't reuse
+that code for now.
 
 <p align="center"><img src="docs/images/voima.svg" width="40" alt=""><br><sub>Made for the Thor, balanced by a seal.</sub></p>
