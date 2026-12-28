@@ -6,7 +6,7 @@ Voimathor's own code is free software under the GNU General Public License, vers
 [LICENSE](LICENSE).
 
 The bottom panel uses code from Better Dual Screen Assistant with [stormpanda](https://github.com/stormpanda)'s permission.
-That permission is for Voimathor, so please ask stormpanda before you reuse that code.
+It is shared here under the GPL with stormpanda's permission too, so please keep the credit when you reuse it.
 
 ## Third-party material
 

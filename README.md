@@ -277,6 +277,6 @@ Voimathor is free software under the GNU General Public License, version 3 ([LIC
 icons keep their own terms; see [NOTICE.md](NOTICE.md).
 
 The bottom panel uses code from Better Dual Screen Assistant with [stormpanda](https://github.com/stormpanda)'s permission.
-That permission is for Voimathor, so please ask stormpanda before you reuse that code.
+It is shared here under the GPL with stormpanda's permission too, so please keep the credit when you reuse it.
 
 <p align="center"><img src="docs/images/voima.svg" width="40" alt=""><br><sub>Made for the Thor, balanced by a seal.</sub></p>
