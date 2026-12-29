@@ -32,6 +32,10 @@ bool isKeyboardKey(int code) {
     if (code >= KEY_KPENTER && code <= KEY_DELETE) return code != KEY_LINEFEED && code != KEY_SYSRQ;
     switch (code) {
         case KEY_102ND:
+        case KEY_KPEQUAL:
+        case KEY_KPCOMMA:
+        case KEY_KPLEFTPAREN:
+        case KEY_KPRIGHTPAREN:
         case KEY_LEFTMETA:
         case KEY_BACK:
         case KEY_HOMEPAGE:
@@ -181,6 +185,74 @@ std::string withStandInForQ(const std::string& map) {
     return map.substr(0, at + 1) + "map key " + std::to_string(kStandInForQ) + " Q\n\n" + map.substr(at + 1);
 }
 
+// The keypad keys the virtual keyboard borrows for Cyrillic. They are otherwise unused by the panel's layouts;
+// NUMPAD_ENTER is avoided because Android treats KEYCODE_NUMPAD_ENTER as a confirm/enter key before reading unicode.
+// The 19 base keys match `Scan.cyrillicBase` and `Scan.cyrillicScans` in KeyboardLayouts.kt; the first 14 also give
+// the letters of `Scan.cyrillicAlt` with Alt, so the virtual keyboard needs no extra keys or scan codes.
+constexpr const char* kCyrillicKeyNames[] = {
+    "NUMPAD_MULTIPLY", "NUMPAD_7", "NUMPAD_8", "NUMPAD_9", "NUMPAD_SUBTRACT",
+    "NUMPAD_4", "NUMPAD_5", "NUMPAD_6", "NUMPAD_ADD", "NUMPAD_1",
+    "NUMPAD_2", "NUMPAD_3", "NUMPAD_0", "NUMPAD_DOT", "NUMPAD_COMMA",
+    "NUMPAD_DIVIDE", "NUMPAD_EQUALS", "NUMPAD_LEFT_PAREN", "NUMPAD_RIGHT_PAREN",
+};
+constexpr uint16_t kCyrillicBase[] = {
+    0x043E, 0x0435, 0x0430, 0x0438, 0x043D, 0x0442, 0x0441, 0x0440, 0x0432, 0x043B,
+    0x043A, 0x043C, 0x0434, 0x043F, 0x0443, 0x044B, 0x044C, 0x0433, 0x0437,
+};
+constexpr uint16_t kCyrillicAlt[] = {
+    0x0431, 0x0447, 0x0439, 0x0445, 0x0436, 0x0448, 0x044E, 0x0446, 0x0449, 0x044D, 0x0444, 0x044A, 0x0451, 0x044F,
+};
+constexpr size_t kCyrillicKeys = sizeof(kCyrillicKeyNames) / sizeof(kCyrillicKeyNames[0]);
+constexpr size_t kCyrillicAlts = sizeof(kCyrillicAlt) / sizeof(kCyrillicAlt[0]);
+
+uint16_t swapCyrillicCase(uint16_t c) {
+    if (c == 0x0451) return 0x0401;  // ё -> Ё
+    return static_cast<uint16_t>(c - 0x20);
+}
+
+std::string cyrillicKeyBlock(const char* name, uint16_t base, bool hasAlt, uint16_t alt) {
+    char block[512];
+    int n = snprintf(block, sizeof(block),
+        "key %s {\n"
+        "    label:                              '\\u%04x'\n"
+        "    base:                               '\\u%04x'\n"
+        "    shift, capslock:                    '\\u%04x'\n"
+        "    shift+capslock:                     '\\u%04x'\n",
+        name, base, base, swapCyrillicCase(base), base);
+    if (hasAlt && n > 0 && static_cast<size_t>(n) < sizeof(block)) {
+        int more = snprintf(block + n, sizeof(block) - static_cast<size_t>(n),
+            "    alt:                                '\\u%04x'\n"
+            "    alt+shift:                          '\\u%04x'\n",
+            alt, swapCyrillicCase(alt));
+        if (more > 0) n += more;
+    }
+    if (n <= 0 || static_cast<size_t>(n) + 2 >= sizeof(block)) return {};
+    snprintf(block + n, sizeof(block) - static_cast<size_t>(n), "}");
+    return block;
+}
+
+bool replaceKeyBlock(std::string& map, const std::string& name, const std::string& block) {
+    const std::string marker = "key " + name + " {";
+    size_t at = map.find(marker);
+    while (at != std::string::npos && at > 0 && map[at - 1] != '\n') at = map.find(marker, at + 1);
+    if (at == std::string::npos) return false;
+    size_t end = map.find("\n}", at);
+    if (end == std::string::npos) return false;
+    map.replace(at, end + 2 - at, block);
+    return true;
+}
+
+// Android's key map with the borrowed keypad keys changed to their Cyrillic letters; empty when it cannot be read.
+std::string withCyrillicLetters(const std::string& map) {
+    std::string out = map;
+    for (size_t i = 0; i < kCyrillicKeys; i++) {
+        bool hasAlt = i < kCyrillicAlts;
+        std::string block = cyrillicKeyBlock(kCyrillicKeyNames[i], kCyrillicBase[i], hasAlt, hasAlt ? kCyrillicAlt[i] : 0);
+        if (block.empty() || !replaceKeyBlock(out, kCyrillicKeyNames[i], block)) return {};
+    }
+    return out;
+}
+
 void removeKeyMap() {
     if (unlink(kKeyMapFile) != 0) return;
     // Only empty folders go: this Thor's firmware has neither of them.
@@ -195,10 +267,15 @@ bool writeKeyMap() {
         LOGW("No key map for Q: could not read Android's: %s", strerror(errno));
         return false;
     }
-    map = withStandInForQ(map);
-    if (map.empty()) {
+    std::string qMap = withStandInForQ(map);
+    if (qMap.empty()) {
         LOGW("No key map for Q: Android's looks unfamiliar");
         return false;
+    }
+    map = withCyrillicLetters(qMap);
+    if (map.empty()) {
+        LOGW("No key map for Cyrillic: Android's key map lacks a keypad key; typing Cyrillic on the virtual keyboard will not work");
+        map = qMap;
     }
     // The daemon's umask would close a new folder to the system process that reads the map.
     for (const char* dir : {kKeyMapParent, kKeyMapDir}) {

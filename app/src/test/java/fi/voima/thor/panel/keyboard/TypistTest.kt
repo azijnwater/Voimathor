@@ -2,6 +2,7 @@ package fi.voima.thor.panel.keyboard
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Locale
@@ -163,10 +164,32 @@ class TypistTest {
 
     @Test fun everyUsCharacterHasAKeyAndQNeverUsesTheRealOne() {
         for (c in ' '..'~') assertTrue("$c", Scan.of(c) != null)
-        assertEquals(Scan.Q to false, Scan.of('q'))
-        assertEquals(Scan.Q to true, Scan.of('Q'))
+        assertEquals(ScanKey(Scan.Q), Scan.of('q'))
+        assertEquals(ScanKey(Scan.Q, shift = true), Scan.of('Q'))
         val scans = KeyboardLayouts.of(KeyboardMode.GAME, TypePage.LETTERS, FieldKind.NONE, false).keys.mapNotNull { (it.act as? KeyAct.Code)?.scan }
         assertFalse(16 in scans)
+    }
+
+    @Test fun everyRussianLetterHasAKeyAwayFromTheEnglishLetters() {
+        val letters = ('а'..'я').toList() + 'ё'
+        val lower = letters.associateWith { Scan.of(it)!! }
+        assertEquals(letters.size, lower.values.map { it.scan to it.alt }.distinct().size)
+        val english = (('a'..'z') + ('0'..'9')).map { Scan.of(it)!!.scan }.toSet()
+        assertTrue(lower.values.none { it.scan in english })
+        assertTrue("NUMPAD_ENTER (96) is treated as Enter by Android views", lower.values.none { it.scan == 96 })
+        for (c in letters) {
+            assertFalse(lower.getValue(c).shift)
+            assertEquals(lower.getValue(c).copy(shift = true), Scan.of(c.uppercaseChar())!!)
+        }
+        assertEquals(14, lower.values.count { it.alt })
+    }
+
+    @Test fun suggesterUsesEnglishLocaleWhenSystemLanguageIsRussian() {
+        val russian = Locale.forLanguageTag("ru-RU")
+        assertEquals(TypingLayout.RUSSIAN.locale, Suggester.sessionLocale(TypingLayout.RUSSIAN, listOf(Locale.US)))
+        assertEquals(TypingLayout.ENGLISH.locale, Suggester.sessionLocale(TypingLayout.ENGLISH, listOf(russian, Locale.US)))
+        assertNull(Suggester.sessionLocale(TypingLayout.ENGLISH, listOf(Locale.US, russian)))
+        assertNull(Suggester.sessionLocale(TypingLayout.ENGLISH, listOf(Locale.GERMAN, russian)))
     }
 
     @Test fun itStartsAsWhatThePlayerNeeds() {

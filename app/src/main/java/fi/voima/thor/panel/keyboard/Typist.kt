@@ -157,20 +157,27 @@ class Typist(
         onChange()
     }
 
+    /** A character currently held down on the virtual keyboard. */
+    class HeldKey(val scan: Int, val hasModifier: Boolean, val release: () -> Unit)
+
     /** Holds a character's key down on the virtual keyboard, for as long as the finger does. Null when it has none. */
-    fun hold(text: String): (() -> Unit)? {
-        val (scan, needsShift) = Scan.of((if (upper) text.uppercase() else text).singleOrNull() ?: return null) ?: return null
+    fun hold(text: String, beforeDown: (scan: Int, hasModifier: Boolean) -> Unit = { _, _ -> }): HeldKey? {
+        val key = Scan.of((if (upper) text.uppercase() else text).singleOrNull() ?: return null) ?: return null
         val withCtrl = ctrl
+        val hasModifier = withCtrl || key.shift || key.alt
+        beforeDown(key.scan, hasModifier)
         if (withCtrl) sink.key(Scan.CTRL, true)
-        if (needsShift) sink.key(Scan.SHIFT, true)
-        sink.key(scan, true)
+        if (key.shift) sink.key(Scan.SHIFT, true)
+        if (key.alt) sink.key(Scan.ALT, true)
+        sink.key(key.scan, true)
         if (shiftHeld) shiftUsed = true
         if (shift == ShiftState.ONCE) shift = ShiftState.OFF
         ctrl = false
         onChange()
-        return {
-            sink.key(scan, false)
-            if (needsShift) sink.key(Scan.SHIFT, false)
+        return HeldKey(key.scan, hasModifier) {
+            sink.key(key.scan, false)
+            if (key.alt) sink.key(Scan.ALT, false)
+            if (key.shift) sink.key(Scan.SHIFT, false)
             if (withCtrl) sink.key(Scan.CTRL, false)
         }
     }
@@ -313,22 +320,24 @@ class Typist(
 
     private fun combine(text: String) {
         ctrl = false
-        val key = text.singleOrNull()?.lowercaseChar()?.let(Scan::of)
+        val key = text.singleOrNull()?.lowercaseChar()?.let(Scan::of)?.scan
         if (key != null) {
             sink.key(Scan.CTRL, true)
-            sink.key(key.first, true)
-            sink.key(key.first, false)
+            sink.key(key, true)
+            sink.key(key, false)
             sink.key(Scan.CTRL, false)
         }
         onChange()
     }
 
     private fun tap(c: Char) {
-        val (scan, needsShift) = Scan.of(c) ?: return
-        if (needsShift) sink.key(Scan.SHIFT, true)
-        sink.key(scan, true)
-        sink.key(scan, false)
-        if (needsShift) sink.key(Scan.SHIFT, false)
+        val key = Scan.of(c) ?: return
+        if (key.shift) sink.key(Scan.SHIFT, true)
+        if (key.alt) sink.key(Scan.ALT, true)
+        sink.key(key.scan, true)
+        sink.key(key.scan, false)
+        if (key.alt) sink.key(Scan.ALT, false)
+        if (key.shift) sink.key(Scan.SHIFT, false)
     }
 
     private fun remember(text: String) {

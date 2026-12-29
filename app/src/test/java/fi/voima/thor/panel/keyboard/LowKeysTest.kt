@@ -23,15 +23,21 @@ class LowKeysTest {
         }
     }
 
-    @Test fun russianLayoutHasEveryLetterAndKeepsScanCodeInputInEnglish() {
+    @Test fun russianLayoutHasEveryLetterAndTheVirtualKeyboardCanSendIt() {
         val russian = KeyboardLayouts.low(TypePage.LETTERS, FieldKind.TEXT, false, TypingLayout.RUSSIAN)
         val letters = russian.keys.filter { it.isLetter }.map { it.label.single() }.sorted()
         assertEquals((('а'..'я').toList() + 'ё').sorted(), letters)
         assertEquals("RU", russian.keys.single { it.act == KeyAct.SwitchLayout }.label)
 
         val virtual = KeyboardLayouts.type(TypePage.LETTERS, FieldKind.NONE, false, TypingLayout.RUSSIAN)
-        assertTrue(virtual.keys.none { it.act == KeyAct.SwitchLayout })
-        assertTrue(virtual.keys.any { it.act == KeyAct.Text("q") })
+        assertEquals("RU", virtual.keys.single { it.act == KeyAct.SwitchLayout }.label)
+        assertTrue(virtual.keys.any { it.act == KeyAct.Text("й") })
+        assertTrue(virtual.keys.none { it.act == KeyAct.Text("q") })
+
+        val numbersRu = KeyboardLayouts.type(TypePage.NUMBERS, FieldKind.NUMBER, false, TypingLayout.RUSSIAN)
+        assertEquals("абв", numbersRu.keys.single { it.act == KeyAct.Page(TypePage.LETTERS) }.label)
+        val numbersEn = KeyboardLayouts.type(TypePage.NUMBERS, FieldKind.NUMBER, false, TypingLayout.ENGLISH)
+        assertEquals("abc", numbersEn.keys.single { it.act == KeyAct.Page(TypePage.LETTERS) }.label)
     }
 
     @Test fun aLetterShowsItsDigitOnlyWithoutADigitRow() {
@@ -54,10 +60,10 @@ class LowKeysTest {
         for ((page, kind) in pages) for (k in KeyboardLayouts.low(page, kind, false).keys) {
             val act = k.act
             if (act is KeyAct.Code) assertNotNull("$act", KeyCodes.of(act.scan))
-            if (act is KeyAct.Text) act.text.singleOrNull()?.let(Scan::of)?.let { assertNotNull("$act", KeyCodes.of(it.first)) }
+            if (act is KeyAct.Text) act.text.singleOrNull()?.let(Scan::of)?.let { assertNotNull("$act", KeyCodes.of(it.scan)) }
         }
         assertEquals(KeyEvent.KEYCODE_Q, KeyCodes.of(Scan.Q))
-        assertEquals(KeyEvent.KEYCODE_0, KeyCodes.of(Scan.of(')')!!.first))
+        assertEquals(KeyEvent.KEYCODE_0, KeyCodes.of(Scan.of(')')!!.scan))
         assertNull(KeyCodes.of(Scan.HOME))
     }
 }

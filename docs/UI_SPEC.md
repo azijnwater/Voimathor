@@ -466,7 +466,7 @@ OLED with its custom accent kept. Unknown ids fall back to Stock dark.
   under its name, like caps lock in Type.
 - Bottom screen > Keyboard has **Use this keyboard in every app** and **Typing language**. Follow system uses the
   first supported language in Android's list. English and Русский are also available directly.
-- When typing in a text field, tap EN or RU beside Space to change the typing language and remember the choice.
+- Tap EN or RU beside Space to change the typing language and remember the choice, with or without a text field.
 
 ### Dialogs
 

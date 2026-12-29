@@ -125,6 +125,62 @@ class KeyTouchesTest {
         assertEquals("й", field.text.toString())
     }
 
+    @Test fun typesRussianOnTheVirtualKeyboardWithoutAField() {
+        start(TextFieldInfo(FieldKind.NONE))
+        tap("EN")
+        tap("й")
+        down(0, key(KeyAct.Shift))
+        down(1, key("ё"))
+        up(1)
+        up(0)
+
+        // The virtual keyboard types Cyrillic through the keypad keys the daemon's key map fills in.
+        assertEquals("", field.text.toString())
+        assertEquals(listOf("56+", "72+", "72-", "56-", "42+", "56+", "82+", "82-", "56-", "42-"), field.keys)
+        assertFalse(typist.upper)
+        assertEquals(listOf(TypingLayout.RUSSIAN), savedLayouts)
+    }
+
+    @Test fun overlappingRussianLettersOnTheVirtualKeyboardKeepBothLetters() {
+        start(TextFieldInfo(FieldKind.NONE))
+        tap("EN")
+        // 'б' (Alt+55) and 'о' (55) share a scan code in either order; 'ч' (Alt+71) before 'т' (75) must release Alt first.
+        down(0, key("б"))
+        down(1, key("о"))
+        up(0)
+        up(1)
+        down(0, key("о"))
+        down(1, key("б"))
+        up(0)
+        up(1)
+        down(0, key("ч"))
+        down(1, key("т"))
+        up(0)
+        up(1)
+
+        assertEquals(
+            listOf(
+                "56+", "55+", "55-", "56-", "55+", "55-",
+                "55+", "55-", "56+", "55+", "55-", "56-",
+                "56+", "71+", "71-", "56-", "75+", "75-",
+            ),
+            field.keys,
+        )
+    }
+
+    @Test fun anotherThumbResumesRussianTypingAfterACtrlChordWithoutAField() {
+        start(TextFieldInfo(FieldKind.NONE))
+        tap("EN")
+        tap("?123")
+        tap(key(KeyAct.StickyCtrl))
+        down(0, key("a"))
+        down(1, key("й"))
+        up(0)
+        up(1)
+
+        assertEquals(listOf("29+", "30+", "30-", "29-", "56+", "72+", "72-", "56-"), field.keys)
+    }
+
     @Test fun overlappingSpaceAndSymbolKeepsThePressedSymbol() {
         start()
         tap("?123")
@@ -262,13 +318,13 @@ class KeyTouchesTest {
     @Test fun gameHasEveryKeyAndFTurnsTheDigitsIntoFKeys() {
         game()
         val scans = layout.keys.mapNotNull { (it.act as? KeyAct.Code)?.scan }.toSet()
-        for (c in 'a'..'z') assertTrue("$c", Scan.of(c)!!.first in scans)
-        for (c in '0'..'9') assertTrue("$c", Scan.of(c)!!.first in scans)
+        for (c in 'a'..'z') assertTrue("$c", Scan.of(c)!!.scan in scans)
+        for (c in '0'..'9') assertTrue("$c", Scan.of(c)!!.scan in scans)
         for (k in listOf(Scan.ESC, Scan.TAB, Scan.SPACE, Scan.ENTER, Scan.BACKSPACE, Scan.LEFT, Scan.UP, Scan.DOWN, Scan.RIGHT)) assertTrue("$k", k in scans)
         for (k in listOf(Scan.SHIFT, Scan.CTRL, Scan.ALT, Scan.FN)) modifier(k)
         val withFn = KeyboardLayouts.of(KeyboardMode.GAME, TypePage.LETTERS, FieldKind.NONE, false, fn = true).keys.mapNotNull { (it.act as? KeyAct.Code)?.scan }
         assertTrue(withFn.containsAll(Scan.F))
-        assertTrue(Scan.of('1')!!.first !in withFn)
+        assertTrue(Scan.of('1')!!.scan !in withFn)
     }
 
     @Test fun gameKeysAreInsideTheScreenAndDontOverlap() {

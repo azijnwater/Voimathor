@@ -35,6 +35,7 @@ class KeyTouches(
         internal var done = false
         internal var timer: KeyTimer.Cancel? = null
         internal var release: (() -> Unit)? = null
+        internal var heldKey: Typist.HeldKey? = null
         internal var cursorX = 0f
 
         /** Which alternate is picked while a hold shows them; -1 while it doesn't. */
@@ -114,13 +115,37 @@ class KeyTouches(
     private fun startText(p: Press) {
         val text = (p.key.act as KeyAct.Text).text
         if (!typist.field.takesText) {
-            p.release = typist.hold(text)
-            p.done = p.release != null
+            val held = typist.hold(text) { scan, hasModifier ->
+                releaseConflictingTextHolds(p, scan, hasModifier)
+            }
+            p.heldKey = held
+            p.release = held?.let {
+                {
+                    it.release()
+                    p.heldKey = null
+                }
+            }
+            p.done = held != null
             return
         }
         if (p.key.alternates.isNotEmpty()) p.timer = timer.after(HOLD_MS) {
             p.alternate = 0
             onChange()
+        }
+    }
+
+    /**
+     * Releases any already-held virtual text key whose scan code or modifiers would collide with the next one.
+     * Distinct plain keys (such as W and D) stay held together.
+     */
+    private fun releaseConflictingTextHolds(except: Press, nextScan: Int, nextHasModifier: Boolean) {
+        for (other in presses.values) {
+            if (other === except) continue
+            val held = other.heldKey ?: continue
+            if (held.scan == nextScan || held.hasModifier || nextHasModifier) {
+                other.release?.invoke()
+                other.release = null
+            }
         }
     }
 
@@ -250,7 +275,13 @@ class KeyTouches(
     /** [now] is null when another finger landed: then only what is being typed ends. */
     private fun finish(p: Press, now: Long?) {
         if (p.key.act != KeyAct.Backspace || now != null) p.timer?.cancel()
-        if (p.done) return
+        if (p.done) {
+            if (now == null && p.heldKey?.hasModifier == true) {
+                p.release?.invoke()
+                p.release = null
+            }
+            return
+        }
         when (val act = p.key.act) {
             is KeyAct.Text -> typist.type(if (p.alternate >= 0) p.key.alternates[p.alternate] else act.text)
             KeyAct.Space -> if (!p.movesCursor) typist.space(now ?: lastTime)

@@ -26,6 +26,9 @@ enum class TypingLayout(val lettersLabel: String, val languageName: String, val 
     }
 }
 
+/** A character of the virtual keyboard: its Linux scan code and the modifiers it needs. */
+data class ScanKey(val scan: Int, val shift: Boolean = false, val alt: Boolean = false)
+
 /** Linux key codes, as the daemon's virtual keyboard sends them. */
 object Scan {
     const val ESC = 1
@@ -69,11 +72,27 @@ object Scan {
         '<' to ',', '>' to '.', '?' to '/',
     )
 
-    /** The key for [c] on a US keyboard and whether Shift goes with it; null when that keyboard has no such character. */
-    fun of(c: Char): Pair<Int, Boolean>? {
-        plain[c]?.let { return it to false }
-        letters[c.lowercaseChar()]?.let { return it to true }
-        return shifted[c]?.let { plain.getValue(it) to true }
+    /**
+     * The keypad keys whose key map `voima_panel_keyboard.h` fills with Cyrillic. The first 19 letters use them
+     * directly; the rest are on Alt, so the virtual keyboard needs no extra keys of its own (and avoids NUMPAD_ENTER).
+     */
+    private val cyrillicBase = "оеаинтсрвлкмдпуыьгз"
+    private val cyrillicAlt = "бчйхжшюцщэфъёя"
+    private val cyrillicScans = intArrayOf(
+        55, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+        80, 81, 82, 83, 121, 98, 117, 179, 180,
+    )
+    private val cyrillic: Map<Char, ScanKey> = buildMap {
+        cyrillicBase.forEachIndexed { i, c -> put(c, ScanKey(cyrillicScans[i])) }
+        cyrillicAlt.forEachIndexed { i, c -> put(c, ScanKey(cyrillicScans[i], alt = true)) }
+    }
+
+    /** The key for [c]: ASCII on a US keyboard, Cyrillic on the remapped keypad keys. Null when there is none. */
+    fun of(c: Char): ScanKey? {
+        plain[c]?.let { return ScanKey(it) }
+        letters[c.lowercaseChar()]?.let { return ScanKey(it, shift = true) }
+        shifted[c]?.let { return ScanKey(plain.getValue(it), shift = true) }
+        return cyrillic[c.lowercaseChar()]?.let { if (c.isUpperCase()) it.copy(shift = true) else it }
     }
 }
 
@@ -264,9 +283,7 @@ object KeyboardLayouts {
 
     private fun bottomRow(page: KeyAct.Page, label: String, kind: FieldKind, layout: TypingLayout): List<Key> {
         val first = at(page, label, 0f, 3, 1.5f, KeyRole.FUNCTION)
-        val language = if (kind == FieldKind.NONE) emptyList() else
-            listOf(at(KeyAct.SwitchLayout, layout.label, 2.5f, 3, 1f, KeyRole.FUNCTION))
-        val spaceStart = 2.5f + language.size
+        val language = at(KeyAct.SwitchLayout, layout.label, 2.5f, 3, 1f, KeyRole.FUNCTION)
         val dot = listOf("?", "!", ",", ":", ";", "-", "'", "\"")
         val web = when (kind) {
             FieldKind.EMAIL -> "@"
@@ -274,14 +291,14 @@ object KeyboardLayouts {
             else -> null
         }
         return if (web != null) {
-            listOf(first, text(web, 1.5f, 3)) + language + listOf(
-                at(KeyAct.Space, "", spaceStart, 3, 5.5f - spaceStart), text(".", 5.5f, 3, alternates = dot),
+            listOf(first, text(web, 1.5f, 3), language) + listOf(
+                at(KeyAct.Space, "", 3.5f, 3, 2f), text(".", 5.5f, 3, alternates = dot),
                 at(KeyAct.Text(".com"), ".com", 6.5f, 3, 1.5f, KeyRole.FUNCTION, alternates = listOf(".net", ".org", ".eu", ".nl", ".de")),
                 enter(8f, 2f),
             )
         } else {
-            listOf(first, text(",", 1.5f, 3, alternates = listOf("'", "\"", ";", ":", "(", ")"))) + language + listOf(
-                at(KeyAct.Space, "", spaceStart, 3, 7f - spaceStart),
+            listOf(first, text(",", 1.5f, 3, alternates = listOf("'", "\"", ";", ":", "(", ")")), language) + listOf(
+                at(KeyAct.Space, "", 3.5f, 3, 3.5f),
                 text(".", 7f, 3, alternates = dot), enter(8f, 2f),
             )
         }
@@ -309,7 +326,7 @@ object KeyboardLayouts {
         at(KeyAct.Page(TypePage.SYMBOLS), "?123", 0f, 2, 1.5f, KeyRole.FUNCTION) + row("[]<>©®™", 2, 1.5f) + backspace(8.5f, 2, 1.5f) +
         bottomRow(KeyAct.Page(TypePage.LETTERS), layout.lettersLabel, kind, layout)
 
-    private fun numbers(kind: FieldKind): List<Key> {
+    private fun numbers(kind: FieldKind, layout: TypingLayout): List<Key> {
         val w = 2.5f
         fun key(s: String, col: Int, row: Int) = text(s, col * w, row, w)
         val phone = kind == FieldKind.PHONE
@@ -320,7 +337,7 @@ object KeyboardLayouts {
             key("1", 0, 0) + key("2", 1, 0) + key("3", 2, 0) + backspace(3 * w, 0, w) +
             key("4", 0, 1) + key("5", 1, 1) + key("6", 2, 1) + signs(if (phone) "+" else if (date) "-/" else "-", 1) +
             key("7", 0, 2) + key("8", 1, 2) + key("9", 2, 2) + signs(if (phone) "*" else if (date) ":," else ",", 2) +
-            at(KeyAct.Page(TypePage.LETTERS), "abc", 0f, 3, w, KeyRole.FUNCTION) + key("0", 1, 3) + key(if (phone) "#" else ".", 2, 3) +
+            at(KeyAct.Page(TypePage.LETTERS), layout.lettersLabel, 0f, 3, w, KeyRole.FUNCTION) + key("0", 1, 3) + key(if (phone) "#" else ".", 2, 3) +
             enter(3 * w, w)
     }
 
@@ -338,7 +355,7 @@ object KeyboardLayouts {
         fun code(scan: Int, label: String, col: Float, row: Int, w: Float = 1f) = cell(KeyAct.Code(scan), label, col, row, w)
         fun icon(scan: Int, icon: KeyIcon, col: Float, row: Int, rows: Int = 1) = cell(KeyAct.Code(scan), "", col, row, icon = icon, rows = rows)
         fun chars(s: String, col: Float, row: Int) = s.mapIndexed { i, c ->
-            cell(KeyAct.Code(Scan.of(c)!!.first), c.uppercase(), col + i, row, role = KeyRole.KEY)
+            cell(KeyAct.Code(Scan.of(c)!!.scan), c.uppercase(), col + i, row, role = KeyRole.KEY)
         }
         fun modifier(scan: Int, label: String, col: Float, row: Int, w: Float) = cell(KeyAct.Modifier(scan), label, col, row, w)
 
@@ -378,19 +395,17 @@ object KeyboardLayouts {
         )
     }
 
-    fun type(page: TypePage, kind: FieldKind, suggest: Boolean, typingLayout: TypingLayout = TypingLayout.ENGLISH): KeyboardLayout {
-        val layout = if (kind == FieldKind.NONE) TypingLayout.ENGLISH else typingLayout
-        return KeyboardLayout(
+    fun type(page: TypePage, kind: FieldKind, suggest: Boolean, typingLayout: TypingLayout = TypingLayout.ENGLISH): KeyboardLayout =
+        KeyboardLayout(
             bar,
             when (page) {
-                TypePage.LETTERS -> letters(kind, suggest, layout)
-                TypePage.SYMBOLS -> symbols(kind, layout)
-                TypePage.MORE -> more(kind, layout)
-                TypePage.NUMBERS -> numbers(kind)
+                TypePage.LETTERS -> letters(kind, suggest, typingLayout)
+                TypePage.SYMBOLS -> symbols(kind, typingLayout)
+                TypePage.MORE -> more(kind, typingLayout)
+                TypePage.NUMBERS -> numbers(kind, typingLayout)
             },
             inRows = true,
         )
-    }
 
     /** [type] along the lower edge, [LOW_HEIGHT] high. */
     fun low(page: TypePage, kind: FieldKind, suggest: Boolean, typingLayout: TypingLayout = TypingLayout.ENGLISH): KeyboardLayout = KeyboardLayout(
