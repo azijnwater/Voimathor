@@ -9,11 +9,9 @@
 
 **Makes your AYN Thor feel less like Android, and more like a console. Looked after by one small seal.**
 
-Voimathor is built on [Better Dual Screen Assistant](https://github.com/stormpanda/better-dual-screen-assistant) by [stormpanda](https://github.com/stormpanda),
-[PULSE](https://github.com/keiretrogaming/pulse) by [keiretrogaming](https://github.com/keiretrogaming) and
-[SleepManager](https://github.com/Baggio94/SleepManager) by [Baggio94](https://github.com/Baggio94), and uses code from all three.
-[stormpanda](https://github.com/stormpanda) has given permission to use theirs.
-PULSE is a fork of [ClusterTune](https://github.com/AurelioB/ClusterTune) by [AurelioB](https://github.com/AurelioB), so Voimathor builds on their work too.
+Voimathor uses code from [Better Dual Screen Assistant](https://github.com/stormpanda/better-dual-screen-assistant) by stormpanda,
+[PULSE](https://github.com/keiretrogaming/pulse) by keiretrogaming, [SleepManager](https://github.com/Baggio94/SleepManager) by Baggio94
+and [ClusterTune](https://github.com/AurelioB/ClusterTune) by AurelioB. [Read more](#where-voimathor-comes-from)
 
 [![Latest release](https://img.shields.io/github/v/release/azijnwater/Voimathor?label=release&labelColor=182233&color=2F74D8)](https://github.com/azijnwater/Voimathor/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-2F74D8?labelColor=182233)](LICENSE)
