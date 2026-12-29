@@ -8,6 +8,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.ui.platform.LocalContext
 import fi.voima.thor.R
@@ -20,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import fi.voima.thor.panel.keyboard.TypingLayout
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.StartPage
 import fi.voima.thor.ui.components.ChoiceRow
@@ -27,6 +29,7 @@ import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.advanced
+import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.screens.changeTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -92,6 +95,15 @@ internal fun ButtonSections(panel: PanelSettings, s: PanelSettingsSnapshot, layo
             enabled = controlsEnabled,
             icon = Icons.Rounded.Keyboard,
         ) { v -> panel.write { keyboardForTextFields = v } }
+        ChoiceRow(
+            str(R.string.keyboard_language),
+            options = listOf(null) + TypingLayout.entries,
+            selected = s.typingLayout,
+            optionLabel = { it?.languageName ?: str(R.string.follow_system) },
+            icon = Icons.Rounded.Language,
+            inline = false,
+            columns = if (compactWidth()) 1 else 2,
+        ) { panel.write { prefs.typingLayout = it } }
     }
 
     Section(str(R.string.opening)) {

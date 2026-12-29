@@ -3,6 +3,7 @@ package fi.voima.thor.panel.keyboard
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.app.KeyguardManager
+import android.app.LocaleManager
 import android.content.Context
 import android.database.ContentObserver
 import android.hardware.display.DisplayManager
@@ -189,7 +190,11 @@ class KeyboardHost(
         override fun key(scan: Int, down: Boolean) = send(KeyboardRecord.KEY, scan, if (down) 1 else 0)
     }
 
-    private val typist: Typist = Typist(sink) {
+    private val typist: Typist = Typist(
+        sink,
+        initialLayout = preferredTypingLayout(),
+        onLayoutChange = { runtime.prefs.typingLayout = it },
+    ) {
         shownKeys?.refresh()
         askForWords()
     }
@@ -263,6 +268,7 @@ class KeyboardHost(
     private fun open(mode: KeyboardMode, player: Boolean): Boolean {
         val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Thor.BOTTOM_DISPLAY) ?: return false
         lowKeys?.let(::onKeysGone)
+        refreshTypingLayout()
         Words.recheck()
         val on = context.applicationContext.createDisplayContext(display)
         val wm = on.getSystemService(WindowManager::class.java) ?: return false
@@ -488,6 +494,7 @@ class KeyboardHost(
             main.postDelayed(fieldGone, FIELD_GONE_MS)
             return
         }
+        refreshTypingLayout()
         val field = TextFields.of(info)
         cursor = info.initialSelEnd
         selecting = info.initialSelStart != info.initialSelEnd
@@ -532,11 +539,26 @@ class KeyboardHost(
         if (expectedCursors.size > EXPECTED_LIMIT) expectedCursors.removeFirst()
     }
 
+    private fun preferredTypingLayout(): TypingLayout {
+        runtime.prefs.typingLayout?.let { return it }
+        val locales = context.getSystemService(LocaleManager::class.java)?.systemLocales ?: return TypingLayout.ENGLISH
+        return TypingLayout.fromSystemLocales(List(locales.size()) { locales[it] })
+    }
+
+    internal fun refreshTypingLayout() = typist.useLayout(preferredTypingLayout())
+
     private fun askForWords() {
         if (shownKeys?.mode != KeyboardMode.TYPE || !typist.field.suggest) return
+        val layout = typist.typingLayout
+        suggester?.takeUnless { it.layout == layout }?.let {
+            it.close()
+            suggester = null
+        }
         val word = typist.word
         if (word.isEmpty() && suggester == null) return
-        val s = suggester ?: Suggester(context) { w, words -> if (shownKeys != null) typist.suggest(w, words) }.also { suggester = it }
+        val s = suggester ?: Suggester(context, layout) { w, words ->
+            if (shownKeys != null && typist.typingLayout == layout) typist.suggest(w, words)
+        }.also { suggester = it }
         s.ask(word)
     }
 

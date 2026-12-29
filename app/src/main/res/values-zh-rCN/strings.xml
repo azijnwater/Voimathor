@@ -544,6 +544,7 @@
     <string name="keyboard">键盘</string>
     <string name="keyboard_and_touchpad">键盘和触控板</string>
     <string name="keyboard_game">游戏</string>
+    <string name="keyboard_language">输入语言</string>
     <string name="keyboard_needs_both_screens">键盘需要两块屏幕都开启</string>
     <string name="keyboard_tile">键盘磁贴</string>
     <string name="keyboard_touchpad">触控板</string>

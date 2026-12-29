@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.core.ShortcutPick
 import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.panel.keyboard.TypingLayout
 import fi.voima.thor.panel.model.TileOrderState
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.panel.theme.CustomThemeColors
@@ -46,6 +47,7 @@ data class PanelSettingsSnapshot(
     val homeAppTop: String? = null,
     val homeAppBottom: String? = null,
     val keyboardForTextFields: Boolean,
+    val typingLayout: TypingLayout? = null,
     val showEditButton: Boolean,
     val showTasksButton: Boolean,
     val showNetworkSpeed: Boolean = true,
@@ -113,6 +115,7 @@ class PanelSettings(context: Context) {
         homeAppTop = runtime.homeAppTop,
         homeAppBottom = runtime.homeAppBottom,
         keyboardForTextFields = runtime.keyboardForTextFields,
+        typingLayout = runtime.prefs.typingLayout,
         showEditButton = runtime.showEditButton,
         showTasksButton = runtime.showTasksButton,
         showNetworkSpeed = runtime.showNetworkSpeed,

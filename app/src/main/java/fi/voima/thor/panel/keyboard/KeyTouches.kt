@@ -73,12 +73,18 @@ class KeyTouches(
     /** The digits are F keys now. */
     val fn: Boolean get() = isHeld(KeyAct.Modifier(Scan.FN))
 
-    fun down(id: Int, key: Key, x: Float, now: Long) {
+    fun down(id: Int, key: Key, x: Float, now: Long, keyAfterLayoutChange: () -> Key? = { key }) {
+        val typingLayout = typist.typingLayout
+        val letterLayout = typist.letterLayout
         // The next finger is down before the last one lifted: that one's letter comes first.
         presses.values.forEach(::finish)
-        val p = Press(key, x)
+        // A language switch or Ctrl chord can change which letter is now under this thumb.
+        val target = if (typingLayout != typist.typingLayout || letterLayout != typist.letterLayout) {
+            keyAfterLayoutChange() ?: return
+        } else key
+        val p = Press(target, x)
         presses[id] = p
-        when (val act = key.act) {
+        when (val act = target.act) {
             is KeyAct.Text -> startText(p)
             is KeyAct.Code, is KeyAct.Mouse -> {
                 withModifiers()
@@ -100,7 +106,7 @@ class KeyTouches(
             KeyAct.StickyCtrl -> typist.toggleCtrl()
             is KeyAct.Page -> typist.show(act.page)
             is KeyAct.Mode -> actions.mode(act.mode)
-            KeyAct.Space, KeyAct.Enter, KeyAct.Close, is KeyAct.Suggestion -> Unit
+            KeyAct.Space, KeyAct.SwitchLayout, KeyAct.Enter, KeyAct.Close, is KeyAct.Suggestion -> Unit
         }
         onChange()
     }
@@ -248,6 +254,7 @@ class KeyTouches(
         when (val act = p.key.act) {
             is KeyAct.Text -> typist.type(if (p.alternate >= 0) p.key.alternates[p.alternate] else act.text)
             KeyAct.Space -> if (!p.movesCursor) typist.space(now ?: lastTime)
+            KeyAct.SwitchLayout -> typist.switchLayout()
             KeyAct.Enter -> if (now != null) typist.enter() else return
             KeyAct.Close -> if (now != null) actions.close() else return
             is KeyAct.Suggestion -> if (now != null) typist.pick(act.index) else return

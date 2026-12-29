@@ -464,7 +464,9 @@ OLED with its custom accent kept. Unknown ids fall back to Stock dark.
 - The letters get the height. The pressed key shows above the thumb, and Enter says what it does.
 - Game shows every key at once, all letters alike. A modifier that is down is the accent; one that stays down also has a line
   under its name, like caps lock in Type.
-- Settings: one toggle, Bottom screen > Keyboard > Use it for every text field.
+- Bottom screen > Keyboard has **Use this keyboard in every app** and **Typing language**. Follow system uses the
+  first supported language in Android's list. English and Русский are also available directly.
+- When typing in a text field, tap EN or RU beside Space to change the typing language and remember the choice.
 
 ### Dialogs
 

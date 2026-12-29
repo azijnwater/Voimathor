@@ -11,10 +11,18 @@ import android.view.textservice.TextServicesManager
  * Word suggestions from the spell checker the player has switched on in Android, which runs on the Thor. It gets the
  * word being typed and nothing else, and only from fields that allow suggestions.
  */
-internal class Suggester(context: Context, private val onWords: (word: String, words: List<String>) -> Unit) :
-    SpellCheckerSession.SpellCheckerSessionListener {
+internal class Suggester(
+    context: Context,
+    val layout: TypingLayout,
+    private val onWords: (word: String, words: List<String>) -> Unit,
+) : SpellCheckerSession.SpellCheckerSessionListener {
     private val session: SpellCheckerSession? = runCatching {
-        context.getSystemService(TextServicesManager::class.java)?.newSpellCheckerSession(null, null, this, true)
+        val manager = context.getSystemService(TextServicesManager::class.java)
+        if (layout == TypingLayout.ENGLISH) {
+            manager?.newSpellCheckerSession(null, null, this, true)
+        } else {
+            manager?.takeIf { it.isSpellCheckerEnabled }?.newSpellCheckerSession(null, layout.locale, this, false)
+        }
     }.getOrNull()
     private var asked = ""
     private var number = 0

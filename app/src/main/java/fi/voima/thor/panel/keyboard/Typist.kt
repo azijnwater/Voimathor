@@ -46,7 +46,12 @@ enum class ShiftState { OFF, ONCE, CAPS }
  * What typing means: capitals, pages, double space, picking a word. It keeps the last few words before the
  * cursor in memory for that, never those of a password, and drops them with the field.
  */
-class Typist(private val sink: TypingSink, private val onChange: () -> Unit = {}) {
+class Typist(
+    private val sink: TypingSink,
+    initialLayout: TypingLayout = TypingLayout.ENGLISH,
+    private val onLayoutChange: (TypingLayout) -> Unit = {},
+    private val onChange: () -> Unit = {},
+) {
     var field = TextFieldInfo()
         private set
     var page = TypePage.LETTERS
@@ -57,6 +62,11 @@ class Typist(private val sink: TypingSink, private val onChange: () -> Unit = {}
         private set
     var suggestions: List<String> = emptyList()
         private set
+    var typingLayout = initialLayout
+        private set
+
+    /** Ctrl combinations use the labels of the virtual keyboard's keys. */
+    val letterLayout: TypingLayout get() = if (ctrl) TypingLayout.ENGLISH else typingLayout
 
     /** What was typed and what the player picked for it. Backspace right after that gives the typed word back. */
     private var undo: Pair<String, String>? = null
@@ -101,6 +111,26 @@ class Typist(private val sink: TypingSink, private val onChange: () -> Unit = {}
 
     fun show(page: TypePage) {
         this.page = page
+        onChange()
+    }
+
+    fun switchLayout() {
+        val next = when (typingLayout) {
+            TypingLayout.ENGLISH -> TypingLayout.RUSSIAN
+            TypingLayout.RUSSIAN -> TypingLayout.ENGLISH
+        }
+        page = TypePage.LETTERS
+        useLayout(next)
+        onLayoutChange(next)
+    }
+
+    fun useLayout(layout: TypingLayout) {
+        if (typingLayout == layout) return
+        typingLayout = layout
+        ctrl = false
+        undo = null
+        lastSpaceAt = NEVER
+        clearSuggestions()
         onChange()
     }
 

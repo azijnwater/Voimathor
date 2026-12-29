@@ -3,6 +3,7 @@ package fi.voima.thor.panel.controls
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.UserManager
+import fi.voima.thor.panel.keyboard.TypingLayout
 import fi.voima.thor.panel.model.TileOrder
 import fi.voima.thor.panel.theme.CustomThemeColors
 import fi.voima.thor.panel.theme.PanelFont
@@ -176,6 +177,11 @@ class PanelPrefs(
     }
 
     // --- Typed accessors for Thor hardware / panel control state ---
+
+    /** Null follows the Android system languages. */
+    var typingLayout: TypingLayout?
+        get() = TypingLayout.fromId(getString(KEY_LAST_TYPING_LAYOUT))
+        set(value) = putString(KEY_LAST_TYPING_LAYOUT, value?.id)
 
     var dualBrightnessActive: Boolean
         get() = getBoolean(KEY_DUAL_BRIGHTNESS_ACTIVE, false)
@@ -460,6 +466,7 @@ class PanelPrefs(
         const val KEY_HOME_APP_TOP = "home_app_top"
         const val KEY_HOME_APP_BOTTOM = "home_app_bottom"
         const val KEY_KEYBOARD_FOR_TEXT_FIELDS = "keyboard_for_text_fields"
+        const val KEY_LAST_TYPING_LAYOUT = "last_typing_layout"
         const val KEY_SHOW_EDIT_BUTTON = "show_edit_button"
         const val KEY_SHOW_TASKS_BUTTON = "show_tasks_button"
         const val KEY_SHOW_NETWORK_SPEED = "show_network_speed"

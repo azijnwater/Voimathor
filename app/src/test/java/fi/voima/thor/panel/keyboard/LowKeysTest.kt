@@ -12,15 +12,26 @@ class LowKeysTest {
     private val pages = TypePage.entries.flatMap { page -> FieldKind.entries.map { page to it } }
 
     @Test fun everyKeyFitsAndIsFoundWhereItIsDrawn() {
-        for ((page, kind) in pages) {
-            val low = KeyboardLayouts.low(page, kind, suggest = false)
-            assertEquals(KeyboardLayouts.type(page, kind, false).keys.map { it.act }, low.keys.map { it.act })
+        for ((page, kind) in pages) for (layout in TypingLayout.entries) {
+            val low = KeyboardLayouts.low(page, kind, suggest = false, typingLayout = layout)
+            assertEquals(KeyboardLayouts.type(page, kind, false, layout).keys.map { it.act }, low.keys.map { it.act })
             for (k in low.keys) {
                 assertTrue("$page $k", k.y >= 0f && k.bottom <= KeyboardLayouts.LOW_HEIGHT)
                 assertEquals(k, low.keyAt(k.centerX, k.y + k.h / 2))
                 assertEquals("its upper edge", k, low.keyAt(k.centerX, k.y + 1f))
             }
         }
+    }
+
+    @Test fun russianLayoutHasEveryLetterAndKeepsScanCodeInputInEnglish() {
+        val russian = KeyboardLayouts.low(TypePage.LETTERS, FieldKind.TEXT, false, TypingLayout.RUSSIAN)
+        val letters = russian.keys.filter { it.isLetter }.map { it.label.single() }.sorted()
+        assertEquals((('а'..'я').toList() + 'ё').sorted(), letters)
+        assertEquals("RU", russian.keys.single { it.act == KeyAct.SwitchLayout }.label)
+
+        val virtual = KeyboardLayouts.type(TypePage.LETTERS, FieldKind.NONE, false, TypingLayout.RUSSIAN)
+        assertTrue(virtual.keys.none { it.act == KeyAct.SwitchLayout })
+        assertTrue(virtual.keys.any { it.act == KeyAct.Text("q") })
     }
 
     @Test fun aLetterShowsItsDigitOnlyWithoutADigitRow() {

@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class TypistTest {
     private val out = StringBuilder()
@@ -21,6 +22,21 @@ class TypistTest {
     private val sentences = TextFieldInfo(FieldKind.TEXT, capSentences = true, suggest = true)
 
     private fun write(s: String, gap: Long = 1_000) = s.forEach { now += gap; if (it == ' ') typist.space(now) else typist.type(it.toString()) }
+
+    @Test fun followsTheFirstSupportedSystemLanguage() {
+        val russian = Locale.forLanguageTag("ru-RU")
+        assertEquals(TypingLayout.RUSSIAN, TypingLayout.fromSystemLocales(listOf(Locale.FRENCH, russian, Locale.US)))
+        assertEquals(TypingLayout.ENGLISH, TypingLayout.fromSystemLocales(listOf(Locale.US, russian)))
+        assertEquals(TypingLayout.ENGLISH, TypingLayout.fromSystemLocales(listOf(Locale.FRENCH)))
+    }
+
+    @Test fun refreshesTheLayoutWithoutChangingTheFieldsPage() {
+        typist.start(TextFieldInfo(FieldKind.NUMBER), "")
+        typist.useLayout(TypingLayout.RUSSIAN)
+
+        assertEquals(TypingLayout.RUSSIAN, typist.letterLayout)
+        assertEquals(TypePage.NUMBERS, typist.page)
+    }
 
     @Test fun aSentenceStartsWithACapital() {
         typist.start(sentences, "")

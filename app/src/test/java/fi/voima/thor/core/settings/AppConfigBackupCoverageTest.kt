@@ -188,6 +188,7 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_HOME_APP_TOP to "com.example.frontend",
         PanelPrefs.KEY_HOME_APP_BOTTOM to "com.example.notes",
         PanelPrefs.KEY_KEYBOARD_FOR_TEXT_FIELDS to true,
+        PanelPrefs.KEY_LAST_TYPING_LAYOUT to "ru",
         PanelPrefs.KEY_SHOW_EDIT_BUTTON to false,
         PanelPrefs.KEY_SHOW_TASKS_BUTTON to false,
         PanelPrefs.KEY_SHOW_NETWORK_SPEED to false,

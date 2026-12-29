@@ -16,6 +16,7 @@ import fi.voima.thor.lights.Rgb
 import fi.voima.thor.lights.Speed
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.controls.PanelPrefs
+import fi.voima.thor.panel.keyboard.TypingLayout
 import fi.voima.thor.panel.media.MediaAccess
 import fi.voima.thor.panel.ui.PanelWallpaper
 import fi.voima.thor.panel.ui.WallpaperPreset
@@ -338,6 +339,7 @@ object AppConfigBackup {
             put("homeAppTop", runtime.homeAppTop.orEmpty())
             put("homeAppBottom", runtime.homeAppBottom.orEmpty())
             put("keyboardForTextFields", runtime.keyboardForTextFields)
+            put("typingLanguage", prefs.typingLayout?.id.orEmpty())
             put("showEditButton", runtime.showEditButton)
             put("showTasksButton", runtime.showTasksButton)
             put("fanMenu", JSONArray(runtime.fanMenu.sorted()))
@@ -493,6 +495,8 @@ object AppConfigBackup {
         val homeAppTop: String?,
         val homeAppBottom: String?,
         val keyboardForTextFields: Boolean?,
+        /** Empty follows the system; null keeps the current choice when restoring older backups. */
+        val typingLanguage: String?,
         val showEditButton: Boolean,
         val showTasksButton: Boolean,
         /** Null in a backup from before it existed: the choice on this Thor stays. */
@@ -636,6 +640,7 @@ object AppConfigBackup {
             homeAppTop = if (o.has("homeAppTop")) o.getString("homeAppTop") else null,
             homeAppBottom = if (o.has("homeAppBottom")) o.getString("homeAppBottom") else null,
             keyboardForTextFields = if (o.has("keyboardForTextFields")) o.getBoolean("keyboardForTextFields") else null,
+            typingLanguage = if (o.has("typingLanguage")) o.getString("typingLanguage") else null,
             showEditButton = o.optBoolean("showEditButton", true),
             showTasksButton = o.optBoolean("showTasksButton", true),
             fanMenu = o.optJSONArray("fanMenu")?.let { a -> (0 until a.length()).mapTo(mutableSetOf()) { a.getInt(it) } },
@@ -839,6 +844,7 @@ object AppConfigBackup {
         p.homeAppTop?.let { runtime.homeAppTop = it.ifBlank { null } }
         p.homeAppBottom?.let { runtime.homeAppBottom = it.ifBlank { null } }
         p.keyboardForTextFields?.let { runtime.keyboardForTextFields = it }
+        p.typingLanguage?.let { prefs.typingLayout = TypingLayout.fromId(it) }
         runtime.showEditButton = p.showEditButton
         runtime.showTasksButton = p.showTasksButton
         p.fanMenu?.let { runtime.fanMenu = it }

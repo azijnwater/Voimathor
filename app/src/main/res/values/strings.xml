@@ -546,6 +546,7 @@
     <string name="keyboard">Keyboard</string>
     <string name="keyboard_and_touchpad">Keyboard and touchpad</string>
     <string name="keyboard_game">Game</string>
+    <string name="keyboard_language">Typing language</string>
     <string name="keyboard_needs_both_screens">The keyboard needs both screens on</string>
     <string name="keyboard_tile">Keyboard tile</string>
     <string name="keyboard_touchpad">Touchpad</string>
