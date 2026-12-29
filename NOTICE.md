@@ -45,6 +45,7 @@ Voimathor started as a personal app that combined the code of
 [Better Dual Screen Assistant](https://github.com/stormpanda/better-dual-screen-assistant) by [stormpanda](https://github.com/stormpanda),
 [PULSE](https://github.com/keiretrogaming/pulse) by [keiretrogaming](https://github.com/keiretrogaming) and
 [SleepManager](https://github.com/Baggio94/SleepManager) by [Baggio94](https://github.com/Baggio94), and it uses code from all three.
+PULSE is a fork of [ClusterTune](https://github.com/AurelioB/ClusterTune) by [AurelioB](https://github.com/AurelioB), so Voimathor builds on their work too.
 Much of it has been rewritten since, but the rewrite was based on their code. stormpanda has given permission to use the
 code from Better Dual Screen Assistant. An earlier version of this file said Voimathor contained none of their code. That
 was wrong.

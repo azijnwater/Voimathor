@@ -13,6 +13,7 @@ Voimathor is built on [Better Dual Screen Assistant](https://github.com/stormpan
 [PULSE](https://github.com/keiretrogaming/pulse) by [keiretrogaming](https://github.com/keiretrogaming) and
 [SleepManager](https://github.com/Baggio94/SleepManager) by [Baggio94](https://github.com/Baggio94), and uses code from all three.
 [stormpanda](https://github.com/stormpanda) has given permission to use theirs.
+PULSE is a fork of [ClusterTune](https://github.com/AurelioB/ClusterTune) by [AurelioB](https://github.com/AurelioB), so Voimathor builds on their work too.
 
 [![Latest release](https://img.shields.io/github/v/release/azijnwater/Voimathor?label=release&labelColor=182233&color=2F74D8)](https://github.com/azijnwater/Voimathor/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-2F74D8?labelColor=182233)](LICENSE)
@@ -258,10 +259,11 @@ you'd like to help with code.
 
 ## Where Voimathor comes from
 
-Voimathor started as a personal app that combined the code of three others:
+Voimathor started as a personal app that combined the code of other apps:
 
 - [Better Dual Screen Assistant](https://github.com/stormpanda/better-dual-screen-assistant) by stormpanda: the bottom-screen panel
 - [PULSE](https://github.com/keiretrogaming/pulse) by keiretrogaming: power, fan and per-game control
+- [ClusterTune](https://github.com/AurelioB/ClusterTune) by AurelioB: the app PULSE was forked from
 - [SleepManager](https://github.com/Baggio94/SleepManager) by Baggio94: what happens while the screen is off
 
 Much of it has been rewritten since, but the rewrite was based on their code, and parts of it are still in Voimathor, most
