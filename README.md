@@ -9,7 +9,7 @@
 
 **Makes your AYN Thor feel less like Android, and more like a console. Looked after by one small seal.**
 
-Voimathor uses code from [Better Dual Screen Assistant](https://github.com/stormpanda/better-dual-screen-assistant) by stormpanda,
+Voimathor is built on [Better Dual Screen Assistant](https://github.com/stormpanda/better-dual-screen-assistant) by stormpanda,
 [PULSE](https://github.com/keiretrogaming/pulse) by keiretrogaming, [SleepManager](https://github.com/Baggio94/SleepManager) by Baggio94
 and [ClusterTune](https://github.com/AurelioB/ClusterTune) by AurelioB. [Read more](#where-voimathor-comes-from)
 
