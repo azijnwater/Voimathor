@@ -137,18 +137,40 @@ def channels(rows):
     return releases[stable], newer
 
 
+TEST_TARGETS = (
+    ("lite", "thor-lite", "Thor Lite", "Lite test"),
+    ("duo", "retroid-duo", "Retroid Pocket Duo", "Duo test"),
+)
+
+
 def lite(rows, language=ENGLISH):
-    """The newest Thor Lite test. It has a tag of its own, so it never counts as Stable or Nightly."""
-    found = [row for row in rows if not row["draft"] and row["published_at"] and re.fullmatch(r"lite-\d+\.\d+\.\d+", row["tag_name"])]
-    summary = language.text("Power modes and the fan stay with AYN.")
-    if not found:
-        # For the minute between publishing the site and its Lite release, so it promises nothing.
+    """The newest experimental test builds (Thor Lite and Retroid Pocket Duo). Each has its own tag prefix."""
+    blocks = []
+    for prefix, suffix, device, button in TEST_TARGETS:
+        found = [
+            row for row in rows
+            if not row["draft"] and row["published_at"] and re.fullmatch(rf"{prefix}-\d+\.\d+\.\d+", row["tag_name"])
+        ]
+        if not found:
+            continue
+        row = max(found, key=lambda r: tuple(map(int, r["tag_name"][len(prefix) + 1:].split("."))))
+        version = row["tag_name"][len(prefix) + 1:]
+        tag = row["tag_name"]
+        apk = f"Voimathor-{version}-{suffix}.apk"
+        if not any(a["name"] == apk and a["state"] == "uploaded" for a in row["assets"]):
+            raise ValueError(f"{tag} has no uploaded {apk}")
+        label = language.text("Download {name}", name=language.text(button))
+        blocks.append(f'''
+          <div class="test-build">
+            <h4>{escape(device)}</h4>
+            <p class="stamp">{version} · {date(row, language)}</p>
+            <a class="download" href="{BASE}/download/{tag}/{apk}"><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>{label}</a>
+            <a class="notes" href="{BASE}/tag/{tag}">{language.text("Release notes")}</a>
+          </div>''')
+    if not blocks:
         return f'''
-        <p>{summary}</p>
         <a class="download" href="{BASE}">{language.text("See every release")}</a>'''
-    row = max(found, key=lambda r: tuple(map(int, r["tag_name"][5:].split("."))))
-    version = row["tag_name"][5:]
-    return download(row, version, f"Voimathor-{version}-thor-lite.apk", language.text("Lite test"), escape(summary), language)
+    return f'<div class="test-builds">{"".join(blocks)}\n        </div>'
 
 
 def date(row, language=ENGLISH):
