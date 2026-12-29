@@ -63,7 +63,7 @@ import kotlin.system.exitProcess
  */
 object PanelWorkerMain {
     private const val TAG = "PanelWorkerMain"
-    private const val APP_PACKAGE = "fi.voima.thor"
+    private const val APP_PACKAGE = fi.voima.thor.BuildConfig.APPLICATION_ID
     private const val IDLE_TIMEOUT_MS = 30_000L
     /** A worker whose client never registered (late or rejected handoff) exits after this. */
     private const val REGISTRATION_TIMEOUT_MS = 10_000L

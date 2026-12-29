@@ -184,6 +184,10 @@ class ThorPanelService : Service() {
         }
     }
 
+    private var thorOsButton: ThorOsButtonWatcher? = null
+    private var thorOsPower: ThorOsPowerControls? = null
+    private var thorOsLights: ThorOsLights? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -400,6 +404,21 @@ class ThorPanelService : Service() {
             }
         }
         restoreOverlay = OverlayMemory.takeRestore(applicationContext)
+        if (Thor.isLineageThor) {
+            thorOsLights = ThorOsLights(serviceScope).also { it.start() }
+            thorOsPower = ThorOsPowerControls(serviceScope) {
+                mainHandler.post { runtime.emitToast(str(R.string.couldnt_change_performance_mode)) }
+            }.also { it.start() }
+            thorOsButton = ThorOsButtonWatcher {
+                mainHandler.post {
+                    val power = getSystemService(PowerManager::class.java)
+                    val keyguard = getSystemService(android.app.KeyguardManager::class.java)
+                    if (isRunning && power?.isInteractive == true && keyguard?.isKeyguardLocked != true) {
+                        pressPanel(SystemClock.elapsedRealtime())
+                    }
+                }
+            }.also { it.start(serviceScope) }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -459,6 +478,12 @@ class ThorPanelService : Service() {
     }
 
     override fun onDestroy() {
+        thorOsButton?.stop()
+        thorOsButton = null
+        thorOsPower?.stop()
+        thorOsPower = null
+        thorOsLights?.stop()
+        thorOsLights = null
         isRunning = false
         mainHandler.removeCallbacks(buttonWait)
         mainHandler.removeCallbacks(holdDue)
@@ -1105,6 +1130,7 @@ class ThorPanelService : Service() {
                     }
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    if (intent.action == Intent.ACTION_SCREEN_ON) thorOsButton?.screenOn()
                     blankingHost.onScreenOn()
                     keyboard?.reconcile()
                     runtime.prefs.writeAsync {

@@ -274,7 +274,7 @@ internal class RecentTasks(private val system: TaskSystem) {
         private const val SOON_MS = 700L
         private const val NO_DISPLAY = -1
         private val SCREENS = setOf(Thor.TOP_DISPLAY, Thor.BOTTOM_DISPLAY)
-        const val OWN = "fi.voima.thor"
+        const val OWN = fi.voima.thor.BuildConfig.APPLICATION_ID
         private val NEVER = setOf(
             "android",
             "com.android.systemui",

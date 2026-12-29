@@ -88,6 +88,18 @@ data class DeviceProfile(
             hardware = HardwareRules(),
         )
 
+        /** ThorOS exposes the lower screen as display 1. Leave vendor hardware and button ownership alone. */
+        val LINEAGE = THOR.copy(
+            bottomDisplay = 1,
+            cpuZone = null,
+            hasFanReading = false,
+            proveRoot = true,
+            features = setOf(Feature.KEYBOARD, Feature.RECENTS, Feature.CAPTURE, Feature.SOUND, Feature.SHORTCUTS, Feature.REFRESH_RATE),
+            hardware = HardwareRules.NOTHING,
+            vendorKeys = emptySet(),
+            missingParts = setOf(PanelPart.FAN),
+        )
+
         /** The Lite numbers its zones and ports differently; power, fan and charging stay with AYN's firmware. */
         val LITE = THOR.copy(
             topPort = 129,

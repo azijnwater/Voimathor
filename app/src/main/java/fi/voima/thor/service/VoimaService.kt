@@ -58,7 +58,7 @@ object VoimaService {
         if (onboardingDone) {
             VoimaPower.start(context)
             Updater.get(context).start()
-            if (settings.stopWifiDebugLog) {
+            if (!Thor.isLineageThor && settings.stopWifiDebugLog) {
                 wifiLogStopper.run(
                     launch = { body -> Thread(body, "voima-cnss-stop").apply { isDaemon = true }.start() },
                     action = { WifiDebugLog.applyWithRetries({ VoimaCore.get(context).settings.value.stopWifiDebugLog }) },

@@ -19,13 +19,14 @@ class VendorFirmware(
     private val exists: (String) -> Boolean = { File(it).exists() },
     private val read: (String) -> String?,
 ) {
-    private val profile = DeviceProfile.of(model)
+    private val profile = if (model == ThorModel.THOR && Thor.isLineageThor) DeviceProfile.LINEAGE else DeviceProfile.of(model)
 
     /** The display driver makes this file, so not every Thor's firmware has it. */
     private val hasUltraBlack by lazy { exists(ThorSystemControls.NODE_ULTRA_BLACK) }
 
     /** True for every key off the Lite, and for every key that isn't AYN's. */
     fun has(key: String): Boolean = when {
+        Thor.isLineageThor && key in setOf(PowerPlans.PERF_MODE, FanPlans.KEY_MODE, ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE) -> true
         key !in KEYS -> true
         model != null && !HardwareGate.mayWrite(key, profile.hardware) -> false
         profile.vendorKeys != null -> key in profile.vendorKeys && read(key)?.trim()?.let { sameShape(key, it) } == true
@@ -43,7 +44,8 @@ class VendorFirmware(
 
     /** Whether the panel can offer [tile] here. */
     fun offers(tile: PanelTile): Boolean =
-        if (profile.tiles?.contains(tile) == false) false
+        if (Thor.isLineageThor && tile == PanelTile.AMBIENT_LIGHT) true
+        else if (profile.tiles?.contains(tile) == false) false
         else if (tile == PanelTile.ULTRA_BLACK) hasUltraBlack else TILE_KEYS[tile]?.all(::has) ?: true
 
     private fun sameShape(key: String, value: String): Boolean = when (key) {

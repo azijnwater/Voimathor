@@ -2,7 +2,7 @@
     <string name="a_button_or_a_combination">A button or a combination</string>
     <string name="android_settings">Android settings</string>
     <string name="another_bottom_screen_app_is_installed_let">Another bottom-screen app is installed. Let only one of them use the AYN button.</string>
-    <string name="app_name" translatable="false">Voimathor</string>
+    <string name="app_name" translatable="false">Voimathor ThorOS</string>
     <string name="a_charge_limit_isnt_available_voimathor">A charge limit isn\'t available: Voimathor couldn\'t find this Thor\'s charging switch.</string>
     <string name="a_custom_look">a custom look</string>
     <string name="a_games_own_settings_apply_until_it_closes">A game\'s own settings apply until it closes.</string>

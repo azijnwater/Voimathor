@@ -151,7 +151,7 @@
         <!-- Receives the UID 0 Java worker binder via ContentProvider.call. -->
         <provider
             android:name=".panel.root.PanelBinderProvider"
-            android:authorities="fi.voima.thor.panel.privileged"
+            android:authorities="${applicationId}.panel.privileged"
             android:exported="true"
             android:permission="android.permission.INTERNAL_SYSTEM_WINDOW"
             android:directBootAware="true" />

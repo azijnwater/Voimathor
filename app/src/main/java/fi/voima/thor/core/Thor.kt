@@ -45,7 +45,12 @@ object Thor {
     }
 
     /** This device, or null when it isn't the Thor this build is for. */
-    fun model(): ThorModel? = modelOf(Build.MODEL, Build.SOC_MODEL).takeIf { it == builtFor }
+    // ThorOS reports "Thor" and assigns the secondary screen display ID 1.
+    val isLineageThor: Boolean
+        get() = Build.MODEL == "Thor" && Build.SOC_MODEL == ThorModel.THOR.soc && Build.DEVICE == "odin2thor"
+
+    fun model(): ThorModel? = (if (isLineageThor) ThorModel.THOR else modelOf(Build.MODEL, Build.SOC_MODEL))
+        .takeIf { it == builtFor }
 
     /** This device is the Thor this build is for. Nothing in Voimathor starts until it is. */
     fun supported(): Boolean = model() != null
@@ -58,7 +63,7 @@ object Thor {
     fun underTest(): Boolean = isDuo() || isLite()
 
     /** What this device has and what may be done to it. */
-    val profile: DeviceProfile get() = DeviceProfile.of(model())
+    val profile: DeviceProfile get() = if (isLineageThor && model() == ThorModel.THOR) DeviceProfile.LINEAGE else DeviceProfile.of(model())
 
     /** Says nothing about whether there is a build for this device: that is [supported]. */
     fun has(feature: Feature): Boolean = profile.has(feature)

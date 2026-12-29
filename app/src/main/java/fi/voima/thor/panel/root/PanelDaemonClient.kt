@@ -68,7 +68,7 @@ private fun awaitHangUp(sock: LocalSocket) {
 
 /**
  * Client for the native C++ PIE daemon (`libvoima_panel_daemon.so`) over Linux abstract
- * `AF_UNIX` socket `\0voima_panel_helper_v1`.
+ * `AF_UNIX` socket `\0thor_os_voima_helper_v1`.
  *
  * - Keeps one persistent control socket (3 s timeout) for registration, fast RPCs, and EOF death
  *   detection.
@@ -529,6 +529,7 @@ class PanelDaemonClient internal constructor(
                 append("#!/system/bin/sh\n")
                 append("nohup ")
                 append(RootClient.quote(binary.absolutePath))
+                if (Thor.isLineageThor) append(" --leave-stock-alone")
                 append(" --app-pkg=").append(RootClient.quote(context.packageName))
                 append(" --app-uid=").append(Process.myUid())
                 append(" --stock-pkg=").append(RootClient.quote(Thor.STOCK_ASSISTANT))
@@ -604,7 +605,7 @@ class PanelDaemonClient internal constructor(
         const val SPAWN_POLL_INTERVAL_MS: Long = 50L
         /** The daemon finishes the stock step it is in before it exits, which can take a few seconds. */
         private const val EXIT_POLL_ATTEMPTS: Int = 80
-        const val DEFAULT_SERVICE_COMPONENT: String = "fi.voima.thor/fi.voima.thor.panel.service.ThorPanelService"
+        const val DEFAULT_SERVICE_COMPONENT: String = fi.voima.thor.BuildConfig.APPLICATION_ID + "/fi.voima.thor.panel.service.ThorPanelService"
         const val DEFAULT_START_ACTION: String = "fi.voima.thor.panel.action.START"
         const val MAX_BATCH_READ_COUNT: Int = 128
         const val MAX_SAMPLE_ZONES_PER_GROUP: Int = 64

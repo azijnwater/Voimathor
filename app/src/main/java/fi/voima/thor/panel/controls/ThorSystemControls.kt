@@ -552,7 +552,7 @@ class ThorSystemControls(
     fun restorePendingRecentsFocusLock() {
         synchronized(focusLockGuard) {
             if (!prefs.recentsFocusLockOverrideActive || recentsFocusLock != null) return
-            val mode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
+            val mode = readDisplayMode()
             val liveMode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
             val liveKey = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
             val savedMode = prefs.savedRecentsFocusLock
@@ -582,7 +582,7 @@ class ThorSystemControls(
     }
 
     private fun seedDisplayAndTouch(touchProp: String?) {
-        val mode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
+        val mode = readDisplayMode()
         val rawFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
         val rawKeyFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
         val effective = effectiveFocusLock(rawFocus, rawKeyFocus)
@@ -632,7 +632,7 @@ class ThorSystemControls(
      */
     fun refreshDisplayAndBrightness() {
         val before = _state.value
-        val mode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
+        val mode = readDisplayMode()
         val dualBright = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_BRIGHTNESS_LEVEL, DEFAULT_DUAL_BRIGHTNESS).coerceIn(0, 100)
         val dualPref = prefs.dualBrightnessActive
         val prevTopBright = before.topBrightness
@@ -703,7 +703,7 @@ class ThorSystemControls(
     ) {
         restorePendingRecentsFocusLock()
         val before = _state.value
-        val mode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
+        val mode = readDisplayMode()
         val touchProp = readSystemProperty(PROP_TEMP_DISABLED_TOUCH)
         val touchLock = if (touchLockBypassActive) {
             mode == DISPLAY_MODE_DUAL && _state.value.touchLock
@@ -855,10 +855,29 @@ class ThorSystemControls(
     // Display Mode, Focus Lock, Touch Lock, IME Pin Mode, Swap Screens
     // -------------------------------------------------------------------------
 
+    private fun readDisplayMode(): Int {
+        if (!Thor.isLineageThor) return platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
+        return when (platform.getIntSetting(SettingsNamespace.SECURE, "thoros_screen_mode", 0)) {
+            1 -> DISPLAY_MODE_BOTTOM_ONLY
+            2 -> DISPLAY_MODE_TOP_ONLY
+            else -> DISPLAY_MODE_DUAL
+        }
+    }
+
     fun setDisplayMode(targetMode: Int): Boolean {
         val clamped = targetMode.coerceIn(DISPLAY_MODE_DUAL, DISPLAY_MODE_BOTTOM_ONLY)
         val prevMode = _state.value.displayMode
         if (prevMode == clamped) return true
+        if (Thor.isLineageThor) {
+            val romMode = when (clamped) {
+                DISPLAY_MODE_TOP_ONLY -> 2
+                DISPLAY_MODE_BOTTOM_ONLY -> 1
+                else -> 0
+            }
+            if (!writeIntSetting(SettingsNamespace.SECURE, "thoros_screen_mode", romMode)) return false
+            _state.update { it.copy(displayMode = clamped) }
+            return true
+        }
 
         if (prevMode == DISPLAY_MODE_DUAL && clamped != DISPLAY_MODE_DUAL) {
             // Leaving Dual mode -> save focus lock, key-focus flag, and vendor IME pin mode.

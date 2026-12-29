@@ -47,10 +47,10 @@ object VoimaPower {
      * Safe to call repeatedly. Does nothing before setup is finished, while another power app is installed, or off a Thor.
      * While power may run it also installs the bottom-screen panel's delegate and starts the overlay windows.
      */
-    fun start(context: Context): Boolean = host(context).start()
+    fun start(context: Context): Boolean = Thor.has(Feature.POWER) && host(context).start()
 
     /** Runs power before setup is finished, for the wizard's Power and fan step. */
-    fun startForSetup(context: Context): Boolean = host(context).startForSetup()
+    fun startForSetup(context: Context): Boolean = Thor.has(Feature.POWER) && host(context).startForSetup()
 
     fun standaloneInstalled(context: Context): Boolean = PowerHost.standaloneInstalled(context)
 

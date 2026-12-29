@@ -48,6 +48,32 @@ object BinderTransport : RootTransport {
     }
 }
 
+/** Execute through the user's root manager on ThorOS, which lacks AYN's PServerBinder. */
+object SuTransport : RootTransport {
+    override fun call(command: String): ByteArray {
+        val process = try {
+            ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+        } catch (e: Exception) {
+            throw RootException("Could not start su: ${e.message}")
+        }
+        val output = java.util.concurrent.FutureTask<ByteArray> { process.inputStream.use { it.readBytes() } }
+        Thread(output, "voima-su-output").apply { isDaemon = true; start() }
+        try {
+            if (!process.waitFor(6, TimeUnit.SECONDS)) {
+                throw RootException("su timed out or root permission was not granted")
+            }
+            val bytes = output.get(1, TimeUnit.SECONDS)
+            if (process.exitValue() != 0) {
+                throw RootException("su exited ${process.exitValue()}: ${bytes.toString(Charsets.UTF_8).take(300)}")
+            }
+            return bytes
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+            if (!output.isDone) output.cancel(true)
+        }
+    }
+}
+
 class RootException(message: String) : Exception(message)
 
 /**
@@ -150,7 +176,10 @@ class RootClient(
         const val TIMEOUT_MS = 8_000L
         const val CHUNK = 200
 
-        val shared: RootClient by lazy { RootClient(if (Thor.profile.proveRoot) ProbedTransport(BinderTransport) else BinderTransport) }
+        val shared: RootClient by lazy {
+            val transport = if (Thor.isLineageThor) SuTransport else BinderTransport
+            RootClient(if (Thor.profile.proveRoot) ProbedTransport(transport) else transport)
+        }
 
         internal fun decode(bytes: ByteArray?): String? {
             val text = bytes?.toString(Charsets.UTF_8) ?: return null

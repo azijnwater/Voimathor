@@ -57,7 +57,7 @@ val releaseKey = Properties().apply {
 android {
     namespace = "fi.voima.thor"
     compileSdk = 35
-    ndkVersion = "28.2.13676358"
+    ndkVersion = providers.gradleProperty("thor.ndkVersion").getOrElse("28.2.13676358")
 
     if (duo) {
         sourceSets["main"].apply {
@@ -69,12 +69,12 @@ android {
     } else externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+            version = providers.gradleProperty("thor.cmakeVersion").getOrElse("3.22.1")
         }
     }
 
     defaultConfig {
-        applicationId = if (duo) "fi.voima.duo" else "fi.voima.thor"
+        applicationId = if (duo) "fi.voima.duo" else "org.thoros.voimathor"
         // Thor-only: Android 13 (API 33).
         minSdk = 33
         targetSdk = 35
@@ -239,7 +239,6 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.androidx.datastore.preferences)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
@@ -248,5 +247,4 @@ dependencies {
     testImplementation(libs.androidx.datastore.preferences)
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.ui.test.junit4)
-    debugImplementation(libs.androidx.ui.test.manifest)
 }
