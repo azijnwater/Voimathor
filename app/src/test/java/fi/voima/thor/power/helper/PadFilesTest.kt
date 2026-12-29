@@ -17,12 +17,14 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.FileInputStream
 import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** The button reader on files that stand in for event nodes, with and without the kernel's mask. */
 class PadFilesTest {
     @get:Rule val folder = TemporaryFolder()
 
-    private val log = Collections.synchronizedList(mutableListOf<String>())
+    /** Read while the reader threads still add to it. */
+    private val log = CopyOnWriteArrayList<String>()
     private val warnings = Collections.synchronizedList(mutableListOf<String>())
     private val pushed = Collections.synchronizedList(mutableListOf<HelperPush>())
     private val names = Collections.synchronizedMap(mutableMapOf<FileInputStream, String>())

@@ -117,6 +117,7 @@ class LightsPanel(
             Effect.CYCLE -> LightDot(0, 0, rainbow = true)
             Effect.BATTERY -> dot(StickPair(Scales.RED, Scales.GREEN))
             Effect.TEMPERATURE -> dot(StickPair(Scales.BLUE, Scales.DARK_RED))
+            Effect.SCREEN -> dot(Effects.frame(look, Inputs(100, false, Heat.steady(0.0)), 0))
         }
 
         private fun dot(pair: StickPair) = LightDot(pair.left.int, pair.right.int)

@@ -1,5 +1,6 @@
 package fi.voima.thor.panel.service
 
+import fi.voima.thor.core.Feature
 import fi.voima.thor.core.ShortcutAction
 import fi.voima.thor.core.ShortcutPick
 import fi.voima.thor.core.Words
@@ -66,6 +67,7 @@ import fi.voima.thor.panel.edit.PanelEditSnapshot
 import fi.voima.thor.panel.edit.PanelEditStore
 import fi.voima.thor.panel.edit.PanelEditor
 import fi.voima.thor.panel.model.ButtonGate
+import fi.voima.thor.panel.model.MinimizeTarget
 import fi.voima.thor.panel.model.PanelGrid
 import fi.voima.thor.panel.model.PanelPart
 import fi.voima.thor.panel.model.PanelLayout
@@ -94,7 +96,13 @@ import fi.voima.thor.panel.ui.SetupCompanionState
 import fi.voima.thor.panel.ui.ThorPanelCallbacks
 import fi.voima.thor.panel.ui.ThorPanelUiState
 import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.sound.OwnAudioCapture
 import fi.voima.thor.sound.VoimaSpeakers
+import fi.voima.thor.recents.AndroidsRecents
+import fi.voima.thor.recents.WallpaperDim
+import fi.voima.thor.recents.RecentApps
+import fi.voima.thor.recents.RecentsFocusLock
+import fi.voima.thor.recents.WorkerRecentsRoot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -159,14 +167,61 @@ class PanelRuntime internal constructor(
         ),
     )
 
-    val fanControlBinder: FanControlBinder = FanControlBinder()
-    val overviewProxyBinder: OverviewProxyBinder = OverviewProxyBinder(appContext, bridge)
-
     val controls: ThorSystemControls = ThorSystemControls(
         prefs = prefs,
         backend = bridge,
         platform = platform,
     )
+
+    val fanControlBinder: FanControlBinder = FanControlBinder()
+    val overviewProxyBinder: OverviewProxyBinder = OverviewProxyBinder(appContext, bridge)
+    internal val recentsRoot = WorkerRecentsRoot(bridge.worker)
+    internal val recentApps = RecentApps(
+        appContext, recentsRoot, onBottomApp = { onRequestDismissOverlay?.invoke(false) }, say = ::emitToast,
+        bottomScreenOn = { controls.state.value.displayMode != DisplayMode.TOP_ONLY },
+        buttonsStayBelow = { controls.state.value.focusLock == ThorSystemControls.FOCUS_LOCK_BOTTOM },
+        homeApp = { display -> homeApp(display) },
+        focusLock = object : RecentsFocusLock {
+            override fun acquire() = controls.acquireRecentsFocusLock()
+            override fun release(hold: fi.voima.thor.panel.controls.FocusLockHold) =
+                controls.releaseRecentsFocusLock(hold)
+        },
+        swapStayApps = { swapStayApps },
+        swapScreens = {
+            val result = controls.swapScreens(swapStayApps)
+            PowerPanelContract.delegate?.onScreensSwapped()
+            result
+        },
+        installSession = { bridge.installWindowSessionProxy() },
+    )
+    internal val wallpaperDim by lazy {
+        WallpaperDim(
+            scope = scope,
+            readLive = { recentsRoot.getWallpaperDim() },
+            writeQuiet = { recentsRoot.setWallpaperDim(it) },
+            homeShowsWallpaper = {
+                val pkg = homeAppTop?.takeIf { it.isNotEmpty() } ?: OverviewProxyBinder.resolveHomePackage(appContext)
+                recentsRoot.homeShowsWallpaper(pkg)
+            },
+            readSaved = { prefs.savedWallpaperDim },
+            writeSaved = { prefs.savedWallpaperDim = it },
+            setProp = { k, v -> bridge.setSystemProperty(k, v) },
+            isTouchOrAnimating = { recentApps.isOpen.value },
+        )
+    }
+
+    internal val androidsRecents by lazy {
+        AndroidsRecents(
+            scope, recentsRoot, wanted = { replaceAndroidsRecents && controls.state.value.displayMode != DisplayMode.BOTTOM_ONLY },
+            gestures = { Settings.Secure.getInt(appContext.contentResolver, "navigation_mode", 0) == GESTURES }, recentApps,
+            openAndroids = { prefs.writeAsync { overviewProxyBinder.toggleRecents(Thor.TOP_DISPLAY) } },
+            onWantedChanged = { wallpaperDim.setEnabled(it) },
+        )
+    }
+
+    init {
+        prefs.writeAsync { controls.restorePendingRecentsFocusLock() }
+    }
 
     val refreshRate: RefreshRateController = RefreshRateController(
         io = refreshRateIo?.invoke(bridge) ?: AndroidRefreshRateSettingsIo(appContext, bridge),
@@ -233,12 +288,16 @@ class PanelRuntime internal constructor(
 
     @Volatile
     private var overlayVisible: Boolean = false
+    private var overlayIdleDimmed: Boolean = false
+    private val _gameInFront = MutableStateFlow(false)
     private var statusPollJob: Job? = null
     private var lastRxBytes: Long = -1L
     private var lastRxSampleMs: Long = 0L
 
     // Hooks wired by ThorPanelService while running.
     @Volatile var onRequestDismissOverlay: ((immediate: Boolean) -> Unit)? = null
+    /** Dismisses the panel because the bottom screen is turning off (remembering to bring it back on wake). */
+    @Volatile var onRequestDismissOverlayForScreenOff: (() -> Unit)? = null
     /** Shows the panel again at once on [tab] after it was hidden only for a capture of the bottom screen. */
     @Volatile var onRequestReshowOverlay: ((tab: Int) -> Unit)? = null
     @Volatile var onRequestReserveScreenRecord: (() -> Long?)? = null
@@ -257,6 +316,8 @@ class PanelRuntime internal constructor(
         later = { ms, block -> buttonHandler.postDelayed(block, ms) },
         cancel = { buttonHandler.removeCallbacks(it) },
     )
+    /** Debug-only hook to feed ThorPanelService.onButton directly through the real ButtonGate. */
+    @Volatile var debugButton: ((String, Boolean) -> Boolean)? = null
     /** The buttons to ask AYN's mapping service for, and the ones it asks about now. */
     val wantedButtons = MutableStateFlow(setOf(ButtonGate.HOME))
     val heardButtons = MutableStateFlow(emptySet<Int>())
@@ -302,16 +363,23 @@ class PanelRuntime internal constructor(
             val page = shownQuickTogglePage
             onRequestDismissOverlay?.invoke(false)
             val reshowGen = screenshotReshowGen.get()
-            prefs.writeAsync {
-                val ok = overviewProxyBinder.toggleBottomRecents()
-                if (!ok) {
-                    // Root can take seconds to say no, and the screen may be off by then.
-                    scope.launch(Dispatchers.Main.immediate) {
-                        if (screenshotReshowGen.get() == reshowGen) reshowAfterCapture(tab, page)
+            recentAppsOr {
+                prefs.writeAsync {
+                    val ok = overviewProxyBinder.toggleBottomRecents()
+                    if (!ok) {
+                        // Root can take seconds to say no, and the screen may be off by then.
+                        scope.launch(Dispatchers.Main.immediate) {
+                            if (screenshotReshowGen.get() == reshowGen) reshowAfterCapture(tab, page)
+                        }
+                        emitToast(str(R.string.couldnt_open_recent_apps))
                     }
-                    emitToast(str(R.string.couldnt_open_recent_apps))
                 }
             }
+        },
+        onCloseClick = { onRequestDismissOverlay?.invoke(false) },
+        onReportClick = {
+            _activeDialog.value = null
+            launchTopScreenApp(PanelOverlayHost.EXTRA_OPEN_PROBLEM_REPORT, str(R.string.report_a_problem))
         },
         onEditClick = {
             _activeDialog.value = null
@@ -416,7 +484,7 @@ class PanelRuntime internal constructor(
             controls.toggleMute(slider)
         },
         onToggleRefreshRate = {
-            refreshRate.toggleRefreshRate()
+            if (Thor.has(Feature.REFRESH_RATE)) refreshRate.toggleRefreshRate()
         },
         onToggleTempUnit = {
             tempFahrenheit = !tempFahrenheit
@@ -486,7 +554,8 @@ class PanelRuntime internal constructor(
                 fanSpeedWrites.incrementAndGet()
                 _stockFanSpeed.value = speed
                 prefs.writeAsync {
-                    val ok = writeSystemInt(KEY_FAN_SPEED, speed)
+                    // With a newer speed waiting this one is out of date: the fan would only trail behind the finger.
+                    val ok = fanSpeedWrites.get() > 1 || writeSystemInt(KEY_FAN_SPEED, speed)
                     fanSpeedWrites.decrementAndGet()
                     if (!ok && !temp) {
                         refreshStockPowerAndFan()
@@ -526,6 +595,7 @@ class PanelRuntime internal constructor(
                 }
             }
         },
+        onSelectMinimizeTarget = { minimizeTarget = it },
         onSelectFpsTarget = { option ->
             HostTilesContract.delegate?.choose(HostTileId.FPS_TARGET, option)
         },
@@ -588,6 +658,9 @@ class PanelRuntime internal constructor(
         onConfirmCloseBottomScreen = { doNotShowAgain ->
             _activeDialog.value = null
             switchDisplayMode(DisplayMode.TOP_ONLY, saveCloseTip = doNotShowAgain)
+        },
+        onIdleDimChanged = { dimmed ->
+            onOverlayIdleDimChanged(dimmed)
         },
     )
 
@@ -795,6 +868,14 @@ class PanelRuntime internal constructor(
 
     fun homeApp(display: Int): String? = if (display == Thor.BOTTOM_DISPLAY) homeAppBottom else homeAppTop
 
+    /** Voimathor's recent apps comes in the place of Android's on the top screen. */
+    var replaceAndroidsRecents: Boolean
+        get() = prefs.getBoolean(PanelPrefs.KEY_REPLACE_ANDROIDS_RECENTS, true)
+        set(value) {
+            prefs.putBoolean(PanelPrefs.KEY_REPLACE_ANDROIDS_RECENTS, value)
+            scope.launch { androidsRecents.sync() }
+        }
+
     val homeAppPicked: Boolean get() = homeAppTop != null || homeAppBottom != null
 
     /** Every text field opens the bottom screen's keyboard in place of the player's own. */
@@ -802,18 +883,23 @@ class PanelRuntime internal constructor(
         get() = prefs.getBoolean(PanelPrefs.KEY_KEYBOARD_FOR_TEXT_FIELDS, false)
         set(value) = prefs.putBoolean(PanelPrefs.KEY_KEYBOARD_FOR_TEXT_FIELDS, value)
 
+    /** Letter order for Type; [fi.voima.thor.panel.keyboard.TypeLayout.AUTO] follows the Thor's language. */
+    var keyboardLayout: fi.voima.thor.panel.keyboard.TypeLayout
+        get() = fi.voima.thor.panel.keyboard.TypeLayout.fromId(prefs.getString(PanelPrefs.KEY_KEYBOARD_LAYOUT))
+        set(value) = prefs.putString(PanelPrefs.KEY_KEYBOARD_LAYOUT, value.id)
+
     var showEditButton: Boolean
         get() = prefs.getBoolean(PanelPrefs.KEY_SHOW_EDIT_BUTTON, true)
         set(value) = prefs.putBoolean(PanelPrefs.KEY_SHOW_EDIT_BUTTON, value)
 
     var showTasksButton: Boolean
-        get() = prefs.getBoolean(PanelPrefs.KEY_SHOW_TASKS_BUTTON, true)
+        get() = Thor.has(Feature.RECENTS) && prefs.getBoolean(PanelPrefs.KEY_SHOW_TASKS_BUTTON, true)
         set(value) = prefs.putBoolean(PanelPrefs.KEY_SHOW_TASKS_BUTTON, value)
 
     /** The fan modes in the panel's Fan menu, by [FanMode.value]. The mode in use shows there either way. */
     var fanMenu: Set<Int>
         get() = prefs.getString(PanelPrefs.KEY_FAN_MENU).orEmpty().split(',').mapNotNullTo(mutableSetOf()) { it.toIntOrNull() }
-            .ifEmpty { FanMode.PROFILES.mapTo(mutableSetOf()) { it.value } }
+            .ifEmpty { FanMode.PANEL_MENU.mapTo(mutableSetOf()) { it.value } }
         set(value) = prefs.putString(PanelPrefs.KEY_FAN_MENU, value.sorted().joinToString(","))
 
     /** Status bar download speed; off skips the traffic counters. */
@@ -851,6 +937,10 @@ class PanelRuntime internal constructor(
         get() = prefs.tempFahrenheit
         set(value) { prefs.tempFahrenheit = value }
 
+    var minimizeTarget: MinimizeTarget
+        get() = prefs.minimizeTarget
+        set(value) { prefs.minimizeTarget = value }
+
     var screenshotTargetMode: Int
         get() = prefs.screenshotTargetMode
         set(value) { prefs.screenshotTargetMode = value }
@@ -872,7 +962,7 @@ class PanelRuntime internal constructor(
         set(value) = prefs.putInt(KEY_RECORD_FPS, value)
 
     var replaceStockPreferred: Boolean
-        get() = prefs.getBoolean(KEY_REPLACE_STOCK_ASSISTANT, true)
+        get() = Thor.has(Feature.STOCK_TAKEOVER) && prefs.getBoolean(KEY_REPLACE_STOCK_ASSISTANT, true)
         set(value) {
             prefs.putBoolean(KEY_REPLACE_STOCK_ASSISTANT, value)
             prefs.writeAsync { bridge.updateWatchdogState(value) }
@@ -883,7 +973,7 @@ class PanelRuntime internal constructor(
      * service for its preview, while the stock panel is still the one the AYN button opens.
      */
     val takesOverStock: Boolean
-        get() = replaceStockPreferred && DirectBootOnboarding.isDone(appContext)
+        get() = Thor.has(Feature.STOCK_TAKEOVER) && replaceStockPreferred && DirectBootOnboarding.isDone(appContext)
 
     /**
      * Switches the AYN button between this panel and the stock one. Off hands it back to stock and
@@ -1186,10 +1276,12 @@ class PanelRuntime internal constructor(
     fun onOverlayVisibilityChanged(visible: Boolean) {
         overlayVisible = visible
         if (visible) {
+            overlayIdleDimmed = false
             outsideChanges.start()
             startStatusBarPolling()
             prefs.writeAsync { watchBrightness() }
         } else {
+            overlayIdleDimmed = false
             outsideChanges.stop()
             prefs.writeAsync { watchBrightness() }
             if (!rememberLastQuickTogglePage) _rememberedQuickTogglePage.value = 0
@@ -1207,6 +1299,18 @@ class PanelRuntime internal constructor(
         updateTelemetryLifecycle()
     }
 
+    /** Pauses telemetry and status bar polling while the panel is dimmed by Dim when idle, resuming on first touch. */
+    fun onOverlayIdleDimChanged(dimmed: Boolean) {
+        if (overlayIdleDimmed == dimmed) return
+        overlayIdleDimmed = dimmed
+        if (dimmed) {
+            stopStatusBarPolling()
+        } else if (overlayVisible) {
+            startStatusBarPolling()
+        }
+        updateTelemetryLifecycle()
+    }
+
     fun setRecordingStarting(starting: Boolean) {
         _recordingStarting.value = starting
     }
@@ -1216,6 +1320,7 @@ class PanelRuntime internal constructor(
     }
 
     fun updateRecordingState(state: ScreenRecordState) {
+        VoimaSpeakers.setOwnAudioCapture(OwnAudioCapture.SCREEN_RECORD, state.recording && state.internalAudioActive)
         _recordingState.value = state
         _statusBarState.update {
             it.copy(
@@ -1246,8 +1351,9 @@ class PanelRuntime internal constructor(
     fun updateTelemetryLifecycle() {
         val curLayout = layoutStore.layout.value
         val page = if (!editing && !curLayout.modePageShown) PanelGrid.SETTINGS_PAGE else _activeTab.value
+        val activelyVisible = overlayVisible && !overlayIdleDimmed
         // While the player edits, any part can come onto the page.
-        fun shown(vararg parts: PanelPart) = overlayVisible && (editing || parts.any { curLayout.pageOf(it) == page })
+        fun shown(vararg parts: PanelPart) = activelyVisible && (editing || parts.any { curLayout.pageOf(it) == page })
         val wantFps = shown(PanelPart.FPS)
         val wantHardware = shown(PanelPart.TEMP, PanelPart.FAN, PanelPart.GAUGES, PanelPart.LINE)
         val wantWorkerFps = wantFps && accurateGameFps
@@ -1295,19 +1401,20 @@ class PanelRuntime internal constructor(
                 }
             } else {
                 combine(
-                    delegate.performanceMode,
-                    delegate.fanMode,
-                    delegate.performanceScopeNote,
-                    delegate.fanCurveActive,
-                ) { p, f, scopeNote, curveActive ->
+                    combine(delegate.performanceMode, delegate.fanMode, delegate.gameScope, delegate.fanCurveActive) { p, f, g, c ->
+                        PowerCoreSlice(p, f, g, c)
+                    },
+                    delegate.performanceOptionsFlow,
+                    delegate.fanOptionsFlow,
+                ) { slice, livePerfOptions, liveFanOptions ->
                     PowerSnapshot(
-                        options = delegate.performanceOptions,
-                        fanOptions = delegate.fanOptions.ifEmpty { PowerPanelContract.STOCK_FAN_OPTIONS },
-                        performanceMode = p,
-                        fanMode = f,
+                        options = livePerfOptions,
+                        fanOptions = liveFanOptions.ifEmpty { PowerPanelContract.STOCK_FAN_OPTIONS },
+                        performanceMode = slice.performanceMode,
+                        fanMode = slice.fanMode,
                         hostOwned = true,
-                        scopeNote = scopeNote,
-                        fanCurveActive = curveActive,
+                        gameScope = slice.gameScope,
+                        fanCurveActive = slice.fanCurveActive,
                     )
                 }
             }
@@ -1518,10 +1625,13 @@ class PanelRuntime internal constructor(
             cardTransparencyPercent = overlayCardTransparencyPercent,
             oledPixelShift = oledPixelShift,
             oledIdleAutoDim = oledIdleAutoDim,
+            gameInFront = _gameInFront.value,
             layout = core.layout,
             showSwapScreensButton = showSwapScreensButton,
             showStickLightsSlider = showLedBrightnessSlider,
             showTasksButton = showTasksButton,
+            showCloseButton = !Thor.has(Feature.MAKER_BUTTON) || Thor.isDuo(),
+            showReportButton = Thor.underTest(),
             showEditButton = showEditButton,
             displayMode = core.controls.displayMode,
             focusLock = core.controls.focusLock,
@@ -1542,7 +1652,7 @@ class PanelRuntime internal constructor(
             quickTiles = quickTiles,
             tilePages = TileOrder.pages(tileOrderState, visibleKeys, core.layout.perPage),
             performanceOptions = delegates.power.options,
-            performanceScopeNote = delegates.power.scopeNote,
+            gameScope = delegates.power.gameScope,
             performanceMode = delegates.power.performanceMode,
             fanMode = delegates.power.fanMode,
             fanOptions = delegates.power.run {
@@ -1554,6 +1664,7 @@ class PanelRuntime internal constructor(
             fpsBadge = delegates.hostTiles[HostTileId.FPS_TARGET]?.badge,
             controllerStyle = core.controls.controllerStyle,
             triggerMode = core.controls.triggerMode,
+            minimizeTarget = minimizeTarget,
             screenshotDefaultTarget = screenshotTargetMode,
             screenshotCombineBoth = screenshotCombineBoth,
             recordInternalAudio = recordInternalAudio,
@@ -1594,7 +1705,11 @@ class PanelRuntime internal constructor(
                 val opt = delegates.power.fanOptions.firstOrNull { it.id == delegates.power.fanMode }
                 QuickToggleTileUi(
                     tile,
-                    label = if (delegates.power.fanCurveActive) str(R.string.custom_curve) else opt?.label ?: tile.defaultLabel,
+                    label = when {
+                        delegates.power.fanCurveActive -> str(R.string.custom_curve)
+                        delegates.power.fanMode == 0 -> str(R.string.off)
+                        else -> opt?.label ?: tile.defaultLabel
+                    },
                     active = delegates.power.fanMode != 0,
                 )
             }
@@ -1711,6 +1826,7 @@ class PanelRuntime internal constructor(
             PanelTile.KEEP_SCREEN_ON -> QuickToggleTileUi(tile, label = str(R.string.keep_screen_on), active = ctrl.keepScreenOn)
             PanelTile.PREVENT_ACCIDENTAL_HOME -> QuickToggleTileUi(tile, label = str(R.string.home_lock), active = ctrl.preventAccidentalHome || keepsHomeLock.value)
             PanelTile.ULTRA_BLACK -> QuickToggleTileUi(tile, label = str(R.string.ultra_black), active = ctrl.ultraBlack)
+            PanelTile.MINIMIZE -> QuickToggleTileUi(tile, label = minimizeTarget.tileLabel, active = false)
             PanelTile.EXTRA_DIM -> QuickToggleTileUi(tile, label = str(R.string.extra_dim), active = ctrl.extraDim)
             PanelTile.CLEAR_ALL_TASKS -> QuickToggleTileUi(tile, label = str(R.string.clear_all_tasks), active = false)
             PanelTile.DISPLAYS_OFF -> QuickToggleTileUi(tile, label = str(R.string.turn_off_displays), active = core.displaysOff)
@@ -1815,7 +1931,7 @@ class PanelRuntime internal constructor(
                 }
             }
             PanelTile.THEME_MODE -> _activeDialog.value = PanelDialog.ThemeMode
-            PanelTile.REFRESH_RATE -> refreshRate.toggleRefreshRate()
+            PanelTile.REFRESH_RATE -> if (Thor.has(Feature.REFRESH_RATE)) refreshRate.toggleRefreshRate()
             PanelTile.WIFI -> turn(tile, ctrl.wifiEnabled) { on ->
                 if (!controls.setWifiEnabled(on)) {
                     emitToast(str(R.string.couldnt_change_wi_fi))
@@ -1942,6 +2058,7 @@ class PanelRuntime internal constructor(
                     emitToast(str(R.string.couldnt_change_ultra_black))
                 }
             }
+            PanelTile.MINIMIZE -> onShortcutAction?.invoke(ShortcutPick(minimizeTarget.action))
             PanelTile.EXTRA_DIM -> {
                 controls.setExtraDim(!ctrl.extraDim)
                 if (!ctrl.extraDim) prefs.writeAsync { if (followExtraDim()) controls.limitExtraDim() else controls.extraDimFailed() }
@@ -2054,11 +2171,18 @@ class PanelRuntime internal constructor(
     // Swap and Clear all leave the panel open: the panel is an overlay above both apps' tasks, and the toast confirms.
     fun swapScreens() = runSwapScreens()
 
-    /** Recent apps on the screen with the game: the top one, unless only the bottom one is on. */
-    fun openRecents() {
+    fun openRecents(eager: Boolean = false) = recentAppsOr(eager) {
         val display = if (controls.state.value.displayMode == DisplayMode.BOTTOM_ONLY) Thor.BOTTOM_DISPLAY else Thor.TOP_DISPLAY
         prefs.writeAsync {
             if (!overviewProxyBinder.toggleRecents(display)) emitToast(str(R.string.couldnt_open_recent_apps))
+        }
+    }
+
+    /** The app's own recent apps, or Android's through [androids] when that can't open or the top screen is off. */
+    private fun recentAppsOr(eager: Boolean = false, androids: () -> Unit) {
+        scope.launch {
+            val instead = { androidsRecents.leaveAlone(); androids() }
+            if (controls.state.value.displayMode == DisplayMode.BOTTOM_ONLY) instead() else recentApps.toggle(eager = eager, instead = instead)
         }
     }
 
@@ -2135,7 +2259,7 @@ class PanelRuntime internal constructor(
     fun toggleBottomScreen() {
         val off = controls.state.value.displayMode != DisplayMode.TOP_ONLY
         PanelEvents.record("Bottom screen", "${if (off) "off" else "on"} from a shortcut")
-        if (off) onRequestDismissOverlay?.invoke(true)
+        if (off) (onRequestDismissOverlayForScreenOff ?: { onRequestDismissOverlay?.invoke(true) }).invoke()
         prefs.writeAsync {
             if (!controls.setDisplayMode(if (off) DisplayMode.TOP_ONLY else DisplayMode.DUAL)) {
                 emitToast(if (off) str(R.string.couldnt_turn_off_bottom_screen) else str(R.string.couldnt_turn_on_bottom_screen))
@@ -2162,7 +2286,7 @@ class PanelRuntime internal constructor(
         }
     }
 
-    private fun runClearAllTasks() {
+    fun runClearAllTasks() {
         _activeDialog.value = null
         prefs.writeAsync {
             val count = controls.clearAllTasks()
@@ -2495,13 +2619,20 @@ class PanelRuntime internal constructor(
         val pageRequest: QuickTogglePageRequest?,
     )
 
+    private data class PowerCoreSlice(
+        val performanceMode: Int,
+        val fanMode: Int,
+        val gameScope: fi.voima.thor.panel.host.PanelGameScope?,
+        val fanCurveActive: Boolean,
+    )
+
     private data class PowerSnapshot(
         val options: List<PerformanceOption>,
         val fanOptions: List<PerformanceOption>,
         val performanceMode: Int,
         val fanMode: Int,
         val hostOwned: Boolean,
-        val scopeNote: String? = null,
+        val gameScope: fi.voima.thor.panel.host.PanelGameScope? = null,
         val fanCurveActive: Boolean = false,
     )
 
@@ -2553,7 +2684,7 @@ class PanelRuntime internal constructor(
     private fun switchDisplayMode(targetMode: Int, saveCloseTip: Boolean) {
         recordDisplayMode(targetMode)
         if (targetMode == DisplayMode.TOP_ONLY) {
-            onRequestDismissOverlay?.invoke(true)
+            (onRequestDismissOverlayForScreenOff ?: { onRequestDismissOverlay?.invoke(true) }).invoke()
         }
         prefs.writeAsync {
             val ok = controls.setDisplayMode(targetMode)
@@ -2572,6 +2703,9 @@ class PanelRuntime internal constructor(
     }
 
     companion object {
+        /** Android's `navigation_mode` for swipes; the others have buttons. */
+        private const val GESTURES = 2
+
         const val KEY_PERFORMANCE_MODE = "performance_mode"
         const val KEY_FAN_MODE = "fan_mode"
         private const val KEY_KEEPS_HOME_LOCK = "shortcuts_keep_home_lock"
@@ -2636,6 +2770,20 @@ class PanelRuntime internal constructor(
                 app.createDeviceProtectedStorageContext()
                     .getSharedPreferences(PanelLayoutStore.PREFS_NAME, Context.MODE_PRIVATE)
                     .edit().clear().commit()
+            }
+        }
+
+        fun onForegroundAppChanged(context: Context, pkg: String?) {
+            val rt = get(context)
+            val home = rt.homeAppTop?.takeIf { it.isNotEmpty() } ?: OverviewProxyBinder.resolveHomePackage(context)
+            if (pkg == home) rt.wallpaperDim.onHomeVisible()
+        }
+
+        fun onForegroundGameChanged(context: Context, inGame: Boolean) {
+            val rt = get(context)
+            if (rt._gameInFront.value != inGame) {
+                rt._gameInFront.value = inGame
+                rt._uiState.update { it.copy(gameInFront = inGame) }
             }
         }
 

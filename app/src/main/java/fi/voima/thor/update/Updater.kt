@@ -66,6 +66,8 @@ class Updater internal constructor(
     /** Why this build never updates, or null when it does. */
     private val off: UpdateState.Off? = when {
         Thor.builtFor == ThorModel.LITE -> UpdateState.Off.LITE
+        // The releases are for the Thor. Installed on another device they would do nothing, or the wrong thing.
+        Thor.builtFor != ThorModel.THOR -> UpdateState.Off.TEST
         !enabled -> UpdateState.Off.DEBUG
         else -> null
     }

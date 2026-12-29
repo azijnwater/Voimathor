@@ -248,11 +248,11 @@ class TelemetryCollectorTest {
         assertEquals(120, collector.snapshot.value.fps)
         assertEquals(0f, collector.snapshot.value.cpuCurFreqMhz, 0.001f)
 
-        // Hardware metrics run after 500 ms initial delay.
+        // Hardware metrics run after 500 ms initial delay; accurate FPS polls every 1000 ms.
         advanceTimeBy(500L)
         runCurrent()
         val snap = collector.snapshot.value
-        assertEquals(listOf(1000f / 120, 1000f / 120), snap.frameTimesMs)
+        assertEquals(listOf(1000f / 120), snap.frameTimesMs)
         assertEquals(61.2f, snap.cpuTempC, 0.01f)
         assertEquals(65, snap.fanPercent)
         assertEquals(2400f, snap.cpuCurFreqMhz, 0.5f)
@@ -293,11 +293,11 @@ class TelemetryCollectorTest {
         // First sample establishes baseline flip count.
         assertEquals(0, collector.snapshot.value.fps)
 
-        ds.surfaceFlingerFlips = 130L
-        ds.nowMs = 1500L
-        advanceTimeBy(500L)
+        ds.surfaceFlingerFlips = 160L
+        ds.nowMs = 2000L
+        advanceTimeBy(1000L)
         runCurrent()
-        // 30 flips in 500 ms = 60 FPS.
+        // 60 flips in 1000 ms = 60 FPS.
         assertEquals(60, collector.snapshot.value.fps)
 
         collector.stop()

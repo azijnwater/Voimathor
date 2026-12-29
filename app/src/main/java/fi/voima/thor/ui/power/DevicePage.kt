@@ -1,5 +1,6 @@
 package fi.voima.thor.ui.power
 
+import fi.voima.thor.core.Thor
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import fi.voima.thor.R
@@ -69,7 +70,7 @@ private fun DeviceReadings(r: DeviceReport) {
         val appSettings by settings.state.collectAsState()
         SettingRow(s.wearText) { s.wear?.let { StatusDot(if (it <= 3) Status.OK else if (it <= 7) Status.WARN else Status.ERROR) } }
         ValueRow(str(R.string.written_since_setup), s.writtenText)
-        ToggleRow(str(R.string.stop_wi_fi_debug_logging), appSettings.stopWifiDebugLog, str(R.string.saves_1_gb_h_of_firmware_flash_writes)) { stop ->
+        if (Thor.profile.hardware.open || Thor.isLite()) ToggleRow(str(R.string.stop_wi_fi_debug_logging), appSettings.stopWifiDebugLog, str(R.string.saves_1_gb_h_of_firmware_flash_writes)) { stop ->
             settings.update { it.copy(stopWifiDebugLog = stop) }
             WifiDebugLog.applySetting(ctx)
         }

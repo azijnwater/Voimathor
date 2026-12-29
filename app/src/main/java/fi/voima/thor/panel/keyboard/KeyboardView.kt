@@ -98,6 +98,14 @@ class KeyboardView(
             invalidate()
         }
 
+    var typeLayout: TypeLayout = TypeLayout.QWERTY
+        set(value) {
+            val resolved = value.resolve(context)
+            if (field == resolved) return
+            field = resolved
+            refresh()
+        }
+
     var mode: KeyboardMode = if (low) KeyboardMode.TYPE else KeyboardMode.TOUCHPAD
         private set
     private var selection = mode.ordinal.toFloat()
@@ -105,6 +113,20 @@ class KeyboardView(
     private val padFingers = HashSet<Int>()
     private var layout = layoutNow(fn = false)
     private var shown = listOf<Any>()
+
+    /** Loaded only when [TypePage.EMOJI] opens, and dropped when the view leaves. */
+    private var emojiCatalog: EmojiCatalog? = null
+    private val emojiRecents: EmojiRecents by lazy { EmojiRecents(context) }
+    var emojiGroup: EmojiGroup = EmojiGroup.SMILEYS
+        private set
+    private var emojiItems: List<EmojiEntry> = emptyList()
+    private var emojiScroll = 0f
+    private var emojiScrollPointer = -1
+    private var emojiDownY = 0f
+    private var emojiStartScroll = 0f
+    private var emojiDragging = false
+    private val emojiGrid = KeyboardLayouts.emojiGrid(low)
+
     private val rect = RectF()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -149,17 +171,67 @@ class KeyboardView(
     /** The typed state changed; the layout only follows when the page or the field did. */
     fun refresh() {
         val fn = mode == KeyboardMode.GAME && touches().fn
-        val now = listOf(mode, typist.page, typist.field.kind, typist.field.suggest, fn)
+        val hasPaste = typist.paste != null
+        val wasEmoji = shown.getOrNull(1) == TypePage.EMOJI
+        val now = listOf(mode, typist.page, typist.field.kind, typist.field.suggest, hasPaste, typeLayout, fn)
         if (now != shown) {
             shown = now
             layout = layoutNow(fn)
+            if (mode == KeyboardMode.TYPE && typist.page == TypePage.EMOJI && !wasEmoji) openEmojis()
         }
         invalidate()
     }
 
-    private fun layoutNow(fn: Boolean) =
-        if (low) KeyboardLayouts.low(typist.page, typist.field.kind, typist.field.suggest)
-        else KeyboardLayouts.of(mode, typist.page, typist.field.kind, typist.field.suggest, fn)
+    private fun openEmojis() {
+        val catalog = emojiCatalog ?: EmojiCatalog.load(context).also { emojiCatalog = it }
+        val recents = emojiRecents.list()
+        emojiGroup = if (recents.isNotEmpty()) EmojiGroup.RECENTS else EmojiGroup.SMILEYS
+        emojiItems = catalog.items(emojiGroup, recents)
+        emojiScroll = 0f
+    }
+
+    fun showEmojiGroup(group: EmojiGroup) {
+        val catalog = emojiCatalog ?: EmojiCatalog.load(context).also { emojiCatalog = it }
+        emojiGroup = group
+        emojiItems = catalog.items(group, emojiRecents.list())
+        emojiScroll = 0f
+        invalidate()
+    }
+
+    fun recordEmoji(glyph: String) {
+        emojiRecents.record(glyph)
+        // Refresh recents when the player isn't currently tapping inside the Recents grid.
+        if (emojiGroup != EmojiGroup.RECENTS) return
+    }
+
+    private val emojiCellWidth: Float get() = (emojiGrid[2] - emojiGrid[0]) / EMOJI_COLS
+    private val emojiCellHeight: Float get() = (emojiGrid[3] - emojiGrid[1]) / EMOJI_VISIBLE_ROWS
+    private val emojiMaxScroll: Float
+        get() {
+            val rows = (emojiItems.size + EMOJI_COLS - 1) / EMOJI_COLS
+            return max(0f, rows * emojiCellHeight - (emojiGrid[3] - emojiGrid[1]))
+        }
+
+    private fun inEmojiGrid(x: Float, y: Float): Boolean =
+        mode == KeyboardMode.TYPE && typist.page == TypePage.EMOJI &&
+            x >= emojiGrid[0] && x <= emojiGrid[2] && y >= emojiGrid[1] && y <= emojiGrid[3]
+
+    private fun emojiKeyAt(x: Float, y: Float): Key? {
+        val col = ((x - emojiGrid[0]) / emojiCellWidth).toInt().coerceIn(0, EMOJI_COLS - 1)
+        val row = ((y - emojiGrid[1] + emojiScroll) / emojiCellHeight).toInt()
+        if (row < 0) return null
+        val index = row * EMOJI_COLS + col
+        val entry = emojiItems.getOrNull(index) ?: return null
+        val kx = emojiGrid[0] + col * emojiCellWidth
+        val ky = emojiGrid[1] + row * emojiCellHeight - emojiScroll
+        return Key(KeyAct.Emoji(entry.glyph), entry.glyph, kx, ky, emojiCellWidth, emojiCellHeight, alternates = entry.skinTones)
+    }
+
+    private fun layoutNow(fn: Boolean): KeyboardLayout {
+        val hasPaste = typist.paste != null
+        return if (low) KeyboardLayouts.low(typist.page, typist.field.kind, typist.field.suggest, hasPaste, typeLayout)
+        else KeyboardLayouts.of(mode, typist.page, typist.field.kind, typist.field.suggest, fn, hasPaste, typeLayout)
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (!low) return super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -187,18 +259,52 @@ class KeyboardView(
                 if (area != null) {
                     padFingers += id
                     pad.down(id, x, y, e.eventTime, area.scroll)
+                } else if (inEmojiGrid(x, y)) {
+                    emojiScrollPointer = id
+                    emojiDownY = y
+                    emojiStartScroll = emojiScroll
+                    emojiDragging = false
+                    emojiKeyAt(x, y)?.let { keys.down(id, it, x, e.eventTime) }
                 } else {
                     layout.keyAt(x, y)?.let { keys.down(id, it, x, e.eventTime) }
                 }
             }
             MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
                 val id = e.getPointerId(i)
-                if (id in padFingers) pad.move(id, e.getX(i) / s, e.getY(i) / s) else keys.move(id, e.getX(i) / s, e.getY(i) / s, layout)
+                val x = e.getX(i) / s
+                val y = e.getY(i) / s
+                if (id in padFingers) {
+                    pad.move(id, x, y)
+                } else if (id == emojiScrollPointer) {
+                    val p = keys.pressOf(id)
+                    if (p != null && p.alternate >= 0) {
+                        keys.move(id, x, y, layout)
+                    } else {
+                        if (!emojiDragging && kotlin.math.abs(y - emojiDownY) > EMOJI_SCROLL_SLOP) {
+                            emojiDragging = true
+                            keys.cancelPointer(id)
+                        }
+                        if (emojiDragging) {
+                            val next = (emojiStartScroll + (emojiDownY - y)).coerceIn(0f, emojiMaxScroll)
+                            if (next != emojiScroll) {
+                                emojiScroll = next
+                                invalidate()
+                            }
+                        }
+                    }
+                } else {
+                    keys.move(id, x, y, layout)
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val id = e.getPointerId(e.actionIndex)
                 if (padFingers.remove(id)) {
                     pad.up(id, e.eventTime)
+                } else if (id == emojiScrollPointer) {
+                    val wasDragging = emojiDragging
+                    emojiScrollPointer = -1
+                    emojiDragging = false
+                    if (!wasDragging) keys.up(id, e.eventTime)
                 } else {
                     keys.pressOf(id)?.takeIf { it.key.act is KeyAct.Text && it.alternate < 0 }?.let { linger(it.key) }
                     keys.up(id, e.eventTime)
@@ -212,6 +318,8 @@ class KeyboardView(
     /** Lets go of everything without typing or clicking. */
     fun release() {
         padFingers.clear()
+        emojiScrollPointer = -1
+        emojiDragging = false
         pad.cancel()
         touches().cancel()
     }
@@ -231,7 +339,48 @@ class KeyboardView(
         for (p in layout.pads) box(canvas, p.x, p.y, p.w, p.h, look.surface, CARD_RADIUS, outlined = true)
         val keys = touches()
         for (k in layout.keys) drawKey(canvas, k, keys)
+        if (mode == KeyboardMode.TYPE && typist.page == TypePage.EMOJI) drawEmojiGrid(canvas, keys)
         if (mode == KeyboardMode.TYPE) drawAboveThumbs(canvas, keys)
+        canvas.restore()
+    }
+
+    private fun drawEmojiGrid(canvas: Canvas, keys: KeyTouches) {
+        val gx = emojiGrid[0]
+        val gy = emojiGrid[1]
+        val gw = emojiGrid[2] - gx
+        val gh = emojiGrid[3] - gy
+        box(canvas, gx, gy, gw, gh, look.surface, CARD_RADIUS, outlined = true)
+        if (emojiItems.isEmpty()) {
+            icon(canvas, KeyIcon.EMOJI_RECENT, gx + gw / 2, gy + gh / 2, 72f, look.hint)
+            return
+        }
+        val cw = emojiCellWidth
+        val ch = emojiCellHeight
+        val firstRow = max(0, (emojiScroll / ch).toInt())
+        val lastRow = min((emojiItems.size - 1) / EMOJI_COLS, ((emojiScroll + gh) / ch).toInt())
+        val pressed = keys.pressed.mapNotNull { (it.key.act as? KeyAct.Emoji)?.glyph }.toSet()
+        canvas.save()
+        canvas.clipRect(gx + 4f, gy + 4f, gx + gw - 4f, gy + gh - 4f)
+        text.typeface = Typeface.DEFAULT
+        text.textSize = if (low) 44f else 62f
+        text.color = look.onSurface
+        for (r in firstRow..lastRow) {
+            val cy = gy + r * ch - emojiScroll
+            for (c in 0 until EMOJI_COLS) {
+                val entry = emojiItems.getOrNull(r * EMOJI_COLS + c) ?: break
+                val cx = gx + c * cw
+                if (entry.glyph in pressed) box(canvas, cx + 8f, cy + 6f, cw - 16f, ch - 12f, look.accent, KEY_RADIUS)
+                canvas.drawText(entry.glyph, cx + cw / 2, cy + ch / 2 + text.textSize * 0.36f, text)
+            }
+        }
+        val maxS = emojiMaxScroll
+        if (maxS > 0f) {
+            val trackH = gh - 32f
+            val totalH = ((emojiItems.size + EMOJI_COLS - 1) / EMOJI_COLS) * ch
+            val thumbH = max(48f, trackH * gh / totalH)
+            val thumbY = gy + 16f + (trackH - thumbH) * (emojiScroll / maxS)
+            box(canvas, gx + gw - 14f, thumbY, 6f, thumbH, look.hint, 3f)
+        }
         canvas.restore()
     }
 
@@ -270,9 +419,35 @@ class KeyboardView(
             label(canvas, word, k, 36f, if (down) look.onSurface else look.onBackground, look.regular)
             return
         }
+        if (k.act == KeyAct.Paste) {
+            val clip = typist.paste ?: return
+            val r = k.h / 2
+            box(canvas, k.x, k.y, k.w, k.h, if (down) look.accent else look.surface, r, outlined = !down)
+            val ink = if (down) look.onAccent else look.onSurface
+            val iconSize = min(40f, k.h * 0.56f)
+            text.typeface = look.regular
+            text.textSize = min(34f, k.h * 0.52f)
+            val gap = 14f
+            val pad = 32f
+            val shown = fitText(clip.preview(), max(0f, k.w - pad * 2 - iconSize - gap))
+            val w = text.measureText(shown)
+            val left = k.centerX - (iconSize + gap + w) / 2
+            icon(canvas, KeyIcon.PASTE, left + iconSize / 2, k.y + k.h / 2, iconSize, ink)
+            text.color = ink
+            canvas.drawText(shown, left + iconSize + gap + w / 2, k.y + k.h / 2 + text.textSize * 0.35f, text)
+            return
+        }
+        if (k.act == KeyAct.DismissPaste) {
+            val r = k.h / 2
+            box(canvas, k.x, k.y, k.w, k.h, if (down) look.accent else look.surface, r, outlined = !down)
+            val ink = if (down) look.onAccent else look.onSurface
+            icon(canvas, KeyIcon.DISMISS, k.centerX, k.y + k.h / 2, min(36f, k.h * 0.5f), ink)
+            return
+        }
         val active = when (k.act) {
             KeyAct.Shift -> typist.upper
             KeyAct.StickyCtrl -> typist.ctrl
+            is KeyAct.EmojiGroupTab -> k.act.group == emojiGroup
             else -> false
         }
         val lit = down || active || k.role == KeyRole.ENTER
@@ -291,7 +466,7 @@ class KeyboardView(
         val action = if (k.act == KeyAct.Enter) enterLabel(typist.field.enter) else null
         when {
             action != null -> label(canvas, look.label(str(action)), k, 34f, ink, look.bold)
-            k.icon != null -> icon(canvas, k.icon, k.centerX, k.y + k.h / 2, 54f, ink)
+            k.icon != null -> icon(canvas, k.icon, k.centerX, k.y + k.h / 2, min(54f, k.h * 0.62f), ink)
             k.label.isNotEmpty() -> {
                 val big = k.role == KeyRole.KEY
                 val shownText = if (k.isLetter && mode == KeyboardMode.TYPE && typist.upper) k.label.uppercase() else k.label
@@ -314,8 +489,12 @@ class KeyboardView(
     private fun drawAboveThumbs(canvas: Canvas, keys: KeyTouches) {
         var any = false
         for (p in keys.pressed) {
-            val act = p.key.act as? KeyAct.Text ?: continue
-            if (p.alternate >= 0) drawAlternates(canvas, p) else drawPreview(canvas, p.key, act.text)
+            val what = when (val act = p.key.act) {
+                is KeyAct.Text -> act.text
+                is KeyAct.Emoji -> act.glyph
+                else -> continue
+            }
+            if (p.alternate >= 0) drawAlternates(canvas, p) else drawPreview(canvas, p.key, what, isEmoji = p.key.act is KeyAct.Emoji)
             any = true
         }
         val last = lingering ?: return
@@ -323,20 +502,21 @@ class KeyboardView(
         else drawPreview(canvas, last, (last.act as KeyAct.Text).text)
     }
 
-    private fun drawPreview(canvas: Canvas, k: Key, what: String) {
+    private fun drawPreview(canvas: Canvas, k: Key, what: String, isEmoji: Boolean = false) {
         val w = max(k.w + 34f, 146f)
         val x = (k.centerX - w / 2).coerceIn(4f, KeyboardLayouts.WIDTH - 4f - w)
         val y = max(k.y - previewHeight - 10f, 4f)
         box(canvas, x, y, w, previewHeight, look.accent, POPUP_RADIUS)
-        text.typeface = look.bold
-        text.textSize = if (what.length > 1) 48f else if (low) 72f else 92f
+        text.typeface = if (isEmoji) Typeface.DEFAULT else look.bold
+        text.textSize = if (isEmoji) (if (low) 64f else 82f) else if (what.length > 1) 48f else if (low) 72f else 92f
         text.color = look.onAccent
-        val shownText = if (typist.upper) what.uppercase() else what
+        val shownText = if (!isEmoji && typist.upper) what.uppercase() else what
         canvas.drawText(shownText, x + w / 2, y + previewHeight / 2 + text.textSize * 0.35f, text)
     }
 
     private fun drawAlternates(canvas: Canvas, p: KeyTouches.Press) {
         val k = p.key
+        val isEmoji = k.act is KeyAct.Emoji
         val cell = KeyTouches.ALTERNATE_WIDTH
         val left = KeyTouches.alternatesLeft(k)
         val y = max(k.y - previewHeight - 10f, 4f)
@@ -344,10 +524,10 @@ class KeyboardView(
         k.alternates.forEachIndexed { i, a ->
             val on = i == p.alternate
             if (on) box(canvas, left + i * cell + 2f, y + 10f, cell - 4f, previewHeight - 20f, look.accent, 26f)
-            text.typeface = look.bold
-            text.textSize = if (a.length > 1) 36f else 64f
+            text.typeface = if (isEmoji) Typeface.DEFAULT else look.bold
+            text.textSize = if (isEmoji) 62f else if (a.length > 1) 36f else 64f
             text.color = if (on) look.onAccent else look.onPopup
-            canvas.drawText(if (typist.upper) a.uppercase() else a, left + (i + 0.5f) * cell, y + previewHeight / 2 + text.textSize * 0.35f, text)
+            canvas.drawText(if (!isEmoji && typist.upper) a.uppercase() else a, left + (i + 0.5f) * cell, y + previewHeight / 2 + text.textSize * 0.35f, text)
         }
     }
 
@@ -359,6 +539,20 @@ class KeyboardView(
         outline.color = border
         rect.inset(BORDER / 2, BORDER / 2)
         canvas.drawRoundRect(rect, r - BORDER / 2, r - BORDER / 2, outline)
+    }
+
+    private fun fitText(s: String, maxWidth: Float): String {
+        if (text.measureText(s) <= maxWidth) return s
+        val ellipsis = "…"
+        val budget = maxWidth - text.measureText(ellipsis)
+        if (budget <= 0f) return ellipsis
+        var lo = 0
+        var hi = s.length
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            if (text.measureText(s, 0, mid) <= budget) lo = mid else hi = mid - 1
+        }
+        return s.substring(0, lo).trimEnd() + ellipsis
     }
 
     private fun label(canvas: Canvas, what: String, k: Key, size: Float, color: Int, face: Typeface) {
@@ -395,6 +589,9 @@ class KeyboardView(
     companion object {
         const val SLIDE_MS = 220L
         private const val LINGER_MS = 70L
+        private const val EMOJI_COLS = 8
+        private const val EMOJI_VISIBLE_ROWS = 4
+        private const val EMOJI_SCROLL_SLOP = 18f
         // The panel's corners: its cards, its small parts and its larger ones.
         private const val CARD_RADIUS = 20 * ThorMetrics.THOR_DP_TO_PX
         private const val KEY_RADIUS = 10 * ThorMetrics.THOR_DP_TO_PX
@@ -449,6 +646,19 @@ class KeyboardView(
                 KeyIcon.DOWN to Art("M12 5v14m-5-5l5 5 5-5"),
                 KeyIcon.LEFT_CLICK to Art(MOUSE, "M6 10a6 6 0 0 1 6-6v6Z"),
                 KeyIcon.RIGHT_CLICK to Art(MOUSE, "M18 10a6 6 0 0 0-6-6v6Z"),
+                KeyIcon.PASTE to Art(
+                    "M9 4.5h6a1.5 1.5 0 0 1 1.5 1.5v1.5h-9V6A1.5 1.5 0 0 1 9 4.5Z" +
+                        "M7.5 6H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-1.5",
+                ),
+                KeyIcon.DISMISS to Art("M7 7l10 10M17 7L7 17"),
+                KeyIcon.EMOJI to Art("M12 20a8 8 0 1 1 0-16a8 8 0 0 1 0 16ZM9 10h.01M15 10h.01M8.8 14.2a4 4 0 0 0 6.4 0"),
+                KeyIcon.EMOJI_RECENT to Art("M12 20a8 8 0 1 1 0-16a8 8 0 0 1 0 16ZM12 7.5V12l3 2"),
+                KeyIcon.EMOJI_SMILEYS to Art("M12 20a8 8 0 1 1 0-16a8 8 0 0 1 0 16ZM9 10h.01M15 10h.01M8.8 14.2a4 4 0 0 0 6.4 0"),
+                KeyIcon.EMOJI_PEOPLE to Art("M12 11a3.5 3.5 0 1 1 0-7a3.5 3.5 0 0 1 0 7ZM5.5 19.5a6.5 6.5 0 0 1 13 0"),
+                KeyIcon.EMOJI_NATURE to Art("M6 18C6 10 12 5 19 5c0 7-5 13-13 13ZM6 18l6-6"),
+                KeyIcon.EMOJI_FOOD to Art("M5.5 9h10v6a4 4 0 0 1-4 4h-2a4 4 0 0 1-4-4V9ZM15.5 10.5h2a2 2 0 0 1 0 4h-2M8 5.5v1.5M12 5.5v1.5"),
+                KeyIcon.EMOJI_ACTIVITY to Art("M12 20a8 8 0 1 1 0-16a8 8 0 0 1 0 16ZM6.5 6.5c3.5 3 3.5 8 0 11M17.5 6.5c-3.5 3-3.5 8 0 11M4 12h16"),
+                KeyIcon.EMOJI_OBJECTS to Art("M12 20l-6.8-6.4a4.4 4.4 0 0 1 6.2-6.2L12 8l.6-.6a4.4 4.4 0 0 1 6.2 6.2Z"),
             )
         }
     }

@@ -76,14 +76,15 @@ class AndroidTelemetryDataSource(
 ) : TelemetryDataSource {
     private val activityManager = context.applicationContext.getSystemService(ActivityManager::class.java)
 
-    /** Zone 48 is a QCS8550 fact; the Lite numbers its zones differently, so there the first CPU zone is looked up. */
+    /** Zone 48 is a QCS8550 fact; Lite and Duo number their zones differently, so there the CPU's zone is looked up without falling back to zone 48. */
     override val cpuThermalZone: String by lazy {
-        val found = if (Thor.isLite()) ThorLayout.zones(RealSysFs).cpu.firstOrNull()?.removeSuffix("/temp") else null
-        found ?: TelemetryParsers.THERMAL_ZONE_48
+        val profile = Thor.profile
+        profile.cpuZone ?: ThorLayout.cpuZone(RealSysFs, profile.cpuZoneType)
+            ?: if (Thor.isLite() || Thor.isDuo()) "" else TelemetryParsers.THERMAL_ZONE_48
     }
 
     /** Measured on the QCS8550 models only. */
-    override val hasFanNodes: Boolean get() = !Thor.isLite()
+    override val hasFanNodes: Boolean get() = Thor.profile.hasFanReading
 
     override fun readFile(path: String): String? = backend.readSysfsOrProc(path)
 
@@ -598,7 +599,7 @@ class TelemetryCollector(
 
     companion object {
         const val INITIAL_DELAY_MS = 500L
-        const val ACCURATE_FPS_POLL_MS = 500L
+        const val ACCURATE_FPS_POLL_MS = 1_000L
         const val LEGACY_FPS_POLL_MS = 1_500L
         const val METRICS_POLL_MS = 1_500L
     }

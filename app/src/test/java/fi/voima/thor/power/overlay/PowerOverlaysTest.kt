@@ -218,6 +218,21 @@ class PowerOverlaysTest {
         assertEquals("Reset moves it back", 55 to 55, overlayWindow().spec!!.x to overlayWindow().spec!!.y)
     }
 
+    @Test fun resetMovesAnOverlayThatWasDroppedWhereItAlreadyWas() = runTest {
+        val corner = PowerSettings(overlay = true, overlayPosition = OverlayPosition(0, 0))
+        set(corner)
+        val o = overlays()
+        o.setPreview(true)
+        o.measured(IntSize(400, 60))
+        o.drag(Offset(-50f, -50f))
+        o.dragEnd()
+        o.setPreview(false)
+        assertEquals(0 to 0, overlayWindow().spec!!.x to overlayWindow().spec!!.y)
+
+        set(corner.copy(overlayPosition = null))
+        assertEquals(55 to 55, overlayWindow().spec!!.x to overlayWindow().spec!!.y)
+    }
+
     @Test fun hidingOverlayMidDragWithoutSetPreviewClearsDragState() = runTest {
         set(PowerSettings(overlay = true))
         val o = overlays()

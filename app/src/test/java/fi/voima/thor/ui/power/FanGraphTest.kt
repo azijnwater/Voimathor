@@ -135,6 +135,31 @@ class FanGraphTest {
         assertEquals(FanPoint(60, 80), points[1])
     }
 
+    @Test fun aDotDroppedAboveTheBottomStillSpinsTheFanWithTheCurveShiftedUp() {
+        show(listOf(FanPoint(40, 40), FanPoint(60, 60), FanPoint(90, 70)), interactive = true, shift = 30)
+        drag(spot(at(40), 70), spot(at(40), 30))
+        picture("fan_graph_shifted_up")
+        assertEquals(FanPoint(40, 20), points[0])
+        drag(spot(at(40), 50), spot(at(40), 0))
+        assertEquals("the bottom is Off", FanPoint(40, 0), points[0])
+    }
+
+    @Test fun aPointDraggedInFromTheLeftEdgeStaysUnderTheFinger() {
+        show(listOf(FanPoint(20, 30), FanPoint(60, 50), FanPoint(90, 80)), interactive = true)
+        // With a point at 20 degrees the graph goes from 20 to 95.
+        fun place(tempC: Int) = spot((tempC - 20) / 75f, 30)
+        rule.onNodeWithTag("graph").performTouchInput { down(place(20)) }
+        for (tempC in listOf(26, 32, 40)) {
+            rule.onNodeWithTag("graph").performTouchInput { moveTo(place(tempC)) }
+            rule.waitForIdle()
+            assertEquals(FanPoint(tempC, 30), points[0])
+        }
+        rule.onNodeWithTag("graph").performTouchInput { up() }
+        rule.waitForIdle()
+        assertEquals(FanPoint(40, 30), points[0])
+        assertTrue("the graph fits its points again", picture("fan_graph_dragged_in").hasDot(at(40), 30))
+    }
+
     @Test fun pointsAbove95DegreesGetTheirOwnPlace() {
         show(FanProfiles.QUIET_CURVE)
         val picture = picture("fan_graph_quiet")

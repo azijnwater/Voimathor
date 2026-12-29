@@ -1,7 +1,7 @@
 <resources>
     <!-- Following the system, a night-mode start draws the dark page (VoimaColors.Dark.surface) before Compose takes
          over the bars; an explicit Light or Dark choice is applied by MainActivity once its content is up. -->
-    <style name="Theme.Voima" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.Voima.Bars" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/surface</item>
         <item name="android:statusBarColor">@color/surface</item>
         <item name="android:navigationBarColor">@color/surface</item>

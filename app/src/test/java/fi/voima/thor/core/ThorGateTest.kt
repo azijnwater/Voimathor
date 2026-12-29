@@ -41,7 +41,7 @@ class ThorGateTest {
 
     @Test fun theApkSaysWhichThorItIsFor() {
         val meta = ctx.packageManager.getApplicationInfo(ctx.packageName, PackageManager.GET_META_DATA).metaData
-        assertEquals(if (BuildConfig.THOR_LITE) "LITE" else "THOR", meta.getString("fi.voima.thor.BUILT_FOR"))
+        assertEquals(if (BuildConfig.RETROID_DUO) "DUO" else if (BuildConfig.THOR_LITE) "LITE" else "THOR", meta.getString("fi.voima.thor.BUILT_FOR"))
     }
 
     @Test fun aRegularBuildRunsOnTheBaseProAndMaxAndRefusesALite() {
@@ -73,6 +73,8 @@ class ThorGateTest {
     @Test fun offAThorNothingStarts() = nothingStartsOn("Pixel 8", "Tensor G3")
 
     @Test fun aRegularBuildStartsNothingOnALite() = nothingStartsOn("AYN Thor Lite", "SM8250")
+
+    @Test fun aRegularBuildStartsNothingOnARetroidDuo() = nothingStartsOn("Retroid Pocket Duo", "CQ7790S")
 
     @Test fun aLiteBuildStartsNothingOnAnotherThor() {
         Thor.builtFor = ThorModel.LITE

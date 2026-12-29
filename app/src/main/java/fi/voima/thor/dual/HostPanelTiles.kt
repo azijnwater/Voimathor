@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import fi.voima.thor.panel.host.PanelGameScope
 import fi.voima.thor.panel.host.HostTileId
 import fi.voima.thor.panel.host.HostTileOption
 import fi.voima.thor.panel.host.HostTileState
@@ -104,7 +105,10 @@ object HostPanelTiles {
             ContextCompat.registerReceiver(
                 app,
                 object : BroadcastReceiver() {
-                    override fun onReceive(c: Context, i: Intent) { muted.value = readMuted() }
+                    override fun onReceive(c: Context, i: Intent) {
+                        muted.value = readMuted()
+                        if (!muted.value) PanelRuntime.get(app).controls.topSounds()
+                    }
                 },
                 IntentFilter().apply {
                     addAction("android.media.STREAM_MUTE_CHANGED_ACTION")
@@ -131,7 +135,7 @@ object HostPanelTiles {
             scope.launch {
                 power.state.collect { st ->
                     val shown = st.blocked != Blocked.STANDALONE && st.blocked != Blocked.LITE
-                    overlay.value = st.settings.overlay.takeIf { shown }
+                    overlay.value = QuickMenu.scopedOverlay(st.settings, st.game).takeIf { shown }
                     fps.value = if (shown) fpsTile(st) else null
                 }
             }
@@ -150,9 +154,10 @@ object HostPanelTiles {
                     HostTileState(
                         active = f.auto,
                         label = fpsLabel(f.fps),
-                        options = f.offers.reversed().map { HostTileOption(it.share.divisor, fpsLabel(it.fps)) },
-                        selected = f.running.divisor,
-                        note = fpsNote(f.auto, f.gameInFront, f.frameGenPaces),
+                        options = listOfNotNull(f.general?.let { HostTileOption(PanelGameScope.GENERAL, QuickMenu.useGlobal(fpsLabel(it))) }) +
+                            f.offers.reversed().map { HostTileOption(it.share.divisor, fpsLabel(it.fps)) },
+                        selected = if (f.usesGlobal && f.general != null) PanelGameScope.GENERAL else f.running.divisor,
+                        note = fpsNote(f.auto, f.gameInFront, f.frameGenNote, f.gameScoped),
                         badge = f.frameGen,
                     ),
                 )
@@ -170,7 +175,7 @@ object HostPanelTiles {
             when (id) {
                 HostTileId.MUTE -> {
                     val on = !readMuted()
-                    audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, if (on) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0)
+                    PanelRuntime.get(app).controls.run { if (on) muteTop() else unmuteTop() }
                     muted.value = readMuted()
                 }
                 HostTileId.NIGHT_LIGHT -> scope.launch {
@@ -235,7 +240,8 @@ object HostPanelTiles {
 
         override fun choose(id: HostTileId, option: Int) {
             if (id != HostTileId.FPS_TARGET) return
-            val share = FrameShare.entries.firstOrNull { it.divisor == option } ?: return
+            val share = FrameShare.entries.firstOrNull { it.divisor == option }
+            if (share == null && option != PanelGameScope.GENERAL) return
             val st = power.state.value
             QuickMenu.shareWrites(st.settings, st.game, share).forEach(PowerOverlays.writesTo(power)::apply)
         }
@@ -281,6 +287,7 @@ object HostPanelTiles {
                 return
             }
             if (!on) {
+                VoimaSleep.forgetWirelessDebugging(app)
                 adbWifi.value = readAdbWifi()
                 return
             }
@@ -294,6 +301,8 @@ object HostPanelTiles {
             adbWifi.value = readAdbWifi()
             messages.tryEmit(
                 when {
+                    // On a network it doesn't know, Android turns it off, asks, and turns it on again itself.
+                    !adbWifi.value && wifiAddress() != null -> str(R.string.wireless_debugging_allow)
                     !adbWifi.value -> str(R.string.wireless_debugging_needs_a_wi_fi_connection)
                     port == null -> str(R.string.wireless_debugging_on)
                     else -> {
@@ -314,7 +323,7 @@ object HostPanelTiles {
 
         private fun toggleOverlay() {
             if (overlay.value == true) {
-                power.setOverlay(false)
+                setOverlay(false)
                 return
             }
             // Turning it on the first time needs two grants only Voimathor's Power > Overlay page can ask for.
@@ -322,7 +331,12 @@ object HostPanelTiles {
                 messages.tryEmit(str(R.string.turn_the_overlay_on_once_in_voimathor_power))
                 return
             }
-            power.setOverlay(true)
+            setOverlay(true)
+        }
+
+        private fun setOverlay(on: Boolean) {
+            val st = power.state.value
+            QuickMenu.overlayTileWrites(st.settings, st.game, on).forEach(PowerOverlays.writesTo(power)::apply)
         }
 
         /** Asks about the app on the top screen, or closes it when the press answered [question]. */
@@ -342,7 +356,7 @@ object HostPanelTiles {
                     messages.tryEmit(str(R.string.top_app_changed_cancelled))
                     return
                 }
-                val ok = RootClient.shared.exec("am force-stop ${RootClient.quote(target.packageName)}").isSuccess
+                val ok = ShortcutActions.closePackage(app, target.packageName)
                 messages.tryEmit(if (ok) str(R.string.closed_x, target.label) else str(R.string.could_not_close_x_root_is_not_answering, target.label))
                 return
             }
@@ -401,9 +415,13 @@ object HostPanelTiles {
         val offers: List<FrameOffer>,
         val auto: Boolean,
         val gameInFront: Boolean,
+        val gameScoped: Boolean = false,
         /** "FG 2x" while frame generation is on in the game in front. */
         val frameGen: String? = null,
-        val frameGenPaces: Boolean = false,
+        val frameGenNote: String? = null,
+        /** The general target, while a game is in front with Per-game settings on. */
+        val general: Int? = null,
+        val usesGlobal: Boolean = false,
     )
 
     internal fun fpsTile(st: PowerState): FpsTile {
@@ -411,16 +429,20 @@ object HostPanelTiles {
         val auto = QuickMenu.scopedMode(st.settings, st.game) == GameMode.Of(PowerMode.AUTO)
         val resolved = FrameTarget.resolve(share, st.screenHz)
         val gen = st.auto?.takeIf { it.pkg == st.game }
+        val gameScoped = st.game != null && st.settings.perGame
         return FpsTile(
-            share, resolved.running, resolved.fps, st.offers, auto, st.game != null,
-            gen?.frameGen?.let(FrameGenText::badge), gen?.frameGenPaces == true,
+            share, resolved.running, resolved.fps, st.offers, auto, st.game != null, gameScoped,
+            gen?.frameGen?.let(FrameGenText::badge), FrameGenText.note(gen),
+            if (gameScoped) FrameTarget.resolve(st.settings.frameShare, st.screenHz).fps else null,
+            usesGlobal = gameScoped && QuickMenu.own(st.settings, st.game)?.share == null,
         )
     }
 
     /** When the target takes effect, or why it doesn't cap now, under the menu's title; null when it does now. */
-    internal fun fpsNote(auto: Boolean, gameInFront: Boolean, frameGenPaces: Boolean = false): String? = when {
+    internal fun fpsNote(auto: Boolean, gameInFront: Boolean, frameGenNote: String? = null, gameScoped: Boolean = gameInFront): String? = when {
         !auto -> str(R.string.applies_in_auto_mode)
-        frameGenPaces -> FrameGenText.PACES
+        frameGenNote != null -> frameGenNote
+        gameScoped -> str(R.string.this_game)
         gameInFront -> null
         else -> str(R.string.applies_when_a_game_starts)
     }

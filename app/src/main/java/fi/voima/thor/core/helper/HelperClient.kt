@@ -10,6 +10,7 @@ import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.lights.LightsLedger
 import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.PlayerStats
+import fi.voima.thor.power.gyro.Deflection
 import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.HandBackState
 import fi.voima.thor.power.device.Step
@@ -27,7 +28,10 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.TimeUnit
 
 /** One open connection to a helper. Closing it makes the helper hand back and exit. */
@@ -121,7 +125,7 @@ class ReconnectRule(private val now: () -> Long) {
  * hands back and exits) when the last lets go. A new helper has to answer a ping before the owners see it, so one that
  * never answers holds up only the thread that starts helpers, not their loops. An owner that lets go sends `release`
  * first, so the helper hands back that owner alone and once. Requests block the calling thread (call them from the
- * owner's loop), one at a time, and fail when no helper is connected or when they change the state of an owner that
+ * owner's loop), one at a time but for the presses of buttons, and fail when no helper is connected or when they change the state of an owner that
  * doesn't hold the helper.
  */
 class HelperClient(
@@ -221,23 +225,28 @@ class HelperClient(
     fun fan(duty: Int?): Result<Unit> = call(Request.Fan(duty)).map { }
     fun ledger(state: HandBackState): Result<Unit> = call(Request.Ledger(state)).map { }
     fun heard(codes: Set<Int>): Result<Unit> = call(Request.Heard(codes)).map { }
-    fun pass(code: Int, down: Boolean): Result<Unit> = call(Request.Pass(code, down)).map { }
+    fun pass(code: Int, down: Boolean): Result<Unit> = quick(Request.Pass(code, down)).map { }
+    fun gyro(on: Boolean, hold: Int?): Result<Unit> = call(Request.Gyro(on, hold)).map { }
+    fun gyroTurn(to: Deflection): Result<Unit> = quick(Request.GyroTurn((to.x * 1000).toInt(), (to.y * 1000).toInt())).map { }
+    fun canPass(code: Int): Result<Boolean> = call(Request.CanPass(code)).map { it.firstOrNull() == "1" }
     fun key(keyCode: Int): Result<Unit> = call(Request.Key(keyCode)).map { }
     fun focusedDisplay(): Result<Int> = call(Request.FocusedDisplay).mapCatching { checkNotNull(it.firstOrNull()?.toIntOrNull()) { "no display" } }
-    fun press(code: Int, down: Boolean): Result<Unit> = call(Request.Press(code, down)).map { }
+    fun press(code: Int, down: Boolean, atMs: Long? = null): Result<Unit> = quick(Request.Press(code, down, atMs)).map { }
     fun holds(combos: List<HoldCombo>): Result<Unit> = call(Request.Holds(combos)).map { }
     fun live(on: Boolean): Result<Unit> = call(Request.Live(on)).map { }
     fun homeLock(on: Boolean?): Result<Unit> = call(Request.HomeLock(on)).map { }
     fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean = false, overlay: String? = null, gpuSweep: Boolean = false): Result<FrameRead?> =
         call(Request.Frames(pkg, targetFps, refreshHz, probe, overlay, gpuSweep)).mapCatching(FrameCodec::parse)
+    fun releaseScreenHz(): Result<Unit> = call(Request.ReleaseScreenHz).map { }
     fun framesStop(): Result<Unit> = call(Request.FramesStop).map { }
 
     fun lightsLook(look: Look, startMs: Long, beat: Boolean): Result<Unit> = call(Request.LightsLook(look, startMs, beat)).map { }
-    fun lightsInputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?): Result<Unit> =
-        call(Request.LightsInputs(batteryPercent, charging, brightness, sticks)).map { }
+    fun lightsInputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?, bottomOnly: Boolean = false): Result<Unit> =
+        call(Request.LightsInputs(batteryPercent, charging, brightness, sticks, bottomOnly)).map { }
     fun lightsStop(): Result<Unit> = call(Request.LightsStop).map { }
     fun lightsPut(key: String, value: String?): Result<Unit> = call(Request.LightsPut(key, value)).map { }
     fun lightsLedger(ledger: LightsLedger): Result<Unit> = call(Request.LightsLedger(ledger)).map { }
+    fun lightsPreview(pair: fi.voima.thor.lights.StickPair?): Result<Unit> = call(Request.LightsPreview(pair)).map { }
     fun lightsStats(): Result<PlayerStats> = call(Request.LightsStats).mapCatching(LightsCodec::stats)
 
     /** A helper is connected, whichever owner holds it. */
@@ -245,15 +254,23 @@ class HelperClient(
 
     /** The reply's fields after `ok`. */
     internal fun call(request: Request): Result<List<String?>> = synchronized(callLock) {
-        val c = synchronized(lock) {
-            request.owner?.let { if (it !in owners) return Result.failure(IOException("$it doesn't hold the root helper")) }
-            current
-        } ?: return Result.failure(IOException(NOT_RUNNING))
-        exchange(c, request)
+        connectionFor(request).mapCatching { exchange(it, request).getOrThrow() }
     }
 
-    private fun exchange(c: Connection, request: Request): Result<List<String?>> {
-        val line = c.exchange(request.encode(), replyTimeoutMs) ?: return Result.failure(IOException("no reply from the root helper"))
+    /** For a press of a button: doesn't wait for a request that is still being answered. */
+    private fun quick(request: Request): Result<List<String?>> =
+        connectionFor(request).mapCatching { answer(it.quick(request.encode())).getOrThrow() }
+
+    private fun connectionFor(request: Request): Result<Connection> = synchronized(lock) {
+        val owner = request.owner
+        if (owner != null && owner !in owners) return Result.failure(IOException("$owner doesn't hold the root helper"))
+        current?.let { Result.success(it) } ?: Result.failure(IOException(NOT_RUNNING))
+    }
+
+    private fun exchange(c: Connection, request: Request): Result<List<String?>> = answer(c.exchange(request.encode(), replyTimeoutMs))
+
+    private fun answer(line: String?): Result<List<String?>> {
+        if (line == null) return Result.failure(IOException("no reply from the root helper"))
         val f = Wire.fields(line)
         return when (f.firstOrNull()) {
             Wire.OK -> runCatching { f.drop(1) }
@@ -339,6 +356,8 @@ class HelperClient(
 
     private inner class Connection(private val link: HelperLink) {
         private val replies = LinkedBlockingQueue<String>()
+        private val quickReplies = ConcurrentHashMap<Long, CompletableFuture<String?>>()
+        private val quickIds = AtomicLong()
         private val writer = link.output.bufferedWriter()
         private var abandoned = 0
         private var consecutiveTimeouts = 0
@@ -350,14 +369,35 @@ class HelperClient(
                 link.input.bufferedReader().useLines { lines ->
                     lines.forEach { line ->
                         val push = HelperPush.decode(line)
-                        if (push != null) _pushes.tryEmit(push) else reply(line)
+                        val quick = if (push == null) Quick.unwrap(line) else null
+                        when {
+                            push != null -> _pushes.tryEmit(push)
+                            quick != null -> quickReplies.remove(quick.first)?.complete(quick.second)
+                            else -> reply(line)
+                        }
                     }
                 }
             }
-            open = false
-            replies.offer(CLOSED)
-            runCatching { link.close() }
+            close()
             closed(this)
+        }
+
+        /** Null when it couldn't be sent or got no answer. */
+        fun quick(line: String): String? {
+            val id = quickIds.incrementAndGet()
+            val answer = CompletableFuture<String?>()
+            quickReplies[id] = answer
+            if (!open || runCatching { send(Quick.wrap(id, line)) }.isFailure) {
+                quickReplies.remove(id)
+                return null
+            }
+            return runCatching { answer.get(QUICK_TIMEOUT_MS, TimeUnit.MILLISECONDS) }.getOrNull().also { quickReplies.remove(id) }
+        }
+
+        private fun send(line: String) = synchronized(writer) {
+            writer.write(line)
+            writer.write("\n")
+            writer.flush()
         }
 
         @Synchronized private fun reply(line: String) {
@@ -366,11 +406,7 @@ class HelperClient(
 
         fun exchange(line: String, timeoutMs: Long): String? {
             if (!open) return null
-            runCatching {
-                writer.write(line)
-                writer.write("\n")
-                writer.flush()
-            }.onFailure {
+            runCatching { send(line) }.onFailure {
                 close()
                 closed(this)
                 return null
@@ -394,6 +430,7 @@ class HelperClient(
         fun close() {
             open = false
             replies.offer(CLOSED)
+            quickReplies.values.forEach { it.complete(null) }
             runCatching { link.close() }
         }
     }
@@ -401,6 +438,7 @@ class HelperClient(
     companion object {
         const val NOT_RUNNING = "Root helper is not running"
         const val REPLY_TIMEOUT_MS = 15_000L
+        private const val QUICK_TIMEOUT_MS = 2_000L
         private const val MAX_CONSECUTIVE_TIMEOUTS = 2
 
         @Volatile private var instance: HelperClient? = null

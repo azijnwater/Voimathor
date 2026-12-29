@@ -6,7 +6,7 @@ import java.io.FileInputStream
 import java.io.InputStream
 
 /**
- * Opens event nodes for [ButtonWatcher] with a mask that lets only key events through. A stick in use sends up to 1000
+ * Opens event nodes for [ButtonWatcher] with a mask that lets only keys and the d-pad's two axes through. A stick in use sends up to 1000
  * packets a second, and without the mask each one wakes the reader. The mask belongs to the open file, so the game and
  * everything else that reads the gamepad still get all of it.
  *
@@ -34,7 +34,7 @@ class PadFiles(
     private fun warnOnce(why: String) {
         if (warned) return
         warned = true
-        warn("reading every gamepad event, not just the keys: $why")
+        warn("reading every gamepad event, not just the buttons: $why")
     }
 }
 

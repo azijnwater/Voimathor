@@ -17,6 +17,9 @@ interface KeyActions {
 
     /** One step of the text cursor, left (-1) or right (1). */
     fun cursor(step: Int)
+
+    /** Switches the active group on the emoji page. */
+    fun emojiGroup(group: EmojiGroup) = Unit
 }
 
 /**
@@ -36,6 +39,11 @@ class KeyTouches(
         internal var timer: KeyTimer.Cancel? = null
         internal var release: (() -> Unit)? = null
         internal var cursorX = 0f
+        internal var x = startX
+
+        /** Where the finger was as the alternates showed, and whether it has clearly moved since. */
+        internal var holdX = 0f
+        internal var picks = false
 
         /** Which alternate is picked while a hold shows them; -1 while it doesn't. */
         var alternate = -1
@@ -80,6 +88,7 @@ class KeyTouches(
         presses[id] = p
         when (val act = key.act) {
             is KeyAct.Text -> startText(p)
+            is KeyAct.Emoji -> startEmoji(p)
             is KeyAct.Code, is KeyAct.Mouse -> {
                 withModifiers()
                 take(act)
@@ -99,8 +108,9 @@ class KeyTouches(
             }
             KeyAct.StickyCtrl -> typist.toggleCtrl()
             is KeyAct.Page -> typist.show(act.page)
+            is KeyAct.EmojiGroupTab -> actions.emojiGroup(act.group)
             is KeyAct.Mode -> actions.mode(act.mode)
-            KeyAct.Space, KeyAct.Enter, KeyAct.Close, is KeyAct.Suggestion -> Unit
+            KeyAct.Space, KeyAct.Enter, KeyAct.Close, is KeyAct.Suggestion, KeyAct.Paste, KeyAct.DismissPaste -> Unit
         }
         onChange()
     }
@@ -112,6 +122,14 @@ class KeyTouches(
             p.done = p.release != null
             return
         }
+        if (p.key.alternates.isNotEmpty()) p.timer = timer.after(HOLD_MS) {
+            p.alternate = 0
+            p.holdX = p.x
+            onChange()
+        }
+    }
+
+    private fun startEmoji(p: Press) {
         if (p.key.alternates.isNotEmpty()) p.timer = timer.after(HOLD_MS) {
             p.alternate = 0
             onChange()
@@ -187,7 +205,11 @@ class KeyTouches(
 
     fun move(id: Int, x: Float, y: Float, layout: KeyboardLayout) {
         val p = presses[id] ?: return
+        p.x = x
         if (p.alternate >= 0) {
+            // Near the right edge the row is moved left, so another sign than the first is over a finger that only trembles.
+            if (!p.picks && abs(x - p.holdX) < ALTERNATE_WIDTH / 2) return
+            p.picks = true
             val pick = alternateAt(p.key, x)
             if (pick != p.alternate) { p.alternate = pick; onChange() }
             return
@@ -225,6 +247,15 @@ class KeyTouches(
         onChange()
     }
 
+    /** Drops one pointer's press without typing, such as when a drag turns into a scroll on the emoji page. */
+    fun cancelPointer(id: Int) {
+        val p = presses.remove(id) ?: return
+        p.timer?.cancel()
+        p.release?.invoke()
+        p.release = null
+        onChange()
+    }
+
     /** Types nothing more and lets go of every key, also the modifiers that stay down. */
     fun cancel() {
         presses.values.forEach {
@@ -247,10 +278,13 @@ class KeyTouches(
         if (p.done) return
         when (val act = p.key.act) {
             is KeyAct.Text -> typist.type(if (p.alternate >= 0) p.key.alternates[p.alternate] else act.text)
+            is KeyAct.Emoji -> if (now != null) typist.emoji(if (p.alternate >= 0) p.key.alternates[p.alternate] else act.glyph) else return
             KeyAct.Space -> if (!p.movesCursor) typist.space(now ?: lastTime)
             KeyAct.Enter -> if (now != null) typist.enter() else return
             KeyAct.Close -> if (now != null) actions.close() else return
             is KeyAct.Suggestion -> if (now != null) typist.pick(act.index) else return
+            KeyAct.Paste -> if (now != null) typist.paste() else return
+            KeyAct.DismissPaste -> if (now != null) typist.dismissPaste() else return
             else -> return
         }
         p.done = true
@@ -283,6 +317,7 @@ class KeyTouches(
     }
 
     private fun take(act: KeyAct) {
+        typist.letGoOfModifiers()
         val n = held.merge(act, 1, Int::plus)
         if (n == 1) send(act, true)
     }

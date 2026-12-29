@@ -91,4 +91,33 @@ class InputMethodSwitchTest {
             Thread.setDefaultUncaughtExceptionHandler(before)
         }
     }
+
+    @Test fun usePlayersSkipsRedundantSelectionReadWhenAlreadyTheirs() {
+        var reads = 0
+        val counting = InputMethodSwitch(
+            context,
+            readSetting = { key ->
+                reads++
+                Settings.Secure.getString(context.contentResolver, key)
+            },
+        )
+        assertTrue(counting.usePlayers(keepOurs = false))
+        assertTrue(counting.cleanlyInactive)
+        assertEquals(2, reads)
+
+        reads = 0
+        assertTrue(counting.usePlayers(keepOurs = true))
+        assertFalse(counting.cleanlyInactive)
+        assertEquals(1, reads)
+    }
+
+    @Test fun usePlayersDoesNotMarkCleanlyInactiveWhenDisableWriteFails() {
+        enabled = "$gboard:${switch.ours}"
+        val failingWrite = InputMethodSwitch(
+            context,
+            writeSetting = { _, _ -> false },
+        )
+        assertTrue(failingWrite.usePlayers(keepOurs = false))
+        assertFalse(failingWrite.cleanlyInactive)
+    }
 }

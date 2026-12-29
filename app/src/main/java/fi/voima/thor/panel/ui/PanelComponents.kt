@@ -249,6 +249,7 @@ fun PanelSlider(
     isFillDimmed: Boolean = false,
     minValue: Int = 0,
     maxValue: Int = 100,
+    snap: (Int) -> Int = { it },
     iconLabel: String? = null,
     onIconClick: (() -> Unit)? = null,
     /** Fills from the bottom up, without a label. */
@@ -297,7 +298,7 @@ fun PanelSlider(
     fun percentAt(at: Offset): Int {
         val along = if (upright) trackLengthPx - at.y else at.x
         val rawFraction = (along / trackLengthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        return (rawFraction * maxValue).roundToInt().coerceIn(minValue, maxValue)
+        return snap((rawFraction * maxValue).roundToInt().coerceIn(minValue, maxValue))
     }
 
     Row(
@@ -456,12 +457,14 @@ fun PanelRingGauge(
 
     val animatedFraction = remember { Animatable(0f) }
     var isInitial by remember { mutableStateOf(true) }
+    val animateUpdates = !LocalPanelInGame.current
 
-    LaunchedEffect(targetFraction) {
+    LaunchedEffect(targetFraction, animateUpdates) {
         val decision = RingGaugePolicy.decide(
             currentFraction = animatedFraction.value,
             targetFraction = targetFraction,
             isInitial = isInitial,
+            animateUpdates = animateUpdates,
         )
         isInitial = false
         when (decision) {

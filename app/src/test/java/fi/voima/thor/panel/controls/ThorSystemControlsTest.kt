@@ -1,6 +1,7 @@
 package fi.voima.thor.panel.controls
 
 import android.content.SharedPreferences
+import android.os.Looper
 import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.host.HostTileId
@@ -19,6 +20,7 @@ import fi.voima.thor.panel.host.ReplayPanelDelegate
 import fi.voima.thor.panel.host.ReplaySaveOption
 import fi.voima.thor.panel.host.ReplayTileState
 import fi.voima.thor.waitUntil
+import java.time.Duration
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -34,6 +36,7 @@ import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -144,6 +147,20 @@ class ThorSystemControlsTest {
             currentMusicVolume = mutedByAndroid ?: return false
             mutedByAndroid = null
             return true
+        }
+        override fun muteMusic() {
+            if (mutedByAndroid != null) return
+            mutedByAndroid = currentMusicVolume
+            currentMusicVolume = 0
+        }
+        /** AYN's settings app sets the volume it just heard, a moment later. Android's mute then has nothing left to give back. */
+        fun aynAnswers(heard: Int = currentMusicVolume) = setMusicVolume(heard)
+        var output = 1
+        override fun getMusicOutputs(): Set<Int> = setOf(output)
+        /** Each output has its own volume, and a mute stays on when another one comes into use. */
+        fun useOutput(id: Int, volume: Int) {
+            output = id
+            if (mutedByAndroid == null) currentMusicVolume = volume else mutedByAndroid = volume
         }
         override fun sendTargetedBroadcast(action: String, targetPackage: String, extraKey: String, extraValue: Boolean) {
             broadcasts += Triple(action, targetPackage, extraKey to extraValue)
@@ -1212,6 +1229,79 @@ class ThorSystemControlsTest {
     }
 
     @Test
+    fun `a mute on the speakers doesn't bring their volume to headphones`() {
+        val (controls, platform, _) = newFixture()
+        controls.setPrimaryVolume(80)
+        controls.toggleMute(VolumeStep.TOP)
+        platform.useOutput(2, volume = 4)
+        controls.refreshAll()
+        controls.toggleMute(VolumeStep.TOP)
+        assertEquals("the headphones' own volume", 4, platform.currentMusicVolume)
+        assertEquals(27, controls.state.value.primaryVolume)
+    }
+
+    @Test
+    fun `the speaker of both screens doesn't bring the speakers' volume to headphones`() {
+        val (controls, platform, _) = newFixture()
+        controls.setDualVolume(80)
+        controls.toggleMute(VolumeStep.BOTH)
+        platform.useOutput(2, volume = 4)
+        controls.toggleMute(VolumeStep.BOTH)
+        assertEquals(4 to 12, platform.currentMusicVolume to platform.bottomVolume())
+        assertEquals(Triple(27, 80, false), controls.volumes())
+
+        controls.setPrimaryVolume(20)
+        controls.setSecondaryVolume(80)
+        controls.toggleMute(VolumeStep.BOTH)
+        platform.useOutput(1, volume = 12)
+        controls.toggleMute(VolumeStep.BOTH)
+        assertEquals("never louder than what was muted", Triple(20, 80, false), controls.volumes())
+        assertEquals(3, platform.currentMusicVolume)
+    }
+
+    @Test
+    fun `the bottom speaker leaves headphones alone`() {
+        val (controls, platform, _) = newFixture()
+        controls.setDualVolume(80)
+        controls.toggleMute(VolumeStep.BOTTOM)
+        platform.useOutput(2, volume = 4)
+        // Nothing told the panel yet.
+        controls.toggleMute(VolumeStep.BOTTOM)
+        assertEquals(4 to 12, platform.currentMusicVolume to platform.bottomVolume())
+    }
+
+    @Test
+    fun `a mute remembers the volume of the output in use, also when the panel didn't hear it change`() {
+        val (controls, platform, _) = newFixture()
+        controls.setPrimaryVolume(80)
+        platform.useOutput(2, volume = 4)
+        controls.toggleMute(VolumeStep.TOP)
+        controls.toggleMute(VolumeStep.TOP)
+        assertEquals(4, platform.currentMusicVolume)
+    }
+
+    @Test
+    fun `the speakers get their volume back when headphones came and went`() {
+        val (controls, platform, _) = newFixture()
+        controls.setPrimaryVolume(80)
+        controls.toggleMute(VolumeStep.TOP)
+        platform.useOutput(2, volume = 4)
+        platform.useOutput(1, volume = 0)
+        controls.toggleMute(VolumeStep.TOP)
+        assertEquals(12, platform.currentMusicVolume)
+    }
+
+    @Test
+    fun `headphones that were at 0 get the quietest step`() {
+        val (controls, platform, _) = newFixture()
+        controls.setPrimaryVolume(80)
+        controls.toggleMute(VolumeStep.TOP)
+        platform.useOutput(2, volume = 0)
+        controls.toggleMute(VolumeStep.TOP)
+        assertEquals(1, platform.currentMusicVolume)
+    }
+
+    @Test
     fun `the speaker ends the mute of the Media Mute tile`() {
         val (controls, platform, _) = newFixture()
         controls.setPrimaryVolume(40)
@@ -1221,6 +1311,178 @@ class ThorSystemControlsTest {
         controls.toggleMute(VolumeStep.TOP)
         assertEquals(6, platform.currentMusicVolume)
         assertEquals(40, controls.state.value.primaryVolume)
+    }
+
+    @Test
+    fun `the Mute shortcut silences both screens and gives each its own volume back`() {
+        val (controls, platform, _) = newFixture()
+        val volumes = { platform.currentMusicVolume to platform.bottomVolume() }
+        for ((top, bottom) in listOf(6 to 12, 0 to 12, 6 to 0)) {
+            controls.setPrimaryVolume(ThorSystemControls.stepToPercent(top, 0, 15))
+            controls.setSecondaryVolume(ThorSystemControls.stepToPercent(bottom, 0, 15))
+            repeat(2) {
+                assertTrue(controls.toggleMuteAll())
+                controls.onExternalVolumeChanged()
+                assertEquals(0 to 0, volumes())
+                assertFalse(controls.toggleMuteAll())
+                controls.onExternalVolumeChanged()
+                assertEquals(top to bottom, volumes())
+            }
+        }
+        controls.setDualVolume(60)
+        controls.toggleMuteAll()
+        controls.onExternalVolumeChanged()
+        controls.toggleMuteAll()
+        assertEquals("still together", Triple(60, 60, true), controls.volumes())
+    }
+
+    @Test
+    fun `the Mute shortcut gives the volumes back after a restart of the app`() {
+        val platform = FakePlatform()
+        val prefs = newPrefs()
+        fun controls() = ThorSystemControls(platform, FakeBackend(), prefs, clockMs = { 1_000L }, brightnessExecutor = Executor { it.run() })
+        controls().run { setPrimaryVolume(40); setSecondaryVolume(80); toggleMuteAll() }
+        platform.aynAnswers()
+        assertFalse(controls().toggleMuteAll())
+        assertEquals(6 to 12, platform.currentMusicVolume to platform.bottomVolume())
+    }
+
+    /** The top screen's and the bottom one's, once nothing is on its way any more. */
+    private fun FakePlatform.volumesLater(): Pair<Int, Int> {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        return currentMusicVolume to bottomVolume()
+    }
+
+    @Test
+    fun `every way out of a mute gives the top volume back when AYN's app wiped Android's`() {
+        val (controls, platform, _) = newFixture()
+        val both = { controls.toggleMuteAll(); Unit }
+        val top = { controls.muteTop() }
+        val ways = listOf<Triple<String, () -> Unit, () -> Unit>>(
+            Triple("the shortcut twice", both, both),
+            Triple("the shortcut and volume up", both) { controls.endMuteAll() },
+            Triple("the shortcut and the slider for both", both) { controls.toggleMute(VolumeStep.BOTH) },
+            Triple("the shortcut and each slider", both) { controls.toggleMute(VolumeStep.TOP); controls.toggleMute(VolumeStep.BOTTOM) },
+            Triple("the tile twice, or volume up", top) { controls.unmuteTop() },
+            Triple("the tile and the top slider", top) { controls.toggleMute(VolumeStep.TOP) },
+            Triple("the top slider twice", { controls.toggleMute(VolumeStep.TOP) }) { controls.toggleMute(VolumeStep.TOP) },
+        )
+        for ((name, mute, unmute) in ways) {
+            controls.setPrimaryVolume(40)
+            controls.setSecondaryVolume(80)
+            repeat(2) {
+                mute()
+                platform.aynAnswers()
+                controls.onExternalVolumeChanged()
+                assertEquals(name, 0, platform.currentMusicVolume)
+                unmute()
+                platform.aynAnswers()
+                controls.onExternalVolumeChanged()
+                assertEquals(name, 6 to 12, platform.volumesLater())
+            }
+        }
+    }
+
+    @Test
+    fun `AYN's answer to a mute that has already ended doesn't win`() {
+        val (controls, platform, _) = newFixture()
+        controls.setDualVolume(60)
+        controls.toggleMuteAll()
+        controls.toggleMuteAll()
+        platform.aynAnswers(heard = 0)
+        controls.onExternalVolumeChanged()
+        assertEquals(9 to 9, platform.volumesLater())
+        assertEquals("still together", Triple(60, 60, true), controls.volumes())
+        controls.toggleMute(VolumeStep.TOP)
+        controls.toggleMute(VolumeStep.TOP)
+        platform.aynAnswers(heard = 0)
+        assertEquals("the slider", 9 to 9, platform.volumesLater())
+        platform.aynAnswers(heard = 0)
+        assertEquals("it looks only once", 0 to 9, platform.volumesLater())
+    }
+
+    @Test
+    fun `a new mute right after the last one ended stays`() {
+        val (controls, platform, _) = newFixture()
+        controls.setPrimaryVolume(40)
+        controls.setSecondaryVolume(80)
+        repeat(3) { controls.toggleMuteAll(); platform.aynAnswers() }
+        assertEquals(0 to 0, platform.volumesLater())
+        controls.toggleMuteAll()
+        controls.setPrimaryVolume(0)
+        assertEquals("pulled down by hand", 0 to 12, platform.volumesLater())
+    }
+
+    @Test
+    fun `a volume the player picked while it was muted is the one that comes back`() {
+        val (controls, platform, _) = newFixture()
+        controls.setPrimaryVolume(40)
+        controls.muteTop()
+        platform.aynAnswers()
+        platform.setMusicVolume(3)
+        controls.onExternalVolumeChanged()
+        controls.muteTop()
+        platform.aynAnswers()
+        controls.unmuteTop()
+        assertEquals(3, platform.currentMusicVolume)
+        controls.setPrimaryVolume(0)
+        controls.setSecondaryVolume(80)
+        controls.toggleMuteAll()
+        platform.aynAnswers()
+        controls.toggleMuteAll()
+        assertEquals("the top one was at 0", 0 to 12, platform.volumesLater())
+    }
+
+    @Test
+    fun `one screen that was turned up after the Mute shortcut is muted again without losing the other`() {
+        val (controls, platform, _) = newFixture()
+        controls.setPrimaryVolume(40)
+        controls.setSecondaryVolume(80)
+        controls.toggleMuteAll()
+        platform.setMusicVolume(3)
+        controls.onExternalVolumeChanged()
+        assertTrue("the top one makes sound", controls.toggleMuteAll())
+        controls.toggleMuteAll()
+        assertEquals(3 to 12, platform.currentMusicVolume to platform.bottomVolume())
+    }
+
+    @Test
+    fun `the Mute shortcut and the panel's speakers undo each other`() {
+        val (controls, platform, _) = newFixture()
+        val volumes = { platform.currentMusicVolume to platform.bottomVolume() }
+        fun start() { controls.setPrimaryVolume(40); controls.setSecondaryVolume(80) }
+        start()
+        controls.toggleMuteAll()
+        controls.toggleMute(VolumeStep.BOTH)
+        assertEquals("shortcut, then the slider for both", 6 to 12, volumes())
+        controls.toggleMuteAll()
+        controls.toggleMute(VolumeStep.TOP)
+        controls.toggleMute(VolumeStep.BOTTOM)
+        assertEquals("shortcut, then each slider", 6 to 12, volumes())
+        controls.toggleMute(VolumeStep.BOTH)
+        assertFalse(controls.toggleMuteAll())
+        assertEquals("slider, then the shortcut", 6 to 12, volumes())
+        controls.toggleMute(VolumeStep.TOP)
+        assertTrue(controls.toggleMuteAll())
+        controls.toggleMuteAll()
+        assertEquals("the top one was muted by its slider", 12, volumes().second)
+        start()
+        platform.muteMusic()
+        controls.toggleMute(VolumeStep.BOTTOM)
+        assertFalse("the Media Mute tile and a slider", controls.toggleMuteAll())
+        assertEquals(6 to 12, volumes())
+    }
+
+    @Test
+    fun `volume up ends the mute of both, and nothing else`() {
+        val (controls, platform, _) = newFixture()
+        controls.setDualVolume(60)
+        assertFalse(controls.endMuteAll())
+        controls.toggleMuteAll()
+        assertTrue(controls.endMuteAll())
+        assertEquals(9 to 9, platform.currentMusicVolume to platform.bottomVolume())
+        controls.setDualVolume(0)
+        assertFalse("turned down by hand", controls.endMuteAll())
     }
 
     private fun FakePlatform.brightness(display: Int, linear: Float) {
@@ -1358,5 +1620,195 @@ class ThorSystemControlsTest {
         assertTrue(controls.setBluetoothEnabled(true))
         assertEquals(true, backend.btBackendValue)
         assertFalse(platform.btDirectAsked)
+    }
+
+    @Test
+    fun `recent apps focus lock leaves auto and top untouched`() {
+        for (mode in listOf(ThorSystemControls.FOCUS_LOCK_AUTO, ThorSystemControls.FOCUS_LOCK_TOP)) {
+            val keyFlag = if (mode == ThorSystemControls.FOCUS_LOCK_AUTO) 0 else 1
+            val writes = mutableListOf<String>()
+            val platform = FakePlatform().apply {
+                settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK] = mode.toString()
+                settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK] = keyFlag.toString()
+                beforeIntWrite = { writes += it }
+            }
+            val backend = FakeBackend()
+            val prefs = newPrefs()
+            val controls = ThorSystemControls(platform, backend, prefs, clockMs = { 1000L })
+
+            val hold = controls.acquireRecentsFocusLock()
+            assertFalse(hold.overridden)
+            assertEquals(FocusLock(mode, keyFlag), hold.before)
+            assertEquals(FocusLock(mode, keyFlag), hold.during)
+            assertFalse(prefs.recentsFocusLockOverrideActive)
+            assertTrue(writes.isEmpty())
+
+            val outcome = controls.releaseRecentsFocusLock(hold)
+            assertEquals(FocusLock(mode, keyFlag), outcome.after)
+            assertEquals("unchanged", outcome.reason)
+            assertTrue(writes.isEmpty())
+        }
+    }
+
+    @Test
+    fun `recent apps temporarily overrides bottom focus lock and hides it from the panel`() {
+        val platform = FakePlatform().apply {
+            settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK] = ThorSystemControls.FOCUS_LOCK_BOTTOM.toString()
+            settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK] = "1"
+        }
+        val backend = FakeBackend()
+        val prefs = newPrefs()
+        val controls = ThorSystemControls(platform, backend, prefs, clockMs = { 1000L })
+
+        val hold = controls.acquireRecentsFocusLock()
+        assertTrue(hold.overridden)
+        assertEquals(FocusLock(ThorSystemControls.FOCUS_LOCK_BOTTOM, 1), hold.before)
+        assertEquals(FocusLock(ThorSystemControls.FOCUS_LOCK_TOP, 1), hold.during)
+        assertEquals("1", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK])
+        assertEquals("1", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK])
+        assertTrue(prefs.recentsFocusLockOverrideActive)
+        assertEquals(ThorSystemControls.FOCUS_LOCK_BOTTOM, prefs.savedRecentsFocusLock)
+        assertEquals("2,1", backend.props[fi.voima.thor.panel.root.WatchdogPolicy.RECENTS_FOCUS_LOCK_PROP])
+
+        // Panel Focus tile and refreshes still show Bottom, not the temporary Top.
+        controls.refreshThorSettings()
+        assertEquals(ThorSystemControls.FOCUS_LOCK_BOTTOM, controls.state.value.focusLock)
+
+        val outcome = controls.releaseRecentsFocusLock(hold)
+        assertEquals(FocusLock(ThorSystemControls.FOCUS_LOCK_BOTTOM, 1), outcome.after)
+        assertEquals("restored", outcome.reason)
+        assertEquals("2", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK])
+        assertEquals("1", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK])
+        assertFalse(prefs.recentsFocusLockOverrideActive)
+        assertEquals("0", backend.props[fi.voima.thor.panel.root.WatchdogPolicy.RECENTS_FOCUS_LOCK_PROP])
+    }
+
+    @Test
+    fun `player changing focus lock while recent apps is open wins`() {
+        val platform = FakePlatform().apply {
+            settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK] = ThorSystemControls.FOCUS_LOCK_BOTTOM.toString()
+            settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK] = "1"
+        }
+        val backend = FakeBackend()
+        val prefs = newPrefs()
+        val controls = ThorSystemControls(platform, backend, prefs, clockMs = { 1000L })
+
+        // External change to Auto while open.
+        val hold1 = controls.acquireRecentsFocusLock()
+        platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK] = ThorSystemControls.FOCUS_LOCK_AUTO.toString()
+        platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK] = "0"
+        val out1 = controls.releaseRecentsFocusLock(hold1)
+        assertEquals(FocusLock(ThorSystemControls.FOCUS_LOCK_AUTO, 0), out1.after)
+        assertEquals("player changed it", out1.reason)
+        assertEquals("0", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK])
+
+        // Panel Focus tile change to Top while open.
+        platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK] = ThorSystemControls.FOCUS_LOCK_BOTTOM.toString()
+        platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK] = "1"
+        val hold2 = controls.acquireRecentsFocusLock()
+        assertTrue(controls.setFocusLock(ThorSystemControls.FOCUS_LOCK_TOP))
+        val out2 = controls.releaseRecentsFocusLock(hold2)
+        assertEquals(FocusLock(ThorSystemControls.FOCUS_LOCK_TOP, 1), out2.after)
+        assertEquals("player changed it", out2.reason)
+        assertEquals("1", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK])
+    }
+
+    @Test
+    fun `pending recents focus lock is restored on next start after crash or restart`() {
+        val platform = FakePlatform().apply {
+            settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK] = ThorSystemControls.FOCUS_LOCK_BOTTOM.toString()
+            settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK] = "1"
+        }
+        val backend = FakeBackend()
+        val prefs = newPrefs()
+        val first = ThorSystemControls(platform, backend, prefs, clockMs = { 1000L })
+        val hold = first.acquireRecentsFocusLock()
+        assertTrue(hold.overridden)
+
+        // Simulate process death: a fresh ThorSystemControls starts with the same prefs and live system settings.
+        val next = ThorSystemControls(platform, backend, prefs, clockMs = { 2000L })
+        next.restorePendingRecentsFocusLock()
+        assertEquals("2", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK])
+        assertEquals("1", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK])
+        assertEquals(ThorSystemControls.FOCUS_LOCK_BOTTOM, next.state.value.focusLock)
+        assertFalse(prefs.recentsFocusLockOverrideActive)
+    }
+
+    @Test
+    fun `recent apps focus lock never changes top lock on release`() {
+        val platform = FakePlatform().apply {
+            settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK] = ThorSystemControls.FOCUS_LOCK_TOP.toString()
+            settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK] = "1"
+        }
+        val backend = FakeBackend()
+        val prefs = newPrefs()
+        val controls = ThorSystemControls(platform, backend, prefs, clockMs = { 1000L })
+
+        val hold = controls.acquireRecentsFocusLock()
+        val outcome = controls.releaseRecentsFocusLock(hold)
+        assertEquals(FocusLock(ThorSystemControls.FOCUS_LOCK_TOP, 1), outcome.after)
+        assertEquals("unchanged", outcome.reason)
+        assertEquals("1", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK])
+        assertEquals(ThorSystemControls.FOCUS_LOCK_TOP, controls.state.value.focusLock)
+    }
+
+    @Test
+    fun `focus mode and switchFocus leave Home and Back focus lock as the player set it`() {
+        for (initialKey in listOf(0, 1)) {
+            val platform = FakePlatform().apply {
+                settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK] = ThorSystemControls.FOCUS_LOCK_AUTO.toString()
+                settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK] = initialKey.toString()
+            }
+            val writtenKeys = mutableListOf<String>()
+            platform.beforeIntWrite = { writtenKeys += it }
+            val controls = ThorSystemControls(platform, FakeBackend(), newPrefs(), clockMs = { 1000L })
+
+            for (mode in listOf(ThorSystemControls.FOCUS_LOCK_TOP, ThorSystemControls.FOCUS_LOCK_BOTTOM, ThorSystemControls.FOCUS_LOCK_AUTO)) {
+                assertTrue(controls.setFocusLock(mode))
+                assertEquals(initialKey.toString(), platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK])
+                assertEquals(initialKey, controls.state.value.systemKeyFocusLock)
+            }
+            assertEquals(ThorSystemControls.FOCUS_LOCK_BOTTOM, controls.switchFocus { Thor.TOP_DISPLAY })
+            assertEquals(ThorSystemControls.FOCUS_LOCK_TOP, controls.switchFocus { Thor.TOP_DISPLAY })
+            assertEquals(initialKey.toString(), platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK])
+            assertFalse(
+                "enable_system_key_focus_lock must not be written by Focus Mode (initial=$initialKey)",
+                ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK in writtenKeys,
+            )
+        }
+    }
+
+    @Test
+    fun `recent apps focus lock hold, follow and crash restore leave Home and Back focus lock off`() {
+        val platform = FakePlatform().apply {
+            settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK] = ThorSystemControls.FOCUS_LOCK_BOTTOM.toString()
+            settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK] = "0"
+        }
+        val writtenKeys = mutableListOf<String>()
+        platform.beforeIntWrite = { writtenKeys += it }
+        val prefs = newPrefs()
+        val controls = ThorSystemControls(platform, FakeBackend(), prefs, clockMs = { 1000L })
+
+        val hold = controls.acquireRecentsFocusLock()
+        assertTrue(hold.overridden)
+        assertEquals("1", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK])
+        assertEquals("0", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK])
+
+        // Crash restore while Home/Back focus lock is 0 still puts screen_focus_lock back to Bottom.
+        val afterCrash = ThorSystemControls(platform, FakeBackend(), prefs, clockMs = { 2000L })
+        afterCrash.restorePendingRecentsFocusLock()
+        assertEquals("2", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK])
+        assertEquals("0", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK])
+
+        // Releasing a second hold on Bottom restores Bottom and leaves enable_system_key_focus_lock at 0.
+        val hold2 = afterCrash.acquireRecentsFocusLock()
+        val outcome = afterCrash.releaseRecentsFocusLock(hold2)
+        assertEquals(FocusLock(ThorSystemControls.FOCUS_LOCK_BOTTOM, 0), outcome.after)
+        assertEquals("2", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_SCREEN_FOCUS_LOCK])
+        assertEquals("0", platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK])
+        assertFalse(
+            "recent apps focus lock must not write enable_system_key_focus_lock",
+            ThorSystemControls.KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK in writtenKeys,
+        )
     }
 }

@@ -1,10 +1,13 @@
 package fi.voima.thor.core.settings
 
+import fi.voima.thor.display.ScreenColors
 import fi.voima.thor.core.str
 import androidx.annotation.StringRes
 import fi.voima.thor.R
 import android.content.Context
 import android.content.SharedPreferences
+import fi.voima.thor.sound.EqualizerPreset
+import fi.voima.thor.sound.parseCurve
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +28,14 @@ data class Settings(
     val sounds: Boolean = true,
     // Android's own effect on what the built-in speakers play, see sound/VoimaSpeakers.kt.
     val betterSpeakers: Boolean = false,
+    // How strong the screens' colors are in percent, see display/ScreenColors.kt.
+    val saturation: Int = 100,
+    // What the Thor's own equalizer plays, see sound/VoimaEqualizer.kt. Null is off.
+    val equalizer: EqualizerPreset? = null,
+    // The player's own curve. Null until there is one.
+    val equalizerCustom: List<Int>? = null,
+    // The most points in 45 seconds of archery under Test gyro.
+    val archeryRecord: Int = 0,
     // Performance: owned by power (its own store, voima_power), see power/facade/VoimaPower.kt.
     // Sleep: owned by sleep (its own store, voima_sleep), see sleep/VoimaSleep.kt.
     // Bottom screen: owned by the panel (its own store, voima_panel_prefs), see panel/controls/PanelPrefs.kt.
@@ -91,6 +102,10 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
             buttonLook = ButtonLook.parse(prefs.getString("buttonLook", null)),
             sounds = prefs.getBoolean("sounds", d.sounds),
             betterSpeakers = prefs.getBoolean("betterSpeakers", d.betterSpeakers),
+            saturation = prefs.getInt("saturation", d.saturation).coerceIn(ScreenColors.LEAST, ScreenColors.FULL),
+            equalizer = EqualizerPreset.parse(prefs.getString("equalizer", null)),
+            equalizerCustom = parseCurve(prefs.getString("equalizerCustom", null)),
+            archeryRecord = prefs.getInt("archeryRecord", d.archeryRecord),
         )
     }
 
@@ -103,6 +118,10 @@ class VoimaSettings private constructor(private val prefs: SharedPreferences) {
             .putString("buttonLook", s.buttonLook.name)
             .putBoolean("sounds", s.sounds)
             .putBoolean("betterSpeakers", s.betterSpeakers)
+            .putInt("saturation", s.saturation)
+            .putString("equalizer", s.equalizer?.name)
+            .putString("equalizerCustom", s.equalizerCustom?.joinToString(","))
+            .putInt("archeryRecord", s.archeryRecord)
             .apply()
     }
 

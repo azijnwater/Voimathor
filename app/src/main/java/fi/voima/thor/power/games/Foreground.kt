@@ -62,6 +62,10 @@ class ForegroundDetector(
     var game: String? = null
         private set
 
+    /** False once Home or Voimathor itself took the place of [game], which stays for [GRACE_MS] more. */
+    var shown = false
+        private set
+
     /** Whether the last look at the top screen said what is there. Without it, no [game] doesn't mean that none is open. */
     var topKnown = false
         private set
@@ -121,6 +125,7 @@ class ForegroundDetector(
         neutralSince?.let {
             if (t - it >= GRACE_MS) {
                 game = null
+                shown = false
                 neutralSince = null
             }
         }
@@ -137,6 +142,7 @@ class ForegroundDetector(
 
     private fun forget() {
         game = null
+        shown = false
         topKnown = false
         candidate = null
         neutralSince = null
@@ -152,8 +158,11 @@ class ForegroundDetector(
     private fun place(pkg: String, t: Long) {
         if (Neutral.isNeutral(pkg, facts)) {
             if (game != null && neutralSince == null) neutralSince = t
+            // A keyboard or a question from Android shows over the game, and is gone again in a moment.
+            if (pkg == facts.self || pkg in facts.homes()) shown = false
         } else {
             game = pkg
+            shown = true
             neutralSince = null
         }
     }

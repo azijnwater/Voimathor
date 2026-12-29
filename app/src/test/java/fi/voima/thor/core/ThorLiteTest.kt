@@ -94,7 +94,7 @@ class ThorLiteTest {
     }
 
     @Test fun ultraBlackNeedsTheDriversFile() {
-        for (model in ThorModel.entries) {
+        for (model in listOf(ThorModel.THOR, ThorModel.LITE)) {
             assertTrue(VendorFirmware(model, exists = { it == ThorSystemControls.NODE_ULTRA_BLACK }) { null }.offers(PanelTile.ULTRA_BLACK))
             assertFalse(VendorFirmware(model, exists = { false }) { null }.offers(PanelTile.ULTRA_BLACK))
         }

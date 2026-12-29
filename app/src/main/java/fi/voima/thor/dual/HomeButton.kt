@@ -21,6 +21,7 @@ internal class HomeButton(
 ) {
     fun press() {
         val panel = PanelRuntime.get(app)
+        panel.recentApps.dismiss()
         if (panel.homeAppPicked && inUse()) {
             val display = focusedDisplay().onFailure { Log.w(TAG, "screen in use", it) }
             // A helper that hangs can't press Home either.

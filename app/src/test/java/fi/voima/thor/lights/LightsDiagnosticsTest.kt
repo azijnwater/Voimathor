@@ -63,6 +63,23 @@ class LightsDiagnosticsTest {
         assertTrue(none, "== Ledger ==\nempty\n" in none && "before" !in none)
     }
 
+    @Test fun theBugReportLeavesOutTheNamesThePlayerGaveToPresets() {
+        val own = Preset("own-1", "Anna's red", look)
+        val data = LightsDiagnosticsData(
+            about = null,
+            state = state.copy(settings = state.settings.copy(presets = listOf(own))),
+            now = Hardware(), player = null, elapsedNow = 0, ledger = LightsLedger(), problems = emptyList(),
+        )
+        val text = LightsDiagnostics.text(data)
+        assertTrue(text, "Selected preset: Anna's red\n" in text && "Own presets: Anna's red\n" in text)
+
+        val report = LightsDiagnostics.text(data.copy(hidePresetNames = true))
+        assertTrue(report, "Anna" !in report)
+        assertTrue(report, "Selected preset: own-1\n" in report && "Own presets: own-1\n" in report)
+        val builtIn = LightsDiagnostics.text(data.copy(state = state.copy(settings = LightsSettings(look = Presets.BUILT_INS[1].look)), hidePresetNames = true))
+        assertTrue(builtIn, "Selected preset: Ice\n" in builtIn)
+    }
+
     @Test fun theStateLineNamesWhatIsInEffect() {
         val line = LightsDiagnostics.stateLine(state, PlayerStats(30, 9_000, 1_790))
         for (part in listOf("manage=true", "inEffect=Cycle, battery beat", "helper=up (connection 2)", "fps=30", "lastWrite=9000", "brightness=80")) {

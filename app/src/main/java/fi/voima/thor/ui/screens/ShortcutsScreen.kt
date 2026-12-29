@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.BrightnessLow
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.ClearAll
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Dashboard
@@ -58,6 +60,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -65,6 +68,7 @@ import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,6 +103,7 @@ import fi.voima.thor.dual.ControllerShortcuts
 import fi.voima.thor.dual.ShortcutActions
 import fi.voima.thor.dual.ShortcutsStatus
 import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.power.games.Banner
 import fi.voima.thor.replay.CaptureShortcuts
 import fi.voima.thor.replay.CaptureShortcuts.KEY_AYN
 import fi.voima.thor.replay.CaptureShortcuts.KEY_BACK
@@ -121,6 +126,9 @@ import fi.voima.thor.ui.components.CheckChip
 import fi.voima.thor.ui.components.ChipShape
 import fi.voima.thor.ui.components.ChoiceChips
 import fi.voima.thor.ui.components.ChoiceRow
+import fi.voima.thor.ui.components.FocusArea
+import fi.voima.thor.ui.components.FocusFlowRow
+import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.RowIcon
 import fi.voima.thor.ui.components.RowShape
 import fi.voima.thor.ui.components.SecondaryButton
@@ -132,6 +140,7 @@ import fi.voima.thor.ui.components.Stepper
 import fi.voima.thor.ui.components.TextInputRow
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.WithFocusNavigation
 import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.components.faceButtons
 import fi.voima.thor.ui.components.focusClick
@@ -172,10 +181,11 @@ internal class ShortcutBook(
     fun slot(buttons: Set<Int>, press: ButtonPress): ShortcutSlot {
         val own = ownAction(buttons, press, homeNeedsTwo)
         if (buttons == setOf(KEY_AYN)) {
-            val nothing = ShortcutPick(ShortcutAction.NOTHING)
+            // Every app hears this button before Voimathor does, so doing nothing with it leaves it to them.
+            val left = ShortcutPick(ShortcutAction.LEAVE)
             val set = when (press) {
-                ButtonPress.CLICK -> panel.hwPressAction ?: nothing
-                ButtonPress.HOLD -> panel.hwHoldAction ?: nothing
+                ButtonPress.CLICK -> panel.hwPressAction ?: left
+                ButtonPress.HOLD -> panel.hwHoldAction ?: left
                 ButtonPress.TWICE -> panel.hwDoublePressAction
             }
             return ShortcutSlot(buttons, press, set.takeIf { it != own }, own)
@@ -185,9 +195,30 @@ internal class ShortcutBook(
     }
 
     fun set(slot: ShortcutSlot, pick: ShortcutPick?, holdMs: Int? = slot.holdMs) {
-        if (slot.buttons == setOf(KEY_AYN)) writePanel(slot.press, (pick ?: slot.own)?.takeIf { it.action != ShortcutAction.NOTHING })
-        else writeShortcuts(CaptureShortcuts.with(shortcuts, slot.buttons, slot.press, pick, holdMs ?: ControllerShortcut.DEFAULT_HOLD_MS))
+        if (slot.buttons == setOf(KEY_AYN)) writePanel(slot.press, (pick ?: slot.own)?.takeIf { it.action.runs })
+        else writeShortcuts(CaptureShortcuts.with(shortcuts, slot.buttons, slot.press, pick, holdMs ?: ControllerShortcut.DEFAULT_HOLD_MS).let(::withoutIdle))
     }
+
+    /** A gamepad button with nothing but presses for other apps needs no row: that is what it does without one. */
+    private fun withoutIdle(list: List<ControllerShortcut>) =
+        list.filter { s -> s.buttons == setOf(KEY_HOME) || s.buttons.size > 1 || list.any { it.buttons == s.buttons && it.action.action != ShortcutAction.LEAVE } }
+
+    /** Other apps get this press while nothing is picked for it. */
+    fun unsetLeaves(slot: ShortcutSlot): Boolean = when {
+        slot.own != null || slot.buttons.size > 1 -> false
+        slot.buttons == setOf(KEY_AYN) -> true
+        slot.buttons == setOf(KEY_HOME) -> slot.press != ButtonPress.CLICK && CaptureShortcuts.homeLeft(shortcuts, homeNeedsTwo)
+        else -> slot.press == ButtonPress.CLICK || !given(slot.buttons)
+    }
+
+    /** Leaving it to other apps is something else than what it does by itself. */
+    fun canLeave(slot: ShortcutSlot): Boolean = when {
+        slot.buttons.size > 1 || unsetLeaves(slot) -> false
+        slot.buttons == setOf(KEY_AYN) || slot.buttons == setOf(KEY_HOME) -> true
+        else -> slot.press != ButtonPress.CLICK
+    }
+
+    private fun given(buttons: Set<Int>) = CaptureShortcuts.find(shortcuts, buttons, ButtonPress.CLICK).let { it != null && it.action.action != ShortcutAction.LEAVE }
 
     /** The same action on the same buttons, pressed another way. */
     fun move(slot: ShortcutSlot, press: ButtonPress) = writeShortcuts(
@@ -249,7 +280,7 @@ internal fun ShortcutsContent(
     val face = faceButtons()
 
     // Problems matter only once there is a shortcut to run.
-    if (book.shortcuts.isNotEmpty()) when (status) {
+    if (CaptureShortcuts.anyRuns(book.shortcuts)) when (status) {
         is ShortcutsStatus.Unavailable -> Notice(status.message, Status.ERROR) { onRetry() }
         ShortcutsStatus.Starting -> Notice(str(R.string.starting_the_button_reader), Status.WARN)
         else -> Unit
@@ -261,7 +292,7 @@ internal fun ShortcutsContent(
                     Txt(str(R.string.the_ayn_button_opens_the_stock_panel), style = VoimaType.Muted)
                 } else {
                     ButtonPress.entries.forEach { press ->
-                        SlotCell(ctx, book.slot(setOf(code), press)) { picking = Picking(setOf(code), press, fixed = true) }
+                        SlotCell(ctx, book.slot(setOf(code), press), book::unsetLeaves) { picking = Picking(setOf(code), press, fixed = true) }
                     }
                 }
             }
@@ -281,12 +312,14 @@ internal fun ShortcutsContent(
         ChoiceRow(str(R.string.buttons_look_like), options = ButtonLook.entries, selected = face.look, optionLabel = { it.label }, icon = Icons.Rounded.Palette) { look ->
             settings.update { it.copy(buttonLook = look) }
         }
+        // The layout the Thor has now, also when that is the one of the app in front: a pick changes what the player feels.
+        val now by runtime.controls.state.collectAsState()
         // Without Off, which the panel has: it would take the gamepad from the player who is choosing.
         ChoiceRow(
-            str(R.string.buttons_work_like), options = listOf(ControllerStyle.ODIN, ControllerStyle.XBOX), selected = face.style,
-            optionLabel = { if (it == ControllerStyle.XBOX) ButtonLook.XBOX.label else ButtonLook.NINTENDO.label }, icon = Icons.Rounded.SportsEsports,
+            str(R.string.buttons_work_like), options = listOf(ControllerStyle.ODIN, ControllerStyle.XBOX), selected = now.controllerStyle,
+            optionLabel = Banner::buttonsName, icon = Icons.Rounded.SportsEsports,
         ) { runtime.callbacks.onSelectControllerStyle(it) }
-        if (book.shortcuts.isNotEmpty()) ToggleRow(str(R.string.vibrate), prefs.shortcutVibration, icon = Icons.Rounded.Vibration) { on -> update { it.copy(shortcutVibration = on) } }
+        if (CaptureShortcuts.anyRuns(book.shortcuts)) ToggleRow(str(R.string.vibrate), prefs.shortcutVibration, icon = Icons.Rounded.Vibration) { on -> update { it.copy(shortcutVibration = on) } }
         // The Thor's own settings, written as the panel's tiles write them, so both always do the same.
         val thor by runtime.thorSettings.collectAsStateWithLifecycle(runtime.controls.state.value)
         val firmware = remember { VendorFirmware.of(ctx) }
@@ -325,16 +358,18 @@ private fun ButtonRow(name: String, cells: @Composable RowScope.() -> Unit) {
     val spaced = Arrangement.spacedBy(8.dp)
     if (compactWidth()) Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Txt(name, style = VoimaType.RowTitle)
-        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = spaced, content = cells)
-    } else Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spaced) {
-        Txt(name, Modifier.width(72.dp), style = VoimaType.RowTitle, maxLines = 1)
-        cells()
+        FocusStrip { Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = spaced, content = cells) }
+    } else FocusStrip {
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spaced) {
+            Txt(name, Modifier.width(72.dp), style = VoimaType.RowTitle, maxLines = 1)
+            cells()
+        }
     }
 }
 
 /** One way to press a button and what it does: in accent when the player picked it, muted when it is the Thor's own. */
 @Composable
-private fun RowScope.SlotCell(ctx: Context, slot: ShortcutSlot, onClick: () -> Unit) {
+private fun RowScope.SlotCell(ctx: Context, slot: ShortcutSlot, leaves: (ShortcutSlot) -> Boolean, onClick: () -> Unit) {
     val narrow = compactWidth()
     Column(
         Modifier.weight(1f).then(if (narrow) Modifier.fillMaxHeight() else Modifier).heightIn(min = 52.dp).focusClick(RowShape, onClick = onClick)
@@ -349,7 +384,12 @@ private fun RowScope.SlotCell(ctx: Context, slot: ShortcutSlot, onClick: () -> U
             if (shown != null && !narrow) RowIcon(shown.action.icon, tint = if (slot.pick != null) Voima.Accent else Voima.Muted, size = 20.dp)
         }
         Txt(
-            if (shown == null) str(R.string.not_set) else pickLabel(ctx, shown),
+            when {
+                // The whole label is too long for a cell.
+                shown?.action == ShortcutAction.LEAVE || shown == null && leaves(slot) -> str(R.string.other_apps)
+                shown == null -> str(R.string.not_set)
+                else -> pickLabel(ctx, shown)
+            },
             style = VoimaType.BodyStrong.copy(color = if (slot.pick != null) Voima.Accent else if (shown != null) Voima.Text else Voima.Muted),
             maxLines = if (narrow) 3 else 1,
         )
@@ -410,9 +450,12 @@ private val ShortcutAction.icon: ImageVector get() = when (this) {
     ShortcutAction.CLOSE_APP -> Icons.Rounded.Close
     ShortcutAction.CLOSE_TOP_APP -> CloseTopIcon
     ShortcutAction.CLOSE_BOTTOM_APP -> CloseBottomIcon
+    ShortcutAction.CLEAR_ALL_TASKS -> Icons.Rounded.ClearAll
     ShortcutAction.OPEN_APP -> Icons.Rounded.Apps
     ShortcutAction.SETTINGS -> Icons.Rounded.Settings
+    ShortcutAction.QUICK_SETTINGS -> Icons.Rounded.Tune
     ShortcutAction.NOTHING -> Icons.Rounded.Block
+    ShortcutAction.LEAVE -> Icons.AutoMirrored.Rounded.Redo
     ShortcutAction.PANEL -> Icons.Rounded.Dashboard
     ShortcutAction.SWAP_SCREENS -> Icons.Rounded.SwapVert
     ShortcutAction.SWITCH_CONTROLS -> Icons.Rounded.Gamepad
@@ -463,6 +506,7 @@ internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking
     val ctx = LocalContext.current
     val slot = book.slot(picking.buttons, picking.press)
     val single = picking.buttons.size == 1
+    val unsetLeaves = book.unsetLeaves(slot)
     var choosingApp by remember { mutableStateOf(false) }
     val tailscale = remember { VoimaSleep.tailscaleInstalled(ctx) }
     val first = remember { FocusRequester() }
@@ -472,6 +516,8 @@ internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking
         onClose()
     }
     androidx.activity.compose.BackHandler(enabled = choosingApp) { choosingApp = false }
+    WithFocusNavigation {
+    FocusArea {
     Column(
         Modifier.holdsFocus { runCatching { first.requestFocus() } }
             .padding(16.dp).widthIn(max = 680.dp).fillMaxWidth()
@@ -480,11 +526,13 @@ internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ButtonChips(picking.buttons)
-            if (picking.fixed) Txt(picking.press.label, style = VoimaType.Heading)
-            Box(Modifier.weight(1f))
-            SmallButton(str(if (choosingApp) R.string.back else R.string.done)) { if (choosingApp) choosingApp = false else onClose() }
+        FocusStrip {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ButtonChips(picking.buttons)
+                if (picking.fixed) Txt(picking.press.label, style = VoimaType.Heading)
+                Box(Modifier.weight(1f))
+                SmallButton(str(if (choosingApp) R.string.back else R.string.done)) { if (choosingApp) choosingApp = false else onClose() }
+            }
         }
         if (choosingApp) {
             AppChoice(rememberInstalledApps()) { app -> pick(ShortcutPick(ShortcutAction.OPEN_APP, app)) }
@@ -504,17 +552,19 @@ internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking
             onInc = { book.set(slot, slot.pick, CaptureShortcuts.clampHold(slot.holdMs + ControllerShortcut.HOLD_STEP_MS)) },
         )
         if (picking.buttons.any { it in ALSO_IN_GAMES }) Txt(str(R.string.the_game_gets_this_button_too), style = VoimaType.Muted)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FocusFlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.focusRequester(first)) {
-                CheckChip(slot.own?.let { str(R.string.thors_own_x, it.action.label) } ?: str(R.string.not_set), slot.pick == null, slot.own?.action?.icon) { pick(null) }
+                CheckChip(slot.own?.let { str(R.string.thors_own_x, it.action.label) } ?: if (unsetLeaves) ShortcutAction.LEAVE.label else str(R.string.not_set), slot.pick == null || unsetLeaves && slot.pick.action == ShortcutAction.LEAVE,
+                    slot.own?.action?.icon ?: ShortcutAction.LEAVE.icon.takeIf { unsetLeaves }) { pick(null) }
             }
-            if (slot.own != null) CheckChip(ShortcutAction.NOTHING.label, slot.pick?.action == ShortcutAction.NOTHING, ShortcutAction.NOTHING.icon) { pick(ShortcutPick(ShortcutAction.NOTHING)) }
+            if (book.canLeave(slot)) CheckChip(ShortcutAction.LEAVE.label, slot.pick?.action == ShortcutAction.LEAVE, ShortcutAction.LEAVE.icon) { pick(ShortcutPick(ShortcutAction.LEAVE)) }
+            if (slot.own != null && slot.buttons != setOf(KEY_AYN)) CheckChip(ShortcutAction.NOTHING.label, slot.pick?.action == ShortcutAction.NOTHING, ShortcutAction.NOTHING.icon) { pick(ShortcutPick(ShortcutAction.NOTHING)) }
         }
         ShortcutGroup.entries.forEach { group ->
             Txt(group.label, style = VoimaType.Label)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FocusFlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 group.actions.filter {
-                    it != ShortcutAction.NOTHING && it != slot.own?.action && (it != ShortcutAction.TAILSCALE || tailscale || it == slot.pick?.action)
+                    it != slot.own?.action && (it != ShortcutAction.TAILSCALE || tailscale || it == slot.pick?.action)
                 }.forEach { action ->
                     val on = slot.pick?.action == action
                     CheckChip(if (on) pickLabel(ctx, slot.pick!!) else action.label, on, action.icon) {
@@ -524,11 +574,13 @@ internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking
             }
         }
     }
+    }
+    }
     LaunchedEffect(choosingApp) { if (!choosingApp) runCatching { first.requestFocus() } }
 }
 
 /** AYN's mapping service doesn't ask about these, so the game always gets them. */
-private val ALSO_IN_GAMES = setOf(KEY_BACK, 312, 313)
+private val ALSO_IN_GAMES = setOf(312, 313)
 
 /** Search and a row per app; [apps] is null while they load. */
 @Composable
@@ -595,6 +647,8 @@ internal fun RecordCard(status: ShortcutsStatus, held: Set<Int>, note: String?, 
     val listening = status !is ShortcutsStatus.Unavailable
     val box = remember { FocusRequester() }
     val retry = remember { FocusRequester() }
+    WithFocusNavigation {
+    FocusArea {
     Column(
         Modifier.holdsFocus { runCatching { (if (listening) box else retry).requestFocus() } }
             .padding(16.dp).widthIn(max = 440.dp).fillMaxWidth()
@@ -619,10 +673,14 @@ internal fun RecordCard(status: ShortcutsStatus, held: Set<Int>, note: String?, 
                 note?.let { Txt(it, style = VoimaType.Muted.copy(color = Voima.Error)) }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-            SecondaryButton(str(R.string.cancel), onClick = onCancel)
-            if (!listening) SecondaryButton(str(R.string.retry), Modifier.focusRequester(retry)) { onRetry() }
+        FocusStrip {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                SecondaryButton(str(R.string.cancel), onClick = onCancel)
+                if (!listening) SecondaryButton(str(R.string.retry), Modifier.focusRequester(retry)) { onRetry() }
+            }
         }
+    }
+    }
     }
     LaunchedEffect(listening) { runCatching { (if (listening) box else retry).requestFocus() } }
 }

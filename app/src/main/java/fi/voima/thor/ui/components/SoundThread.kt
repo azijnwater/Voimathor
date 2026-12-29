@@ -19,8 +19,8 @@ internal object SoundThread {
     fun run(task: () -> Unit) = worker.execute { runCatching(task).onFailure { Log.w("SoundThread", "a sound does not play", it) } }
 }
 
-/** Short sounds, ready to play. Asking for one never waits, and one that would come too late isn't heard. */
-internal class ShortSounds(context: Context, attributes: AudioAttributes, private val atOnce: Int, files: List<Int>) {
+/** Short sounds, ready to play. A new one replaces the last, so they never play over each other. Asking for one never waits, and one that would come too late isn't heard. */
+internal class ShortSounds(context: Context, attributes: AudioAttributes, files: List<Int>) {
     private val ctx = context.applicationContext
     private val waiting = AtomicInteger()
 
@@ -34,7 +34,7 @@ internal class ShortSounds(context: Context, attributes: AudioAttributes, privat
 
     init {
         SoundThread.run {
-            val made = SoundPool.Builder().setMaxStreams(atOnce).setAudioAttributes(attributes).build()
+            val made = SoundPool.Builder().setMaxStreams(1).setAudioAttributes(attributes).build()
             pool = made
             made.setOnLoadCompleteListener { _, sound, _ -> SoundThread.run { ready(sound) } }
             loaded = files.associateWith { made.load(ctx, it, 1) }
@@ -42,7 +42,7 @@ internal class ShortSounds(context: Context, attributes: AudioAttributes, privat
     }
 
     fun play(file: Int, level: Float) {
-        if (waiting.incrementAndGet() > atOnce) {
+        if (waiting.incrementAndGet() > WAITING_MOST) {
             waiting.decrementAndGet()
             return
         }
@@ -78,5 +78,9 @@ internal class ShortSounds(context: Context, attributes: AudioAttributes, privat
         pool = null
     }
 
-    private companion object { const val LATE_MS = 400L }
+    private companion object {
+        const val LATE_MS = 400L
+        /** Presses while Android's sound service is busy. */
+        const val WAITING_MOST = 3
+    }
 }

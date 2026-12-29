@@ -7,6 +7,8 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.panel.keyboard.ClipboardClip
+import fi.voima.thor.panel.keyboard.EmojiGroup
 import fi.voima.thor.panel.keyboard.EnterAction
 import fi.voima.thor.panel.keyboard.FieldKind
 import fi.voima.thor.panel.keyboard.KeyAct
@@ -21,6 +23,7 @@ import fi.voima.thor.panel.keyboard.KeyboardView
 import fi.voima.thor.panel.keyboard.PointerSink
 import fi.voima.thor.panel.keyboard.TextFieldInfo
 import fi.voima.thor.panel.keyboard.TouchpadGestures
+import fi.voima.thor.panel.keyboard.TypeLayout
 import fi.voima.thor.panel.keyboard.TypePage
 import fi.voima.thor.panel.keyboard.Typist
 import fi.voima.thor.panel.keyboard.TypingSink
@@ -65,6 +68,7 @@ class KeyboardRenderTest {
             override fun key(scan: Int, down: Boolean) = Unit
             override fun button(button: Int, down: Boolean) = Unit
             override fun cursor(step: Int) = Unit
+            override fun emojiGroup(group: EmojiGroup) = view.showEmojiGroup(group)
         }, object : KeyTimer {
             override fun after(ms: Long, block: () -> Unit): KeyTimer.Cancel { holdNow = block; return KeyTimer.Cancel { } }
         })
@@ -73,7 +77,7 @@ class KeyboardRenderTest {
             override fun button(button: Int, down: Boolean) = Unit
             override fun wheel(horizontal: Boolean, steps: Int) = Unit
         })
-        val view = KeyboardView(ctx, KeyboardLook(ctx, palette, style, font), typist, { touches }, pad).apply {
+        val view: KeyboardView = KeyboardView(ctx, KeyboardLook(ctx, palette, style, font), typist, { touches }, pad).apply {
             measure(View.MeasureSpec.makeMeasureSpec(1240, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY))
             layout(0, 0, 1240, 1080)
         }
@@ -126,6 +130,14 @@ class KeyboardRenderTest {
             v.onTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, 560f, 140f, 0)); save("pressed")
             holdNow?.invoke(); save("hold"); b.touches.cancel()
             b.typist.start(TextFieldInfo(FieldKind.TEXT), ""); save("digits")
+            v.typeLayout = TypeLayout.QWERTZ; save("qwertz")
+            v.typeLayout = TypeLayout.AZERTY; save("azerty")
+            v.typeLayout = TypeLayout.QWERTY
+            b.typist.offerPaste(ClipboardClip("https://github.com/azijnwater/Voimathor", sensitive = false), fresh = true); save("paste")
+            b.typist.offerPaste(ClipboardClip("secret", sensitive = true), fresh = true); save("paste-sensitive")
+            b.typist.dismissPaste()
+            b.typist.start(TextFieldInfo(FieldKind.TEXT, enter = EnterAction.SEND), "")
+            b.typist.show(TypePage.EMOJI); v.showEmojiGroup(EmojiGroup.SMILEYS); save("emoji")
             b.typist.show(TypePage.SYMBOLS); save("symbols")
             b.typist.start(TextFieldInfo(FieldKind.NUMBER), ""); save("numbers")
         }
@@ -150,6 +162,23 @@ class KeyboardRenderTest {
             typist.start(TextFieldInfo(FieldKind.URL, enter = EnterAction.GO), ""); save("$tag-url")
             typist.start(TextFieldInfo(FieldKind.PASSWORD, enter = EnterAction.DONE), ""); typist.shiftDown(0); typist.shiftUp(); typist.shiftDown(100); typist.shiftUp()
             save("$tag-password")
+            typist.offerPaste(ClipboardClip("hunter2", sensitive = true), fresh = true); save("$tag-paste-sensitive")
+            typist.start(TextFieldInfo(FieldKind.TEXT, suggest = true, enter = EnterAction.SEND), "")
+            typist.offerPaste(ClipboardClip("https://github.com/azijnwater/Voimathor", sensitive = false), fresh = true); save("$tag-paste")
+            typist.dismissPaste()
+            view.typeLayout = TypeLayout.QWERTZ; save("$tag-qwertz")
+            press(650f, 330f); holdNow?.invoke(); save("$tag-qwertz-hold"); touches.cancel()
+            view.typeLayout = TypeLayout.AZERTY; save("$tag-azerty")
+            press(70f, 330f); holdNow?.invoke(); save("$tag-azerty-hold"); touches.cancel()
+            view.typeLayout = TypeLayout.QWERTY
+            typist.onEmojiUsed = { view.recordEmoji(it) }
+            typist.show(TypePage.EMOJI)
+            view.showEmojiGroup(EmojiGroup.SMILEYS); save("$tag-emoji")
+            listOf("🔥", "🎮", "⭐", "😂", "👍", "❤️").forEach { view.recordEmoji(it) }
+            view.showEmojiGroup(EmojiGroup.RECENTS); save("$tag-emoji-recents")
+            view.showEmojiGroup(EmojiGroup.PEOPLE)
+            val grid = KeyboardLayouts.emojiGrid(low = false)
+            press(grid[0] + 60f, grid[1] + 50f); holdNow?.invoke(); save("$tag-emoji-skin"); touches.cancel()
             typist.start(TextFieldInfo(FieldKind.PHONE, enter = EnterAction.DONE), ""); save("$tag-phone")
             typist.start(TextFieldInfo(FieldKind.DATE, enter = EnterAction.DONE), ""); save("$tag-date")
             view.show(KeyboardMode.GAME, false); save("$tag-game")

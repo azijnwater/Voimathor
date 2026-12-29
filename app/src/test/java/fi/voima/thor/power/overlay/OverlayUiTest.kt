@@ -17,9 +17,9 @@ import fi.voima.thor.power.facade.PowerSample
 import fi.voima.thor.power.device.MemInfo
 import fi.voima.thor.power.store.OverlayElement
 import fi.voima.thor.power.store.OverlayLayout
+import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.Priority
-import fi.voima.thor.power.store.QuickMenuScope
 import fi.voima.thor.ui.theme.VoimaTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -64,20 +64,19 @@ class OverlayUiTest {
         }
     }
 
-    private var settings by mutableStateOf(PowerSettings(quickMenuScope = QuickMenuScope.ALL_GAMES))
+    private var settings by mutableStateOf(PowerSettings(perGame = true))
     private var closed = 0
 
     private fun apply(w: PowerWrite) {
         settings = when (w) {
-            is PowerWrite.Scope -> settings.copy(quickMenuScope = w.scope)
             is PowerWrite.Mode -> settings.copy(mode = w.mode)
             is PowerWrite.Share -> settings.copy(frameShare = w.share)
             is PowerWrite.SetPriority -> settings.copy(priority = w.priority)
             is PowerWrite.Park -> settings.copy(park = w.on)
+            is PowerWrite.FanSpeed -> settings
             is PowerWrite.Fan -> settings.copy(fanMode = w.mode)
             is PowerWrite.Overlay -> settings.copy(overlay = w.on)
             is PowerWrite.Game -> settings.copy(games = settings.games + (w.settings.pkg to w.settings))
-            PowerWrite.PerGameOn -> settings.copy(perGame = true)
             is PowerWrite.Position -> settings
         }
     }
@@ -94,28 +93,28 @@ class OverlayUiTest {
     private fun row(label: String) = rule.onNodeWithText(label)
     private fun SemanticsNodeInteraction.press(keys: List<Key>) = performKeyInput { keys.forEach { pressKey(it) } }
 
+    private val own get() = settings.games[GAME]
+
     @Test fun dpadMovesBetweenRowsAndLeftRightChangeTheValue() {
         menu()
-        row("Changes apply to").assertIsFocused()
-        row("Changes apply to").press(listOf(Key.DirectionDown))
         row("Mode").assertIsFocused()
-
-        row("Mode").press(listOf(Key.DirectionRight))
-        rule.runOnIdle { assertEquals(PowerMode.BATTERY_SAVER, settings.mode) }
+        rule.onNodeWithText("Use global (Auto)").assertExists()
+        repeat(2) { row("Mode").press(listOf(Key.DirectionRight)) }
+        rule.runOnIdle { assertEquals(GameMode.Of(PowerMode.BATTERY_SAVER), own?.mode) }
         row("Mode").press(listOf(Key.DirectionLeft))
-        rule.runOnIdle { assertEquals(PowerMode.AUTO, settings.mode) }
-        row("Mode").press(listOf(Key.DirectionLeft))
-        rule.runOnIdle { assertEquals("stops at the first choice", PowerMode.AUTO, settings.mode) }
+        rule.runOnIdle { assertEquals(GameMode.Of(PowerMode.AUTO), own?.mode) }
+        repeat(2) { row("Mode").press(listOf(Key.DirectionLeft)) }
+        rule.runOnIdle { assertEquals("stops at the general setting", null, own?.mode) }
 
         row("Mode").press(listOf(Key.DirectionDown, Key.DirectionDown))
         row("Auto favours").assertIsFocused()
         row("Auto favours").press(listOf(Key.DirectionRight))
-        rule.runOnIdle { assertEquals(Priority.BALANCED, settings.priority) }
+        rule.runOnIdle { assertEquals(Priority.EFFICIENT, own?.priority) }
 
         row("Auto favours").press(listOf(Key.DirectionDown, Key.DirectionDown))
         row("Fan").assertIsFocused()
         row("Fan").press(listOf(Key.DirectionRight))
-        rule.runOnIdle { assertEquals("from the vendor's own fan, Right picks the first", FanMode.AUTO, settings.fanMode) }
+        rule.runOnIdle { assertEquals(FanMode.AUTO to null, own?.fan to settings.fanMode) }
 
         row("Fan").press(listOf(Key.DirectionUp))
         row("Rest the fastest core").assertIsFocused()
@@ -124,39 +123,37 @@ class OverlayUiTest {
 
     @Test fun aCyclesTheValue() {
         menu()
-        row("Changes apply to").press(listOf(Key.DirectionDown, Key.DirectionDown, Key.DirectionDown, Key.DirectionDown))
+        row("Mode").press(listOf(Key.DirectionDown, Key.DirectionDown, Key.DirectionDown))
         row("Rest the fastest core").assertIsFocused()
-        row("Rest the fastest core").press(listOf(Key.DirectionCenter))
-        rule.runOnIdle { assertEquals(false, settings.park) }
-        row("Rest the fastest core").press(listOf(Key.DirectionCenter))
-        rule.runOnIdle { assertEquals(true, settings.park) }
+        for (want in listOf(true, false, null)) {
+            row("Rest the fastest core").press(listOf(Key.DirectionCenter))
+            rule.runOnIdle { assertEquals(want, own?.park) }
+        }
     }
 
     @Test fun modeChangesTheRowsAndFocusStays() {
         menu()
-        row("Changes apply to").press(listOf(Key.DirectionDown))
-        row("Mode").press(listOf(Key.DirectionRight))
+        repeat(2) { row("Mode").press(listOf(Key.DirectionRight)) }
         rule.onNodeWithText("Target fps").assertDoesNotExist()
         row("Mode").assertIsFocused()
         row("Mode").press(listOf(Key.DirectionDown))
         row("Fan").assertIsFocused()
     }
 
-    @Test fun scopeRowSwitchesWhereChangesGo() {
+    @Test fun perGameOffChangesGeneralSettingsInQuickMenu() {
+        settings = PowerSettings(perGame = false)
         menu()
-        row("Changes apply to").press(listOf(Key.DirectionLeft))
-        rule.runOnIdle { assertEquals(QuickMenuScope.THIS_GAME, settings.quickMenuScope) }
-        row("Changes apply to").press(listOf(Key.DirectionDown, Key.DirectionRight))
+        rule.onNodeWithText("Auto").assertExists()
+        row("Mode").press(listOf(Key.DirectionRight))
         rule.runOnIdle {
-            assertEquals(PowerMode.AUTO, settings.mode)
-            assertEquals(true, settings.perGame)
-            assertEquals(PowerMode.BATTERY_SAVER, (settings.games.getValue(GAME).mode as fi.voima.thor.power.store.GameMode.Of).mode)
+            assertEquals(PowerMode.BATTERY_SAVER, settings.mode)
+            assertEquals(false, settings.perGame)
+            assertEquals(null, own)
         }
     }
 
     @Test fun bCloses() {
         menu()
-        row("Changes apply to").press(listOf(Key.DirectionDown))
         row("Mode").press(listOf(Key.ButtonB))
         rule.runOnIdle { assertEquals(1, closed) }
         row("Mode").press(listOf(Key.Back))

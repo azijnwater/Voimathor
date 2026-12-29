@@ -112,6 +112,11 @@ data class PanelLayout(
         )
     }
 
+    /** Without [missing], with the other parts grown into their places. The same layout when none of them is in it. */
+    fun without(missing: Set<PanelPart>): PanelLayout =
+        if (missing.none { it in this }) this
+        else withPages(parts.map { page -> PanelGrid.fillGaps(page.filterNot { it.part in missing }) })
+
     /** The most columns the tile box holds. */
     val maxColumns: Int
         get() = if (pages != null) (placed(PanelPart.TILES)?.w ?: 0) / 2 + (if (toggleNames) 1 else 2) else when {

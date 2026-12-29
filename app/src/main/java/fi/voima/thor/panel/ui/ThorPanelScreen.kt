@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import fi.voima.thor.core.PanelEvents
+import fi.voima.thor.panel.model.MinimizeTarget
 import fi.voima.thor.panel.overlay.PanelOverlayHost
 import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.panel.controls.TelemetrySnapshot
@@ -128,6 +129,7 @@ data class ThorPanelUiState(
     val cardTransparencyPercent: Int = 0,
     val oledPixelShift: Boolean = true,
     val oledIdleAutoDim: Boolean = false,
+    val gameInFront: Boolean = false,
     val layout: PanelLayout = PanelLayout.STANDARD,
     val activeTab: Int = 0,
     val initialQuickTogglePage: Int = 0,
@@ -137,6 +139,10 @@ data class ThorPanelUiState(
     val showStickLightsSlider: Boolean = false,
     val showTasksButton: Boolean = true,
     val showEditButton: Boolean = true,
+    /** Where no button of the console closes the panel. */
+    val showCloseButton: Boolean = false,
+    /** One-tap Problem Report button on devices under test (Duo, Thor Lite). */
+    val showReportButton: Boolean = false,
     val statusBar: PanelStatusBarState = PanelStatusBarState(),
     val displayMode: Int = DisplayMode.DUAL,
     val focusLock: Int = DisplayMode.FOCUS_AUTO,
@@ -159,7 +165,7 @@ data class ThorPanelUiState(
     /** The keys of [quickTiles] by page; null fills each page. */
     val tilePages: List<List<String>>? = null,
     val performanceOptions: List<PerformanceOption> = emptyList(),
-    val performanceScopeNote: String? = null,
+    val gameScope: fi.voima.thor.panel.host.PanelGameScope? = null,
     val performanceMode: Int = 0,
     val fanMode: Int = 4,
     /** Fan modes in order; empty until the runtime reports them. */
@@ -172,6 +178,7 @@ data class ThorPanelUiState(
     val fpsBadge: String? = null,
     val controllerStyle: ControllerStyle = ControllerStyle.ODIN,
     val triggerMode: TriggerMode = TriggerMode.BOTH,
+    val minimizeTarget: MinimizeTarget = MinimizeTarget.TOP,
     val screenshotDefaultTarget: Int = 2,
     val screenshotCombineBoth: Boolean = false,
     val recordInternalAudio: Boolean = true,
@@ -204,6 +211,8 @@ data class ThorPanelCallbacks(
     val onSelectTab: (Int) -> Unit = {},
     val onTasksClick: () -> Unit = {},
     val onEditClick: () -> Unit = {},
+    val onCloseClick: () -> Unit = {},
+    val onReportClick: () -> Unit = {},
     val mediaOutputs: suspend (Int?) -> MediaOutputs = { MediaOutputs(emptyList(), available = false) },
     val remoteRoutes: suspend (String, MediaSession.Token?, String?) -> RemoteRoutes? = { _, _, _ -> null },
     /** Opens the media app [String] (a package), for what only the app itself can change. */
@@ -242,6 +251,7 @@ data class ThorPanelCallbacks(
     val onSelectTheme: (Int) -> Unit = {},
     val onSelectCustomAccent: (Int) -> Unit = {},
     val onSelectTriggerMode: (TriggerMode) -> Unit = {},
+    val onSelectMinimizeTarget: (MinimizeTarget) -> Unit = {},
     /** A [fi.voima.thor.panel.host.HostTileOption.id] from [ThorPanelUiState.fpsTarget]. */
     val onSelectFpsTarget: (Int) -> Unit = {},
     val onCaptureScreenshot: (target: Int, combineBoth: Boolean) -> Unit = { _, _ -> },
@@ -257,7 +267,11 @@ data class ThorPanelCallbacks(
     val onLightsPickChip: (String) -> Unit = {},
     val onLightsOpenInApp: () -> Unit = {},
     val onConfirmCloseBottomScreen: (doNotShowAgain: Boolean) -> Unit = {},
+    val onIdleDimChanged: (Boolean) -> Unit = {},
 )
+
+/** True while a game is in front on the top screen, so ring gauges snap instead of animating every 1.5 s. */
+internal val LocalPanelInGame = androidx.compose.runtime.compositionLocalOf { false }
 
 /** Live slider values split from [ThorPanelUiState] so dragging a slider leaves unrelated cards alone. */
 data class PanelSliderState(
@@ -457,6 +471,10 @@ private fun PanelScreen(
         }
     }
 
+    LaunchedEffect(isIdleDimmed) {
+        callbacks.onIdleDimChanged(isIdleDimmed)
+    }
+
     val dimScrimAlpha = animateFloatAsState(
         targetValue = if (idleAutoDimActive && isIdleDimmed) OledIdleAutoDim.DIM_SCRIM_ALPHA else 0f,
         animationSpec = tween(
@@ -559,27 +577,29 @@ private fun PanelScreen(
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            // A held part passes over the bar.
-                            .zIndex(if (editMode) 1f else 0f)
-                            .padding(start = 15.tdp, end = 15.tdp, bottom = 5.tdp),
-                    ) {
-                        val opened = remember { booleanArrayOf(false) }
-                        repeat(PanelGrid.PAGES) { index ->
-                            if (index == PanelGrid.MODE_PAGE && !state.layout.modePageShown && !editMode) return@repeat
-                            val entrance = rememberPageEntrance(effectiveTab == index, if (index == PanelGrid.MODE_PAGE) -1f else 1f, still = editMode, opened[0])
-                            RetainedPage(effectiveTab == index, state) { page ->
-                                PanelPage(page.layout.parts[index], page.edit, drag, Modifier.padding(top = 5.tdp), entrance) { part, size ->
-                                    PartCard(part, size, page, readings, sliders, callbacks, pagerState)
+                    CompositionLocalProvider(LocalPanelInGame provides state.gameInFront) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                // A held part passes over the bar.
+                                .zIndex(if (editMode) 1f else 0f)
+                                .padding(start = 15.tdp, end = 15.tdp, bottom = 5.tdp),
+                        ) {
+                            val opened = remember { booleanArrayOf(false) }
+                            repeat(PanelGrid.PAGES) { index ->
+                                if (index == PanelGrid.MODE_PAGE && !state.layout.modePageShown && !editMode) return@repeat
+                                val entrance = rememberPageEntrance(effectiveTab == index, if (index == PanelGrid.MODE_PAGE) -1f else 1f, still = editMode, opened[0])
+                                RetainedPage(effectiveTab == index, state) { page ->
+                                    PanelPage(page.layout.parts[index], page.edit, drag, Modifier.padding(top = 5.tdp), entrance) { part, size ->
+                                        PartCard(part, size, page, readings, sliders, callbacks, pagerState)
+                                    }
                                 }
                             }
-                        }
-                        SideEffect { opened[0] = true }
-                        if (editMode && callbacks.editor != null) {
-                            PanelEditLayer(state, effectiveTab, callbacks.editor, drag, callbacks.onSelectTab, Modifier.padding(top = 5.tdp))
+                            SideEffect { opened[0] = true }
+                            if (editMode && callbacks.editor != null) {
+                                PanelEditLayer(state, effectiveTab, callbacks.editor, drag, callbacks.onSelectTab, Modifier.padding(top = 5.tdp))
+                            }
                         }
                     }
 
@@ -589,9 +609,13 @@ private fun PanelScreen(
                         activeTab = effectiveTab,
                         showTasksButton = state.showTasksButton,
                         showEditButton = state.showEditButton,
+                        showCloseButton = state.showCloseButton && !state.setupCompanion.active,
+                        showReportButton = state.showReportButton && !state.setupCompanion.active,
                         onSelectTab = callbacks.onSelectTab,
                         onTasksClick = callbacks.onTasksClick,
                         onEditClick = callbacks.onEditClick,
+                        onCloseClick = callbacks.onCloseClick,
+                        onReportClick = callbacks.onReportClick,
                         pointAtEdit = SETUP_POINTS_AT_EDIT in state.setupCompanion.pointAt,
                     )
                 }
@@ -670,9 +694,13 @@ private fun PanelNavBar(
     activeTab: Int,
     showTasksButton: Boolean,
     showEditButton: Boolean,
+    showCloseButton: Boolean,
+    showReportButton: Boolean = false,
     onSelectTab: (Int) -> Unit,
     onTasksClick: () -> Unit,
     onEditClick: () -> Unit,
+    onCloseClick: () -> Unit,
+    onReportClick: () -> Unit = {},
     pointAtEdit: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -692,12 +720,16 @@ private fun PanelNavBar(
         if (showEditButton) {
             add(NavItem(style.pick(str(R.string.edit), str(R.string.edit_panel)), PanelIcons.navEdit, false, pointAtEdit, onEditClick))
         }
+        if (showReportButton) add(NavItem(str(R.string.report), PanelIcons.navReport, false, onClick = onReportClick))
+        if (showCloseButton) add(NavItem(str(R.string.close), PanelIcons.navClose, false, onClick = onCloseClick))
     }
 
-    val rowFraction = when (items.size) {
-        4 -> 0.82f
-        3 -> 0.70f
-        2 -> 0.54f
+    val rowFraction = when {
+        items.size >= 6 -> 0.98f
+        items.size == 5 -> 0.92f
+        items.size == 4 -> 0.82f
+        items.size == 3 -> 0.70f
+        items.size == 2 -> 0.54f
         else -> 0.27f
     }
 
@@ -712,8 +744,9 @@ private fun PanelNavBar(
         contentAlignment = Alignment.Center,
     ) {
         val barWidth = maxWidth
-        val maxLabelWidth = (((barWidth * rowFraction) / items.size.coerceAtLeast(1)) - 16.tdp)
-            .coerceAtLeast(64.dp)
+        val itemPad = if (items.size >= 5) 4.tdp else 8.tdp
+        val maxLabelWidth = (((barWidth * rowFraction) / items.size.coerceAtLeast(1)) - itemPad * 2)
+            .coerceAtLeast(if (items.size >= 5) 52.dp else 64.dp)
 
         Row(
             modifier = Modifier.fillMaxWidth(rowFraction),
@@ -728,7 +761,7 @@ private fun PanelNavBar(
                     variant = PanelTileVariant.NAV_BAR,
                     labelMaxWidth = maxLabelWidth,
                     onClick = item.onClick,
-                    modifier = Modifier.padding(horizontal = 8.tdp).setupPointer(item.pointAt),
+                    modifier = Modifier.padding(horizontal = itemPad).setupPointer(item.pointAt),
                 )
             }
         }

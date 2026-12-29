@@ -16,11 +16,13 @@ data class LightsLedger(
     val sticksOffInGame: Boolean = false,
     /** The other way round: on for a game only, and off otherwise. */
     val sticksOnInGame: Boolean = false,
+    /** The look's colour the key showed when putting [colourBefore] back failed; null when it showed a picked one. */
+    val colourLeft: String? = null,
 ) {
     val isEmpty: Boolean get() = this == LightsLedger()
 
     fun colour(before: String?) = if (colourRecorded) this else copy(colourRecorded = true, colourBefore = before)
-    fun clearColour() = if (!colourRecorded && colourBefore == null) this else copy(colourRecorded = false, colourBefore = null)
+    fun clearColour() = if (!colourRecorded && colourBefore == null) this else copy(colourRecorded = false, colourBefore = null, colourLeft = null)
     /** The first value of a game stands: it is the player's normal one. */
     fun dim(before: String, picked: Boolean = false) = copy(brightnessBeforeDim = brightnessBeforeDim ?: before, brightnessPickedInGame = picked)
     fun clearDim() = copy(brightnessBeforeDim = null, brightnessPickedInGame = false)

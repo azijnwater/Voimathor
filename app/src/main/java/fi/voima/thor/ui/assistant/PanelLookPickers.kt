@@ -1,19 +1,14 @@
 package fi.voima.thor.ui.assistant
 
+import fi.voima.thor.core.Thor
+import fi.voima.thor.core.Feature
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.contentDescription
 import fi.voima.thor.panel.ui.WallpaperPreset
 import fi.voima.thor.R
@@ -63,6 +58,8 @@ import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
+import fi.voima.thor.ui.components.FocusFlowRow
+import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.theme.Nunito
@@ -85,9 +82,9 @@ internal fun PanelStylePicker(selected: PanelStyle, onSelect: (PanelStyle) -> Un
             PanelStyle.entries.forEach { style -> StyleCard(style, style == selected, m) { onSelect(style) } }
         }
         if (stacked) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { cards(Modifier.fillMaxWidth()) }
+            FocusStrip { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { cards(Modifier.fillMaxWidth()) } }
         } else {
-            Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) { cards(Modifier.weight(1f).fillMaxHeight()) }
+            FocusStrip { Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) { cards(Modifier.weight(1f).fillMaxHeight()) } }
         }
     }
 }
@@ -99,7 +96,7 @@ private fun StyleCard(style: PanelStyle, picked: Boolean, modifier: Modifier, on
     Column(
         modifier
             .semantics { this.selected = picked }
-            .focusClick(PickShape, role = Role.RadioButton, onClick = onClick)
+            .focusClick(PickShape, role = Role.RadioButton, selected = picked, onClick = onClick)
             .background(Voima.Raised, PickShape)
             .pickBorder(picked)
             .padding(14.dp),
@@ -114,7 +111,7 @@ private fun StyleCard(style: PanelStyle, picked: Boolean, modifier: Modifier, on
                     style = sample.copy(color = Voima.OnAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold),
                 )
             }
-            BasicText(style.label(str(R.string.stick_lights)), style = sample.copy(fontWeight = FontWeight.SemiBold))
+            BasicText(style.label(str(if (Thor.has(Feature.LIGHTS)) R.string.stick_lights else R.string.bluetooth)), style = sample.copy(fontWeight = FontWeight.SemiBold))
         }
         Txt(style.title, style = VoimaType.BodyStrong)
     }
@@ -141,7 +138,7 @@ internal fun ThemeSwatchGrid(
         val width = cardWidth(maxWidth, perRow)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BasicText(group.title, Modifier.padding(start = 4.dp, top = 4.dp), style = VoimaType.Caption)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+            FocusFlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
                 maxItemsInEachRow = perRow) {
                 group.ids.forEach { id -> ThemeSwatch(id, id == selected, customAccentArgb, customColors, width) { onSelect(id) } }
             }
@@ -153,7 +150,6 @@ internal fun ThemeSwatchGrid(
  * Every panel theme in one row that scrolls sideways, for setup: Left and Right on the D-pad walk through them all,
  * and the row starts at the picked one. Custom shows only once picked: its colours are set in Appearance.
  */
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun ThemeStrip(
     selected: Int,
@@ -164,8 +160,6 @@ internal fun ThemeStrip(
     val scroll = rememberScrollState()
     val density = LocalDensity.current
     val ids = PanelThemes.ALL_THEME_IDS.filter { it != PanelThemeId.CUSTOM || it == selected }
-    val first = remember { FocusRequester() }
-    var inside by remember { mutableStateOf(false) }
     var seen by remember { mutableIntStateOf(selected) }
     // It opens at its left end. After that a picked theme stays in view, one swatch in from the edge, whoever picks it (a tap
     // here or the panel).
@@ -183,13 +177,14 @@ internal fun ThemeStrip(
         }
         scroll.scrollTo(target.coerceIn(0, scroll.maxValue))
     }
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(scroll).onFocusChanged { inside = it.hasFocus }
-            .focusProperties { enter = { if (inside) FocusRequester.Default else first } }.focusGroup(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        ids.forEachIndexed { i, id ->
-            ThemeSwatch(id, id == selected, customAccentArgb, customColors, STRIP_SWATCH, if (i == 0) Modifier.focusRequester(first) else Modifier) { onSelect(id) }
+    FocusStrip(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(scroll),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ids.forEach { id ->
+                ThemeSwatch(id, id == selected, customAccentArgb, customColors, STRIP_SWATCH) { onSelect(id) }
+            }
         }
     }
 }
@@ -212,7 +207,7 @@ private fun ThemeSwatch(
     Column(
         modifier.width(width)
             .semantics { this.selected = picked }
-            .focusClick(PickShape, role = Role.RadioButton, onClick = onClick)
+            .focusClick(PickShape, role = Role.RadioButton, selected = picked, onClick = onClick)
             .background(Voima.Raised, PickShape)
             .pickBorder(picked)
             .padding(8.dp),
@@ -252,13 +247,13 @@ internal fun WallpaperPresets(selected: WallpaperPreset?, onSelect: (WallpaperPr
     BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
         val perRow = if (maxWidth < 420.dp) 3 else WallpaperPreset.entries.size
         val width = cardWidth(maxWidth, perRow)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = perRow) {
+        FocusFlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = perRow) {
             WallpaperPreset.entries.forEach { preset ->
                 val name = str(preset.label)
                 Canvas(
                     Modifier.width(width).aspectRatio(1240f / 1080f)
                         .semantics { this.selected = preset == selected; contentDescription = name }
-                        .focusClick(PickShape, role = Role.RadioButton) { onSelect(preset) }
+                        .focusClick(PickShape, role = Role.RadioButton, selected = preset == selected) { onSelect(preset) }
                         .pickBorder(preset == selected)
                         .padding(4.dp).clip(RoundedCornerShape(12.dp)),
                 ) { with(preset) { draw() } }
@@ -274,7 +269,7 @@ internal fun PanelFontPicker(selected: PanelFont, style: PanelStyle, onSelect: (
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val perRow = ((maxWidth + 10.dp) / 150.dp).toInt().coerceIn(1, PanelFont.entries.size)
         val width = cardWidth(maxWidth, perRow)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = perRow) {
+        FocusFlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = perRow) {
             PanelFont.entries.forEach { font ->
                 FontCard(font, style, font == selected, Modifier.width(width).fillMaxRowHeight()) { onSelect(font) }
             }
@@ -289,7 +284,7 @@ private fun FontCard(font: PanelFont, style: PanelStyle, picked: Boolean, modifi
     Column(
         modifier
             .semantics { this.selected = picked }
-            .focusClick(PickShape, role = Role.RadioButton, onClick = onClick)
+            .focusClick(PickShape, role = Role.RadioButton, selected = picked, onClick = onClick)
             .background(Voima.Raised, PickShape)
             .pickBorder(picked)
             .padding(horizontal = 12.dp, vertical = 10.dp),

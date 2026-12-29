@@ -109,6 +109,8 @@ data class AutoSignals(
     val socC: Double?,
     /** An external display is connected. */
     val docked: Boolean,
+    /** [drawW] is only the battery's part, on a charger too weak for the load. */
+    val drawIsPart: Boolean = false,
 )
 
 /**
@@ -197,10 +199,32 @@ class AutoTierPicker {
 }
 
 /**
- * Zero-RPM hysteresis for a curve with 0 % points: the fan stops at or below the hottest 0 % point and starts at the
- * next point's temperature; in between it keeps doing what it did, so it never clicks on and off. A curve without a
- * 0 % point passes through and only records whether the fan spins, so a switch onto a zero-RPM curve mid-band
- * keeps a spinning fan spinning.
+ * Auto's tier, also on a charger too weak for the load. The battery's part of the draw can make a heavy game look light,
+ * so there a second picker goes without a power reading and the higher pick runs. The part still counts in the first
+ * one: the draw is at least that much, so leaving it out could slow the fan down.
+ */
+class AutoTierChoice {
+    private val asRead = AutoTierPicker()
+    private val withoutPart = AutoTierPicker()
+
+    var current: AutoTier? = null
+        private set
+
+    fun reset() {
+        asRead.reset()
+        withoutPart.reset()
+        current = null
+    }
+
+    fun update(s: AutoSignals): AutoTier =
+        maxOf(asRead.update(s), withoutPart.update(if (s.drawIsPart) s.copy(drawW = null) else s)).also { current = it }
+}
+
+/**
+ * Zero-RPM hysteresis for a curve with 0 % points: the fan stops where the curve is 0 and starts at the temperature of
+ * a point that spins it; between two such points it keeps doing what it did, so it never clicks on and off. That holds
+ * on both sides of a 0 % point. A curve without one passes through and only records whether the fan spins, so a switch
+ * onto a zero-RPM curve mid-band keeps a spinning fan spinning.
  */
 class ZeroRpmGate {
     private var spinning = true
@@ -211,15 +235,16 @@ class ZeroRpmGate {
 
     fun apply(points: List<FanPoint>, tempC: Double, percent: Int): Int {
         val p = FanSpeed.sortedByTemp(points)
-        val off = p.lastOrNull { it.percent == 0 }
-        if (off == null) {
+        if (p.none { it.percent == 0 }) {
             spinning = percent > 0
             return percent
         }
-        val on = p.firstOrNull { it.tempC > off.tempC && it.percent > 0 }?.tempC
+        // Outside the curve its end point counts for both sides.
+        val below = p.lastOrNull { it.tempC <= tempC } ?: p.first()
+        val above = p.firstOrNull { it.tempC >= tempC } ?: p.last()
         spinning = when {
-            tempC <= off.tempC || on == null -> false
-            tempC >= on -> true
+            percent == 0 || p.none { it.percent > 0 } -> false
+            below.percent > 0 && above.percent > 0 -> true
             else -> spinning
         }
         return if (spinning) maxOf(percent, FanSpeed.MIN) else 0
@@ -359,9 +384,15 @@ object FanSpeed {
         return points
     }
 
+    /** A point at Off comes after one that spins the fan. */
+    fun stopsWhileWarming(points: List<FanPoint>): Boolean {
+        val p = sortedByTemp(points)
+        return (1 until p.size).any { p[it].percent == 0 && p[it - 1].percent > 0 }
+    }
+
     /**
-     * Straight lines between the points, flat outside them, then [shift], clamped to 20..100. At or below a 0 % point
-     * the curve is 0 (fan off, no shift); see [ZeroRpmGate] for the on/off hysteresis.
+     * Straight lines between the points, flat outside them, then [shift], clamped to 20..100. At a 0 % point, between
+     * two of them and past one at either end the curve is 0 (fan off, no shift); see [ZeroRpmGate] for the on/off hysteresis.
      */
     fun curve(points: List<FanPoint>, tempC: Double, shift: Int): Int {
         if (points.isEmpty() || !tempC.isFinite()) return MIN

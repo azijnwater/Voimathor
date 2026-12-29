@@ -21,14 +21,13 @@ import fi.voima.thor.R
 /** The sounds of the app's buttons and the stick, at the media volume. They play over a player's own music without stopping it. */
 internal class ControlSounds(context: Context) {
     enum class Effect(@RawRes val file: Int, val level: Float) {
-        MOVE(R.raw.setup_move, 0.2f), SELECT(R.raw.setup_select, 0.3f), BACK(R.raw.setup_back, 0.3f),
-        ON(R.raw.setup_on, 0.3f), OFF(R.raw.setup_off, 0.3f),
+        MOVE(R.raw.setup_move, 0.4f), SELECT(R.raw.setup_select, 0.6f), BACK(R.raw.setup_back, 0.6f),
+        ON(R.raw.setup_on, 0.6f), OFF(R.raw.setup_off, 0.6f),
     }
 
     private val sounds = ShortSounds(
         context,
         AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
-        atOnce = 3,
         files = Effect.entries.map { it.file },
     )
     private val last = mutableMapOf<Effect, Long>()

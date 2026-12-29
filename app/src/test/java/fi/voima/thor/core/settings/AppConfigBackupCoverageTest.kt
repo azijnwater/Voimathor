@@ -1,5 +1,6 @@
 package fi.voima.thor.core.settings
 
+import fi.voima.thor.panel.controls.ControllerStyle
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.lights.ChargingRule
@@ -39,7 +40,6 @@ import fi.voima.thor.power.store.OverlayLayout
 import fi.voima.thor.power.store.OverlayPosition
 import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.Priority
-import fi.voima.thor.power.store.QuickMenuScope
 import fi.voima.thor.power.store.SavedSetup
 import fi.voima.thor.replay.CaptureShortcuts
 import fi.voima.thor.replay.ClipLength
@@ -52,6 +52,7 @@ import fi.voima.thor.sleep.SleepSettings
 import fi.voima.thor.sleep.VoimaSleep
 import fi.voima.thor.update.Changelog
 import org.json.JSONObject
+import fi.voima.thor.sound.EqualizerPreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -79,7 +80,7 @@ class AppConfigBackupCoverageTest {
 
     private val setup = SavedSetup("s1", "Quiet RPG", mapOf(0 to 1_500_000), 500_000)
 
-    private val core = Settings(sounds = false, betterSpeakers = true, onboardingDone = true, stopWifiDebugLog = true, advancedSettings = true, appTheme = AppTheme.DARK, buttonLook = ButtonLook.PLAYSTATION)
+    private val core = Settings(sounds = false, betterSpeakers = true, saturation = 85, equalizer = EqualizerPreset.CUSTOM, equalizerCustom = listOf(6, 5, 3, 0, -1, -2, 0, 4, -10, 10), onboardingDone = true, stopWifiDebugLog = true, advancedSettings = true, appTheme = AppTheme.DARK, buttonLook = ButtonLook.PLAYSTATION, archeryRecord = 186)
 
     private val layout = PanelLayout(
         columns = 5, rows = 3, toggleNames = false, fpsCard = false, readouts = Readouts.LINE,
@@ -106,6 +107,8 @@ class AppConfigBackupCoverageTest {
         fanBatteryGuard = false,
         fanSlider = 70,
         fanSliderOn = true,
+        fanSliderUsed = true,
+        showThorsOwnFan = false,
         perGame = true,
         banner = false,
         overlay = true,
@@ -116,17 +119,24 @@ class AppConfigBackupCoverageTest {
         overlayPosition = OverlayPosition(120, 48),
         quickMenu = true,
         shortcut = listOf(314, 315),
-        quickMenuScope = QuickMenuScope.ALL_GAMES,
         games = mapOf(
             "com.example.game" to GameSettings(
                 pkg = "com.example.game",
                 mode = GameMode.Setup(setup.id),
-                fan = FanMode.PERFORMANCE,
+                fan = FanMode.CUSTOM,
+                fanSpeed = 45,
                 share = FrameShare.QUARTER,
                 park = false,
                 priority = Priority.SMOOTH,
                 overlay = true,
                 wattLimit = 6,
+                buttons = ControllerStyle.XBOX,
+                gyro = fi.voima.thor.power.gyro.GyroConfig(
+                    mode = fi.voima.thor.power.gyro.GyroMode.WHILE_HELD,
+                    hold = fi.voima.thor.power.gyro.GyroHoldButton.L1,
+                    sensitivity = 7,
+                    invertY = true,
+                ),
             ),
         ),
         setups = listOf(setup),
@@ -137,14 +147,14 @@ class AppConfigBackupCoverageTest {
         powerOffAt = 5,
         pauseGame = true, pausedApps = setOf("com.discord", "org.mozilla.firefox"), delayMs = 5 * 60_000L,
         batteryCondition = true, batteryBelow = 40, notChargingOnly = true, timeCondition = true,
-        fromMinute = 22 * 60, untilMinute = 6 * 60, lidStayAsleep = true, lidCharge = true, syncthing = true,
-        syncthingPackage = "com.github.catfriend1.syncthingandroid", basicSync = true, syncAroundSleep = true,
-        tailscale = true, keyMapper = true,
+        fromMinute = 22 * 60, untilMinute = 6 * 60, lidStayAsleep = true, lidCharge = true,
+        tailscale = true,
     )
 
     private val look = Look(
         effect = Effect.BREATHE, same = false, left = Rgb(0x11, 0x22, 0x33), right = Rgb(0xAA, 0xBB, 0xCC),
         speed = Speed.FAST, whileCharging = ChargingRule.BEAT,
+        screenCustom = true, leftSpot = fi.voima.thor.lights.ScreenSpot(15, 25), rightSpot = fi.voima.thor.lights.ScreenSpot(85, 75),
     )
 
     private val lights = LightsSettings(
@@ -187,7 +197,9 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_SWAP_STAY_APPS to "com.example.frontend,com.example.other",
         PanelPrefs.KEY_HOME_APP_TOP to "com.example.frontend",
         PanelPrefs.KEY_HOME_APP_BOTTOM to "com.example.notes",
+        PanelPrefs.KEY_REPLACE_ANDROIDS_RECENTS to false,
         PanelPrefs.KEY_KEYBOARD_FOR_TEXT_FIELDS to true,
+        PanelPrefs.KEY_KEYBOARD_LAYOUT to fi.voima.thor.panel.keyboard.TypeLayout.QWERTZ.id,
         PanelPrefs.KEY_SHOW_EDIT_BUTTON to false,
         PanelPrefs.KEY_SHOW_TASKS_BUTTON to false,
         PanelPrefs.KEY_SHOW_NETWORK_SPEED to false,
@@ -197,6 +209,7 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_ACCURATE_GAME_FPS to false,
         PanelPrefs.KEY_CPU_FREQ_SCALING_MODE to true,
         PanelPrefs.KEY_TEMP_FAHRENHEIT to true,
+        PanelPrefs.KEY_MINIMIZE_TARGET to "BOTH",
         PanelPrefs.KEY_SCREENSHOT_TARGET_MODE to ScreenshotTarget.TOP.value,
         PanelPrefs.KEY_SCREENSHOT_COMBINE_BOTH to true,
         PanelPrefs.KEY_APP_THEME_MODE to PanelThemeId.SUNSET,

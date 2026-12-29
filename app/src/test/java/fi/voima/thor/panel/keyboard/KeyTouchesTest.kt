@@ -132,6 +132,39 @@ class KeyTouchesTest {
         assertEquals("3é", field.text.toString())
     }
 
+    @Test fun aHoldThatTremblesGivesTheFirstSignOnEveryKey() {
+        val wrong = mutableListOf<String>()
+        for (kind in listOf(FieldKind.TEXT, FieldKind.EMAIL, FieldKind.URL)) {
+            start(TextFieldInfo(kind, suggest = kind == FieldKind.TEXT))
+            for (k in layout.keys) {
+                if (k.alternates.isEmpty()) continue
+                field.text.clear()
+                down(0, k)
+                touches.move(0, k.centerX - 6f, k.y + 20f, layout)
+                timer.pass(KeyTouches.HOLD_MS)
+                touches.move(0, k.centerX + 6f, k.y + 20f, layout)
+                up(0)
+                if (field.text.toString() != k.alternates.first()) wrong += "$kind ${k.label} gave ${field.text}"
+            }
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test fun slidingInARowThatWasMovedLeftPicksWhatIsUnderTheFinger() {
+        start()
+        val o = key("o")
+        down(0, o); timer.pass(KeyTouches.HOLD_MS)
+        val left = KeyTouches.alternatesLeft(o)
+        touches.move(0, left + 2.5f * KeyTouches.ALTERNATE_WIDTH, o.y, layout)
+        assertEquals(2, touches.pressOf(0)!!.alternate)
+        touches.move(0, left + 0.5f * KeyTouches.ALTERNATE_WIDTH, o.y, layout)
+        assertEquals("back to the digit", 0, touches.pressOf(0)!!.alternate)
+        // Once it slides, it also picks the sign over the place where it started.
+        touches.move(0, o.centerX, o.y, layout)
+        up(0)
+        assertEquals(o.alternates[KeyTouches.alternateAt(o, o.centerX)], field.text.toString())
+    }
+
     @Test fun everyRowOfAlternatesFitsTheScreen() {
         for (kind in FieldKind.entries) for (page in TypePage.entries) for (k in KeyboardLayouts.type(page, kind, false).keys) {
             if (k.alternates.isEmpty()) continue
@@ -181,6 +214,31 @@ class KeyTouchesTest {
         up(0); up(1)
         assertEquals(listOf("17+", "32+", "17-", "32-"), field.keys)
         assertEquals("", field.text.toString())
+    }
+
+    @Test fun aHeldLetterKeepsItsShiftFromTheNextKey() {
+        start(TextFieldInfo())
+        assertEquals(listOf("42+", "30+", "42-", "48+", "30-", "48-"), sent { tap(key(KeyAct.Shift)); down(0, key("a")); down(1, key("b")); up(0); up(1) })
+        for ((act, scan) in listOf(KeyAct.Space to Scan.SPACE, KeyAct.Backspace to Scan.BACKSPACE, KeyAct.Enter to Scan.ENTER)) {
+            timer.pass(1_000)
+            assertEquals(listOf("42+", "30+", "42-", "$scan+", "$scan-", "30-"), sent { tap(key(KeyAct.Shift)); down(0, key("a")); down(1, key(act)); up(1); up(0) })
+        }
+        timer.pass(1_000)
+        assertEquals(listOf("42+", "30+", "42-", "105+", "105-", "30-"), sent {
+            tap(key(KeyAct.Shift)); down(0, key("a"))
+            typist.show(TypePage.SYMBOLS)
+            down(1, key(KeyAct.Code(Scan.LEFT))); up(1); up(0)
+        })
+        // A sign that needs Shift, and Ctrl.
+        assertEquals(listOf("42+", "12+", "42-", "2+", "12-", "2-"), sent { down(0, key("_")); down(1, key("1")); up(0); up(1) })
+        assertEquals(listOf("29+", "46+", "29-", "30+", "46-", "30-"), sent { tap(key(KeyAct.StickyCtrl)); down(0, key("c")); down(1, key("a")); up(0); up(1) })
+    }
+
+    @Test fun aLetterThatLiftsLeavesTheShiftOfTheNext() {
+        start(TextFieldInfo())
+        assertEquals(listOf("42+", "30+", "42-", "42+", "48+", "30-", "48-", "42-"), sent {
+            down(5, key(KeyAct.Shift)); down(0, key("a")); down(1, key("b")); up(0); up(1); up(5)
+        })
     }
 
     private fun game() { mode = KeyboardMode.GAME; start(TextFieldInfo()) }

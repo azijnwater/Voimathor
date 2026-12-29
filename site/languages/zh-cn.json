@@ -146,6 +146,7 @@
 
     "Report a problem": "报告问题",
     "Credits": "致谢",
+    "Voimathor is built on and uses code from <a>Better Dual Screen Assistant</a> by stormpanda (with permission) and <a>PULSE</a> by keiretrogaming, forked from <a>ClusterTune</a> by AurelioB, with the PServer root approach from <a>O2P Tweaks</a> by FeralAI. Sleep was rewritten; earlier versions up to 1.5.2 (under GPL 3.0) were based on <a>SleepManager</a> by Baggio94.": "Voimathor 基于并使用了 stormpanda 的 <a>Better Dual Screen Assistant</a>（已获授权）和 keiretrogaming 的 <a>PULSE</a> 的代码；PULSE 衍生自 AurelioB 的 <a>ClusterTune</a>，其 PServer 提权方式源自 FeralAI 的 <a>O2P Tweaks</a>。睡眠功能已重写；1.5.2 及更早版本（采用 GPL 3.0 许可）基于 Baggio94 的 <a>SleepManager</a>。",
     "We adapted <a>NZVengeance’s open AYN Thor</a> for the web with lighter geometry, materials and screen artwork. The <a>closed Thor</a> was a reference. Both are licensed under <a>CC BY 4.0</a>. <a>App credits</a>": "网页上的模型改编自 <a>NZVengeance 的 AYN Thor 展开模型</a>，简化了几何结构，并调整了材质和屏幕画面。<a>合盖模型</a>用作参考。两者均采用 <a>CC BY 4.0</a> 许可。<a>应用致谢</a>",
     "License": "许可证",
     "Back to top": "回到顶部",
@@ -205,7 +206,6 @@
     "Custom": "自定义",
     "Quiet": "安静",
     "Performance": "性能",
-    "Your own speed": "自选转速",
     "Performance Mode": "性能模式",
     "Fan": "风扇",
     "FAN": "风扇",

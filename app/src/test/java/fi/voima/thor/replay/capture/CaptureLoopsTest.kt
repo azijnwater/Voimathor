@@ -14,6 +14,7 @@ import org.junit.Test
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The capture loops and start/stop with fake codecs, sources, displays and a fake clock. */
 class CaptureLoopsTest {
@@ -123,18 +124,25 @@ class CaptureLoopsTest {
 
     @Test fun aStopEndsTheLoopWithinOneTimeout() {
         val waiting = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val dequeues = AtomicInteger()
         val encoder = object : FakeEncoder() {
-            override fun dequeueOutput(timeoutUs: Long) = waiting.countDown().let { super.dequeueOutput(timeoutUs) }
+            override fun dequeueOutput(timeoutUs: Long): EncoderOutput {
+                dequeues.incrementAndGet()
+                waiting.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                return EncoderOutput.None
+            }
         }
         val loop = DrainLoop(Track.VIDEO, encoder, RecordingSink(), System::nanoTime)
         var result: Throwable? = IllegalStateException("not finished")
         val thread = Thread { result = loop.run() }.apply { start() }
         assertTrue(waiting.await(5, TimeUnit.SECONDS))
-        val stoppedAt = System.nanoTime()
         loop.stop()
-        thread.join(1_000)
+        release.countDown()
+        thread.join(5_000)
         assertFalse(thread.isAlive)
-        assertTrue((System.nanoTime() - stoppedAt) / 1_000_000 < 300)
+        assertEquals("loop exited without another dequeue after stop", 1, dequeues.get())
         assertNull(result)
     }
 

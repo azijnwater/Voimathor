@@ -1,6 +1,8 @@
 package fi.voima.thor.lights
 
+import fi.voima.thor.core.HardwareGate
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.OutputStream
 
 /**
@@ -12,7 +14,11 @@ import java.io.OutputStream
  * reports success without power too, after 13 failed transfers that each log a kernel error, so [show] leaves out a stick
  * that [sticks] says is off.
  */
-class StickChip(private val openFile: (path: String) -> OutputStream = { FileOutputStream(it) }) {
+class StickChip(
+    private val openFile: (path: String) -> OutputStream = {
+        if (HardwareGate.mayWrite(it)) FileOutputStream(it) else throw IOException("not on this device")
+    },
+) {
     private var left: OutputStream? = null
     private var right: OutputStream? = null
     private val line = ByteArray(MAX_LENGTH)

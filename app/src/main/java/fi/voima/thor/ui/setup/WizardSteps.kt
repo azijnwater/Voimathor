@@ -1,5 +1,6 @@
 package fi.voima.thor.ui.setup
 
+import fi.voima.thor.core.Feature
 import fi.voima.thor.core.LocalLanguage
 import fi.voima.thor.core.AppLanguage
 import fi.voima.thor.core.Words
@@ -112,10 +113,16 @@ import fi.voima.thor.ui.assistant.openMediaAccess
 import fi.voima.thor.ui.assistant.screenshotTargetLabel
 import fi.voima.thor.ui.assistant.stayingSummary
 import fi.voima.thor.ui.assistant.swapOnPanel
+import fi.voima.thor.ui.components.AreaEdges
 import fi.voima.thor.ui.components.Card
 import fi.voima.thor.ui.components.ChipShape
 import fi.voima.thor.ui.components.ChoiceChips
 import fi.voima.thor.ui.components.ChoiceRow
+import fi.voima.thor.ui.components.FocusArea
+import fi.voima.thor.ui.components.FocusAreaTarget
+import fi.voima.thor.ui.components.FocusFlowRow
+import fi.voima.thor.ui.components.FocusStrip
+import fi.voima.thor.ui.components.LocalAreaEdges
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.Status
@@ -125,6 +132,7 @@ import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.components.focusClick
+import fi.voima.thor.ui.components.rememberFocusArea
 import fi.voima.thor.ui.lights.BrightnessSlider
 import fi.voima.thor.ui.lights.PresetChip
 import fi.voima.thor.ui.lights.previewInputs
@@ -240,14 +248,16 @@ internal fun LanguageStep(undo: StepUndo, dualScreenLive: Boolean, pickedFocus: 
         Txt(str(R.string.language), style = VoimaType.Title.copy(fontSize = 27.sp, lineHeight = 32.sp))
         val languages = AppLanguage.entries
         val perRow = if (compactWidth()) 2 else if (languages.size > 6) 4 else 3
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            languages.chunked(perRow).forEach { row ->
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    row.forEach { language ->
-                        val focus = if (language == picked) Modifier.focusRequester(pickedFocus) else Modifier
-                        LanguageCard(language, language == picked, focus.weight(1f).fillMaxHeight()) { pick(language) }
+        FocusStrip(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                languages.chunked(perRow).forEach { row ->
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        row.forEach { language ->
+                            val focus = if (language == picked) Modifier.focusRequester(pickedFocus) else Modifier
+                            LanguageCard(language, language == picked, focus.weight(1f).fillMaxHeight()) { pick(language) }
+                        }
+                        repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
                     }
-                    repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -260,7 +270,7 @@ private fun LanguageCard(language: AppLanguage, selected: Boolean, modifier: Mod
     Column(
         modifier
             .semantics { this.selected = selected }
-            .focusClick(PickShape, role = Role.RadioButton, onClick = onClick)
+            .focusClick(PickShape, role = Role.RadioButton, selected = selected, onClick = onClick)
             .background(Voima.Raised, PickShape)
             .pickBorder(selected)
             .heightIn(min = 88.dp)
@@ -294,7 +304,7 @@ internal fun WelcomeStep(settings: VoimaSettings, undo: StepUndo, dualScreenLive
                 textAlign = TextAlign.Center,
             ),
         )
-        if (Thor.isLite()) LiteNote()
+        if (Thor.isLite()) TestNote(LITE_NOTE) else if (Thor.isDuo()) TestNote(DUO_NOTE)
         Card(modifier = Modifier.fillMaxWidth()) {
             ChoiceRow(str(R.string.app_theme), options = AppTheme.entries, selected = app.appTheme, optionLabel = { it.label }) { theme ->
                 undo.before {
@@ -312,21 +322,26 @@ internal fun WelcomeStep(settings: VoimaSettings, undo: StepUndo, dualScreenLive
     }
 }
 
-/** Said before setup changes anything on a Thor Lite. */
+/** Said before setup changes anything on a device a test build is for. */
 @Composable
-private fun LiteNote() {
+private fun TestNote(text: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         StatusDot(Status.WARN)
-        Txt(LITE_NOTE, style = VoimaType.Body)
+        Txt(text, style = VoimaType.Body)
     }
 }
 
+internal val DUO_NOTE: String get() = str(R.string.this_is_an_early_test_for_the_duo)
 internal val LITE_NOTE: String get() = str(R.string.thor_lite_support_is_experimental_it_has)
 
 /** Setup on anything but the Thor this build is for: this message is the whole app, and nothing has started. */
 @Composable
 internal fun NotThorStep() {
-    val liteBuild = Thor.builtFor == ThorModel.LITE
+    val (title, body) = when (Thor.builtFor) {
+        ThorModel.LITE -> NOT_LITE_TITLE to NOT_LITE_BODY
+        ThorModel.DUO -> str(R.string.this_is_the_test_version_for_the_duo) to str(R.string.this_device_isnt_a_duo_so_nothing_has)
+        ThorModel.THOR -> NOT_THOR_TITLE to NOT_THOR_BODY
+    }
     Column(Modifier.fillMaxSize().background(Voima.Surface).displayCutoutPadding()) {
         Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 28.dp), verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.ic_mark), contentDescription = null, modifier = Modifier.size(26.dp))
@@ -335,11 +350,11 @@ internal fun NotThorStep() {
         }
         AiryStep(maxWidthDp = 580) {
             Txt(
-                if (liteBuild) NOT_LITE_TITLE else NOT_THOR_TITLE,
+                title,
                 style = VoimaType.Title.copy(fontSize = 28.sp, lineHeight = 34.sp, textAlign = TextAlign.Center),
             )
             Txt(
-                if (liteBuild) NOT_LITE_BODY else NOT_THOR_BODY,
+                body,
                 style = VoimaType.Body.copy(fontSize = 16.sp, lineHeight = 23.sp, color = Voima.Muted, textAlign = TextAlign.Center),
             )
         }
@@ -383,13 +398,28 @@ internal fun AccessStep(
             intro()
             Card { AccessRows(status, REQUIRED, !allRequiredReady, firstFocus, onStatus) }
         } else {
+            val parentEdges = LocalAreaEdges.current
+            val leftCol = rememberFocusArea()
+            val rightCol = rememberFocusArea()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    intro()
-                    Card { AccessRows(status, REQUIRED.take(2), !allRequiredReady, firstFocus, onStatus) }
+                FocusArea(
+                    handle = leftCol,
+                    edges = parentEdges.copy(right = FocusAreaTarget.Area(rightCol)),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        intro()
+                        Card { AccessRows(status, REQUIRED.take(2), !allRequiredReady, firstFocus, onStatus) }
+                    }
                 }
-                Card(Modifier.weight(1f)) {
-                    AccessRows(status, REQUIRED.drop(2), summary = false, onStatus = onStatus)
+                FocusArea(
+                    handle = rightCol,
+                    edges = parentEdges.copy(left = FocusAreaTarget.Area(leftCol)),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Card {
+                        AccessRows(status, REQUIRED.drop(2), summary = false, onStatus = onStatus)
+                    }
                 }
             }
         }
@@ -603,12 +633,14 @@ internal fun CustomizeTilesStep(
                 ?: if (undo.changed) str(R.string.back_from_the_editor_love_the_layout)
                 else if (dualScreenLive && runtime.showEditButton) str(R.string.tap_edit_below_and_drag_things_around) else str(R.string.what_do_you_reach_for_first),
         )
-        Row(Modifier.widthIn(max = 540.dp).fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-            PanelPreset.entries.forEach { preset ->
-                LayoutCard(preset, Modifier.weight(1f), picked = preset.over(layout) == layout) {
-                    captureUndo()
-                    runtime.setLayout(preset.over(layout))
-                    pick = preset.name
+        FocusStrip {
+            Row(Modifier.widthIn(max = 540.dp).fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                PanelPreset.entries.forEach { preset ->
+                    LayoutCard(preset, Modifier.weight(1f), picked = preset.over(layout) == layout) {
+                        captureUndo()
+                        runtime.setLayout(preset.over(layout))
+                        pick = preset.name
+                    }
                 }
             }
         }
@@ -672,11 +704,12 @@ internal fun BothScreensStep(undo: StepUndo, replaceStock: Boolean, onPickApps: 
                     if (on && !hadKeyboard) runtime.addTileLast(PanelTile.KEYBOARD.key) else runtime.setTileEnabled(PanelTile.KEYBOARD.key, on)
                     added = on
                 }
+                val canUseKeyboard = !Thor.has(Feature.STOCK_TAKEOVER) || replaceStock
                 ToggleRow(
                     str(R.string.use_it_for_every_text_field),
                     snap.keyboardForTextFields,
-                    if (replaceStock) str(R.string.in_place_of_androids_keyboard) else str(R.string.use_this_panel_for_the_ayn_button_first),
-                    enabled = replaceStock,
+                    if (canUseKeyboard) str(R.string.in_place_of_androids_keyboard) else str(R.string.use_this_panel_for_the_ayn_button_first),
+                    enabled = canUseKeyboard,
                 ) {
                     undo.beforeBothScreens(runtime)
                     runtime.keyboardForTextFields = it
@@ -713,16 +746,21 @@ private fun KeyboardPicture() {
 @Composable
 internal fun StayingAppsPage(panel: PanelSettings, s: PanelSettingsSnapshot, undo: StepUndo, onClose: () -> Unit) {
     BackHandler(onBack = onClose)
-    val back = remember { FocusRequester() }
-    LaunchedEffect(Unit) { back.requestFocus() }
+    val header = rememberFocusArea()
+    val body = rememberFocusArea()
+    LaunchedEffect(Unit) { header.focus() }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(Modifier.focusRequester(back).focusGroup()) { SubPageTitle(str(R.string.use_both_screens), str(R.string.swap_screens), onClose) }
-        SwapScreensContent(rememberInstalledApps(), s.swapStayApps) { stay ->
-            undo.beforeBothScreens(panel.runtime)
-            panel.write { swapStayApps = stay }
+        FocusArea(handle = header, edges = AreaEdges(down = FocusAreaTarget.Area(body))) {
+            SubPageTitle(str(R.string.use_both_screens), str(R.string.swap_screens), onClose)
+        }
+        FocusArea(handle = body, edges = AreaEdges(up = FocusAreaTarget.Area(header))) {
+            SwapScreensContent(rememberInstalledApps(), s.swapStayApps) { stay ->
+                undo.beforeBothScreens(panel.runtime)
+                panel.write { swapStayApps = stay }
+            }
         }
     }
 }
@@ -799,16 +837,18 @@ internal fun CoolingStep(undo: StepUndo, firstRun: Boolean, panelPage: Int? = nu
             }
         }
         Txt(str(R.string.fan), Modifier.fillMaxWidth().padding(start = 16.dp), style = VoimaType.Label)
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            COOLING_OPTIONS.chunked(2).forEach { pair ->
-                // Cards in a row share their height, so the grid stays even whatever the text wraps to.
-                Row(
-                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    pair.forEach { opt ->
-                        CoolingCard(opt, selected = activeFan == opt.mode, Modifier.weight(1f).fillMaxHeight()) {
-                            change { core.setFanMode(opt.mode) }
+        FocusStrip(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                COOLING_OPTIONS.chunked(2).forEach { pair ->
+                    // Cards in a row share their height, so the grid stays even whatever the text wraps to.
+                    Row(
+                        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        pair.forEach { opt ->
+                            CoolingCard(opt, selected = activeFan == opt.mode, Modifier.weight(1f).fillMaxHeight()) {
+                                change { core.setFanMode(opt.mode) }
+                            }
                         }
                     }
                 }
@@ -855,7 +895,7 @@ private fun CoolingCard(option: CoolingOption, selected: Boolean, modifier: Modi
     Column(
         modifier
             .semantics { this.selected = selected }
-            .focusClick(PickShape, role = Role.RadioButton, onClick = onClick)
+            .focusClick(PickShape, role = Role.RadioButton, selected = selected, onClick = onClick)
             .background(Voima.Raised, PickShape)
             .pickBorder(selected)
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -970,7 +1010,7 @@ internal fun LightsStep(
             s.problem?.let { Txt(it, style = VoimaType.Muted.copy(color = Voima.Error), maxLines = 1) }
         }
 
-        FlowRow(
+        FocusFlowRow(
             modifier = Modifier.padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1079,7 +1119,6 @@ internal fun SleepStep(
     dualScreenLive: Boolean,
     stepIndex: Int,
     stepCount: Int,
-    primary: FocusRequester,
 ): StepActions {
     val ctx = LocalContext.current
     val runtime = remember(ctx) { PanelRuntime.get(ctx) }
@@ -1121,12 +1160,9 @@ internal fun SleepStep(
             ToggleRow(
                 str(R.string.keep_apps_from_waking_it), sleep.deepDoze, str(R.string.messages_and_downloads_wait_until_you_wake_it), enabled = sleep.enabled,
             ) { sleep = sleep.copy(deepDoze = it) }
-            // The left column extends lower. Down from the last switch should reach the footer.
-            Box(Modifier.focusProperties { down = primary }) {
-                ToggleRow(
-                    str(R.string.pause_the_game), sleep.pauseGame, str(R.string.some_games_may_have_trouble_resuming), enabled = sleep.enabled,
-                ) { sleep = sleep.copy(pauseGame = it) }
-            }
+            ToggleRow(
+                str(R.string.pause_the_game), sleep.pauseGame, str(R.string.some_games_may_have_trouble_resuming), enabled = sleep.enabled,
+            ) { sleep = sleep.copy(pauseGame = it) }
         }
         Txt(
             str(R.string.lid_guard_schedules_apps_to_pause_and),
@@ -1146,9 +1182,20 @@ internal fun SleepStep(
                 basics()
                 power()
             } else {
+                val parentEdges = LocalAreaEdges.current
+                val leftCol = rememberFocusArea()
+                val rightCol = rememberFocusArea()
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Box(Modifier.weight(1f)) { basics() }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp), content = power)
+                    FocusArea(
+                        handle = leftCol,
+                        edges = parentEdges.copy(right = FocusAreaTarget.Area(rightCol)),
+                        modifier = Modifier.weight(1f),
+                    ) { basics() }
+                    FocusArea(
+                        handle = rightCol,
+                        edges = parentEdges.copy(left = FocusAreaTarget.Area(leftCol)),
+                        modifier = Modifier.weight(1f),
+                    ) { Column(verticalArrangement = Arrangement.spacedBy(6.dp), content = power) }
                 }
             }
         }
@@ -1175,7 +1222,8 @@ internal fun FinishStep(
     val conflicts = remember { Conflict.installed(ctx) - Conflict.PANEL - Conflict.SOUND }
     val shortcuts = remember(replaceStock, LocalLanguage.current) {
         buildList {
-            if (!replaceStock) add(ShortcutHint(str(R.string.tap_ayn), str(R.string.open_the_stock_panel)))
+            if (!Thor.has(Feature.STOCK_TAKEOVER)) add(ShortcutHint(str(R.string.home_2), str(R.string.open_the_panel)))
+            else if (!replaceStock) add(ShortcutHint(str(R.string.tap_ayn), str(R.string.open_the_stock_panel)))
             if (replaceStock) runtime.hwPressAction?.let { add(ShortcutHint(str(R.string.tap_ayn), pickLabel(ctx, it))) }
             if (replaceStock) runtime.hwDoublePressAction?.let { add(ShortcutHint(str(R.string.press_ayn_twice), pickLabel(ctx, it))) }
             if (replaceStock) runtime.hwHoldAction?.let { add(ShortcutHint(str(R.string.hold_ayn), pickLabel(ctx, it))) }
@@ -1184,7 +1232,7 @@ internal fun FinishStep(
             } else if (replaceStock && runtime.keyboardForTextFields) {
                 add(ShortcutHint(str(R.string.tap_a_text_field), str(R.string.type_on_the_bottom_screen)))
             }
-            if (PanelPart.FPS in runtime.layout.value) add(ShortcutHint(str(R.string.tap_fps_card), str(R.string.switch_60_120_hz)))
+            if (PanelPart.FPS in runtime.layout.value && Thor.has(Feature.REFRESH_RATE)) add(ShortcutHint(str(R.string.tap_fps_card), str(R.string.switch_60_120_hz)))
             add(ShortcutHint(str(R.string.bottom_screen), str(R.string.edit_the_panel_and_its_theme)))
         }
     }

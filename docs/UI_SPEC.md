@@ -11,13 +11,16 @@ screen at about 468 dp wide. Input is touch and the built-in gamepad.
 
 ## Glossary
 
-Every surface uses these words, in this order.
+Every surface uses these words, in this order. Name settings with the short, common terms players know from gaming apps
+(such as Gyro aiming, Custom, Sensitivity, Invert Y-axis), rather than plain-word descriptions.
 
 | Thing | Words |
 |---|---|
+| Gyro aiming | Gyro aiming (Off, Always, While held; Activation button, Sensitivity, Invert Y-axis) |
+| Test gyro | "Hold R2, release to shoot", "Best 120", "New best!", "Play again" |
 | Power modes | Auto, Battery saver, Balanced, Max, Custom |
 | Fan modes | Auto, Quiet, Balanced, Performance, Custom, Thor's own |
-| Custom fan on the panel | "Your own speed": one steady speed, set with a slider |
+| Custom fan on the panel | "Custom": one steady speed, set with the slider (0% is Off) |
 | Vendor modes on the panel | Shown under the subtitle "Thor's own" while Voimathor does not manage power or fan |
 | Off | "Off", never "Turned off" |
 | AYN button | "Press" opens or closes the panel and "Hold" turns the bottom screen off unless the player picks something else in Shortcuts, "Press twice" does nothing until they do. Always "AYN button", never "AYN key" |
@@ -61,6 +64,7 @@ Every surface uses these words, in this order.
 | Power, Performance | 电源、性能 |
 | Power mode, Android's Battery Saver | 电源模式、省电模式 |
 | Auto, Battery saver, Balanced, Max, Custom | 自动、省电、均衡、最大、自定义 |
+| Equalizer: Bass, Voices, Treble, Soft | 均衡器：低音、人声、高音、柔和 |
 | Quiet, Thor's own | 安静、Thor 默认 |
 | Capture, Instant replay | 截图录制、即时回放 |
 | Sleep, Lights, Stick lights | 睡眠、灯光、摇杆灯 |
@@ -70,6 +74,7 @@ Every surface uses these words, in this order.
 | Controller Layout, Auto-lock | 手柄风格、触摸切换 |
 | Home Lock, Press Home twice to go home | Home 键防误按、按两次 Home 键返回主屏幕 |
 | Triggers: Analog, Digital, Both | 扳机：模拟、数字、双模 |
+| Gyro aiming | 陀螺仪瞄准 |
 | Night Light, Both (screens) | 护眼模式、双屏 |
 | Press (a button), tap (a screen) | 短按、点按 |
 
@@ -88,11 +93,19 @@ Every surface uses these words, in this order.
    (Custom, Thor's own, the fan's Off). Sliders grow to the right. A switch stands at the right of its row. In a pair of buttons the
    main one is on the right and Cancel or Back to its left, at the right edge of a dialog or editor. The panel, setup and the
    quick menu follow the same order.
-5. **Everything in the app is reachable with the D-pad** and shows the focus mark when focused. Nothing is hover- or
-   long-press-only. B goes up one level. Rows that only show data are not focus stops. After a touch no control has the
-   focus: the page or dialog itself holds it then (`holdsFocus`), so A or the D-pad brings the mark back and Y does
-   nothing. A direction that is held on moves on from there. The bottom panel is touch-only: its overlay window stays non-focusable (`FLAG_NOT_FOCUSABLE`) so controller input never leaves the running game,
-   and nothing on it takes the focus or shows a mark.
+5. **Everything in the app is reachable with the D-pad and stick** and shows the focus mark when focused. Nothing is hover- or
+   long-press-only. B goes up one level, and L1/R1 switch sections. Rows that only show data are not focus stops. Navigation is
+   divided into areas (`ui/components/FocusAreas.kt`: header, side menu, tabs, sub-page header, content, editor panes, dialogs and
+   setup's header, step and footer):
+   - Left and right stay inside the current row or choice group and stop at both ends while the stick or D-pad is held; sliders and
+     steppers keep left and right for their value.
+   - Holding a direction keeps moving through a list until its end and stops at the area's edge.
+   - Leaving an area takes a new push at its edge and always lands in the same neighbour: Left goes to the side menu, Up from tab
+     content goes to the tabs, Up from a sub-page goes to its back pill, and Up from the top of the rail goes to Close.
+   - Coming back to an area or choice row returns to the item that was focused there.
+   After a touch no control has the focus: the page or dialog itself holds it then (`holdsFocus`), so A or the D-pad brings the mark
+   back and Y does nothing. A direction that is held on moves on from there. The bottom panel is touch-only: its overlay window stays
+   non-focusable (`FLAG_NOT_FOCUSABLE`) so controller input never leaves the running game, and nothing on it takes the focus or shows a mark.
 6. **One entry point per setting in the app.** A setting lives on exactly one page of the top-screen app. The bottom
    panel keeps its own shortcuts to the same store, for use while playing.
 7. **State is shown, not implied.** The power mode in effect, and why it differs from the pick, shows on Home.
@@ -224,14 +237,14 @@ Below 600 dp of screen width (`compactWidth()` in `Components.kt`; the app on th
 
 | Screen | Contents |
 |---|---|
-| Home | **Live stats:** four tiles, CPU temp, Power draw (or Charging), Fan and Battery, one row of four (two by two when compact), then a "Device health" NavRow. **Power mode** chips sit directly under them, above the fold, with one line saying why the mode in effect differs from the pick. **Fan and sleep:** a Fan NavRow ("Auto, 38%") and a Sleep NavRow with its summary. The full readings live in Device health. |
+| Home | **Live stats:** four tiles, CPU temp, Power draw (or Charging), Fan and Battery, one row of four (two by two when compact), then a "Device health" NavRow. **Power mode** chips sit directly under them, above the fold, with one line saying why the mode in effect differs from the pick. **Fan and sleep:** a Fan NavRow ("Auto, 38%") and a Sleep NavRow with its summary. Below that sits an **Archery** NavRow (showing the best score when set) that opens the archery game directly with default gyro settings. The full readings live in Device health. |
 | Bottom screen | The panel card: a live preview, "Your panel" with "8 tiles on 2 pages", and Edit panel (Reconnect when the panel is not connected, with the state as a line under the title). Then, on the same page: an Appearance NavRow (style and theme as its value), a Swap Screens NavRow while its tile or the Swap button of the screen modes is on the panel (the apps that stay where they are), a NavRow for the Home app on the top and one on the bottom screen (the app the Home button and the Home shortcuts open there; Android's own first and by default, then Search and the apps; the other screen's app isn't offered; a pick saves and closes), **Media island**, **Show on the panel** (Network speed, Battery time left; Bluetooth and Wi-Fi icons with Advanced settings), **AYN button** (whether this panel has it; the switch says so when another bottom-screen app is installed), **Opening**, **Readouts** (temperature unit). Advanced settings adds Panel buttons and the fps and CPU speed readouts. **Appearance:** A Style card (the two panel styles as picker cards), Font (five sample cards), Theme (Voimathor / Palettes / Stock). Custom has a row for Background, Cards and Text directly below the first group; Custom, Dark and Dark OLED have one for Accent. Each opens the color picker under it: a hue bar, and saturation and brightness in one field. No line explains the result: the panel shows it. Then Wallpaper (six of Voimathor's own as small pictures, or a photo), Transparency and blur, OLED protection (Pixel shift, Dim when idle). **Edit panel** takes the whole screen, without the rail and app bar, and never scrolls as a whole (see "Edit panel" under Bottom panel). |
 | Power | Tabs: **Performance** (Manage power, the modes, Auto's frame target and refresh rate; the Custom chip and its clock limits, Auto favours, Rest the fastest core, Power limit (a slider from 4 to 15 W with Off at its right end; while a limit is set, a line says that it doesn't work while charging and that some games can still use more), Saved profiles, the clock list and the Quick Settings tile need Advanced settings; Charging), **Fan** (profile chips ending in "Thor's own", so one chip is always selected; the live readings; Custom with its curve, and the preset curves, need Advanced settings), **Games** (per-game settings), **Overlay** (in-game overlay, its elements and look; Quick Access). |
-| Shortcuts | **Buttons:** a row for the AYN button, Home, Back and every other button with a shortcut, each with what Press, Hold and Press twice do: in accent when the player picked it, in plain text when it is the Thor's own, "Not set" when it is nothing. On the top screen each has its action's icon. A press on one opens the picker: the Thor's own first, then the actions in groups. A pick saves and closes. **Combinations:** the list, and Add, which asks to press the buttons. **Controller:** Buttons look like (Nintendo, Xbox, PlayStation: what is on the player's Thor), Buttons work like (Nintendo, Xbox: the panel's Controller layout), Vibrate when a shortcut works, and three of the Thor's own settings that are tiles on the panel too: Press Home twice to go home (Home Lock), Triggers (Analog, Digital, Both) and System vibration. This is the only place with shortcuts. With Home Lock on and a shortcut on holding Home or on Home with another button, the first press of Home says "Press Home again" in the notice banner. |
+| Shortcuts | **Buttons:** a row for the AYN button, Home, Back and every other button with a shortcut, each with what Press, Hold and Press twice do: in accent when the player picked it, in plain text when it is the Thor's own, "Not set" when it is nothing, "Other apps" when other apps get it (the picker says "Leave to other apps"). On the top screen each has its action's icon. A press on one opens the picker: the Thor's own first, then the actions in groups. A pick saves and closes. **Combinations:** the list, and Add, which asks to press the buttons. **Controller:** Buttons look like (Nintendo, Xbox, PlayStation: what is on the player's Thor), Buttons work like (Nintendo, Xbox: the panel's Controller layout), Vibrate when a shortcut works, and three of the Thor's own settings that are tiles on the panel too: Press Home twice to go home (Home Lock), Triggers (Analog, Digital, Both) and System vibration. This is the only place with shortcuts. With Home Lock on and a shortcut on holding Home or on Home with another button, the first press of Home says "Press Home again" in the notice banner. |
 | Capture | **Instant replay:** the switch, Record (Always or Games only), Length, Quality, Audio. Games only waits for an app from Your games on the top screen. An empty list shows Open Your games in place of the ready message. **Screenshots:** "Screenshot captures" (Ask every time, Top screen, Bottom screen, Both screens), the default the panel's Screenshot tile uses, and joining both screens into one image. **Save folders.** |
 | Sleep | Manage sleep; When to sleep (Wait after the screen goes off and the conditions); During sleep (switches, then Pause other apps, whose list with Search opens under the row, and Turn the Thor off at); Lid; Apps and sync (only once a supported sync app is installed); Sleep history (Last sleep with its length, battery use and what woke the Thor; Battery drain and Activity open as pages). |
 | Lights | The live stick preview with Manage lights, Same for both / Each stick, Brightness; presets; the look (effect, colors with the swatch picker, speed, while charging, while gaming). While gaming needs power to notice a game: without Manage power or usage access, or with another power app installed, one line under it names what is missing, and the row leads to Power or to Android's page. The choice is kept. A Thor Lite doesn't have the row. |
-| System | Appearance (App theme with Follow system, Light and Dark; Language, see "Languages"; Sounds, on by default: a press, a switch, going back and moving with the stick or D-pad anywhere in the app, a saved screenshot, and setup's music and sounds); Advanced settings; Updates (Channel follows the installed version until the player picks one; a copy on Nightly stays on Nightly when it installs a full release); Screens (Ultra Black, the Thor's own setting that is a tile on the panel too; only on a Thor whose display driver has it); This Thor (Better speakers, off by default, with a line only while another sound app is installed or has the effect, or when it stopped working; Permissions, Device health, and Diagnostics with Advanced settings); Backup & reset (Save config, Load config, Run setup again, Reset & start fresh); About (buttons to Discord, the website and GitHub; Copy report for a bug, Changelog, Credits; the version heads Updates). |
+| System | Appearance (App theme with Follow system, Light and Dark; Language, see "Languages"; Sounds, on by default: a press, a switch, going back and moving with the stick or D-pad anywhere in the app, a saved screenshot, and setup's music and sounds); Advanced settings; Updates (Channel follows the installed version until the player picks one; a copy on Nightly stays on Nightly when it installs a full release); Screens (Ultra Black, the Thor's own setting that is a tile on the panel too; only on a Thor whose display driver has it; Color strength, a slider from 50 to 100 % for both screens, in steps of 5); This Thor (Better speakers, off by default, with a line only while another sound app is installed or has the effect, or when it stopped working; plugged into it, on a cable from the row's icon, a small sunken tag under the title: play or pause, "Do It" by underscores as short bars, and Voima on them, asleep while paused and hopping on the beat while it plays, with higher bars and hops while Better speakers works. A finger on the bars moves the song; with the controller the tag is one stop, where A plays or pauses and left and right skip four beats. While another output plays there is no player and the switch says "Only for the Thor's speakers". Under it on the same cable a second tag, Equalizer: Off, Bass, Voices, Treble, Soft and Custom, and with Custom ten sliders below them. Each slider is a stop, where A takes hold and lets go. When it can't work, a few words say why in place of the choices; Permissions, Device health, and Diagnostics with Advanced settings); Backup & reset (Save config, Load config, Run setup again, Reset & start fresh); About (buttons to Discord, the website and GitHub; Copy report for a bug, Changelog, Credits; the version heads Updates). |
 
 ### Depth and Advanced settings
 
@@ -253,7 +266,8 @@ Full screen and mandatory on first run. One linear walk with one subject per ste
 2. Welcome (Follow system, Light or Dark for the app, independent of the panel theme)
 3. Access (permissions)
 4. Your bottom panel (use Voimathor for the AYN button; music controls on the panel, which asks for notification
-   access, beside a picture of the panel's top with the island open on a sample track, "Do It" by underscores, whose
+   access: root first lifts Android's block on apps from a downloaded APK, so its switch isn't greyed out; without
+   root a line says where that block is; beside a picture of the panel's top with the island open on a sample track, "Do It" by underscores, whose
    cover is used with permission; no audio exists)
 5. Pick a look (style cards and a scrolling theme strip, with Custom visible if already selected. Fonts, custom
    colors, wallpaper and idle dimming stay in Bottom screen > Appearance.)
@@ -334,6 +348,17 @@ rebuilds the window for a new text size. With one screen, Voima stands on the st
 Voima is the seal, and there is one drawing: the official logo (`res/drawable/ic_launcher_foreground.xml`). The launcher icon, the small mark (`ic_mark.xml`) and the companion (`ui/setup/SetupSeal.kt`, which
 parses the logo's own path data) are that drawing at different sizes; the companion adds poses and expressions only.
 Voima appears in the app bar, the launcher icon, the wizard, and on Display 4 during setup. Nowhere else.
+
+## Recent apps (`recents/`, Display 0)
+
+A window over the top screen, used with the controller or by touch. A row of large pictures of the open apps stands over a dark,
+blurred picture of the app in front. The selected app is in the middle at 1040 px wide with the focus mark around it, its
+neighbours at 66%. On the left of the open apps is the Home card, with the icon and name of the player's home app and no small screens. Under each picture are the app's icon and name, and on the right two small screens of which the filled one is
+the app's. One line of hints: Open, Move down or Move up, Close, hold for all, and Back,
+each with what is printed on the player's button for it (`FaceButtons`). An app without a picture shows its icon.
+The Home card has only Open, Close all
+while there are apps, and Back. Without apps it is the only card. It looks the same in both app themes. What it does is in
+the recent apps spec.
 
 ## Bottom panel (`panel/`, Display 4)
 
@@ -440,7 +465,7 @@ OLED with its custom accent kept. Unknown ids fall back to Stock dark.
   Tiles without settings ignore holds. Closing background apps requires confirmation and spares apps with foreground services.
 - With Dim when idle on, the panel dims after 60 seconds. The first touch only wakes it. Release before using a control.
 - A tile press leaves the panel open and confirms in place (the tile's state or a notice banner on the top screen). The panel closes only for
-  what needs the screen: a page or app that opens on the bottom screen, Touch lock, Turn off displays, Sleep, and a
+  what needs the screen: a page or app that opens on the bottom screen, minimizing the bottom app, Touch lock, Turn off displays, Sleep, and a
   recording of the bottom screen. A screenshot of the bottom screen hides the panel for the capture only.
 - The status bar's extras (network speed, battery time left, Bluetooth and Wi-Fi icons) and the FPS card's frame-time
   graph can be turned off in Bottom screen > Show on the panel. A new install starts without the network speed. The graph estimates milliseconds per frame from
@@ -464,7 +489,7 @@ OLED with its custom accent kept. Unknown ids fall back to Stock dark.
 - The letters get the height. The pressed key shows above the thumb, and Enter says what it does.
 - Game shows every key at once, all letters alike. A modifier that is down is the accent; one that stays down also has a line
   under its name, like caps lock in Type.
-- Settings: one toggle, Bottom screen > Keyboard > Use it for every text field.
+- Settings: Bottom screen > Keyboard has Use it for every text field and Layout (Follow system, QWERTY, QWERTZ, AZERTY).
 
 ### Dialogs
 
@@ -476,6 +501,8 @@ OLED with its custom accent kept. Unknown ids fall back to Stock dark.
   screenshot at once; there are no radios and no "Set as default". "Join both screens" stays as a switch. The default
   target the Screenshot tile uses is set in Capture and asked in setup.
 - **Record:** the same: each choice starts recording.
+- **Minimize:** Top screen, Bottom screen or Both screens, with the one in use checked. A choice is only stored. The tile's name says it
+  ("Minimize: Top") and its tap does it.
 
 ## In-game overlay (`power/overlay/`)
 

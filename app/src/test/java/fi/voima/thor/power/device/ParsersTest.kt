@@ -99,6 +99,16 @@ class TimeStatsTest {
         assertEquals(180 * 1000.0 / (8 * 120 + 16 * 50 + 17 * 6 + 33 * 4), global.fps, 1e-9)
     }
 
+    @Test fun theRateShownCountsWholeRefreshes() {
+        fun shown(hz: Int?, vararg bins: Pair<Int, Long>) = TimeStats.window(mapOf(*bins), Double.MAX_VALUE, hz).shownFps
+        assertEquals(40.0, shown(120, 25 to 40L), 0.01)
+        assertEquals("some counted as 17", 60.0, shown(60, 16 to 40L, 17 to 20L), 0.01)
+        assertEquals("one second with ten frames missed", 50.0, shown(60, 16 to 40L, 33 to 10L), 0.01)
+        assertEquals("no rate, nothing to go by", 62.5, shown(null, 16 to 60L), 0.0)
+        assertEquals("never more than 1 ms a frame, whatever rate it is told", 1000.0 / 9, shown(60, 8 to 120L), 0.01)
+        assertEquals(0.0, shown(60), 0.0)
+    }
+
     @Test fun lateMeansHalfARefreshIntervalOrMoreOverTheTargetPeriod() {
         assertEquals(1000.0 / 60 + 500.0 / 120, TimeStats.lateLimitMs(60, 120), 1e-9)
         val w = TimeStats.window(mapOf(16 to 10L, 20 to 1L, 24 to 1L, 25 to 2L, 40 to 3L), TimeStats.lateLimitMs(60, 120))
@@ -257,6 +267,47 @@ class GamepadTest {
         assertEquals(listOf("/dev/input/event5", "/dev/input/event12"), InputDeviceList.gamepads(devices + gpio))
         val withF24 = devices.replace("B: KEY=ffffffffffffffff ffffffffffffffff", "B: KEY=ffffffffffffffff ffffffffffffffff ffffffffffffffff")
         assertEquals(listOf("/dev/input/event5", "/dev/input/event12"), InputDeviceList.shortcutNodes(withF24))
+    }
+
+    /** Another controller with Back, or a gamepad of the Thor's without it, gives nothing back. */
+    @Test fun onlyTheThorsOwnGamepadWithTheKeyCanBeWritten() {
+        val own = devices.replace("Vendor=2f24 Product=0135", "Vendor=2020 Product=0112")
+        assertFalse(InputDeviceList.ownPadHas(devices, 158))
+        assertFalse("no Back on it", InputDeviceList.ownPadHas(own, 158))
+        val withBack = own.replaceFirst("7fff000000000000 0 0 0 0", "7fff000000000000 0 40000000 0 0")
+        assertTrue(InputDeviceList.ownPadHas(withBack, 158))
+        assertEquals("/dev/input/event5", InputDeviceList.ownPad(withBack))
+
+        // Odin/Nintendo layout uses Product=0111 ("Odin Controller"); the virtual mouse shares 0111 but lacks BTN_SOUTH.
+        val odin = """
+            I: Bus=0003 Vendor=2020 Product=0111 Version=00c8
+            N: Name="ODIN Station Virtual Mouse"
+            H: Handlers=event10
+            B: EV=7
+            B: KEY=670000 0 0 0 0
+
+            I: Bus=0003 Vendor=2020 Product=0111 Version=0000
+            N: Name="Odin Controller"
+            H: Handlers=event9
+            B: EV=b
+            B: KEY=7fff000000000000 0 40000000 0 0
+        """.trimIndent()
+        assertEquals("/dev/input/event9", InputDeviceList.ownPad(odin))
+        assertTrue(InputDeviceList.ownPadHas(odin, 315))
+        assertTrue(InputDeviceList.ownPadHas(odin, 158))
+    }
+
+    @Test fun whatWasPressedForTheGameIsLetGoWhenTheAppGoes() {
+        val own = devices.replace("Vendor=2f24 Product=0135", "Vendor=2020 Product=0112")
+        val written = mutableListOf<InputRecord>()
+        val pad = PadWriter({ own }) { _, bytes -> written += InputRecord.parse(bytes); true }
+        pad.pass(158, true)
+        pad.pass(314, true)
+        pad.pass(314, false)
+        written.clear()
+        pad.releaseAll()
+        pad.releaseAll()
+        assertEquals(listOf(InputRecord.key(158, false)), written)
     }
 
     @Test fun bitmapWordsAreMostSignificantFirst() {

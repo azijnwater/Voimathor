@@ -3,6 +3,8 @@
 // run in the app process under it (see VoimaApp, sleep/VoimaSleep.kt, power/facade/VoimaPower.kt, lights/VoimaLights.kt).
 package fi.voima.thor.service
 
+import fi.voima.thor.core.Feature
+import fi.voima.thor.display.ScreenColors
 import fi.voima.thor.core.Conflict
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.VoimaCore
@@ -21,6 +23,7 @@ import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.service.DirectBootOnboarding
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.sleep.VoimaSleep
+import fi.voima.thor.sound.VoimaEqualizer
 import fi.voima.thor.sound.VoimaSpeakers
 import fi.voima.thor.update.Updater
 import java.util.concurrent.atomic.AtomicBoolean
@@ -46,6 +49,8 @@ object VoimaService {
         VoimaSleep.start(context)
         VoimaLights.start(context)
         VoimaSpeakers.start(context)
+        ScreenColors.start(context)
+        VoimaEqualizer.start(context)
         OwnCode.later(context)
         val settings = VoimaCore.get(context).settings.value
         val onboardingDone = settings.onboardingDone
@@ -129,7 +134,7 @@ class BootReceiver : BroadcastReceiver() {
         val done = DirectBootOnboarding.isDone(context) || VoimaCore.get(context).settings.value.onboardingDone
         if (done) {
             DirectBootOnboarding.setDone(context, true)
-            ReplayPanel.install(context)
+            if (Thor.has(Feature.REPLAY)) ReplayPanel.install(context)
             VoimaService.start(context)
             Assistant.start(context)
         }

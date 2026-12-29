@@ -1,5 +1,6 @@
 package fi.voima.thor.power.engine
 
+import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.FanPlans
 import fi.voima.thor.power.device.GpuTable
@@ -34,6 +35,12 @@ class PowerEngine(
     /** Held while the fan runs on the charger with the screen off, so the Thor can't fall asleep over it. */
     private val guardLock: WakeLock = WakeLock.None,
     private val alarm: CheckAlarm = CheckAlarm.None,
+    /** The controller layout, read through the ContentResolver; null when unknown. */
+    vendorLayout: () -> ControllerStyle? = { null },
+    /** Counts the Thor's starts. */
+    boot: () -> Int = { 0 },
+    /** DroidDeck, the one app known to control the GPU itself, is installed. */
+    otherGpuApp: () -> Boolean = { false },
 ) {
     private val problems = Problems { text, detail ->
         _problemDetail.value = detail
@@ -41,7 +48,15 @@ class PowerEngine(
     }
     private val ledger = LedgerBook(store, port) { screenOn }
     private val reconciler = Reconciler(port, ledger, problems, vendorPerfMode, now)
+    private val clock = now
+    private val other = OtherGpuApp(port, otherGpuApp)
+    private var lookedAt: Long? = null
+
+    /** The last look found the other app gone; a second one makes sure, since it lets go for a moment between games. */
+    private var goneOnce = false
+    private var opened = false
     private val fan = FanDriver(port, ledger, problems, loop, wakeLock, { screenOn }, vendorFanMode, now, log)
+    private val buttons = GameButtons(port, ledger, vendorLayout, boot)
     private val tickListeners = mutableListOf<(Readings) -> Unit>()
     private val stopListeners = mutableListOf<() -> Unit>()
 
@@ -49,6 +64,7 @@ class PowerEngine(
     private var active = false
     private var screenOn = true
     private var game: String? = null
+    private var gameShown = true
     private var auto: AutoOutput? = null
     private var asleep = false
     private var connection: Int? = null
@@ -91,6 +107,11 @@ class PowerEngine(
 
     /** What power wants now; null while it doesn't run. */
     val desired: StateFlow<Desired?> = _desired.asStateFlow()
+
+    private val _gpuTaker = MutableStateFlow<GpuTaker?>(null)
+
+    /** How another app controls the GPU now, while power leaves it alone; null when power has it. */
+    val gpuTaker: StateFlow<GpuTaker?> = _gpuTaker.asStateFlow()
 
     private val _autoFan = MutableStateFlow<AutoTier?>(null)
 
@@ -141,6 +162,14 @@ class PowerEngine(
             update()
         }
     }
+
+    /** Whether [setGame]'s game is what the top screen shows. From a tick listener only; the tick applies it. */
+    fun setGameShown(shown: Boolean) {
+        gameShown = shown
+    }
+
+    /** The player's own controller layout while the app in front has another, else null. */
+    val ownButtons: StateFlow<ControllerStyle?> = buttons.own
 
     /** Auto's outputs for the current session, or null when none runs. */
     fun setAuto(output: AutoOutput?) {
@@ -265,7 +294,7 @@ class PowerEngine(
     /** The GPU table of the current helper connection, or null. Read on the loop only. */
     val gpuTable: GpuTable? get() = tables?.gpu
 
-    private fun inputs() = PowerInputs(store.value, run, game, auto, asleep)
+    private fun inputs() = PowerInputs(store.value, run, game, auto, asleep, gameShown)
 
     private fun update(retryHelper: Boolean = false) {
         if (!run) {
@@ -323,6 +352,10 @@ class PowerEngine(
         if (!run) return connectedToLetGo()
         val t = readTables()
         tables = t
+        buttons.connected(firstConnection)
+        other.connected()
+        opened = false
+        if (other.mayAct()) lookForOther(t)
         ledger.push()
         if (firstConnection) {
             firstConnection = false
@@ -351,7 +384,7 @@ class PowerEngine(
         val t = tables ?: return
         val base = desire(inputs(), t)
         val preview = previewFanPercent
-        val want = if (base != null && preview != null) {
+        val fanned = if (base != null && preview != null) {
             base.copy(
                 fan = FanWant.Custom(
                     curve = listOf(
@@ -365,15 +398,61 @@ class PowerEngine(
         } else {
             base
         }
+        if (fanned != null && other.mayAct() && lookDue(fanned, fromTick)) lookForOther(t)
+        val want = if (_gpuTaker.value == null) fanned else fanned?.withoutGpu()
         _desired.value = want
         if (want == null) {
             _autoFan.value = null
             return
         }
-        reconciler.sync(want, t, fromTick)
+        reconciler.sync(want, t.ours(), fromTick)
+        buttons.sync(want.buttons)
         fan.sync(want.fan, readings, fromTick)
         _autoFan.value = fan.autoNow
     }
+
+    /**
+     * Before every write of the GPU levels, and now and then while DroidDeck is in front or has the GPU: it can take over a
+     * GPU that power has no reason to write.
+     */
+    private fun lookDue(want: Desired, fromTick: Boolean): Boolean {
+        val taken = _gpuTaker.value != null
+        if (!taken && reconciler.gpuDue(want)) return true
+        if (!fromTick || !(taken || OtherGpuApp.isIts(game))) return false
+        return goneOnce || lookedAt?.let { clock() - it >= LOOK_MS } != false
+    }
+
+    private fun lookForOther(t: Tables) {
+        lookedAt = clock()
+        val taken = _gpuTaker.value
+        val found = when (val answer = other.look()) {
+            OtherGpuApp.Answer.Unknown -> return
+            OtherGpuApp.Answer.Nobody -> null
+            is OtherGpuApp.Answer.By -> answer.taker
+        }
+        if (found == null) {
+            if (taken == null) return
+            if (!goneOnce) {
+                goneOnce = true
+                return
+            }
+        }
+        goneOnce = false
+        if (found != taken) {
+            _gpuTaker.value = found
+            opened = false
+            ledger.leaveGpu(found == GpuTaker.LIMITS)
+            reconciler.forgetGpu(t.ours())
+        }
+        // Power's own limit would hold the clock down that the other app asks the driver for, so it goes, once.
+        if (found == GpuTaker.PIN && !opened && t.gpu != null) {
+            opened = port.apply(PowerPlans.gpuOpen(t.gpu)).getOrNull()?.all { it.ok } == true
+        }
+    }
+
+    private fun Tables.ours() = if (_gpuTaker.value == null) this else copy(gpu = null)
+
+    private fun Desired.withoutGpu() = copy(tuning = (tuning as? Tuning.Tuned)?.copy(gpuLevel = null) ?: tuning)
 
     private fun tick() {
         cancelTick = null
@@ -389,7 +468,7 @@ class PowerEngine(
             } finally {
                 inTick = false
             }
-            tables?.let { reconciler.verify(it) }
+            tables?.let { reconciler.verify(it.ours()) }
             sync(fromTick = true, readings = r)
         } catch (e: Exception) {
             log("power: a tick failed: $e")
@@ -432,12 +511,14 @@ class PowerEngine(
      */
     private fun handBack(t: Tables, keepPerfMode: Boolean, keepFan: Boolean): Boolean {
         port.fan(null)
+        buttons.keepPick()
         val state = ledger.handBackState()
             .let { if (keepPerfMode) it.copy(perfModeBefore = null) else it }
             .let { if (keepFan) it.withoutFan() else it }
         val plan = PowerPlans.handBack(t.policies, t.gpu, t.possible, state)
         val outcomes = port.apply(plan).getOrNull() ?: return false
         ledger.edit { it.handedBack(PowerPlans.restored(state, t.policies, plan, outcomes.map { o -> o.ok })) }
+        buttons.publish()
         return true
     }
 
@@ -448,7 +529,9 @@ class PowerEngine(
      * when the screen next comes on, up to [GIVE_BACK_RETRIES] times: until it works nobody may be driving the fan.
      */
     private fun letGo() {
-        val owed = store.ledger.fanDriven && !retryAtScreenOn && failedGiveBacks <= GIVE_BACK_RETRIES
+        val fanOwed = store.ledger.fanDriven && !retryAtScreenOn && failedGiveBacks <= GIVE_BACK_RETRIES
+        // Without a helper nothing gives the player's controller layout back.
+        val owed = fanOwed || (store.ledger.layout != null && connection == null)
         if (!owed) {
             if (active) handBackAndStop()
             return
@@ -488,8 +571,10 @@ class PowerEngine(
     }
 
     private fun connectedToLetGo() {
-        if (firstConnection && screenOn) {
-            giveBackFanAlone()
+        buttons.connected(firstConnection)
+        if (firstConnection) buttons.giveBack()
+        if (firstConnection && (screenOn || !store.ledger.fanDriven)) {
+            if (store.ledger.fanDriven) giveBackFanAlone()
             handBackAndStop()
             return
         }
@@ -517,7 +602,10 @@ class PowerEngine(
         previewFanPercent = null
         stopTicks()
         stopChecks()
+        buttons.keepPick()
+        if (connection != null && _gpuTaker.value != null) lookAtLast()
         port.stop()?.let { restored -> store.editLedger { it.handedBack(restored) } }
+        buttons.publish()
         if (store.ledger.fanDriven) {
             failedGiveBacks++
             retryAtScreenOn = true
@@ -530,8 +618,16 @@ class PowerEngine(
         connection = null
         helperNotRunning = false
         forgetApplied()
+        _gpuTaker.value = null
+        goneOnce = false
+        ledger.leaveGpu(false, tell = false)
         _autoFan.value = null
         problems.set(HELPER, null)
+    }
+
+    /** The other app may have let go since the last look, and then the GPU goes back like everything else. */
+    private fun lookAtLast() {
+        if (other.look() == OtherGpuApp.Answer.Nobody) ledger.leaveGpu(false)
     }
 
     private fun forgetApplied() {
@@ -541,6 +637,9 @@ class PowerEngine(
 
     internal companion object {
         const val TICK_MS = 1_000L
+
+        /** A look runs one short shell command in the helper. */
+        const val LOOK_MS = 5_000L
 
         /** Runs on a clock that stands still while the Thor sleeps: on battery nothing wakes it, and asleep it makes no heat. */
         const val CHECK_MS = 20_000L

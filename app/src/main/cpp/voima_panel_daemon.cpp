@@ -49,6 +49,11 @@ constexpr int32_t kMaxSampleZonesPerGroup = 64;
 constexpr size_t kMaxCachedFds = 64;
 constexpr const char* kWakeLockTag = "voima_stock_bcast";
 constexpr const char* kAllowedWritableProp = "sys.temp.disabled.touch";
+// "1" while AYN's equalizer has Voimathor's levels. The app that made it, and always runs, puts its own back when it starts.
+constexpr const char* kEqualizerProp = "sys.voima.equalizer";
+constexpr const char* kRecentsFocusLockProp = "sys.voima.recents_focus_lock";
+constexpr const char* kWallpaperDimProp = "sys.voima.wallpaper_dim";
+constexpr const char* kEqualizerApp = "com.odin.settings";
 
 constexpr uint32_t kOpPing = 1;
 constexpr uint32_t kOpRegisterClient = 2;
@@ -99,8 +104,13 @@ constexpr int64_t kPlainBroadcastMs = 350;
 constexpr int64_t kBootBroadcastMs = 180'000;
 constexpr int64_t kBootCheckIntervalMs = 2'000;
 constexpr int64_t kStockMonitorIntervalMs = 5'000;
+constexpr long kPidfdOpen = 434;  // The same number everywhere, and not in every NDK header.
 constexpr int64_t kVerifiedCleanTtlMs = 2'000;
-constexpr int64_t kEscapeBackoffMs[] = {3'000, 3'000, 15'000, 60'000, 300'000};
+// Something that keeps starting the stock panel must not wear this out: until the next look both panels answer the button.
+constexpr int64_t kEscapeBackoffMs[] = {3'000, 3'000, 15'000, 30'000};
+constexpr int kEscapeBackoffLast = 3;
+// A new process that waits for its takeover is stopped meanwhile, but not before Android has finished starting it.
+constexpr int64_t kLooseProcessMs = 2'000;
 constexpr int64_t kEscapeResetMs = 60'000;
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, kLogTag, __VA_ARGS__)
@@ -832,6 +842,9 @@ int32_t parseSurfaceFlingerFlips(const std::string& output) {
     return static_cast<int32_t>(val);
 }
 
+/** How the stock panel came back. The app names these numbers (StockReturn in DaemonProtocol.kt). */
+enum class StockReturn : uint8_t { None = 0, NewProcess = 1, RunsAgain = 2, NoProcess = 3, ServiceStarted = 4 };
+
 struct DaemonContext;
 bool suppressStockAssistant(DaemonContext& ctx, uint64_t epoch);
 bool resumeStockAssistant(DaemonContext& ctx);
@@ -862,6 +875,7 @@ struct DaemonContext {
 
     std::string appPkg = "fi.voima.thor";
     std::string stockPkg = "com.odin.dualscreen.assistant";
+    bool leaveStockAlone = false;
     std::string serviceComponent = "fi.voima.thor/fi.voima.thor.panel.service.ThorPanelService";
     std::string startAction = "fi.voima.thor.panel.action.START";
     // Which installed version of the app started this daemon; it outlives an app update.
@@ -899,8 +913,22 @@ struct DaemonContext {
     std::deque<int64_t> sleepRespawnTimestamps;
 
     int64_t nextStockCheckAtMs = 0;
+    int64_t takeoverPauseUntilMs = 0;  // No new takeover before this, however often the stock panel comes back.
+    bool takeoverRunning = false;
+    // A new process seen during such a pause, and since when. Once stopped it may still have a panel to open.
+    pid_t loosePid = -1;
+    int64_t looseSinceMs = 0;
+    pid_t heldPid = -1;
+    // Says at once when the process that was taken over ends. The main loop's own.
+    int stockWatchFd = -1;
+    pid_t watchedPid = -1;
     int escapeBackoffIndex = 0;
     int64_t lastEscapeAtMs = 0;
+
+    // For the bug report: how often the stock panel came back since the daemon started, and how the last time.
+    int stockReturns = 0;
+    int64_t lastStockReturnAtMs = 0;
+    StockReturn lastStockReturn = StockReturn::None;
 
     // Bumped on every registration so a stale event for a replaced control socket is ignored.
     uint64_t controlGeneration = 0;
@@ -942,6 +970,12 @@ ReadFileResult readAllowedCachedFile(DaemonContext& ctx, const std::string& path
     return ctx.fileCache.readAllowed(path, out, maxBytes);
 }
 
+void noteStockReturnLocked(DaemonContext& ctx, StockReturn how) {
+    ctx.stockReturns++;
+    ctx.lastStockReturn = how;
+    ctx.lastStockReturnAtMs = nowMonotonicMs();
+}
+
 void clearVerifiedCleanLocked(DaemonContext& ctx) {
     ctx.verifiedCleanPid = -1;
     ctx.verifiedCleanAtMs = 0;
@@ -955,6 +989,18 @@ void releaseBroadcastWakeLock() {
 void acquireBroadcastWakeLock() {
     writeTextFile("/sys/power/wake_lock", std::string(kWakeLockTag) + " 1500000000");
 }
+
+bool hasChip(const char* wanted) {
+    char soc[PROP_VALUE_MAX] = {};
+    __system_property_get("ro.soc.model", soc);
+    return strcmp(soc, wanted) == 0;
+}
+
+/** The chip that tells a Thor Lite from the others (Thor.kt). */
+bool isThorLite() { return hasChip("SM8250"); }
+
+/** On a Retroid Pocket Duo the maker's panel is left alone (DeviceProfile.kt): never stopped, killed or started. */
+bool isRetroidDuo() { return hasChip("CQ7790S"); }
 
 void reenableStockOnDisk(const std::string& stockPkg) {
     runCommand({"/system/bin/pm", "enable", stockPkg}, 3'000);
@@ -999,7 +1045,7 @@ bool suppressStockAssistantOnce(DaemonContext& ctx, uint64_t epoch) {
         }
     }
 
-    bool stopped = false;
+    bool ready = false;
     uint64_t stopGen = 0;
     if (newPid > 0 && !cancelled()) {
         // Wait for Application.onCreate() to finish registering its dynamic receiver.
@@ -1019,10 +1065,11 @@ bool suppressStockAssistantOnce(DaemonContext& ctx, uint64_t epoch) {
             sleepMs(80);
         }
         sleepMs(receiverReady ? 200 : (dumpsysOk ? 350 : 600));
+        // Android waits up to 10 s for a stopped receiver: during a screen broadcast it runs on until the refreeze.
+        std::lock_guard<std::mutex> lock(ctx.mu);
         if (!cancelled()) {
-            ctx.killOp(newPid, SIGSTOP);
-            stopped = true;
-            std::lock_guard<std::mutex> lock(ctx.mu);
+            if (!ctx.broadcastThawed) ctx.killOp(newPid, SIGSTOP);
+            ready = true;
             stopGen = ctx.stockVerifyGeneration;
         }
     }
@@ -1030,7 +1077,7 @@ bool suppressStockAssistantOnce(DaemonContext& ctx, uint64_t epoch) {
     // Always re-enable package & components on disk.
     reenableStockOnDisk(stockPkg);
 
-    if (!stopped) return false;
+    if (!ready) return false;
     if (cancelled()) {
         // A resume or restore arrived after the stop; it runs next on this worker and continues or
         // kills the stopped process. Never report this attempt as a success.
@@ -1038,24 +1085,22 @@ bool suppressStockAssistantOnce(DaemonContext& ctx, uint64_t epoch) {
     }
     sleepMs(50);
     auto currentPids = ctx.findPidsOp(stockPkg);
-    if (currentPids.size() == 1 && currentPids[0] == newPid &&
-        ctx.readProcStateOp(newPid) == 'T' &&
-        !ctx.tccRunningOp(ctx)) {
-        int64_t verifiedAt = ctx.clockOp();
-        std::lock_guard<std::mutex> lock(ctx.mu);
-        ctx.cachedStockPid = newPid;
-        ctx.broadcastThawed = false;
-        ctx.broadcastRefreezeAtMs = 0;
-        if (!cancelled() && ctx.suppressionActive && ctx.stockVerifyGeneration == stopGen) {
-            ctx.verifiedCleanPid = newPid;
-            ctx.verifiedCleanAtMs = verifiedAt;
-        }
-        return true;
+    if (currentPids.size() != 1 || currentPids[0] != newPid) return false;
+    bool frozen = ctx.readProcStateOp(newPid) == 'T' && !ctx.tccRunningOp(ctx);
+    int64_t verifiedAt = ctx.clockOp();
+    std::lock_guard<std::mutex> lock(ctx.mu);
+    // The refreeze at the end of a broadcast stops it and has TccServices checked.
+    if (!frozen && !ctx.broadcastThawed) return false;
+    ctx.cachedStockPid = newPid;
+    if (frozen && !ctx.broadcastThawed && !cancelled() && ctx.suppressionActive && ctx.stockVerifyGeneration == stopGen) {
+        ctx.verifiedCleanPid = newPid;
+        ctx.verifiedCleanAtMs = verifiedAt;
     }
-    return false;
+    return true;
 }
 
 bool suppressStockAssistant(DaemonContext& ctx, uint64_t epoch) {
+    if (ctx.leaveStockAlone) return false;
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (ctx.stockEpoch.load() != epoch) {
             LOGI("Stock suppression cancelled by a newer resume/restore");
@@ -1073,18 +1118,23 @@ bool suppressStockAssistant(DaemonContext& ctx, uint64_t epoch) {
 // Hands the stock assistant back: continue any stopped process, re-enable it on disk, start
 // TccServices, and report whether TccServices is verifiably running.
 bool resumeStockAssistant(DaemonContext& ctx) {
+    if (ctx.leaveStockAlone) return true;
     std::string stockPkg;
+    pid_t heldPid = -1;
     {
         std::lock_guard<std::mutex> lock(ctx.mu);
         stockPkg = ctx.stockPkg;
         ctx.broadcastThawed = false;
         ctx.broadcastRefreezeAtMs = 0;
+        heldPid = ctx.heldPid;
+        ctx.heldPid = -1;
         clearVerifiedCleanLocked(ctx);
     }
     releaseBroadcastWakeLock();
     reenableStockOnDisk(stockPkg);
     for (pid_t p : findPidsByCmdline(stockPkg)) {
-        kill(p, SIGCONT);
+        // A held one slept through presses of the AYN button, and Android starts another.
+        kill(p, p == heldPid ? SIGKILL : SIGCONT);
     }
     runCommand({"/system/bin/am", "startservice", "-n", stockPkg + "/.services.TccServices"}, 3'000);
     for (int i = 0; i < 6; ++i) {
@@ -1147,6 +1197,7 @@ bool resumeStockAndWait(DaemonContext& ctx) {
 }
 
 bool isStockAssistantActive(DaemonContext& ctx) {
+    if (ctx.leaveStockAlone) return false;
     std::string stockPkg;
     pid_t cachedPid = -1;
     bool thawed = false;
@@ -1218,6 +1269,7 @@ bool isStockAssistantActive(DaemonContext& ctx) {
 // Any slower verification is handed to the stock worker so the reply stays well inside the 3 s
 // control timeout.
 bool setStockFrozenForBroadcast(DaemonContext& ctx, bool frozen, bool ordered = true) {
+    if (ctx.leaveStockAlone) return false;
     std::string stockPkg;
     pid_t targetPid = -1;
     bool suppressionOn = false;
@@ -1232,7 +1284,10 @@ bool setStockFrozenForBroadcast(DaemonContext& ctx, bool frozen, bool ordered = 
         if (!pids.empty()) {
             targetPid = pids[0];
             std::lock_guard<std::mutex> lock(ctx.mu);
-            if (ctx.cachedStockPid != targetPid) {
+            if (suppressionOn && ctx.controlFd >= 0) {
+                // Not the one that was taken over, so it is up for a takeover, also while it runs for this broadcast.
+                ctx.nextStockCheckAtMs = nowMonotonicMs();
+            } else if (ctx.cachedStockPid != targetPid) {
                 ctx.cachedStockPid = targetPid;
                 clearVerifiedCleanLocked(ctx);
             }
@@ -1244,9 +1299,8 @@ bool setStockFrozenForBroadcast(DaemonContext& ctx, bool frozen, bool ordered = 
     if (!frozen) {
         // Thaw for Android 13 ordered broadcast delivery.
         acquireBroadcastWakeLock();
-        if (targetPid > 0) {
-            ctx.killOp(targetPid, SIGCONT);
-        }
+        // Before the signal, so a takeover can't stop it again in between.
+        bool held = false;
         {
             std::lock_guard<std::mutex> lock(ctx.mu);
             int64_t now = ctx.clockOp();
@@ -1256,6 +1310,15 @@ bool setStockFrozenForBroadcast(DaemonContext& ctx, bool frozen, bool ordered = 
                 ctx.broadcastThawed ? ctx.broadcastRefreezeAtMs : 0, now + (ordered ? kOrderedBroadcastMs : kPlainBroadcastMs));
             ctx.broadcastThawed = true;
             clearVerifiedCleanLocked(ctx);
+            held = targetPid > 0 && targetPid == ctx.heldPid;
+            if (held) ctx.heldPid = -1;
+        }
+        if (held) {
+            // The presses of the AYN button it slept through would open its panel now. Without it the broadcast goes on.
+            ctx.killOp(targetPid, SIGKILL);
+            requestStockSuppress(ctx);
+        } else if (targetPid > 0) {
+            ctx.killOp(targetPid, SIGCONT);
         }
         ctx.wakeLoop();
         return true;
@@ -1292,24 +1355,98 @@ bool isPackageInstalledAndEnabled(const std::string& appPkg) {
     return false;
 }
 
-/** The chip that tells a Thor Lite from the others (Thor.kt). */
-bool isThorLite() {
-    char soc[PROP_VALUE_MAX] = {};
-    __system_property_get("ro.soc.model", soc);
-    return strcmp(soc, "SM8250") == 0;
+/** Parses "<mode>,<keyFlag>" saved by recent apps; returns false when unset or invalid. */
+bool parseRecentsFocusLock(const std::string& raw, std::string& mode, std::string& keyFlag) {
+    if (raw.size() != 3 || raw[1] != ',') return false;
+    if (raw[0] < '0' || raw[0] > '2') return false;
+    if (raw[2] != '0' && raw[2] != '1') return false;
+    mode.assign(1, raw[0]);
+    keyFlag.assign(1, raw[2]);
+    return true;
+}
+
+/** Restores the player's focus lock if Voimathor died while recent apps temporarily held it on top. */
+void restoreRecentsFocusLock() {
+    char saved[PROP_VALUE_MAX] = {};
+    __system_property_get(kRecentsFocusLockProp, saved);
+    std::string mode, keyFlag;
+    if (!parseRecentsFocusLock(saved, mode, keyFlag)) return;
+    runCommand({"/system/bin/setprop", kRecentsFocusLockProp, "0"}, 2'000);
+    auto curMode = runCommand({"/system/bin/settings", "get", "system", "screen_focus_lock"}, 3'000);
+    auto curKey = runCommand({"/system/bin/settings", "get", "system", "enable_system_key_focus_lock"}, 3'000);
+    if (!curMode.completed || curMode.exitCode != 0 || !curKey.completed || curKey.exitCode != 0) return;
+    std::string liveKey = trimString(curKey.output);
+    if (trimString(curMode.output) != "1" || (liveKey != keyFlag && liveKey != "1")) return;
+    LOGI("Restoring focus lock (%s, key=%s) after recent apps", mode.c_str(), keyFlag.c_str());
+    runCommand({"/system/bin/settings", "put", "system", "screen_focus_lock", mode}, 3'000);
+    if (liveKey != keyFlag) {
+        runCommand({"/system/bin/settings", "put", "system", "enable_system_key_focus_lock", keyFlag}, 3'000);
+    }
+}
+
+/** Parses "<float>" in [0.0, 0.99) saved before dimming the wallpaper; returns false when unset or invalid. */
+bool parseWallpaperDim(const std::string& raw, std::string& out) {
+    std::string s = trimString(raw);
+    if (s.empty() || s.size() > 8) return false;
+    char* end = nullptr;
+    double v = std::strtod(s.c_str(), &end);
+    if (!end || *end != '\0' || v < 0.0 || v >= 0.99) return false;
+    out = s;
+    return true;
+}
+
+/** Restores the player's wallpaper dim amount if Voimathor died or was uninstalled while holding it at 1.0. */
+void restoreWallpaperDim() {
+    char saved[PROP_VALUE_MAX] = {};
+    __system_property_get(kWallpaperDimProp, saved);
+    std::string dim;
+    if (!parseWallpaperDim(saved, dim)) return;
+    runCommand({"/system/bin/setprop", kWallpaperDimProp, ""}, 2'000);
+    auto cur = runCommand({"/system/bin/cmd", "wallpaper", "get-dim-amount"}, 3'000);
+    if (cur.completed && cur.exitCode == 0) {
+        auto pos = cur.output.rfind(':');
+        std::string tail = trimString(pos == std::string::npos ? cur.output : cur.output.substr(pos + 1));
+        char* end = nullptr;
+        double live = std::strtod(tail.c_str(), &end);
+        if (end && *end == '\0' && live < 0.99) return;
+    }
+    LOGI("Restoring wallpaper dim amount (%s) after quiet Quickstep stop", dim.c_str());
+    for (pid_t p : findPidsByCmdline("com.android.launcher3")) {
+        kill(p, SIGKILL);
+    }
+    usleep(200'000);
+    runCommand({"/system/bin/cmd", "wallpaper", "set-dim-amount", dim}, 3'000);
+}
+
+/** After an uninstall nobody else can take Voimathor's levels out of AYN's equalizer. Android starts its app again at once. */
+void giveBackEqualizer(const std::string& appPkg) {
+    char ours[PROP_VALUE_MAX] = {};
+    __system_property_get(kEqualizerProp, ours);
+    if (strcmp(ours, "1") != 0 || isPackageInstalledAndEnabled(appPkg)) return;
+    runCommand({"/system/bin/setprop", kEqualizerProp, "0"}, 2'000);
+    for (pid_t p : findPidsByCmdline(kEqualizerApp)) {
+        LOGI("Restarting %s (%d) for its own equalizer", kEqualizerApp, p);
+        kill(p, SIGKILL);
+    }
 }
 
 void performStockRestore(DaemonContext& ctx, const char* reason) {
     std::string stockPkg;
+    std::string appPkg;
     bool replacePreferred = true;
     {
         std::lock_guard<std::mutex> lock(ctx.mu);
         stockPkg = ctx.stockPkg;
+        appPkg = ctx.appPkg;
         replacePreferred = ctx.replaceStockPreferred;
         ctx.broadcastThawed = false;
         ctx.broadcastRefreezeAtMs = 0;
         ctx.suppressionActive = false;
         clearVerifiedCleanLocked(ctx);
+    }
+    if (ctx.leaveStockAlone) {
+        LOGI("Nothing to give back on this device (reason=%s)", reason);
+        return;
     }
     LOGW("Executing ordered stock-restore checklist (reason=%s)", reason);
 
@@ -1336,7 +1473,9 @@ void performStockRestore(DaemonContext& ctx, const char* reason) {
     } else {
         LOGI("Pre-restore mode was not single-screen (ok=%d, %s); preserving focus lock",
              modeReadOk ? 1 : 0, preRestoreMode.c_str());
+        restoreRecentsFocusLock();
     }
+    restoreWallpaperDim();
 
     // Step 5: Restore touch input.
     if (hasScreenModes) runCommand({"/system/bin/setprop", kAllowedWritableProp, "0,0"}, 2'000);
@@ -1357,6 +1496,8 @@ void performStockRestore(DaemonContext& ctx, const char* reason) {
         sleepMs(300);
     }
     runCommand({"/system/bin/am", "startservice", "-n", stockPkg + "/.services.TccServices"}, 3'000);
+
+    giveBackEqualizer(appPkg);
 }
 
 bool isStockTccServicesRunning(DaemonContext& ctx) {
@@ -1387,6 +1528,22 @@ bool doesBroadcastWaitForStock(DaemonContext& ctx) {
     // The whole list is larger than what runCommand keeps.
     auto res = runCommand({"/system/bin/sh", "-c", "dumpsys activity broadcasts | grep curApp="}, 2'000);
     return isBroadcastWith(res.output, stockPkg);
+}
+
+bool takeOverStock(DaemonContext& ctx, uint64_t epoch) {
+    {
+        std::lock_guard<std::mutex> lock(ctx.mu);
+        ctx.takeoverRunning = true;
+    }
+    bool ok = ctx.suppressOp(ctx, epoch);
+    {
+        std::lock_guard<std::mutex> lock(ctx.mu);
+        ctx.takeoverRunning = false;
+        ctx.loosePid = -1;
+        ctx.heldPid = -1;
+    }
+    ctx.wakeLoop();  // There is another process to watch.
+    return ok;
 }
 
 // The single serialized owner of stock suppress / verify / resume / restore. Priority is
@@ -1442,7 +1599,7 @@ void runStockWorker(DaemonContext& ctx) {
             bool allowed = ctx.suppressionActive && ctx.replaceStockPreferred;
             ctx.verifyRequested = false;  // A full suppression covers a pending verify.
             lock.unlock();
-            bool ok = allowed && ctx.suppressOp(ctx, epoch);
+            bool ok = allowed && takeOverStock(ctx, epoch);
             if (!allowed) LOGI("Stock suppression skipped: suppression is off");
             lock.lock();
             ctx.suppressDone = std::max(ctx.suppressDone, target);
@@ -1464,9 +1621,10 @@ void runStockWorker(DaemonContext& ctx) {
                 {
                     std::lock_guard<std::mutex> clearLock(ctx.mu);
                     clearVerifiedCleanLocked(ctx);
+                    noteStockReturnLocked(ctx, StockReturn::ServiceStarted);
                 }
                 LOGW("TccServices reappeared after broadcast refreeze; re-suppressing");
-                ctx.suppressOp(ctx, epoch);
+                takeOverStock(ctx, epoch);
                 lock.lock();
             } else if (allowed) {
                 bool pidStopped = checkPid > 0 &&
@@ -1499,7 +1657,7 @@ void runStockWorker(DaemonContext& ctx) {
             if (allowed && ctx.broadcastWaitsOp(ctx)) {
                 // Android goes on to the next app as soon as this process ends.
                 LOGI("Android's start waits for the stopped stock assistant; replacing it");
-                ctx.suppressOp(ctx, epoch);
+                takeOverStock(ctx, epoch);
             }
             lock.lock();
         }
@@ -1515,9 +1673,12 @@ void attemptRespawn(const DaemonContext& ctx) {
 void setSuppressionActive(DaemonContext& ctx, bool active) {
     {
         std::lock_guard<std::mutex> lock(ctx.mu);
+        // Said again while it is on, as with every press of the AYN button: look now, also in the middle of a pause.
+        const bool again = active && ctx.suppressionActive;
         ctx.suppressionActive = active;
         if (active && ctx.interactive && ctx.controlFd >= 0) {
-            ctx.nextStockCheckAtMs = nowMonotonicMs() + kStockMonitorIntervalMs;
+            ctx.nextStockCheckAtMs = nowMonotonicMs() + (again ? 0 : kStockMonitorIntervalMs);
+            if (again) ctx.takeoverPauseUntilMs = 0;
         } else {
             ctx.nextStockCheckAtMs = 0;
         }
@@ -1641,7 +1802,8 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
                     ctx.sleepRespawnPaused = false;
                     ctx.sleepBackoffIndex = 0;
                     if (ctx.suppressionActive && ctx.controlFd >= 0) {
-                        ctx.nextStockCheckAtMs = nowMonotonicMs() + kStockMonitorIntervalMs;
+                        // Nothing looked during the sleep.
+                        ctx.nextStockCheckAtMs = nowMonotonicMs();
                     }
                 } else {
                     ctx.nextStockCheckAtMs = 0;
@@ -1818,7 +1980,7 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
                 sendResponse(fd, reqId, kStatusBadRequest, reply);
                 return;
             }
-            if (key != kAllowedWritableProp) {
+            if (key != kAllowedWritableProp && key != kEqualizerProp && key != kRecentsFocusLockProp && key != kWallpaperDimProp) {
                 sendResponse(fd, reqId, kStatusForbidden, reply);
                 return;
             }
@@ -1914,8 +2076,14 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
             int32_t stockPid = -1;
             bool suppression = false;
             bool interactive = true;
+            int32_t returns = 0;
+            int32_t lastReturnS = 0;
+            StockReturn lastReturn = StockReturn::None;
             {
                 std::lock_guard<std::mutex> lock(ctx.mu);
+                returns = ctx.stockReturns;
+                lastReturn = ctx.lastStockReturn;
+                if (returns > 0) lastReturnS = static_cast<int32_t>((nowMonotonicMs() - ctx.lastStockReturnAtMs) / 1'000);
                 stockPid = static_cast<int32_t>(ctx.cachedStockPid);
                 suppression = ctx.suppressionActive;
                 interactive = ctx.interactive;
@@ -1924,6 +2092,10 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
             appendI32(reply, stockPid);
             appendU8(reply, suppression ? 1 : 0);
             appendU8(reply, interactive ? 1 : 0);
+            // An app that doesn't know these stops reading before them.
+            appendI32(reply, returns);
+            appendI32(reply, lastReturnS);
+            appendU8(reply, static_cast<uint8_t>(lastReturn));
             sendResponse(fd, reqId, kStatusOk, reply);
             return;
         }
@@ -2022,8 +2194,7 @@ int computePollTimeoutMs(DaemonContext& ctx, int64_t now) {
     }
     if (ctx.suppressionActive && !ctx.broadcastThawed) consider(ctx.bootCheckAtMs);
     if (ctx.controlFd >= 0) {
-        // tickTimers skips the check while stock is thawed; a due one would make this loop spin until the refreeze.
-        if (ctx.interactive && ctx.suppressionActive && !ctx.broadcastThawed && ctx.nextStockCheckAtMs > 0) {
+        if (ctx.interactive && ctx.suppressionActive && ctx.nextStockCheckAtMs > 0) {
             consider(ctx.nextStockCheckAtMs);
         }
     } else if (ctx.everRegistered && ctx.disconnectedAtMs > 0 && !ctx.restoreRequested) {
@@ -2070,6 +2241,100 @@ bool onControlDisconnected(DaemonContext& ctx, int64_t now, int fd, uint64_t gen
     return true;
 }
 
+/**
+ * Looks every 5 s, and at once when the process ended ([watchStock]), after a wake and with a press of the AYN button, while the
+ * app is connected and the screen is on. AYN's app gets its panel ready once, as its process starts. The process that a takeover
+ * leaves behind was started without one, so when something wakes it, it is only stopped again. Another process has one, and is taken over.
+ */
+void checkForStockReturn(DaemonContext& ctx, int64_t now) {
+    std::string stockPkg;
+    pid_t cachedPid = -1;
+    {
+        std::lock_guard<std::mutex> lock(ctx.mu);
+        if (ctx.controlFd < 0 || !ctx.interactive || !ctx.suppressionActive || ctx.nextStockCheckAtMs <= 0 ||
+            now < ctx.nextStockCheckAtMs) return;
+        ctx.nextStockCheckAtMs = now + kStockMonitorIntervalMs;
+        if (!ctx.replaceStockPreferred) return;  // Then it is the panel the player wants.
+        // One that is being suppressed is on its way, and a second round would kill the process the first waits for.
+        if (ctx.takeoverRunning || ctx.suppressDone < ctx.suppressRequested) return;
+        stockPkg = ctx.stockPkg;
+        cachedPid = ctx.cachedStockPid;
+    }
+
+    if (cachedPid > 0 && ctx.readProcCmdlineOp(cachedPid) == stockPkg) {
+        char state = ctx.readProcStateOp(cachedPid);
+        if (state == 'T' || state == '\0') return;
+        std::lock_guard<std::mutex> lock(ctx.mu);
+        // For a broadcast it has to run. The refreeze stops it.
+        if (ctx.broadcastThawed || !ctx.suppressionActive || !ctx.replaceStockPreferred || ctx.cachedStockPid != cachedPid) return;
+        LOGW("Stock assistant was woken; stopping it again");
+        ctx.killOp(cachedPid, SIGSTOP);
+        clearVerifiedCleanLocked(ctx);
+        noteStockReturnLocked(ctx, StockReturn::RunsAgain);
+        ctx.verifyRequested = true;  // Its service may have been started.
+        ctx.cv.notify_all();
+        return;
+    }
+
+    auto pids = ctx.findPidsOp(stockPkg);
+    bool takeOver = false;
+    {
+        std::lock_guard<std::mutex> lock(ctx.mu);
+        if (!ctx.suppressionActive || !ctx.replaceStockPreferred) return;
+        if (now >= ctx.takeoverPauseUntilMs) {
+            takeOver = true;
+            clearVerifiedCleanLocked(ctx);
+            if (ctx.lastEscapeAtMs > 0 && (now - ctx.lastEscapeAtMs) >= kEscapeResetMs) ctx.escapeBackoffIndex = 0;
+            ctx.takeoverPauseUntilMs = now + kEscapeBackoffMs[ctx.escapeBackoffIndex];
+            ctx.nextStockCheckAtMs = std::min(ctx.nextStockCheckAtMs, ctx.takeoverPauseUntilMs);
+            if (ctx.escapeBackoffIndex < kEscapeBackoffLast) ctx.escapeBackoffIndex++;
+            noteStockReturnLocked(ctx, pids.empty() ? StockReturn::NoProcess : StockReturn::NewProcess);
+            ctx.lastEscapeAtMs = now;
+        } else {
+            // Each takeover kills a process, so this one waits, but not with both panels answering the button.
+            pid_t pid = pids.empty() ? -1 : pids[0];
+            if (pid != ctx.loosePid) {
+                ctx.loosePid = pid;
+                ctx.looseSinceMs = now;
+            } else if (pid > 0 && pid != ctx.heldPid && !ctx.broadcastThawed && now - ctx.looseSinceMs >= kLooseProcessMs) {
+                ctx.killOp(pid, SIGSTOP);
+                ctx.heldPid = pid;
+            }
+            int64_t next = ctx.heldPid == pid && pid > 0 ? kStockMonitorIntervalMs : kLooseProcessMs;
+            ctx.nextStockCheckAtMs = std::min(now + next, ctx.takeoverPauseUntilMs);
+        }
+    }
+    if (!takeOver) return;
+    LOGW("Stock assistant is back (%s); taking it over", pids.empty() ? "its process ended" : "a new process");
+    requestStockSuppress(ctx);
+}
+
+/**
+ * The descriptor that wakes the loop when the process that was taken over ends, or -1. Android starts another right away, and
+ * the sooner its takeover begins the less of a panel it gets to have. None while the screen is off, nor during a takeover, which
+ * ends processes itself. Without `pidfd_open` in the kernel the 5 s check finds it.
+ */
+int watchStock(DaemonContext& ctx) {
+    std::lock_guard<std::mutex> lock(ctx.mu);
+    const bool wanted = ctx.controlFd >= 0 && ctx.interactive && ctx.suppressionActive && !ctx.takeoverRunning &&
+                        ctx.suppressDone >= ctx.suppressRequested;
+    const pid_t pid = wanted ? ctx.cachedStockPid : -1;
+    if (pid == ctx.watchedPid) return ctx.stockWatchFd;
+    if (ctx.stockWatchFd >= 0) close(ctx.stockWatchFd);
+    ctx.stockWatchFd = -1;
+    ctx.watchedPid = pid;
+    if (pid > 0) ctx.stockWatchFd = static_cast<int>(syscall(kPidfdOpen, pid, 0));
+    return ctx.stockWatchFd;
+}
+
+// [ctx.watchedPid] stays, so the same one isn't watched again.
+void onStockEnded(DaemonContext& ctx, int64_t now) {
+    std::lock_guard<std::mutex> lock(ctx.mu);
+    if (ctx.stockWatchFd >= 0) close(ctx.stockWatchFd);
+    ctx.stockWatchFd = -1;
+    if (ctx.nextStockCheckAtMs > 0) ctx.nextStockCheckAtMs = now;
+}
+
 void tickTimers(DaemonContext& ctx, int64_t now) {
     // 1. Orphan daemon timeout (no client ever registered within 15 s).
     {
@@ -2106,44 +2371,8 @@ void tickTimers(DaemonContext& ctx, int64_t now) {
         }
     }
 
-    // 3. Background 5 s stock escape monitor (while connected, interactive, suppression active).
-    bool runStockCheck = false;
-    std::string stockPkg;
-    pid_t cachedPid = -1;
-    {
-        std::lock_guard<std::mutex> lock(ctx.mu);
-        if (ctx.controlFd >= 0 && ctx.interactive && ctx.suppressionActive &&
-            !ctx.broadcastThawed && ctx.nextStockCheckAtMs > 0 && now >= ctx.nextStockCheckAtMs) {
-            runStockCheck = true;
-            stockPkg = ctx.stockPkg;
-            cachedPid = ctx.cachedStockPid;
-            ctx.nextStockCheckAtMs = now + kStockMonitorIntervalMs;
-        }
-    }
-    if (runStockCheck) {
-        bool escaped = false;
-        if (cachedPid <= 0 || ctx.readProcCmdlineOp(cachedPid) != stockPkg || ctx.readProcStateOp(cachedPid) != 'T') {
-            escaped = true;
-        }
-        if (escaped) {
-            int64_t backoffMs = kEscapeBackoffMs[0];
-            {
-                std::lock_guard<std::mutex> lock(ctx.mu);
-                clearVerifiedCleanLocked(ctx);
-                if (ctx.lastEscapeAtMs > 0 && (now - ctx.lastEscapeAtMs) >= kEscapeResetMs) {
-                    ctx.escapeBackoffIndex = 0;
-                }
-                int idx = std::min(ctx.escapeBackoffIndex, 4);
-                backoffMs = kEscapeBackoffMs[idx];
-                if (ctx.escapeBackoffIndex < 4) ctx.escapeBackoffIndex++;
-                ctx.lastEscapeAtMs = now;
-                ctx.nextStockCheckAtMs = now + backoffMs;
-            }
-            LOGW("Stock assistant escaped freeze; re-suppressing (next backoff=%lldms)",
-                 static_cast<long long>(backoffMs));
-            requestStockSuppress(ctx);
-        }
-    }
+    // 3. The stock panel that came back.
+    checkForStockReturn(ctx, now);
 
     // 4. Crash/uninstall watchdog after control disconnect.
     bool checkWatchdog = false;
@@ -2277,6 +2506,7 @@ int main(int argc, char** argv) {
 
     DaemonContext ctx;
     ctx.startedAtMs = nowMonotonicMs();
+    ctx.leaveStockAlone = isRetroidDuo();
     if (ctx.startedAtMs < kBootBroadcastMs) ctx.bootCheckAtMs = ctx.startedAtMs + kBootCheckIntervalMs;
     parseArgs(argc, argv, ctx);
 
@@ -2319,6 +2549,10 @@ int main(int argc, char** argv) {
             pfds.push_back({ctrlFd, POLLIN | POLLHUP | POLLERR, 0});
         }
 
+        const size_t stockAt = pfds.size();
+        const int stockFd = watchStock(ctx);
+        if (stockFd >= 0) pfds.push_back({stockFd, POLLIN, 0});
+
         int timeoutMs = computePollTimeoutMs(ctx, nowMonotonicMs());
         int pr = poll(pfds.data(), static_cast<nfds_t>(pfds.size()), timeoutMs);
         if (pr < 0) {
@@ -2326,6 +2560,8 @@ int main(int argc, char** argv) {
             LOGE("poll() error: %s", strerror(errno));
             break;
         }
+
+        if (stockFd >= 0 && pfds[stockAt].revents != 0) onStockEnded(ctx, nowMonotonicMs());
 
         // Drain wake eventfd.
         if (pfds[1].revents & POLLIN) {
@@ -2336,7 +2572,7 @@ int main(int argc, char** argv) {
         // Handle the persistent control socket before accepting new connections, so a stale hangup
         // is processed while its socket is still the registered one. The generation guard covers the
         // remaining case of the socket being replaced before this event is dispatched.
-        if (ctrlFd >= 0 && pfds.size() > 2) {
+        if (ctrlFd >= 0) {
             short rev = pfds[2].revents;
             if (rev & (POLLHUP | POLLERR | POLLNVAL)) {
                 onControlDisconnected(ctx, nowMonotonicMs(), ctrlFd, ctrlGen);
@@ -2426,6 +2662,7 @@ int main(int argc, char** argv) {
             ctx.controlFd = -1;
         }
     }
+    if (ctx.stockWatchFd >= 0) close(ctx.stockWatchFd);
     close(ctx.wakeFd);
     close(listenFd);
     LOGI("VoimaPanelDaemon exiting cleanly");

@@ -47,6 +47,7 @@ class VendorBindersTest {
     private class Remote : Binder() {
         val calls = mutableListOf<Int>()
         var alive = true
+        var refuses = emptySet<String>()
 
         private val deaths = mutableListOf<IBinder.DeathRecipient>()
 
@@ -63,6 +64,11 @@ class VendorBindersTest {
 
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             calls += code
+            if (code == MappingServiceBinder.TX_REGISTER_LISTENER) {
+                data.enforceInterface(MappingServiceBinder.DESCRIPTOR_SERVER_API)
+                data.readStrongBinder()
+                if (data.createStringArray()!!.any { it in refuses }) return false
+            }
             reply?.writeNoException()
             return true
         }
@@ -173,6 +179,15 @@ class VendorBindersTest {
         assertEquals(setOf("HOME", "SELECT"), heard.last())
         binds.held!!.onServiceDisconnected(NAME)
         assertEquals("gone, so nothing is asked", emptySet<String>(), heard.last())
+    }
+
+    @Test fun aServiceThatRefusesBackStillGivesTheOtherButtons() {
+        val heard = mutableListOf<Set<String>>()
+        val buttons = MappingServiceBinder(binds, onListening = { heard += it }) { _, _ -> true }
+        buttons.connect()
+        Remote().also { it.refuses = setOf("BACK") }.also(binds::connect)
+        buttons.listen(setOf("HOME", "SELECT", "BACK"))
+        assertEquals(setOf("HOME", "SELECT"), heard.last())
     }
 
     @Test fun theHomeListenerFollowsAnUpdatedVendorApp() {

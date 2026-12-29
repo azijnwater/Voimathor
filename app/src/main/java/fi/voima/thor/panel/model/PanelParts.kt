@@ -1,5 +1,6 @@
 package fi.voima.thor.panel.model
 
+import fi.voima.thor.core.Thor
 import androidx.annotation.StringRes
 import fi.voima.thor.R
 import fi.voima.thor.core.str
@@ -331,7 +332,8 @@ enum class PanelPreset(@StringRes private val titleRes: Int, val layout: PanelLa
     val title: String get() = str(titleRes)
 
     /** This layout for a player who has [current]: the start page and hidden details are their own choice and stay. */
-    fun over(current: PanelLayout): PanelLayout = layout.copy(startPage = current.startPage, hidden = current.hidden)
+    fun over(current: PanelLayout): PanelLayout =
+        layout.without(Thor.profile.missingParts).copy(startPage = current.startPage, hidden = current.hidden)
 }
 
 private fun PanelLayout.arranged(pages: String): PanelLayout = withPages(checkNotNull(PanelGrid.decode(pages)))

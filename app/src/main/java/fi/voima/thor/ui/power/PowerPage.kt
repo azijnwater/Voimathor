@@ -5,6 +5,8 @@ import fi.voima.thor.R
 import fi.voima.thor.core.str
 import fi.voima.thor.panel.overlay.Toasts
 import android.content.Context
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -26,7 +28,14 @@ import fi.voima.thor.power.facade.Blocked
 import fi.voima.thor.power.facade.Grant
 import fi.voima.thor.power.facade.PowerState
 import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.ui.OTHER_ACCESS_GUARDED
+import fi.voima.thor.ui.openAccessPage
+import fi.voima.thor.ui.components.AreaEdges
 import fi.voima.thor.ui.components.ChoiceChips
+import fi.voima.thor.ui.components.FocusArea
+import fi.voima.thor.ui.components.FocusAreaTarget
+import fi.voima.thor.ui.components.LocalAreaEdges
+import fi.voima.thor.ui.components.rememberFocusArea
 import fi.voima.thor.ui.getValue
 import fi.voima.thor.ui.setValue
 import fi.voima.thor.ui.components.Section
@@ -65,27 +74,43 @@ fun PowerPage() {
     val tab = PowerTab.entries.find { it.name == child } ?: PowerTab.TUNE
 
     if (st.blocked == Blocked.LITE) {
-        LitePowerPage(st)
+        LitePowerPage(core, st)
         return
     }
     blockedLine(st.blocked)?.let { Section("") { Notice(it, Status.ERROR) } }
-    ChoiceChips(PowerTab.entries, tab, { it.label }, Modifier.padding(top = 10.dp)) { child = it.name }
-    when (tab) {
-        PowerTab.TUNE -> PerformancePage(core, st) { if (nav != null) nav.open(PROFILES) else child = PROFILES }
-        PowerTab.FAN -> FanPage(core, st)
-        PowerTab.GAMES -> GamesPage(core, st)
-        PowerTab.OVERLAY -> OverlayPage(core, st)
+    val parentEdges = LocalAreaEdges.current
+    val tabsFocus = rememberFocusArea()
+    val tabBodyFocus = rememberFocusArea()
+    FocusArea(
+        handle = tabsFocus,
+        edges = AreaEdges(left = parentEdges.left, down = FocusAreaTarget.Area(tabBodyFocus)),
+    ) {
+        ChoiceChips(PowerTab.entries, tab, { it.label }, Modifier.padding(top = 10.dp)) { child = it.name }
+    }
+    FocusArea(
+        handle = tabBodyFocus,
+        edges = AreaEdges(left = parentEdges.left, up = FocusAreaTarget.Area(tabsFocus)),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            when (tab) {
+                PowerTab.TUNE -> PerformancePage(core, st) { if (nav != null) nav.open(PROFILES) else child = PROFILES }
+                PowerTab.FAN -> FanPage(core, st)
+                PowerTab.GAMES -> GamesPage(core, st)
+                PowerTab.OVERLAY -> OverlayPage(core, st)
+            }
+        }
     }
 }
 
-/** A Thor Lite's Power page: why there are no modes, then what still works. */
+/** A Thor Lite or Duo's Power/Games page: why there are no power/fan modes, then live readings and hardware-free game settings (gyro). */
 @Composable
-private fun LitePowerPage(st: PowerState) {
+private fun LitePowerPage(core: fi.voima.thor.power.facade.PowerCore, st: PowerState) {
     val ctx = LocalContext.current
     val sample by remember { VoimaPower.sample(ctx) }.collectAsStateWithLifecycle()
-    Section(str(R.string.power_and_fan)) { Notice(LITE_POWER) }
+    Section(str(R.string.power_and_fan)) { Notice(if (fi.voima.thor.core.Thor.isDuo()) str(R.string.this_is_an_early_test_for_the_duo) else LITE_POWER) }
     LiveSection(st, sample)
     ChargingSection()
+    GamesPage(core, st)
 }
 
 /** Why Voimathor's power modes and fan curves are missing on a Thor Lite. */
@@ -110,7 +135,7 @@ internal fun Notice(text: String, status: Status = Status.WARN, onClick: (() -> 
 /** Opens the system page for [grant], if any (a setter that needs a grant first returns it). */
 internal fun Context.openGrant(grant: Grant?) {
     grant ?: return
-    runCatching { startActivity(VoimaPower.grantIntent(this, grant)) }
+    openAccessPage(OTHER_ACCESS_GUARDED) { startActivity(VoimaPower.grantIntent(this, grant)) }
     toast(
         when (grant) {
             Grant.USAGE_ACCESS -> str(R.string.allow_usage_access_for_voimathor_then_come)

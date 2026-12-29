@@ -1,5 +1,7 @@
 package fi.voima.thor.dual
 
+import fi.voima.thor.core.Feature
+import fi.voima.thor.BuildConfig
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import android.content.Context
@@ -22,6 +24,8 @@ import fi.voima.thor.core.helper.HelperStatus
 import fi.voima.thor.panel.model.GateRules
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.power.gyro.GyroHoldButton
+import fi.voima.thor.power.helper.TwoWayPresses
 import fi.voima.thor.power.helper.HoldCombo
 import fi.voima.thor.power.overlay.Notices
 import fi.voima.thor.replay.CaptureShortcuts
@@ -77,16 +81,42 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
     val pressed: StateFlow<List<Int>> = _pressed.asStateFlow()
 
     private val panel = PanelRuntime.get(app)
+
+    /**
+     * The app in front has the other controller layout, so the buttons a shortcut was made with send each other's codes. The
+     * shortcuts stay on the same buttons.
+     */
+    private val swapped = if (supported) VoimaPower.of(app).ownButtons.map { it != null }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, false)
+    else MutableStateFlow(false)
+    private val allShortcuts = combine(settings.state, swapped) { s, other -> onOwnButtons(s.shortcuts, other) }.distinctUntilChanged()
+    private val playing = MutableStateFlow(false)
+    private val shortcuts = combine(allShortcuts, playing) { all, plays -> if (plays) all.filterNot(::onlyPlayButtons) else all }.distinctUntilChanged()
+
     /** Presses the app passes to the game, apart from [loop] so a slow action doesn't hold them up. */
     private val pad = Executors.newSingleThreadExecutor { r -> Thread(r, "voima-pad").apply { isDaemon = true } }
+
+    // The kernel takes a press of a key the gamepad doesn't have and drops it, so Home is asked for first. Back is, too, by the gate.
+    private val padPasses = PadPasses({ code, down ->
+        (code != CaptureShortcuts.KEY_HOME || client.canPass(code).getOrDefault(false)) &&
+            client.pass(code, down).onFailure { Log.w(TAG, "pass", it) }.isSuccess
+    }) { key ->
+        if (client.key(key).isFailure) panel.bridge.runShellCommand("input keyevent $key").onFailure { Log.w(TAG, "key $key", it) }
+    }
+    /** Per-button deadline until which an eagerly fired RECENT_APPS click is suppressed because a second press arrived. */
+    private val suppressedEagerUntil = java.util.concurrent.ConcurrentHashMap<Int, Long>()
 
     /** Apart from [loop], so a call that hangs there doesn't hold up Home. */
     private val home = Executors.newSingleThreadExecutor { r -> Thread(r, "voima-home").apply { isDaemon = true } }
     private val homeButton = HomeButton(app, { askForHome(client::focusedDisplay) }, { askForHome { client.key(KeyEvent.KEYCODE_HOME) } })
     private val homePicked = panel.prefs.revision.map { panel.homeAppPicked }.distinctUntilChanged()
 
-    private val combos = combine(settings.state, panel.homeNeedsTwo) { s, two -> CaptureShortcuts.combos(s.shortcuts, two) }.distinctUntilChanged()
-    private val wanted = combine(combos, recording, homePicked) { c, r, h -> supported && (c.isNotEmpty() || r || h) }.distinctUntilChanged()
+    /** The shortcuts keep to the Thor's Home Lock themselves only when every press of Home is theirs. */
+    private val keepsLock = combine(shortcuts, panel.homeNeedsTwo) { s, two -> two && !CaptureShortcuts.leavesHome(s) }.distinctUntilChanged()
+    private val combos = combine(shortcuts, panel.homeNeedsTwo) { s, two -> CaptureShortcuts.combos(s, two) }.distinctUntilChanged()
+    // Asked of all of them, so the helper doesn't stop and start again around a round of archery.
+    private val wanted = combine(allShortcuts, panel.homeNeedsTwo, recording, homePicked) { s, two, r, h ->
+        supported && (CaptureShortcuts.combos(s, two).isNotEmpty() || r || h)
+    }.distinctUntilChanged()
 
     /** Counts the input devices that were added while the helper reads the buttons. It has to open a new gamepad itself. */
     private val devicesAdded = MutableStateFlow(0)
@@ -135,9 +165,9 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
             // What each new helper is told: the combos (none while recording, so recording fires nothing), the live report and
             // the buttons that come from the app.
             val sync = ShortcutSync()
-            combine(combos, recording, panel.heardButtons, client.status(HelperOwner.INPUT), panel.homeNeedsTwo) { c, r, h, s, two ->
+            combine(combos, recording, panel.heardButtons, client.status(HelperOwner.INPUT), keepsLock) { c, r, h, s, keeps ->
                 // Only while the app hears of Home: a press nobody keeps would go home at once with AYN's lock off.
-                val keepLock = two && CaptureShortcuts.KEY_HOME in h && c.any { CaptureShortcuts.KEY_HOME in it.codes }
+                val keepLock = keeps && CaptureShortcuts.KEY_HOME in h && c.any { CaptureShortcuts.KEY_HOME in it.codes }
                 (s as? HelperStatus.Up)?.connection to InputWants(if (r) emptyList() else c, r, h, keepLock)
             }.combine(devicesAdded) { (conn, wants), added -> conn to wants.copy(devices = added) }.distinctUntilChanged().collect { (conn, wants) ->
                 loop.execute {
@@ -150,24 +180,52 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
                         sendKeepLock = ::keepHomeLock,
                         keptLock = panel.keepsHomeLock.value,
                     )
+                    val back = CaptureShortcuts.KEY_BACK in wants.heard
+                    panel.buttonGate.canReturnBack = conn != null && back && client.canPass(CaptureShortcuts.KEY_BACK).getOrDefault(false)
+                    panel.buttonGate.canReturnPad = conn != null && client.canPass(fi.voima.thor.power.device.InputDeviceList.BTN_SOUTH).getOrDefault(false)
+                    if (BuildConfig.DEBUG && conn != null) Log.d(TwoWayPresses.TAG, "service takes Back: $back, can be given back: ${panel.buttonGate.canReturnBack}, pad: ${panel.buttonGate.canReturnPad}")
+                    if (conn != null) pad.execute(padPasses::letGo)
                 }
             }
         }
         scope.launch {
-            combine(settings.state, panel.homeNeedsTwo, recording, status, homePicked) { s, two, r, now, picked ->
-                gateRules(now, s.shortcuts, two, r, picked)
+            combine(shortcuts, panel.homeNeedsTwo, recording, status, homePicked) { s, two, r, now, picked ->
+                gateRules(now, s, two, r, picked)
             }.distinctUntilChanged().collect {
                 panel.buttonGate.rules = it
                 panel.wantedButtons.value = it.heard
             }
         }
         panel.buttonGate.report = { code, down ->
-            pad.execute { client.press(code, down).onFailure { Log.w(TAG, "press", it) } }
+            val at = System.nanoTime() / 1_000_000
+            pad.execute { client.press(code, down, at).onFailure { Log.w(TAG, "press", it) } }
+        }
+        panel.buttonGate.onDown = { code, secondPress, heldCount ->
+            when {
+                secondPress -> {
+                    suppressedEagerUntil[code] = android.os.SystemClock.elapsedRealtime() + EAGER_SUPPRESS_MS
+                    panel.recentApps.cancelEager()
+                }
+                heldCount > 1 -> panel.recentApps.cancelPrewarm()
+                !panel.recentApps.isOpen.value -> {
+                    val own = onOwnButtons(settings.value.shortcuts, swapped.value)
+                    val opensRecents = own.any {
+                        it.press == ButtonPress.CLICK &&
+                            it.action.action == ShortcutAction.RECENT_APPS &&
+                            it.buttons.size == 1 &&
+                            code in it.buttons
+                    }
+                    if (opensRecents) panel.recentApps.buttonDown()
+                }
+            }
         }
         panel.buttonGate.pass = { code, down, soon ->
-            val passed = pad.submit { client.pass(code, down).onFailure { Log.w(TAG, "pass", it) } }
+            // Another app answers it, and would open under the recent apps screen.
+            if (code == CaptureShortcuts.KEY_HOME && down) panel.recentApps.dismiss()
+            val passed = pad.submit { padPasses.pass(code, down) }
             if (soon) runCatching { passed.get(PASS_WAIT_MS, TimeUnit.MILLISECONDS) }
         }
+        if (BuildConfig.DEBUG) panel.buttonGate.trace = { Log.d(TwoWayPresses.TAG, it) }
         panel.buttonGate.goHome = { home.execute(homeButton::press) }
         // With AYN's lock still on, AYN's own message shows.
         panel.buttonGate.askAgain = { if (panel.keepsHomeLock.value) Notices.show(app, str(R.string.press_home_again)) }
@@ -188,16 +246,38 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
             client.pushes.collect { p ->
                 when (p) {
                     is HelperPush.Began -> {
-                        panel.onAynButtonClaimed?.invoke()
-                        panel.buttonGate.claim(buttonsOf(p.id))
+                        val buttons = buttonsOf(p.id).toSet()
+                        if (CaptureShortcuts.KEY_AYN in buttons) panel.onAynButtonClaimed?.invoke()
+                        panel.buttonGate.began(buttons)
                     }
                     is HelperPush.Held -> {
-                        panel.buttonGate.claim(buttonsOf(p.id))
-                        fire(p.id)
+                        // What is left to other apps is the gate's to give on.
+                        val shortcut = settings.value.shortcuts.firstOrNull { it.id == p.id }
+                        if (shortcut != null && shortcut.action.action != ShortcutAction.LEAVE) {
+                            val btns = buttonsOf(p.id)
+                            if (shortcut.press == ButtonPress.CLICK && shortcut.action.action == ShortcutAction.RECENT_APPS) {
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (btns.any { (suppressedEagerUntil[it] ?: 0L) > now }) {
+                                    panel.recentApps.cancelPrewarm()
+                                } else {
+                                    panel.buttonGate.claim(btns)
+                                    val hasTwice = settings.value.shortcuts.any {
+                                        it.press == ButtonPress.TWICE && it.buttons == shortcut.buttons
+                                    }
+                                    if (settings.value.shortcutVibration) vibrate(app)
+                                    panel.openRecents(eager = hasTwice)
+                                }
+                            } else {
+                                if (shortcut.press == ButtonPress.TWICE) panel.recentApps.cancelEager()
+                                else panel.recentApps.cancelPrewarm()
+                                panel.buttonGate.claim(btns)
+                                fire(p.id)
+                            }
+                        }
                     }
                     is HelperPush.Pressed -> if (recording.value) {
                         if (CaptureShortcuts.KEY_AYN in p.codes) panel.onAynButtonClaimed?.invoke()
-                        _pressed.value = p.codes.filter { it in CaptureShortcuts.BUTTONS }
+                        _pressed.value = p.codes.filter { it in CaptureShortcuts.BUTTONS }.map { if (swapped.value) CaptureShortcuts.swapped(it) else it }
                     }
                     else -> Unit
                 }
@@ -215,7 +295,7 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
         return done
     }
 
-    private fun buttonsOf(id: Int): Collection<Int> = settings.value.shortcuts.firstOrNull { it.id == id }?.buttons.orEmpty()
+    private fun buttonsOf(id: Int): Collection<Int> = onOwnButtons(settings.value.shortcuts, swapped.value).firstOrNull { it.id == id }?.buttons.orEmpty()
 
     /** A helper that hangs must not hold up Home, which then opens without it. */
     private fun <T> askForHome(request: () -> Result<T>): Result<T> {
@@ -229,25 +309,32 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
         recording.value = on
     }
 
+    /** While the player shoots under Test gyro, a shortcut on only the buttons for that stays quiet. One with Home, Back, AYN, Start or Select still runs. */
+    fun play(on: Boolean) {
+        playing.value = on
+    }
+
     /** Asks for the helper again after it gave up (root denied, or it kept failing). */
     fun retry() {
-        if (supported && (recording.value || settings.value.shortcuts.isNotEmpty() || panel.homeAppPicked)) client.start(HelperOwner.INPUT)
+        if (supported && (recording.value || CaptureShortcuts.anyRuns(settings.value.shortcuts) || panel.homeAppPicked)) client.start(HelperOwner.INPUT)
     }
 
     private fun fire(id: Int) {
         if (recording.value) return
         val shortcut = settings.value.shortcuts.firstOrNull { it.id == id } ?: return
+        if (playing.value && onlyPlayButtons(shortcut)) return
         run(shortcut.action)
     }
 
     /** What a fired shortcut does: vibrate first, so it is felt at the hold, then the action. Public for the debug driver. */
     fun run(action: ShortcutPick) {
-        if (settings.value.shortcutVibration && action.action != ShortcutAction.NOTHING) vibrate(app)
+        if (settings.value.shortcutVibration && action.action.runs) vibrate(app)
         ShortcutActions.run(app, action)
     }
 
     companion object {
         private const val TAG = "VoimaShortcuts"
+        private const val EAGER_SUPPRESS_MS = 300L
 
         /**
          * A short soft tick, felt as soon as the held combo fires. Accessibility usage, because Android 13 drops every
@@ -283,7 +370,7 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
 
         /** The app's one instance; the first call starts it. */
         fun get(context: Context): ControllerShortcuts = instance ?: synchronized(this) {
-            instance ?: ControllerShortcuts(context.applicationContext, Thor.supported()).also { instance = it }
+            instance ?: ControllerShortcuts(context.applicationContext, Thor.supported() && Thor.has(Feature.SHORTCUTS)).also { instance = it }
         }
 
         /** Test seam: the UI as on a Thor. No helper starts while no shortcut is set and nothing records. */
@@ -294,9 +381,48 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
     }
 }
 
+/**
+ * Presses that the app gives to the game or app after all, all on one thread. When the gamepad can't be written, Back goes as an
+ * Android key, so it isn't lost, and so does Home. A release that failed is kept for the next helper, so no button stays down.
+ */
+internal class PadPasses(private val write: (code: Int, down: Boolean) -> Boolean, private val pressKey: (keyCode: Int) -> Unit) {
+    private val down = mutableSetOf<Int>()
+    private val owed = mutableSetOf<Int>()
+
+    fun pass(code: Int, press: Boolean) {
+        val done = write(code, press)
+        owed -= code
+        when {
+            press && done -> down += code
+            press -> KEYS[code]?.let(pressKey)
+            done -> down -= code
+            code in down -> owed += code
+        }
+    }
+
+    /** A helper is there: lets go of what the last one couldn't. */
+    fun letGo() = owed.toList().forEach { pass(it, press = false) }
+
+    private companion object {
+        val KEYS = mapOf(
+            CaptureShortcuts.KEY_BACK to KeyEvent.KEYCODE_BACK,
+            CaptureShortcuts.KEY_HOME to KeyEvent.KEYCODE_HOME,
+            314 to KeyEvent.KEYCODE_BUTTON_SELECT,
+            315 to KeyEvent.KEYCODE_BUTTON_START,
+        )
+    }
+}
+
+/** [shortcuts] with the codes their buttons send now. [swapped]: the app in front has the other controller layout. */
+internal fun onOwnButtons(shortcuts: List<ControllerShortcut>, swapped: Boolean): List<ControllerShortcut> =
+    if (swapped) shortcuts.map { s -> s.copy(buttons = s.buttons.mapTo(mutableSetOf(), CaptureShortcuts::swapped)) } else shortcuts
+
 /** Without the helper no shortcut runs and no Home app opens, so every press is left to the system and the game. */
-internal fun gateRules(status: ShortcutsStatus, shortcuts: List<ControllerShortcut>, homeNeedsTwo: Boolean, recording: Boolean, homePicked: Boolean) =
-    if (status == ShortcutsStatus.Ready) GateRules(CaptureShortcuts.gated(shortcuts, homeNeedsTwo), homeNeedsTwo, recording, homePicked) else GateRules()
+internal fun gateRules(status: ShortcutsStatus, shortcuts: List<ControllerShortcut>, homeNeedsTwo: Boolean, recording: Boolean, homePicked: Boolean): GateRules {
+    val homeLeft = CaptureShortcuts.homeLeft(shortcuts, homeNeedsTwo)
+    if (status != ShortcutsStatus.Ready) return GateRules(homeLeft = homeLeft)
+    return GateRules(CaptureShortcuts.gated(shortcuts, homeNeedsTwo), homeNeedsTwo, recording, homePicked, homeLeft)
+}
 
 /** What the helper has to know for the shortcuts. It looks for new gamepads when it gets the combos, so a new [devices] sends them again. */
 internal data class InputWants(
@@ -336,3 +462,8 @@ internal class ShortcutSync {
         if (wants.live != sent.live && sendLive(wants.live)) sent = sent.copy(live = wants.live)
     }
 }
+
+/** The triggers, shoulder buttons and sticks: what Test gyro is played with. */
+private val PLAY_BUTTONS = GyroHoldButton.entries.mapTo(mutableSetOf()) { it.code }
+
+internal fun onlyPlayButtons(shortcut: ControllerShortcut): Boolean = PLAY_BUTTONS.containsAll(shortcut.buttons)

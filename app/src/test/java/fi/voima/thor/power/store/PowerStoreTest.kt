@@ -1,5 +1,6 @@
 package fi.voima.thor.power.store
 
+import fi.voima.thor.panel.controls.ControllerStyle
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.power.device.CustomGovernor
@@ -86,7 +87,6 @@ class PowerStoreTest {
         store.setOverlayPosition(OverlayPosition(100, 200))
         store.setQuickMenu(true)
         store.setShortcut(listOf(314, 315))
-        store.setQuickMenuScope(QuickMenuScope.ALL_GAMES)
         val expected = PowerSettings(
             manage = false, mode = PowerMode.CUSTOM, frameShare = FrameShare.THIRD, priority = Priority.SMOOTH, park = false,
             wattLimit = 8, customLimits = Limits(mapOf(0 to 1_497_600, 7 to 2_304_000), 492_000), customGovernor = CustomGovernor.POWER_SAVE,
@@ -94,7 +94,7 @@ class PowerStoreTest {
             fanCurve = listOf(FanPoint(40, 30), FanPoint(70, 90)), fanShift = -10, holdTempC = 70,
             perGame = true, banner = false, overlay = true, overlayElements = setOf(OverlayElement.FPS, OverlayElement.TIMER),
             overlayLayout = OverlayLayout.BLOCK, overlaySize = 130, overlayOpacity = 60, overlayPosition = OverlayPosition(100, 200),
-            quickMenu = true, shortcut = listOf(314, 315), quickMenuScope = QuickMenuScope.ALL_GAMES,
+            quickMenu = true, shortcut = listOf(314, 315),
         )
         assertEquals(expected, store.value)
         assertEquals(expected, reopen().value)
@@ -132,6 +132,7 @@ class PowerStoreTest {
         val hades = GameSettings(
             "com.supergiant.hades", mode = GameMode.Of(PowerMode.AUTO), fan = FanMode.PERFORMANCE,
             share = FrameShare.HALF, park = false, priority = Priority.BALANCED, overlay = true, wattLimit = 0,
+            buttons = ControllerStyle.XBOX,
         )
         val other = GameSettings("org.example.other", mode = GameMode.Setup(setup.id))
         val stock = GameSettings("org.example.stock", mode = GameMode.Stock, overlay = false)
@@ -198,13 +199,35 @@ class PowerStoreTest {
 
     @Test fun storedPerGameRefreshRatesAreIgnored() {
         assertEquals(
-            listOf(GameSettings("a.b", fan = FanMode.PERFORMANCE)),
-            PowerJson.games("""[{"pkg":"a.b","fan":"SPORT","refreshHz":60}]"""),
+            listOf(
+                GameSettings("a.b", fan = FanMode.PERFORMANCE),
+                GameSettings("c.d"),
+                GameSettings("e.f", fan = FanMode.PERFORMANCE, wattLimit = 10),
+            ),
+            PowerJson.games(
+                """[
+                    {"pkg":"a.b","fan":"SPORT","refreshHz":60},
+                    {"pkg":"c.d","hz":120},
+                    {"pkg":"e.f","fan":"PERFORMANCE","hz":60,"wattLimit":10}
+                ]""",
+            ),
         )
+        prefs().edit().putString("games", """[{"pkg":"c.d","hz":120},{"pkg":"e.f","fan":"PERFORMANCE","hz":60}]""").commit()
+        assertEquals(mapOf("e.f" to GameSettings("e.f", fan = FanMode.PERFORMANCE)), reopen().value.games)
         assertEquals(
             Ledger(fanDriven = true, fanBefore = 4),
             PowerJson.ledger("""{"fanDriven":true,"fanBefore":4,"refresh":{"peak":"120.0","min":"120.0"}}"""),
         )
+    }
+
+    @Test fun resetKeepsRateHeldMarkUntilReleased() {
+        val store = PowerStore(prefs())
+        store.rateHeld = true
+        store.reset()
+        assertTrue(store.rateHeld)
+        assertTrue(reopen().rateHeld)
+        store.rateHeld = false
+        assertFalse(reopen().rateHeld)
     }
 
     /** A ledger from an older build may hold a mode the vendor set while power managed; Standard is put back instead. */

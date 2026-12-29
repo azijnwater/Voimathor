@@ -43,15 +43,22 @@ import fi.voima.thor.ui.AppRoute
 import fi.voima.thor.ui.Dest
 import fi.voima.thor.ui.LocalNav
 import fi.voima.thor.ui.assistant.AssistantTab
+import fi.voima.thor.ui.components.AreaEdges
 import fi.voima.thor.ui.components.CardShape
+import fi.voima.thor.ui.components.FocusArea
+import fi.voima.thor.ui.components.FocusAreaTarget
+import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.RowIcon
 import fi.voima.thor.ui.components.RowShape
 import fi.voima.thor.ui.components.SecondaryButton
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.WithFocusNavigation
 import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.components.focusMark
+import fi.voima.thor.ui.components.focusMember
+import fi.voima.thor.ui.components.rememberFocusArea
 import fi.voima.thor.ui.components.rowsToBuild
 import fi.voima.thor.ui.power.PowerTab
 import fi.voima.thor.ui.theme.Voima
@@ -114,16 +121,18 @@ internal fun ChangelogScreen() {
 private fun ChangeRow(change: Change, modifier: Modifier = Modifier, navigate: (AppRoute) -> Unit) {
     val route = change.open?.let(::changeRoute)
     var focused by remember { mutableStateOf(false) }
-    val target = if (route == null) {
-        modifier.onFocusChanged { focused = it.isFocused }.focusMark(focused, RowShape).focusable()
-    } else modifier.focusClick { navigate(route) }
-    Row(
-        target.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Txt(change.text, Modifier.weight(1f))
-        if (route != null) RowIcon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, Voima.AccentFill, 20.dp)
+    FocusStrip {
+        val target = if (route == null) {
+            modifier.focusMember().onFocusChanged { focused = it.isFocused }.focusMark(focused, RowShape).focusable()
+        } else modifier.focusClick { navigate(route) }
+        Row(
+            target.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Txt(change.text, Modifier.weight(1f))
+            if (route != null) RowIcon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, Voima.AccentFill, 20.dp)
+        }
     }
 }
 
@@ -137,23 +146,35 @@ internal fun WhatsNewDialog(changes: List<Change>, dismiss: () -> Unit, navigate
 @Composable
 internal fun WhatsNewCard(changes: List<Change>, dismiss: () -> Unit, navigate: (AppRoute) -> Unit) {
     val first = remember { FocusRequester() }
-    Column(
-        Modifier.padding(16.dp).widthIn(max = 490.dp).fillMaxWidth()
-            .background(Voima.Raised, CardShape).padding(20.dp)
-            .onPreviewKeyEvent {
-                if (it.key != Key.ButtonB && it.key != Key.Escape) return@onPreviewKeyEvent false
-                if (it.type == KeyEventType.KeyUp) dismiss()
-                true
-            }.holdsFocus { first.requestFocus() },
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Txt(str(R.string.whats_new_in_x, BuildConfig.VERSION_NAME), style = VoimaType.Heading)
-        Column(Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
-            changes.forEach { change -> ChangeRow(change, navigate = navigate) }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-            SecondaryButton(str(R.string.full_changelog)) { navigate(AppRoute(Dest.SYSTEM, SystemPage.CHANGELOG.name)) }
-            PrimaryButton(str(R.string.got_it), Modifier.focusRequester(first), onClick = dismiss)
+    val listFocus = rememberFocusArea()
+    val footerFocus = rememberFocusArea()
+    WithFocusNavigation {
+        FocusArea {
+            Column(
+                Modifier.padding(16.dp).widthIn(max = 490.dp).fillMaxWidth()
+                    .background(Voima.Raised, CardShape).padding(20.dp)
+                    .onPreviewKeyEvent {
+                        if (it.key != Key.ButtonB && it.key != Key.Escape) return@onPreviewKeyEvent false
+                        if (it.type == KeyEventType.KeyUp) dismiss()
+                        true
+                    }.holdsFocus { first.requestFocus() },
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Txt(str(R.string.whats_new_in_x, BuildConfig.VERSION_NAME), style = VoimaType.Heading)
+                FocusArea(handle = listFocus, edges = AreaEdges(down = FocusAreaTarget.Area(footerFocus))) {
+                    Column(Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
+                        changes.forEach { change -> ChangeRow(change, navigate = navigate) }
+                    }
+                }
+                FocusArea(handle = footerFocus, edges = AreaEdges(up = FocusAreaTarget.Area(listFocus))) {
+                    FocusStrip {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                            SecondaryButton(str(R.string.full_changelog)) { navigate(AppRoute(Dest.SYSTEM, SystemPage.CHANGELOG.name)) }
+                            PrimaryButton(str(R.string.got_it), Modifier.focusRequester(first), onClick = dismiss)
+                        }
+                    }
+                }
+            }
         }
     }
     LaunchedEffect(Unit) { first.requestFocus() }

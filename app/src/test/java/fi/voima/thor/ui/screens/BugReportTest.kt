@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.screens
 
+import fi.voima.thor.panel.root.StockReturn
+import fi.voima.thor.panel.root.StockReturns
 import fi.voima.thor.core.Crash
 import fi.voima.thor.panel.controls.DisplayBrightnessInfo
 import fi.voima.thor.replay.ClipLength
@@ -63,6 +65,15 @@ class BugReportTest {
     @Test fun theStockAssistantIsUnknownWhileTheHelperIsDown() {
         val panel = BugReport.panelText(PanelStatus(helperConnected = false, rootAvailable = false, stockDisabled = true))
         assertEquals("Panel helper: disconnected\nRoot access: unavailable\nStock assistant: unknown\n", panel)
+    }
+
+    @Test fun theReportSaysHowTheStockPanelCameBack() {
+        fun line(r: StockReturns) = BugReport.panelText(PanelStatus(true, true, true, r)).lines()[3]
+        assertEquals("Stock assistant came back: never (since the panel helper started)", line(StockReturns(0, 0, null)))
+        assertEquals(
+            "Stock assistant came back: 7 times, last 2 min ago, the same process, woken by something else (since the panel helper started)",
+            line(StockReturns(7, 130, StockReturn.RUNS_AGAIN)),
+        )
     }
 
     @Test fun panelSettingsUseTheNamesTheAppShows() {
@@ -298,6 +309,39 @@ class BugReportTest {
             """.trimIndent(),
             text,
         )
+    }
+
+    @Test fun healthReportIncludesAppStorageBreakdownWithoutFileNames() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val secretFile = java.io.File(ctx.filesDir, "my-private-game-save.dat")
+        secretFile.writeBytes(ByteArray(4096))
+        try {
+            val storage = BugReport.readAppStorage(ctx)
+            val text = BugReport.healthText(
+                BugReport.HealthReport(
+                    ramAvailBytes = 4L * 1024 * 1024 * 1024,
+                    ramTotalBytes = 12L * 1024 * 1024 * 1024,
+                    lowMemory = false,
+                    appPssKb = 65_536,
+                    storageFreeBytes = 100L * 1024 * 1024 * 1024,
+                    storageTotalBytes = 256L * 1024 * 1024 * 1024,
+                    appStorage = storage.copy(
+                        androidAppBytes = 7_700_000L,
+                        androidDataBytes = 8_246_337_208L,
+                        androidCacheBytes = 2_048_000L,
+                    ),
+                    thermalStatus = 0,
+                    batteryPercent = 80,
+                    batteryTenthsC = 300,
+                ),
+            )
+            assertTrue("App storage (Android): app 7.34 MB, data 7.68 GB, cache 1.95 MB" in text)
+            assertTrue("App folders: " in text)
+            assertTrue("files " in text)
+            assertTrue("my-private-game-save.dat" !in text)
+        } finally {
+            secretFile.delete()
+        }
     }
 
     private companion object {

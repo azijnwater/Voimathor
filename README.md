@@ -14,7 +14,7 @@ Voimathor is built on [Better Dual Screen Assistant](https://github.com/stormpan
 and [ClusterTune](https://github.com/AurelioB/ClusterTune) by AurelioB. [Read more](#where-voimathor-comes-from)
 
 [![Latest release](https://img.shields.io/github/v/release/azijnwater/Voimathor?label=release&labelColor=182233&color=2F74D8)](https://github.com/azijnwater/Voimathor/releases/latest)
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-2F74D8?labelColor=182233)](LICENSE)
+[![License: GPL-2.0](https://img.shields.io/badge/license-GPL--2.0-2F74D8?labelColor=182233)](LICENSE)
 [![Platform: AYN Thor](https://img.shields.io/badge/platform-AYN%20Thor-2F74D8?labelColor=182233)](#questions)
 [![Downloads](https://img.shields.io/github/downloads/azijnwater/Voimathor/total?label=downloads&labelColor=182233&color=2F74D8)](https://github.com/azijnwater/Voimathor/releases)
 [![Discord](https://img.shields.io/badge/chat-Discord-2F74D8?labelColor=182233)](https://discord.gg/MhmtnArs3f)
@@ -262,9 +262,10 @@ Voimathor started as a personal app that combined the code of other apps:
 - [Better Dual Screen Assistant](https://github.com/stormpanda/better-dual-screen-assistant) by stormpanda: the bottom-screen panel
 - [PULSE](https://github.com/keiretrogaming/pulse) by keiretrogaming: power, fan and per-game control
 - [ClusterTune](https://github.com/AurelioB/ClusterTune) by AurelioB: the app PULSE was forked from
-- [SleepManager](https://github.com/Baggio94/SleepManager) by Baggio94: what happens while the screen is off
+- [O2P Tweaks](https://github.com/FeralAI/o2ptweaks.app) by FeralAI: the `PServer` root-command approach, via ClusterTune and PULSE (originally from [jdsp4rp5](https://github.com/kokoko3k/jdsp4rp5.app) by kokoko3k)
+- [SleepManager](https://github.com/Baggio94/SleepManager) by Baggio94: the origin of sleep in earlier versions up to 1.5.2 (those versions stay under GPL 3.0; sleep has since been rewritten without SleepManager's code)
 
-Much of it has been rewritten since, but the rewrite was based on their code, and parts of it are still in Voimathor, most
+Much of it has been rewritten since, but the rewrite was based on their code, and parts of Better Dual Screen Assistant and PULSE are still in Voimathor, most
 of all in the bottom panel. [stormpanda](https://github.com/stormpanda) has given permission to use the code from Better Dual
 Screen Assistant. Earlier versions of this page said Voimathor was written from scratch and contained none of their code.
 That was wrong, and we're sorry.
@@ -273,8 +274,9 @@ Voimathor is not affiliated with these developers or with AYN.
 
 ## License
 
-Voimathor is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). Fonts and AYN's
-icons keep their own terms; see [NOTICE.md](NOTICE.md).
+Voimathor is free software under the GNU General Public License, version 2 ([LICENSE](LICENSE)). Earlier versions up to
+1.5.2 stay under the GNU General Public License, version 3. Fonts and AYN's icons keep their own terms; see
+[NOTICE.md](NOTICE.md).
 
 The bottom panel uses code from Better Dual Screen Assistant with [stormpanda](https://github.com/stormpanda)'s permission.
 It is shared here under the GPL with stormpanda's permission too, so please keep the credit when you reuse it.

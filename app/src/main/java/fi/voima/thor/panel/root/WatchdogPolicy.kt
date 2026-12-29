@@ -8,6 +8,12 @@ import java.nio.file.Files
  */
 object WatchdogPolicy {
     const val ALLOWED_WRITABLE_PROP: String = "sys.temp.disabled.touch"
+    /** "1" while AYN's equalizer has Voimathor's levels, see sound/VoimaEqualizer.kt. */
+    const val EQUALIZER_PROP: String = "sys.voima.equalizer"
+    /** "<mode>,<keyFlag>" while recent apps temporarily moves a bottom focus lock to top. */
+    const val RECENTS_FOCUS_LOCK_PROP: String = "sys.voima.recents_focus_lock"
+    /** "<float>" (e.g. "0.000") while Voimathor dims the wallpaper to 1.0 for recents swipe-up. */
+    const val WALLPAPER_DIM_PROP: String = "sys.voima.wallpaper_dim"
     const val RECORDING_DIR_SDCARD_PREFIX: String = "/sdcard/Movies/"
     const val RECORDING_DIR_EMULATED_PREFIX: String = "/storage/emulated/0/Movies/"
 
@@ -32,7 +38,8 @@ object WatchdogPolicy {
         return path.startsWith("/sys/") || path == "/proc/stat" || path == "/proc/meminfo"
     }
 
-    fun isAllowedWritableProp(key: String): Boolean = key == ALLOWED_WRITABLE_PROP
+    fun isAllowedWritableProp(key: String): Boolean =
+        key == ALLOWED_WRITABLE_PROP || key == EQUALIZER_PROP || key == RECENTS_FOCUS_LOCK_PROP || key == WALLPAPER_DIM_PROP
 
     fun isValidSettingNamespace(namespace: String): Boolean = namespace in ALLOWED_NAMESPACES
 

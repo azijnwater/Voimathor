@@ -4,10 +4,14 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from html import escape
 from pathlib import Path
+from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 sys.dont_write_bytecode = True
@@ -32,22 +36,93 @@ class English:
 ENGLISH = English()
 
 
-def github(path=""):
+def _token():
+    token = os.getenv("SITE_GITHUB_TOKEN") or os.getenv("GITHUB_TOKEN")
+    if token or os.getenv("CI"):
+        return token
+    try:
+        res = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=3)
+        if res.returncode == 0:
+            return res.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def github(path="", token=None):
     headers = {"User-Agent": "Voimathor-site"}
-    if token := os.getenv("SITE_GITHUB_TOKEN"):
+    if token:
         headers["Authorization"] = f"Bearer {token}"
     with urlopen(Request(f"https://api.github.com/repos/{REPO}{path}", headers=headers), timeout=20) as response:
         return json.load(response)
 
 
-def published():
+def published(token=None):
     page = 1
     while True:
-        rows = github(f"/releases?per_page=100&page={page}")
+        rows = github(f"/releases?per_page=100&page={page}", token=token)
         yield from rows
         if len(rows) < 100:
             return
         page += 1
+
+
+def _cache_path():
+    if custom := os.getenv("SITE_CACHE_FILE"):
+        return Path(custom)
+    base = Path(os.getenv("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return base / "voimathor" / "site-releases.json"
+
+
+def _read_cache(path):
+    try:
+        data = json.loads(path.read_text())
+        if isinstance(data, dict) and isinstance(data.get("rows"), list):
+            return data["rows"], data.get("stars"), float(data.get("fetched_at", 0))
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def _write_cache(path, rows, stars):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".tmp.{os.getpid()}")
+        tmp.write_text(json.dumps({"fetched_at": time.time(), "rows": rows, "stars": stars}))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def load_releases(saved=None):
+    """Load releases and star count from a saved file, a fresh local cache, or the GitHub API."""
+    if saved:
+        stars = os.environ.get("SITE_STARS")
+        return json.loads(Path(saved).read_text()), (int(stars) if stars else None)
+
+    use_cache = not os.getenv("CI") and not os.getenv("SITE_NO_CACHE")
+    ttl = float(os.getenv("SITE_CACHE_TTL", "300"))
+    cache_file = _cache_path() if use_cache else None
+    cached = _read_cache(cache_file) if cache_file else None
+    if cached is not None and (time.time() - cached[2]) < ttl:
+        return cached[0], cached[1]
+
+    token = _token()
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rows_fut = pool.submit(lambda: list(published(token=token)))
+            repo_fut = pool.submit(github, "", token)
+            rows = rows_fut.result()
+            stars = repo_fut.result()["stargazers_count"]
+    except (OSError, URLError) as err:
+        if cached is not None:
+            print(f"site-releases: GitHub fetch failed ({err}); using cached releases from {cache_file}", file=sys.stderr)
+            return cached[0], cached[1]
+        raise
+
+    if cache_file:
+        _write_cache(cache_file, rows, stars)
+    return rows, stars
 
 
 def channels(rows):
@@ -195,9 +270,7 @@ def main(site, saved=None):
     highlights = json.loads((ROOT / "docs/releases/highlights.json").read_text())
     entries = json.loads((ROOT / "app/src/main/assets/changelog.json").read_text())
     changelog = {e["version"]: e for e in entries}
-    rows = json.loads(Path(saved).read_text()) if saved else list(published())
-    stars = os.environ.get("SITE_STARS") if saved else github()["stargazers_count"]
-    stars = stars and int(stars)
+    rows, stars = load_releases(saved)
 
     known = languages(site)
     for name in PAGES:

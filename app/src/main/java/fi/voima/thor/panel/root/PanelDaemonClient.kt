@@ -1,5 +1,6 @@
 package fi.voima.thor.panel.root
 
+import fi.voima.thor.core.HardwareGate
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.pm.PackageManager
@@ -286,7 +287,7 @@ class PanelDaemonClient internal constructor(
     }
 
     fun readFile(path: String): String? {
-        if (!WatchdogPolicy.isAllowedReadPath(path)) return null
+        if (!WatchdogPolicy.isAllowedReadPath(path) || !HardwareGate.mayRead(path)) return null
         val payload = PayloadWriter().writeString(path).toByteArray()
         val resp = callControl(DaemonOp.READ_FILE, payload) ?: return null
         if (!resp.isOk) return null
@@ -295,7 +296,7 @@ class PanelDaemonClient internal constructor(
 
     fun readFilesBatch(paths: List<String>): List<String?>? {
         if (paths.isEmpty()) return emptyList()
-        if (paths.size > MAX_BATCH_READ_COUNT) return null
+        if (paths.size > MAX_BATCH_READ_COUNT || !paths.all { HardwareGate.mayRead(it) }) return null
         val payload = buildReadFilesBatchPayload(paths)
         val resp = callControl(DaemonOp.READ_FILES_BATCH, payload) ?: return null
         if (!resp.isOk) return null
@@ -454,6 +455,9 @@ class PanelDaemonClient internal constructor(
                 stockPid = r.readI32(),
                 suppressionActive = r.readBool(),
                 interactive = r.readBool(),
+                stockReturns = runCatching {
+                    StockReturns(r.readI32(), r.readI32(), StockReturn.entries.getOrNull(r.readU8() - 1))
+                }.getOrNull(),
             )
         }.getOrNull()
     }

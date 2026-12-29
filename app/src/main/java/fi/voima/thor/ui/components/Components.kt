@@ -182,12 +182,14 @@ fun Modifier.focusClick(
     role: Role = Role.Button,
     outset: DpSize = DpSize.Zero,
     pressSound: Boolean = true,
+    selected: Boolean = false,
     onClick: () -> Unit,
 ): Modifier {
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     val sound = LocalPressSound.current
     return this
+        .focusMember(enabled = enabled, selected = selected)
         .focusMark(focused || FocusMarkPreview.showAll, shape, outset)
         .then(if (enabled) PressMark(source, shape, outset, Voima.Text) else Modifier)
         .clickable(interactionSource = source, indication = null, enabled = enabled, role = role) { if (pressSound) sound?.press?.invoke(); onClick() }
@@ -315,51 +317,53 @@ fun SettingRow(
     trailing: @Composable () -> Unit = {},
 ) {
     val base = modifier.fillMaxWidth().heightIn(min = 46.dp)
-    Layout(
-        content = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (icon != null) {
-                    RowIcon(icon)
-                    Spacer(Modifier.width(RowIconGap))
+    FocusStrip {
+        Layout(
+            content = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (icon != null) {
+                        RowIcon(icon)
+                        Spacer(Modifier.width(RowIconGap))
+                    }
+                    if (app != null) {
+                        AppIcon(app)
+                        Spacer(Modifier.width(RowIconGap))
+                    }
+                    Column {
+                        Txt(label, style = VoimaType.RowTitle)
+                        if (detail != null) Txt(detail, style = VoimaType.Muted, maxLines = 2)
+                    }
                 }
-                if (app != null) {
-                    AppIcon(app)
-                    Spacer(Modifier.width(RowIconGap))
+                Box { trailing() }
+            },
+            modifier = (if (onClick != null) base.focusClick(outset = RowFocusOutset, pressSound = pressSound, onClick = onClick) else base).padding(vertical = 2.dp),
+        ) { (title, control), c ->
+            val gap = RowControlGap.roundToPx()
+            val titleWant = title.maxIntrinsicWidth(c.maxHeight)
+            val controlWant = control.maxIntrinsicWidth(c.maxHeight)
+            // A description has two lines, so beside the control it needs a bit over half its width.
+            val titleMin = maxOf(minOf(titleWant, RowTitleMin.roundToPx()), if (detail != null) (titleWant * 0.55f).roundToInt() else 0)
+            val loose = c.copy(minWidth = 0, minHeight = 0)
+            if (c.maxWidth - gap - controlWant >= titleMin) {
+                // Side by side: the control at its own width on the right, the title in what is left.
+                val cp = control.measure(loose.copy(maxWidth = if (stretches) controlWant else c.maxWidth - gap - titleMin))
+                val tp = title.measure(loose.copy(maxWidth = c.maxWidth - gap - cp.width))
+                val h = maxOf(tp.height, cp.height, c.minHeight)
+                layout(c.maxWidth, h) {
+                    tp.place(0, (h - tp.height) / 2)
+                    cp.place(c.maxWidth - cp.width, (h - cp.height) / 2)
                 }
-                Column {
-                    Txt(label, style = VoimaType.RowTitle)
-                    if (detail != null) Txt(detail, style = VoimaType.Muted, maxLines = 2)
+            } else {
+                // Too narrow (the bottom screen): the control goes under the title, lined up with its text.
+                val indent = if (icon != null) (24.dp + RowIconGap).roundToPx() else if (app != null) (AppIconSize + RowIconGap).roundToPx() else 0
+                val tp = title.measure(loose)
+                val cp = control.measure(loose.copy(maxWidth = c.maxWidth - indent))
+                val between = 6.dp.roundToPx()
+                val h = maxOf(tp.height + between + cp.height + between, c.minHeight)
+                layout(c.maxWidth, h) {
+                    tp.place(0, 0)
+                    cp.place(indent, tp.height + between)
                 }
-            }
-            Box { trailing() }
-        },
-        modifier = (if (onClick != null) base.focusClick(outset = RowFocusOutset, pressSound = pressSound, onClick = onClick) else base).padding(vertical = 2.dp),
-    ) { (title, control), c ->
-        val gap = RowControlGap.roundToPx()
-        val titleWant = title.maxIntrinsicWidth(c.maxHeight)
-        val controlWant = control.maxIntrinsicWidth(c.maxHeight)
-        // A description has two lines, so beside the control it needs a bit over half its width.
-        val titleMin = maxOf(minOf(titleWant, RowTitleMin.roundToPx()), if (detail != null) (titleWant * 0.55f).roundToInt() else 0)
-        val loose = c.copy(minWidth = 0, minHeight = 0)
-        if (c.maxWidth - gap - controlWant >= titleMin) {
-            // Side by side: the control at its own width on the right, the title in what is left.
-            val cp = control.measure(loose.copy(maxWidth = if (stretches) controlWant else c.maxWidth - gap - titleMin))
-            val tp = title.measure(loose.copy(maxWidth = c.maxWidth - gap - cp.width))
-            val h = maxOf(tp.height, cp.height, c.minHeight)
-            layout(c.maxWidth, h) {
-                tp.place(0, (h - tp.height) / 2)
-                cp.place(c.maxWidth - cp.width, (h - cp.height) / 2)
-            }
-        } else {
-            // Too narrow (the bottom screen): the control goes under the title, lined up with its text.
-            val indent = if (icon != null) (24.dp + RowIconGap).roundToPx() else if (app != null) (AppIconSize + RowIconGap).roundToPx() else 0
-            val tp = title.measure(loose)
-            val cp = control.measure(loose.copy(maxWidth = c.maxWidth - indent))
-            val between = 6.dp.roundToPx()
-            val h = maxOf(tp.height + between + cp.height + between, c.minHeight)
-            layout(c.maxWidth, h) {
-                tp.place(0, 0)
-                cp.place(indent, tp.height + between)
             }
         }
     }
@@ -451,24 +455,26 @@ private const val SWITCH_TURNS_MS = 150L
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 fun <T> ChoiceChips(options: List<T>, selected: T?, label: (T) -> String, modifier: Modifier = Modifier, onSelect: (T) -> Unit) {
-    if (compactWidth()) {
-        // On the narrow bottom screen the set wraps, so no chip sits off screen.
-        FlowRow(
-            modifier.background(Voima.Sunken, WrappedChipsShape).padding(5.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            options.forEach { o -> Chip(label(o), o == selected) { onSelect(o) } }
+    FocusStrip {
+        if (compactWidth()) {
+            // On the narrow bottom screen the set wraps, so no chip sits off screen.
+            FlowRow(
+                modifier.background(Voima.Sunken, WrappedChipsShape).padding(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                options.forEach { o -> Chip(label(o), o == selected) { onSelect(o) } }
+            }
+        } else {
+            // One line, as Cocoon's pills; a set wider than the row scrolls (D-pad focus scrolls it along).
+            Row(
+                modifier.background(Voima.Sunken, ChipShape)
+                    .horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                options.forEach { o -> Chip(label(o), o == selected) { onSelect(o) } }
+            }
         }
-        return
-    }
-    // One line, as Cocoon's pills; a set wider than the row scrolls (D-pad focus scrolls it along).
-    Row(
-        modifier.background(Voima.Sunken, ChipShape)
-            .horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(5.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        options.forEach { o -> Chip(label(o), o == selected) { onSelect(o) } }
     }
 }
 
@@ -481,7 +487,7 @@ fun Chip(text: String, selected: Boolean, minHeight: Dp = 36.dp, onClick: () -> 
     val ink by animateColorAsState(if (selected) Voima.Text else Voima.Muted, Motion.answer(), label = "chip text")
     val fill = Voima.Lift
     Box(
-        Modifier.defaultMinSize(minHeight = minHeight).focusClick(ChipShape, role = Role.RadioButton, onClick = onClick)
+        Modifier.defaultMinSize(minHeight = minHeight).focusClick(ChipShape, role = Role.RadioButton, selected = selected, onClick = onClick)
             .graphicsLayer {
                 shadowElevation = 2.dp.toPx() * lift.value
                 shape = ChipShape
@@ -557,22 +563,24 @@ fun <T> ChoiceRow(
         if (open) {
             Column(Modifier.fillMaxWidth().dropsIn().padding(start = if (icon != null) 38.dp else 0.dp, top = 2.dp)) {
                 options.chunked(columns).forEach { line ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        line.forEach { o ->
-                            val isSel = o == selected
-                            Row(
-                                Modifier.weight(1f).heightIn(min = 40.dp)
-                                    .focusClick { onSelect(o); open = false }
-                                    .background(if (isSel) Voima.Accent.copy(alpha = 0.12f) else Color.Transparent, RowShape)
-                                    .padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Txt(optionLabel(o), Modifier.weight(1f), style = if (isSel) VoimaType.BodyStrong.copy(color = Voima.Accent) else VoimaType.Body)
-                                if (isSel) RowIcon(Icons.Rounded.Check, tint = Voima.Accent, size = 22.dp)
+                    FocusStrip {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            line.forEach { o ->
+                                val isSel = o == selected
+                                Row(
+                                    Modifier.weight(1f).heightIn(min = 40.dp)
+                                        .focusClick(selected = isSel) { onSelect(o); open = false }
+                                        .background(if (isSel) Voima.Accent.copy(alpha = 0.12f) else Color.Transparent, RowShape)
+                                        .padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Txt(optionLabel(o), Modifier.weight(1f), style = if (isSel) VoimaType.BodyStrong.copy(color = Voima.Accent) else VoimaType.Body)
+                                    if (isSel) RowIcon(Icons.Rounded.Check, tint = Voima.Accent, size = 22.dp)
+                                }
                             }
+                            // The last line keeps its columns' width.
+                            repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
                         }
-                        // The last line keeps its columns' width.
-                        repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
@@ -760,25 +768,27 @@ private fun StepButton(icon: ImageVector, onClick: () -> Unit) {
 fun TextInputRow(label: String, value: String, placeholder: String = "", modifier: Modifier = Modifier, onChange: (String) -> Unit) {
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
-    Row(modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
-        Txt(label, Modifier.weight(0.4f), style = VoimaType.RowTitle)
-        Spacer(Modifier.width(16.dp))
-        Box(
-            Modifier.weight(0.6f).heightIn(min = 38.dp)
-                .focusMark(focused || FocusMarkPreview.showAll, ChipShape)
-                .background(Voima.Sunken, ChipShape).padding(horizontal = 14.dp, vertical = 8.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (value.isEmpty() && placeholder.isNotEmpty()) Txt(placeholder, style = VoimaType.Muted, maxLines = 1)
-            androidx.compose.foundation.text.BasicTextField(
-                value = value,
-                onValueChange = onChange,
-                singleLine = true,
-                textStyle = VoimaType.Body,
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(Voima.Accent),
-                interactionSource = source,
-                modifier = Modifier.fillMaxWidth(),
-            )
+    FocusStrip {
+        Row(modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(label, Modifier.weight(0.4f), style = VoimaType.RowTitle)
+            Spacer(Modifier.width(16.dp))
+            Box(
+                Modifier.weight(0.6f).heightIn(min = 38.dp)
+                    .focusMark(focused || FocusMarkPreview.showAll, ChipShape)
+                    .background(Voima.Sunken, ChipShape).padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) Txt(placeholder, style = VoimaType.Muted, maxLines = 1)
+                androidx.compose.foundation.text.BasicTextField(
+                    value = value,
+                    onValueChange = onChange,
+                    singleLine = true,
+                    textStyle = VoimaType.Body,
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(Voima.Accent),
+                    interactionSource = source,
+                    modifier = Modifier.fillMaxWidth().focusMember(),
+                )
+            }
         }
     }
 }
@@ -920,16 +930,20 @@ fun DraftPrompt(gate: fi.voima.thor.ui.DraftGate) {
     val draft = gate.draft ?: return
     val first = remember { androidx.compose.ui.focus.FocusRequester() }
     androidx.compose.ui.window.Dialog(onDismissRequest = gate::keep) {
-        Column(
-            Modifier.holdsFocus { first.requestFocus() }.background(Voima.Raised, RowShape).padding(24.dp).widthIn(max = 460.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Txt(str(R.string.save_changes_to_x, draft.name), style = VoimaType.Heading)
-            Txt(str(R.string.leaving_now_loses_them), style = VoimaType.Muted)
-            FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.End), Arrangement.spacedBy(8.dp)) {
-                SecondaryButton(str(R.string.keep_editing)) { gate.keep() }
-                SecondaryButton(str(R.string.discard)) { gate.discard() }
-                PrimaryButton(str(R.string.save), Modifier.focusRequester(first)) { gate.save() }
+        WithFocusNavigation {
+            FocusArea {
+                Column(
+                    Modifier.holdsFocus { first.requestFocus() }.background(Voima.Raised, RowShape).padding(24.dp).widthIn(max = 460.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Txt(str(R.string.save_changes_to_x, draft.name), style = VoimaType.Heading)
+                    Txt(str(R.string.leaving_now_loses_them), style = VoimaType.Muted)
+                    FocusFlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.End), Arrangement.spacedBy(8.dp)) {
+                        SecondaryButton(str(R.string.keep_editing)) { gate.keep() }
+                        SecondaryButton(str(R.string.discard)) { gate.discard() }
+                        PrimaryButton(str(R.string.save), Modifier.focusRequester(first)) { gate.save() }
+                    }
+                }
             }
         }
         LaunchedEffect(Unit) { runCatching { first.requestFocus() } }

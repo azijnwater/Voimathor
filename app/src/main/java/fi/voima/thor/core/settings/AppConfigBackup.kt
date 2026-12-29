@@ -1,5 +1,6 @@
 package fi.voima.thor.core.settings
 
+import fi.voima.thor.display.ScreenColors
 import fi.voima.thor.core.AppLanguage
 import fi.voima.thor.R
 import fi.voima.thor.core.str
@@ -13,15 +14,19 @@ import fi.voima.thor.lights.LightsStore
 import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.Preset
 import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.ScreenSpot
 import fi.voima.thor.lights.Speed
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.media.MediaAccess
+import fi.voima.thor.panel.model.MinimizeTarget
 import fi.voima.thor.panel.ui.PanelWallpaper
 import fi.voima.thor.panel.ui.WallpaperPreset
 import fi.voima.thor.power.auto.FrameTarget
 import fi.voima.thor.power.charge.ChargeCap
 import fi.voima.thor.power.charge.ChargeLimiter
+import fi.voima.thor.sound.EqualizerPreset
+import fi.voima.thor.sound.parseCurve
 import fi.voima.thor.update.Changelog
 import fi.voima.thor.panel.model.PanelGrid
 import fi.voima.thor.panel.model.PanelLayout
@@ -45,7 +50,6 @@ import fi.voima.thor.power.store.OverlayPosition
 import fi.voima.thor.power.store.PowerJson
 import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.Priority
-import fi.voima.thor.power.store.QuickMenuScope
 import fi.voima.thor.replay.CaptureShortcuts
 import fi.voima.thor.replay.ClipLength
 import fi.voima.thor.replay.ReplayAudio
@@ -103,9 +107,16 @@ object AppConfigBackup {
         PanelPrefs.KEY_DUAL_BRIGHTNESS_ACTIVE to "Follows the Thor's displays, not a choice",
         PanelPrefs.KEY_DUAL_VOLUME_ACTIVE to "Follows the Thor's speakers, not a choice",
         PanelPrefs.KEY_DUAL_VOLUME_PERCENT to "Follows the Thor's speakers, not a choice",
+        PanelPrefs.KEY_MUTED_TOP_STEP to "Follows the Thor's speakers, not a choice",
+        PanelPrefs.KEY_MUTED_BOTTOM_VOLUME to "Follows the Thor's speakers, not a choice",
+        PanelPrefs.KEY_MUTED_TOGETHER to "Follows the Thor's speakers, not a choice",
         PanelPrefs.KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK to "Saved to put the Thor back; belongs to this boot",
         PanelPrefs.KEY_SAVED_ENABLE_SYSTEM_KEY_FOCUS_LOCK to "Saved to put the Thor back; belongs to this boot",
         PanelPrefs.KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_RECENTS_FOCUS_LOCK_OVERRIDE_ACTIVE to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_SAVED_RECENTS_FOCUS_LOCK to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_SAVED_RECENTS_ENABLE_SYSTEM_KEY_FOCUS_LOCK to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_SAVED_WALLPAPER_DIM to "Saved to put the Thor back; belongs to this boot",
         PanelPrefs.KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE to "Saved to put the Thor back; belongs to this boot",
         PanelPrefs.KEY_SAVED_CHARGING_POWER_LIMIT to "Saved to put the Thor back; belongs to this boot",
         PanelPrefs.KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE to "Saved to put the Thor back; belongs to this boot",
@@ -176,6 +187,11 @@ object AppConfigBackup {
                 buttonLook = parsed.buttonLook ?: it.buttonLook,
                 sounds = parsed.sounds ?: it.sounds,
                 betterSpeakers = parsed.betterSpeakers ?: it.betterSpeakers,
+                saturation = parsed.saturation ?: it.saturation,
+                equalizer = if (parsed.hasEqualizer) parsed.equalizer else it.equalizer,
+                equalizerCustom = parsed.equalizerCustom ?: it.equalizerCustom,
+                // A backup never takes away a better score.
+                archeryRecord = maxOf(parsed.archeryRecord, it.archeryRecord),
             )
         }
         if (parsed.stopWifiDebugLog != stoppedWifiLog) WifiDebugLog.applySetting(app)
@@ -274,6 +290,11 @@ object AppConfigBackup {
         put("buttonLook", s.buttonLook.name)
         put("sounds", s.sounds)
         put("betterSpeakers", s.betterSpeakers)
+        put("saturation", s.saturation)
+        // Always there, so that a backup made with it off also turns it off.
+        put("equalizer", s.equalizer?.name ?: "")
+        s.equalizerCustom?.let { put("equalizerCustom", it.joinToString(",")) }
+        if (s.archeryRecord > 0) put("archeryRecord", s.archeryRecord)
     }
 
     private fun exportUpdater(updater: Updater) = JSONObject().apply {
@@ -337,7 +358,9 @@ object AppConfigBackup {
             put("swapStayApps", JSONArray(runtime.swapStayApps.sorted()))
             put("homeAppTop", runtime.homeAppTop.orEmpty())
             put("homeAppBottom", runtime.homeAppBottom.orEmpty())
+            put("replaceAndroidsRecents", runtime.replaceAndroidsRecents)
             put("keyboardForTextFields", runtime.keyboardForTextFields)
+            put("keyboardLayout", runtime.keyboardLayout.id)
             put("showEditButton", runtime.showEditButton)
             put("showTasksButton", runtime.showTasksButton)
             put("fanMenu", JSONArray(runtime.fanMenu.sorted()))
@@ -348,6 +371,7 @@ object AppConfigBackup {
             put("accurateGameFps", runtime.accurateGameFps)
             put("cpuFreqScalingMode", runtime.cpuFreqScalingMode)
             put("tempFahrenheit", runtime.tempFahrenheit)
+            put("minimizeTarget", runtime.minimizeTarget.name)
             put("screenshotTargetMode", runtime.screenshotTargetMode)
             put("screenshotCombineBoth", runtime.screenshotCombineBoth)
             put("recordInternalAudio", runtime.recordInternalAudio)
@@ -387,6 +411,8 @@ object AppConfigBackup {
         put("fanBatteryGuard", s.fanBatteryGuard)
         put("fanSlider", s.fanSlider)
         put("fanSliderOn", s.fanSliderOn)
+        put("fanSliderUsed", s.fanSliderUsed)
+        put("showThorsOwnFan", s.showThorsOwnFan)
         put("perGame", s.perGame)
         put("banner", s.banner)
         put("overlay", s.overlay)
@@ -399,7 +425,6 @@ object AppConfigBackup {
         }
         put("quickMenu", s.quickMenu)
         put("shortcut", JSONArray(s.shortcut))
-        put("quickMenuScope", s.quickMenuScope.name)
         put("games", JSONArray(PowerJson.games(s.games.values)))
         put("setups", JSONArray(PowerJson.setups(s.setups)))
     }
@@ -423,12 +448,7 @@ object AppConfigBackup {
         put("untilMinute", s.untilMinute)
         put("lidStayAsleep", s.lidStayAsleep)
         put("lidCharge", s.lidCharge)
-        put("syncthing", s.syncthing)
-        s.syncthingPackage?.let { put("syncthingPackage", it) }
-        put("basicSync", s.basicSync)
-        put("syncAroundSleep", s.syncAroundSleep)
         put("tailscale", s.tailscale)
-        put("keyMapper", s.keyMapper)
     }
 
     private fun exportLights(s: LightsSettings) = JSONObject().apply {
@@ -440,6 +460,9 @@ object AppConfigBackup {
             put("right", s.look.right.hex)
             put("speed", s.look.speed.name)
             put("whileCharging", s.look.whileCharging.name)
+            put("screenCustom", s.look.screenCustom)
+            put("leftSpot", s.look.leftSpot.encoded)
+            put("rightSpot", s.look.rightSpot.encoded)
         })
         put("presets", JSONArray(LightsStore.presetsJson(s.presets)))
         put("inGame", s.inGame.name)
@@ -492,7 +515,9 @@ object AppConfigBackup {
         /** Empty for Android's own; null in a backup from before it existed: the choice on this Thor stays. */
         val homeAppTop: String?,
         val homeAppBottom: String?,
+        val replaceAndroidsRecents: Boolean?,
         val keyboardForTextFields: Boolean?,
+        val keyboardLayout: fi.voima.thor.panel.keyboard.TypeLayout?,
         val showEditButton: Boolean,
         val showTasksButton: Boolean,
         /** Null in a backup from before it existed: the choice on this Thor stays. */
@@ -504,6 +529,7 @@ object AppConfigBackup {
         val accurateGameFps: Boolean,
         val cpuFreqScalingMode: Boolean,
         val tempFahrenheit: Boolean,
+        val minimizeTarget: MinimizeTarget,
         val screenshotTargetMode: Int,
         val screenshotCombineBoth: Boolean,
         val recordInternalAudio: Boolean,
@@ -522,6 +548,12 @@ object AppConfigBackup {
         val advancedSettings: Boolean?,
         val sounds: Boolean?,
         val betterSpeakers: Boolean?,
+        val saturation: Int?,
+        /** False when the backup predates the equalizer: it stays as it is. */
+        val hasEqualizer: Boolean,
+        val equalizer: EqualizerPreset?,
+        val equalizerCustom: List<Int>?,
+        val archeryRecord: Int,
         /** Null when the backup predates the choice: it stays as it is. */
         val language: AppLanguage?,
         val appTheme: AppTheme?,
@@ -568,6 +600,11 @@ object AppConfigBackup {
             advancedSettings = if (coreObj.has("advancedSettings")) coreObj.optBoolean("advancedSettings") else null,
             sounds = if (coreObj.has("sounds")) coreObj.optBoolean("sounds") else null,
             betterSpeakers = if (coreObj.has("betterSpeakers")) coreObj.optBoolean("betterSpeakers") else null,
+            saturation = if (coreObj.has("saturation")) coreObj.optInt("saturation", ScreenColors.FULL).coerceIn(ScreenColors.LEAST, ScreenColors.FULL) else null,
+            hasEqualizer = coreObj.has("equalizer"),
+            equalizer = EqualizerPreset.parse(coreObj.optString("equalizer")),
+            equalizerCustom = parseCurve(coreObj.optString("equalizerCustom")),
+            archeryRecord = coreObj.optInt("archeryRecord").coerceAtLeast(0),
             language = if (coreObj.has("language")) AppLanguage.of(coreObj.optString("language")) else null,
             appTheme = if (coreObj.has("appTheme")) AppTheme.parse(coreObj.optString("appTheme")) else null,
             buttonLook = if (coreObj.has("buttonLook")) ButtonLook.parse(coreObj.optString("buttonLook")) else null,
@@ -635,7 +672,9 @@ object AppConfigBackup {
             swapStayApps = o.optJSONArray("swapStayApps")?.let { a -> (0 until a.length()).mapTo(mutableSetOf()) { a.getString(it) } },
             homeAppTop = if (o.has("homeAppTop")) o.getString("homeAppTop") else null,
             homeAppBottom = if (o.has("homeAppBottom")) o.getString("homeAppBottom") else null,
+            replaceAndroidsRecents = if (o.has("replaceAndroidsRecents")) o.getBoolean("replaceAndroidsRecents") else null,
             keyboardForTextFields = if (o.has("keyboardForTextFields")) o.getBoolean("keyboardForTextFields") else null,
+            keyboardLayout = if (o.has("keyboardLayout")) fi.voima.thor.panel.keyboard.TypeLayout.fromId(o.optString("keyboardLayout")) else null,
             showEditButton = o.optBoolean("showEditButton", true),
             showTasksButton = o.optBoolean("showTasksButton", true),
             fanMenu = o.optJSONArray("fanMenu")?.let { a -> (0 until a.length()).mapTo(mutableSetOf()) { a.getInt(it) } },
@@ -646,6 +685,7 @@ object AppConfigBackup {
             accurateGameFps = o.optBoolean("accurateGameFps", true),
             cpuFreqScalingMode = o.optBoolean("cpuFreqScalingMode", false),
             tempFahrenheit = o.optBoolean("tempFahrenheit", false),
+            minimizeTarget = MinimizeTarget.of(o.optString("minimizeTarget")),
             screenshotTargetMode = o.optInt("screenshotTargetMode", fi.voima.thor.panel.controls.ScreenshotTarget.ASK.value),
             screenshotCombineBoth = o.optBoolean("screenshotCombineBoth", false),
             recordInternalAudio = o.optBoolean("recordInternalAudio", true),
@@ -712,6 +752,8 @@ object AppConfigBackup {
             fanBatteryGuard = o.optBoolean("fanBatteryGuard", d.fanBatteryGuard),
             fanSlider = o.optInt("fanSlider", d.fanSlider),
             fanSliderOn = o.optBoolean("fanSliderOn", d.fanSliderOn),
+            fanSliderUsed = o.optBoolean("fanSliderUsed", o.optBoolean("fanSliderOn", d.fanSliderOn) || o.optInt("fanSlider", d.fanSlider) != d.fanSlider),
+            showThorsOwnFan = o.optBoolean("showThorsOwnFan", d.showThorsOwnFan),
             perGame = o.optBoolean("perGame", d.perGame),
             banner = o.optBoolean("banner", d.banner),
             overlay = o.optBoolean("overlay", d.overlay),
@@ -722,7 +764,6 @@ object AppConfigBackup {
             overlayPosition = pos,
             quickMenu = o.optBoolean("quickMenu", d.quickMenu),
             shortcut = shortcut,
-            quickMenuScope = o.optStringOrNull("quickMenuScope")?.let { enumOrNull<QuickMenuScope>(it) } ?: d.quickMenuScope,
             games = games,
             setups = setups,
         ).normalized()
@@ -749,12 +790,7 @@ object AppConfigBackup {
             untilMinute = o.optInt("untilMinute", d.untilMinute),
             lidStayAsleep = o.optBoolean("lidStayAsleep", d.lidStayAsleep),
             lidCharge = o.optBoolean("lidCharge", d.lidCharge),
-            syncthing = o.optBoolean("syncthing", d.syncthing),
-            syncthingPackage = o.optStringOrNull("syncthingPackage"),
-            basicSync = o.optBoolean("basicSync", d.basicSync),
-            syncAroundSleep = o.optBoolean("syncAroundSleep", d.syncAroundSleep),
             tailscale = o.optBoolean("tailscale", d.tailscale),
-            keyMapper = o.optBoolean("keyMapper", d.keyMapper),
         ).normalized()
     }
 
@@ -770,6 +806,9 @@ object AppConfigBackup {
                 right = Rgb.parse(lo.optStringOrNull("right")) ?: dl.right,
                 speed = lo.optStringOrNull("speed")?.let { enumOrNull<Speed>(it) } ?: dl.speed,
                 whileCharging = lo.optStringOrNull("whileCharging")?.let { enumOrNull<ChargingRule>(it) } ?: dl.whileCharging,
+                screenCustom = lo.optBoolean("screenCustom", dl.screenCustom),
+                leftSpot = ScreenSpot.parse(lo.optStringOrNull("leftSpot")) ?: dl.leftSpot,
+                rightSpot = ScreenSpot.parse(lo.optStringOrNull("rightSpot")) ?: dl.rightSpot,
             )
         } else {
             dl
@@ -838,7 +877,9 @@ object AppConfigBackup {
         p.swapStayApps?.let { runtime.swapStayApps = it }
         p.homeAppTop?.let { runtime.homeAppTop = it.ifBlank { null } }
         p.homeAppBottom?.let { runtime.homeAppBottom = it.ifBlank { null } }
+        p.replaceAndroidsRecents?.let { runtime.replaceAndroidsRecents = it }
         p.keyboardForTextFields?.let { runtime.keyboardForTextFields = it }
+        p.keyboardLayout?.let { runtime.keyboardLayout = it }
         runtime.showEditButton = p.showEditButton
         runtime.showTasksButton = p.showTasksButton
         p.fanMenu?.let { runtime.fanMenu = it }
@@ -849,6 +890,7 @@ object AppConfigBackup {
         runtime.accurateGameFps = p.accurateGameFps
         runtime.cpuFreqScalingMode = p.cpuFreqScalingMode
         runtime.tempFahrenheit = p.tempFahrenheit
+        runtime.minimizeTarget = p.minimizeTarget
         runtime.screenshotTargetMode = p.screenshotTargetMode
         runtime.screenshotCombineBoth = p.screenshotCombineBoth
         runtime.recordInternalAudio = p.recordInternalAudio

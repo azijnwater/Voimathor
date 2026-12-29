@@ -66,6 +66,71 @@ class ReportScrubTest {
         assertEquals("copy /sdcard/Movies/Voimathor/a.mp4 to <path>", scrub("copy /sdcard/Movies/Voimathor/a.mp4 to /sdcard/Download/x y.txt"))
     }
 
+    @Test fun masksOtherAppsWhereAndroidNamesThem() {
+        assertEquals("Failure retrieving resources for <app>: Resource ID #0x0", scrub("Failure retrieving resources for com.example.secret: Resource ID #0x0"))
+        assertEquals("Failure retrieving text 0x7f1 in package <app>", scrub("Failure retrieving text 0x7f1 in package com.example.secret"))
+        assertEquals("Package <app> does not belong to 10127", scrub("Package com.example.secret does not belong to 10127"))
+        assertEquals(
+            "android.content.pm.PackageManager\$NameNotFoundException: <app>",
+            scrub("android.content.pm.PackageManager\$NameNotFoundException: com.example.secret"),
+        )
+        assertEquals("ComponentInfo{<app>}", scrub("ComponentInfo{com.example.secret/com.example.secret.MainActivity}"))
+        assertEquals(
+            "Permission Denial: starting Intent { act=android.intent.action.MAIN pkg=<app> cmp=<app> } from ProcessRecord{1a2b 4321:<app>}",
+            scrub(
+                "Permission Denial: starting Intent { act=android.intent.action.MAIN pkg=com.example.secret cmp=com.example.secret/.Main\$Inner }" +
+                    " from ProcessRecord{1a2b 4321:com.example.secret/u0a200}",
+            ),
+        )
+        assertEquals("act=<app> dat=x", scrub("act=com.example.secret.OPEN dat=x"))
+    }
+
+    @Test fun masksOtherAppsInTheirOwnFoldersAndUris() {
+        assertEquals("add /data/app/~~a1B2==/<app>-c3D4==/base.apk", scrub("add /data/app/~~a1B2==/com.example.secret-c3D4==/base.apk"))
+        assertEquals("add /data/app/<app>-1/base.apk", scrub("add /data/app/com.example.secret-1/base.apk"))
+        assertEquals("open /data/user/0/<app>/files/a", scrub("open /data/user/0/com.example.secret/files/a"))
+        assertEquals("open /data/data/<app>/files/a", scrub("open /data/data/com.example.secret/files/a"))
+        assertEquals("art content://<app>/<path>", scrub("art content://com.example.secret.art/album/12"))
+        assertEquals("icon android.resource://<app>/<path>", scrub("icon android.resource://com.example.secret/2131"))
+    }
+
+    @Test fun keepsVoimathorAndroidAndClassNames() {
+        for (line in listOf(
+            "Failure retrieving icon 0x7f in package fi.voima.thor",
+            "ComponentInfo{fi.voima.thor.debug/fi.voima.thor.MainActivity}",
+            "open /data/user/0/fi.voima.thor/files/crashes.txt",
+            "cmp=com.android.settings/.Settings",
+            "  at com.example.lib.Reader.read(Reader.kt:12)",
+            "java.lang.IllegalStateException: no value",
+            "https://api.github.com/repos",
+        )) assertEquals(line, scrub(line))
+        assertEquals("in package <app>", scrub("in package fi.voima.thorough"))
+    }
+
+    @Test fun masksAWholeFileNameWithAQuoteOrACommaInIt() {
+        assertEquals(
+            "java.io.FileNotFoundException: <path>: open failed: ENOENT (No such file or directory)",
+            scrub("java.io.FileNotFoundException: /storage/emulated/0/Download/Anna's trip, Bob (2).pdf: open failed: ENOENT (No such file or directory)"),
+        )
+        assertEquals("open <path>: ENOENT", scrub("open /sdcard/Download/x, Anna.txt: ENOENT"))
+        assertEquals("read '<path>' failed", scrub("read '/sdcard/DCIM/Anna's cat.jpg' failed"))
+        assertEquals("copy /sdcard/Movies/Voimathor/a.mp4 to <path>: EACCES", scrub("copy /sdcard/Movies/Voimathor/a.mp4 to /sdcard/Download/x, Anna.txt: EACCES"))
+        assertEquals("open /sdcard/Movies/Voimathor/a.mp4: ENOENT", scrub("open /sdcard/Movies/Voimathor/a.mp4: ENOENT"))
+    }
+
+    @Test fun masksPathsOnEveryKindOfCard() {
+        assertEquals("card <path>", scrub("card /storage/01D5ABCD12345678/Roms/zelda.iso"))
+        assertEquals("card <path>", scrub("card /storage/0a1b2c3d-1111-2222-3333-444455556666/Roms/zelda.iso"))
+        assertEquals("card <path>", scrub("card /mnt/media_rw/1A2B-3C4D/Roms/zelda.iso"))
+        assertEquals("card <path>", scrub("card /mnt/user/0/emulated/0/Download/zelda.iso"))
+    }
+
+    @Test fun masksNetworkAndAccountNames() {
+        assertEquals("SSID: <network>, BSSID: <mac>, RSSI: -50", scrub("SSID: \"Anna's home, 5G\", BSSID: a4:5e:60:c2:11:9f, RSSI: -50"))
+        assertEquals("ssid=<network> up", scrub("ssid=AnnasHome up"))
+        assertEquals("Account {<account>, type=com.android.x}", scrub("Account {name=Anna Doe, type=com.android.x}"))
+    }
+
     @Test fun leavesOrdinaryLogLinesAlone() {
         val line = "12-18 00:23:56.258 12138 12138 W PanelOverlayHost: Panel overlay: type 2021 refused; falling back to TYPE_APPLICATION_OVERLAY (2038)"
         assertEquals(line, scrub(line))

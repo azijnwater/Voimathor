@@ -1,6 +1,8 @@
 package fi.voima.thor.ui
 
 import fi.voima.thor.core.InLanguage
+import fi.voima.thor.panel.overlay.PanelOverlayHost
+import fi.voima.thor.panel.overlay.attachPreferringPrivilegedType
 import android.content.Context
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -53,7 +55,10 @@ class OverlayHost(
     private val takesFocus: Boolean,
     private val touchable: Boolean = true,
     private val gravity: Int = Gravity.TOP or Gravity.START,
+    private val adjust: WindowManager.LayoutParams.() -> Unit = {},
     private val onKey: ((KeyEvent) -> Boolean)? = null,
+    /** When non-null and returns true, attaches as privileged type 2021 (immune to HIDE_NON_SYSTEM_OVERLAY_WINDOWS) with 2038 fallback. */
+    private val installSession: (() -> Boolean)? = null,
 ) {
     private var view: FrameLayout? = null
     private var owner: WindowOwner? = null
@@ -61,22 +66,30 @@ class OverlayHost(
     private var params: WindowManager.LayoutParams? = null
     val isShowing: Boolean get() = view != null
     val rootView: View? get() = view
+    val attachedType: Int get() = params?.type ?: 0
 
     fun show(width: Int, height: Int, x: Int = 0, y: Int = 0, content: @Composable () -> Unit): Boolean {
         if (view != null) return true
         val display = base.getSystemService(DisplayManager::class.java).getDisplay(displayId) ?: return false
-        val ctx = base.createDisplayContext(display)
-            .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        val wantPrivileged = installSession?.invoke() == true
+        val ctx = if (wantPrivileged) {
+            base.createDisplayContext(display)
+        } else {
+            base.createDisplayContext(display)
+                .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        }
         val manager = ctx.getSystemService(WindowManager::class.java)
         var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
         if (!takesFocus) flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         if (!takesFocus && touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-        val lp = WindowManager.LayoutParams(width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT).apply {
+        val initialType = if (wantPrivileged) PanelOverlayHost.TYPE_BOOT_PROGRESS else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        val lp = WindowManager.LayoutParams(width, height, initialType, flags, PixelFormat.TRANSLUCENT).apply {
             this.gravity = this@OverlayHost.gravity
             this.x = x
             this.y = y
             title = "Voimathor overlay $displayId"
+            adjust()
         }
         val o = WindowOwner().also { it.start() }
         val compose = ComposeView(ctx).apply {
@@ -95,11 +108,19 @@ class OverlayHost(
             isFocusableInTouchMode = takesFocus
             addView(compose, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
-        return runCatching { manager.addView(v, lp) }.map {
+        val ok = if (wantPrivileged) {
+            attachPreferringPrivilegedType(manager, v, lp, "OverlayHost", lp.title.toString())
+        } else {
+            runCatching { manager.addView(v, lp) }.isSuccess
+        }
+        return if (ok) {
             view = v; owner = o; wm = manager; params = lp
             if (takesFocus) compose.requestFocus()
             true
-        }.getOrElse { o.stop(); false }
+        } else {
+            o.stop()
+            false
+        }
     }
 
     fun move(x: Int, y: Int, width: Int? = null, height: Int? = null) {
@@ -108,6 +129,12 @@ class OverlayHost(
         lp.x = x; lp.y = y
         width?.let { lp.width = it }
         height?.let { lp.height = it }
+        runCatching { wm?.updateViewLayout(v, lp) }
+    }
+
+    fun change(edit: WindowManager.LayoutParams.() -> Unit) {
+        val v = view ?: return
+        val lp = params?.apply(edit) ?: return
         runCatching { wm?.updateViewLayout(v, lp) }
     }
 

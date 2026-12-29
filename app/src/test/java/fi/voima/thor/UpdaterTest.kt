@@ -526,9 +526,14 @@ class UpdaterTest {
         assertEquals(1, synchronized(source.downloads) { source.downloads.size })
     }
 
-    @Test fun theLiteTestNeverChecksDownloadsOrInstalls() {
+    @Test fun theLiteTestNeverChecksDownloadsOrInstalls() = neverUpdates(ThorModel.LITE, UpdateState.Off.LITE)
+
+    /** A regular release has no profile for the Duo, so it must never come from here. */
+    @Test fun theRetroidTestNeverChecksDownloadsOrInstalls() = neverUpdates(ThorModel.DUO, UpdateState.Off.TEST)
+
+    private fun neverUpdates(model: ThorModel, off: UpdateState.Off) {
         freshPrefs()
-        Thor.builtFor = ThorModel.LITE
+        Thor.builtFor = model
         val asked = java.util.concurrent.atomic.AtomicInteger()
         val source = object : ReleaseSource by FakeSource(release(next), nightly = release(next, true)) {
             override fun newest(channel: UpdateChannel): Release? = release(next).also { asked.incrementAndGet() }
@@ -539,7 +544,7 @@ class UpdaterTest {
         updater.checkNow()
         updater.setChannel(UpdateChannel.NIGHTLY)
         updater.install(next)
-        assertEquals(UpdateState.Off.LITE, updater.state.value)
+        assertEquals(off, updater.state.value)
         assertEquals(0, asked.get())
         assertEquals(emptyList<String>(), device.installs)
         assertNull(updater.waiting.value)

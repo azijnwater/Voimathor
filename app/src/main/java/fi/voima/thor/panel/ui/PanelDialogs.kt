@@ -67,10 +67,12 @@ import fi.voima.thor.panel.host.LightChip
 import fi.voima.thor.panel.host.LightDot
 import fi.voima.thor.panel.host.LightsPanelContract
 import fi.voima.thor.panel.host.LightsPanelState
+import fi.voima.thor.panel.host.PanelGameScope
 import fi.voima.thor.panel.host.PowerPanelContract
 import fi.voima.thor.panel.host.ReplaySaveOption
 import fi.voima.thor.panel.host.THORS_OWN
 import fi.voima.thor.panel.model.DisplayMode
+import fi.voima.thor.panel.model.MinimizeTarget
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
@@ -88,6 +90,7 @@ sealed interface PanelDialog {
     data object ControllerStyle : PanelDialog
     data object ThemeMode : PanelDialog
     data object TriggerMode : PanelDialog
+    data object Minimize : PanelDialog
     data object Screenshot : PanelDialog
     data object ScreenRecord : PanelDialog
     data object InstantReplay : PanelDialog
@@ -118,6 +121,7 @@ data class PanelDialogOption(
     val title: String,
     val subtitle: String? = null,
     val leading: OptionLeadingVisual? = null,
+    val contentDescription: String? = null,
 )
 
 private const val FAN_OFF = 0
@@ -145,7 +149,14 @@ private fun Modifier.dialogCard(background: Color) = this
     .pointerInput(Unit) { detectTapGestures { } }
 
 private const val OPTION_ROW_HEIGHT = 46
-private const val OPTIONS_MAX_HEIGHT = 320
+private const val OPTIONS_MAX_HEIGHT = 340
+
+/** Snaps the fan slider between 0 % (Off) and the 20 % stall floor. */
+internal fun snapFanSliderPercent(percent: Int): Int = when {
+    percent < 10 -> 0
+    percent < 20 -> 20
+    else -> percent.coerceAtMost(100)
+}
 
 /**
  * Standard modal option dialog frame:
@@ -167,6 +178,7 @@ fun PanelOptionDialogFrame(
     subtitle: String? = null,
     /** False for options that act at once (take a screenshot): no radio column, no selected row. */
     showRadio: Boolean = true,
+    rowHeight: Int = OPTION_ROW_HEIGHT,
 ) {
     val palette = LocalPanelPalette.current
     val style = LocalPanelStyle.current
@@ -221,8 +233,8 @@ fun PanelOptionDialogFrame(
 
             if (options.isNotEmpty()) {
                 // Opens with the row in use in the middle.
-                val rowsAbove = (OPTION_ROW_HEIGHT.tdp + 1.dp) * startIndex
-                val roomAbove = (OPTIONS_MAX_HEIGHT.tdp - OPTION_ROW_HEIGHT.tdp) / 2
+                val rowsAbove = (rowHeight.tdp + 1.dp) * startIndex
+                val roomAbove = (OPTIONS_MAX_HEIGHT.tdp - rowHeight.tdp) / 2
                 val start = with(LocalDensity.current) { (rowsAbove - roomAbove).roundToPx() }
                 Column(
                     modifier = Modifier
@@ -239,6 +251,7 @@ fun PanelOptionDialogFrame(
                             option = option,
                             selected = showRadio && option.id == answer.shown,
                             showRadio = showRadio,
+                            rowHeight = rowHeight,
                             onClick = { answer.give(option.id); onSelect(option.id) },
                         )
                     }
@@ -278,6 +291,7 @@ private fun PanelOptionRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     showRadio: Boolean = true,
+    rowHeight: Int = OPTION_ROW_HEIGHT,
 ) {
     val palette = LocalPanelPalette.current
     val style = LocalPanelStyle.current
@@ -286,8 +300,11 @@ private fun PanelOptionRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = OPTION_ROW_HEIGHT.tdp)
-            .semantics { this.selected = selected }
+            .heightIn(min = rowHeight.tdp)
+            .semantics {
+                this.selected = selected
+                option.contentDescription?.let { this.contentDescription = it }
+            }
             .panelClick(role = if (showRadio) Role.RadioButton else Role.Button, onClick = onClick)
             .padding(horizontal = 20.tdp, vertical = verticalPad),
         verticalAlignment = Alignment.CenterVertically,
@@ -395,8 +412,9 @@ fun PanelDialogHost(
     when (dialog) {
         PanelDialog.PerformanceMode -> {
             val list = state.performanceOptions.ifEmpty { PowerPanelContract.STOCK_PERFORMANCE_OPTIONS }
-            val options = remember(list) {
-                list.map { opt ->
+            val general = state.gameScope?.generalMode
+            val options = remember(list, general) {
+                (listOfNotNull(general) + list).map { opt ->
                     PanelDialogOption(
                         id = opt.id,
                         title = opt.label,
@@ -406,9 +424,9 @@ fun PanelDialogHost(
             }
             PanelOptionDialogFrame(
                 title = LocalPanelStyle.current.pick(str(R.string.performance_mode), str(R.string.performance)),
-                subtitle = state.performanceScopeNote ?: THORS_OWN_MODES.takeIf { list.all { it.thorsOwn } },
+                subtitle = state.gameScope?.let { str(R.string.this_game) } ?: THORS_OWN_MODES.takeIf { list.all { it.thorsOwn } },
                 options = options,
-                selectedId = state.performanceMode,
+                selectedId = if (state.gameScope?.modeUsesGlobal == true && general != null) PanelGameScope.GENERAL else state.performanceMode,
                 onSelect = { id ->
                     callbacks.onSelectPerformanceMode(id)
                     scheduleDismiss(300L)
@@ -422,18 +440,32 @@ fun PanelDialogHost(
             val palette = LocalPanelPalette.current
             val fanList = state.fanOptions.ifEmpty { PowerPanelContract.STOCK_FAN_OPTIONS }
             val isStockFan = fanList.all { it.thorsOwn }
-            val minFanSpeed = if (isStockFan) 35 else 20
+            val allowOff = state.performanceMode != 2
+            val minFanSpeed = when {
+                isStockFan -> 35
+                allowOff -> 0
+                else -> 20
+            }
             val currentFanSpeed by remember(sliders, state.customFanSpeed) {
                 derivedStateOf { sliders?.value?.customFanSpeed ?: state.customFanSpeed }
             }
-            var localFanMode by remember(state.fanMode) { mutableIntStateOf(state.fanMode) }
-            val shownFanMode by rememberUpdatedState(localFanMode)
-            var localFanSpeed by remember(currentFanSpeed, minFanSpeed) {
-                mutableIntStateOf(currentFanSpeed.coerceIn(minFanSpeed, 100))
+            val general = state.gameScope?.generalFan
+            val effectiveFanMode = if (state.gameScope?.fanUsesGlobal == true && general != null) PanelGameScope.GENERAL else state.fanMode
+            var localFanMode by remember(effectiveFanMode) { mutableIntStateOf(effectiveFanMode) }
+            var ignoreSliderUntilLift by remember { mutableStateOf(false) }
+            var sliderDragging by remember { mutableStateOf(false) }
+            LaunchedEffect(effectiveFanMode) {
+                if (sliderDragging) ignoreSliderUntilLift = true
             }
-            val options = remember(state.performanceMode, fanList) {
-                // Max (id 2, stock and host alike) never lets the fan turn off.
-                fanList.filter { it.id != FAN_OFF || state.performanceMode != 2 }.map { opt ->
+            val initialSpeed = if (!isStockFan && localFanMode == FAN_OFF) 0 else currentFanSpeed.coerceIn(if (isStockFan) 35 else 20, 100)
+            var localFanSpeed by remember(initialSpeed, localFanMode) {
+                mutableIntStateOf(initialSpeed)
+            }
+            // Keep the row list stable while the dialog is open so dragging the slider never shifts rows.
+            val openFanList = remember { fanList }
+            val options = remember(state.performanceMode, openFanList, general, isStockFan) {
+                // Max (id 2, stock and host alike) never lets the fan turn off. Host Off lives at 0 % on the slider.
+                (listOfNotNull(general) + openFanList.filter { it.id != FAN_OFF || (isStockFan && allowOff) }).map { opt ->
                     PanelDialogOption(
                         opt.id,
                         opt.label,
@@ -447,13 +479,16 @@ fun PanelDialogHost(
                 state.fanCurveActive -> str(R.string.custom_curve)
                 isStockFan -> THORS_OWN_MODES
                 else -> null
-            }
+            }.let { listOfNotNull(state.gameScope?.let { str(R.string.this_game) }, it).joinToString(" · ").ifEmpty { null } }
+            val sliderActive = !state.fanCurveActive && (localFanMode == 6 || (!isStockFan && localFanMode == FAN_OFF))
+            val showSlider = !isStockFan || localFanMode == 6
             PanelOptionDialogFrame(
                 title = LocalPanelStyle.current.pick(str(R.string.fan_control), str(R.string.fan)),
                 subtitle = fanSubtitle,
                 options = options,
                 selectedId = if (state.fanCurveActive && localFanMode == 6) -1 else localFanMode,
                 onSelect = { id ->
+                    if (sliderDragging) ignoreSliderUntilLift = true
                     localFanMode = id
                     callbacks.onSelectFanMode(id)
                     if (id != 6) {
@@ -464,7 +499,8 @@ fun PanelDialogHost(
                 },
                 onDismiss = callbacks.onDismissDialog,
                 modifier = modifier,
-                footer = if (localFanMode == 6) {
+                rowHeight = if (options.size >= 7) 42 else OPTION_ROW_HEIGHT,
+                footer = if (showSlider) {
                     {
                         Row(
                             modifier = Modifier
@@ -478,14 +514,25 @@ fun PanelDialogHost(
                                 // Another mode, picked here or by a shortcut, takes the slider away from under a finger. It then
                                 // saves its speed, which would bring this mode back.
                                 onValueChange = { speed, temp ->
-                                    if (localFanMode == 6 && shownFanMode == 6) {
+                                    if (ignoreSliderUntilLift) {
+                                        if (!temp) {
+                                            ignoreSliderUntilLift = false
+                                            sliderDragging = false
+                                        }
+                                    } else {
+                                        sliderDragging = temp
+                                        val nextMode = if (!isStockFan && speed <= 0) FAN_OFF else 6
+                                        localFanMode = nextMode
                                         localFanSpeed = speed
+                                        autoDismissJob?.cancel()
                                         callbacks.onCustomFanSpeedChange(speed, temp)
                                     }
                                 },
                                 icon = PanelIcons.fanCustomProgress,
+                                isFillDimmed = !sliderActive,
                                 minValue = minFanSpeed,
                                 maxValue = 100,
+                                snap = if (!isStockFan && allowOff) ::snapFanSliderPercent else { v -> v },
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight(),
@@ -493,7 +540,7 @@ fun PanelDialogHost(
                             Spacer(modifier = Modifier.width(8.tdp))
                             Text(
                                 text = percent(localFanSpeed),
-                                color = palette.primary,
+                                color = if (sliderActive) palette.primary else palette.secondary,
                                 fontSize = 13.tsp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.End,
@@ -642,13 +689,37 @@ fun PanelDialogHost(
             )
         }
 
+        PanelDialog.Minimize -> {
+            val options = remember {
+                MinimizeTarget.entries.map { target ->
+                    val icon = when (target) {
+                        MinimizeTarget.TOP -> PanelIcons.displayTopOnly
+                        MinimizeTarget.BOTTOM -> PanelIcons.displayBottomOnly
+                        MinimizeTarget.BOTH -> PanelIcons.displayDual
+                    }
+                    PanelDialogOption(target.ordinal, target.screenLabel, leading = OptionLeadingVisual.Icon(icon))
+                }
+            }
+            PanelOptionDialogFrame(
+                title = str(R.string.minimize),
+                options = options,
+                selectedId = state.minimizeTarget.ordinal,
+                onSelect = { id ->
+                    callbacks.onSelectMinimizeTarget(MinimizeTarget.entries[id])
+                    scheduleDismiss(300L)
+                },
+                onDismiss = callbacks.onDismissDialog,
+                modifier = modifier,
+            )
+        }
+
         PanelDialog.Screenshot -> {
             // Each choice takes the screenshot at once. The default target lives in the app (Capture > Screenshots).
             val options = remember {
                 listOf(
-                    PanelDialogOption(0, str(R.string.capture_top_screen), leading = OptionLeadingVisual.Icon(PanelIcons.displayTopOnly)),
-                    PanelDialogOption(1, str(R.string.capture_bottom_screen), leading = OptionLeadingVisual.Icon(PanelIcons.displayBottomOnly)),
-                    PanelDialogOption(2, str(R.string.capture_both_screens), leading = OptionLeadingVisual.Icon(PanelIcons.displayDual)),
+                    PanelDialogOption(0, PanelStyle.titleCase(str(R.string.top_screen)), leading = OptionLeadingVisual.Icon(PanelIcons.displayTopOnly), contentDescription = str(R.string.capture_top_screen)),
+                    PanelDialogOption(1, PanelStyle.titleCase(str(R.string.bottom_screen)), leading = OptionLeadingVisual.Icon(PanelIcons.displayBottomOnly), contentDescription = str(R.string.capture_bottom_screen)),
+                    PanelDialogOption(2, PanelStyle.titleCase(str(R.string.both_screens)), leading = OptionLeadingVisual.Icon(PanelIcons.displayDual), contentDescription = str(R.string.capture_both_screens)),
                 )
             }
             PanelOptionDialogFrame(
@@ -679,9 +750,9 @@ fun PanelDialogHost(
                     emptyList()
                 } else {
                     listOf(
-                        PanelDialogOption(0, str(R.string.record_top_screen), leading = OptionLeadingVisual.Icon(PanelIcons.displayTopOnly)),
-                        PanelDialogOption(1, str(R.string.record_bottom_screen), leading = OptionLeadingVisual.Icon(PanelIcons.displayBottomOnly)),
-                        PanelDialogOption(2, str(R.string.record_both_screens), leading = OptionLeadingVisual.Icon(PanelIcons.displayDual)),
+                        PanelDialogOption(0, PanelStyle.titleCase(str(R.string.top_screen)), leading = OptionLeadingVisual.Icon(PanelIcons.displayTopOnly), contentDescription = str(R.string.record_top_screen)),
+                        PanelDialogOption(1, PanelStyle.titleCase(str(R.string.bottom_screen)), leading = OptionLeadingVisual.Icon(PanelIcons.displayBottomOnly), contentDescription = str(R.string.record_bottom_screen)),
+                        PanelDialogOption(2, PanelStyle.titleCase(str(R.string.both_screens)), leading = OptionLeadingVisual.Icon(PanelIcons.displayDual), contentDescription = str(R.string.record_both_screens)),
                     )
                 }
             }

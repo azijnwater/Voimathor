@@ -1,5 +1,7 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.core.HardwareGate
+import fi.voima.thor.core.Feature
 import fi.voima.thor.core.Conflict
 import android.app.AlarmManager
 import android.app.PendingIntent
@@ -23,6 +25,8 @@ import android.provider.Settings
 import android.util.Log
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.settings.VoimaSettings
+import fi.voima.thor.panel.controls.ControllerStyle
+import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.root.WatchdogPolicy
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.power.auto.AutoIo
@@ -37,6 +41,7 @@ import fi.voima.thor.power.device.FanPlans
 import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.PowerPlans
 import fi.voima.thor.power.device.RealSysFs
+import fi.voima.thor.power.engine.OtherGpuApp
 import fi.voima.thor.power.engine.CheckAlarm
 import fi.voima.thor.power.engine.ExecutorLoop
 import fi.voima.thor.power.engine.HelperPort
@@ -46,6 +51,7 @@ import fi.voima.thor.power.engine.WakeLock
 import fi.voima.thor.power.games.AndroidAppFacts
 import fi.voima.thor.power.games.Banner
 import fi.voima.thor.power.games.ForegroundDetector
+import fi.voima.thor.power.games.RateHoldCleanup
 import fi.voima.thor.power.games.ShellTopScreen
 import fi.voima.thor.power.games.UsageStatsEvents
 import fi.voima.thor.core.helper.HelperClient
@@ -67,6 +73,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -84,7 +91,7 @@ class RecordingAutoIo(private val io: AutoIo) : AutoIo by io {
     fun fps(pkg: String?): Double? = last?.takeIf { it.first == pkg }?.second
 
     override fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean, overlay: String?, gpuSweep: Boolean): FrameRead? =
-        io.frames(pkg, targetFps, refreshHz, probe, overlay, gpuSweep).also { last = it?.let { r -> pkg to (r.overlay?.fps ?: r.window.fps) } }
+        io.frames(pkg, targetFps, refreshHz, probe, overlay, gpuSweep).also { last = it?.let { r -> pkg to (r.overlay ?: r.window).shownFps } }
 
     override fun framesStop() {
         last = null
@@ -104,7 +111,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     private data class BatterySticky(val percent: Int?, val voltageMv: Int?, val plugged: Boolean, val tempC: Double?)
 
     @Volatile private var cachedBattery: BatterySticky? = null
-    @Volatile private var cachedThermalStatus: Int = runCatching { pm.currentThermalStatus }.getOrDefault(0)
+    @Volatile private var cachedThermalStatus: Int? = null
     private val vendorFanModeFlow = MutableStateFlow<Int?>(null)
     private val screenOnFlow = MutableStateFlow(false)
     @Volatile private var cachedPerfMode: Int? = null
@@ -124,12 +131,11 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
 
     private val sampler = Sampler(
         paths = { SamplePaths.resolve(RealSysFs) },
-        helper = { paths ->
-            readViaDaemon(paths) ?: if (helperStatus.value is HelperStatus.Up) client.read(paths).getOrNull() else null
-        },
+        helper = ::readBatch,
         direct = ::readDirect,
         battery = ::battery,
-        thermal = { cachedThermalStatus },
+        // Stored only once the listener is there: it isn't while power is blocked.
+        thermal = { cachedThermalStatus ?: runCatching { pm.currentThermalStatus }.getOrDefault(0) },
         fps = { autoIo.fps(foreground()).takeIf { autoRunning() } },
         now = elapsed,
         docked = ::docked,
@@ -140,6 +146,8 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         batteryThermal = ::batteryThermal,
         nativeThermal = ::samplePowerThermalNative,
     )
+
+    private fun fanInEffect() = core.state.value.fanInEffect
 
     /** A public presentation display other than the Thor's two built-in screens: an external monitor or TV. */
     private fun docked(): Boolean {
@@ -167,10 +175,16 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         log = { Log.i(FAN_TAG, it) },
         guardLock = guardLock,
         alarm = fanAlarm,
+        vendorLayout = { system(ThorSystemControls.KEY_TEMP_ABXY_LAYOUT_MODE)?.trim()?.toIntOrNull().let { ControllerStyle.fromModeValue(it ?: ControllerStyle.ODIN.modeValue) } },
+        boot = { Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, 0) },
+        otherGpuApp = { runCatching { app.packageManager.getPackageInfo(OtherGpuApp.PACKAGE, 0) }.isSuccess },
     )
     private val sampleTimer = SampleTimer(loop, sampler, engineTicking = { engine.ticking.value }, periodMs = SAMPLE_MS)
     private val autoMemory = AutoMemory(PrefsMemoryStorage(app))
-    private val auto = AutoRunner(EngineHost(engine), autoIo, { store.value }, screenRate.settings, screenRate.display, autoMemory, elapsed)
+    private val auto = AutoRunner(
+        EngineHost(engine), autoIo, { store.value }, screenRate.settings, screenRate.display, autoMemory, elapsed,
+        screenHzReader = screenRate::hz,
+    )
 
     private val facts = AndroidAppFacts(app)
     private val detector = ForegroundDetector(UsageStatsEvents(app), ShellTopScreen(::rootShell), facts, System::currentTimeMillis)
@@ -181,12 +195,9 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         private set
     private val tables = MutableStateFlow<Tables?>(null)
 
-    private val deviceFs = HelperFirstFs(
-        helper = { path -> if (helperStatus.value is HelperStatus.Up) client.read(listOf(path)).getOrNull()?.firstOrNull() else null },
-        direct = RealSysFs,
-    )
+    private val deviceFs = HelperFirstFs(::readBatch, RealSysFs)
     private val deviceFacts = AndroidDeviceFacts(app, deviceFs) { RootClient.shared.available() }
-    private val deviceReader = DeviceReader(deviceFs, deviceFacts, { store.value }, { tables.value }, { store.writesBaselineKb })
+    private val deviceReader = DeviceReader(deviceFs, deviceFacts, ::fanInEffect, { tables.value }, { store.writesBaselineKb })
 
     private val _banners = MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -217,10 +228,13 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         foreground = { game.value }
         engine.addTickListener { detect() }
         engine.addStopListener { forgetGame() }
+        scope.launch {
+            engine.gpuTaker.drop(1).collect { PanelEvents.record("GPU", it?.let { t -> "left to DroidDeck (${t.name.lowercase()})" } ?: "Voimathor's again") }
+        }
         auto.attach()
         core = PowerCore(
             store, EngineControlOf(engine), env, helperStatus, auto.status, game, tables, sampler.live, scope, ::firstStart,
-            reads = deviceFacts,
+            reads = deviceFacts, autoLog = auto.log,
         )
         scope.launch {
             systemIntFlow(FanPlans.KEY_MODE).collect {
@@ -236,6 +250,16 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         scope.launch {
             core.state.map { it.modeInEffect }.distinctUntilChanged().drop(1).collect {
                 PanelEvents.record("Power", "mode in effect: ${PowerDiagnostics.modeName(it)}")
+            }
+        }
+        val rateCleanup = RateHoldCleanup(
+            marked = { store.rateHeld },
+            clear = { store.rateHeld = false },
+            release = { client.releaseScreenHz().isSuccess },
+        )
+        scope.launch(Dispatchers.IO) {
+            helperStatus.collectLatest { status ->
+                if (status is HelperStatus.Up) rateCleanup.runUntilClear()
             }
         }
     }
@@ -263,7 +287,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
      */
     fun start(): Boolean {
         val ok = core.start()
-        if (VoimaSettings.get(app).value.onboardingDone && !Thor.isLite()) enableTile()
+        if (VoimaSettings.get(app).value.onboardingDone && Thor.has(Feature.POWER)) enableTile()
         main.post { surfaces(ok) }
         return ok
     }
@@ -437,6 +461,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     private fun detect() {
         val before = game.value
         val after = detector.tick()
+        engine.setGameShown(detector.shown)
         gameOpen = if (after != null) true else if (detector.topKnown) false else null
         if (after == before) return
         game.value = after
@@ -482,6 +507,10 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         return batch.map { it.orEmpty() }
     }
 
+    /** Batch read via the native daemon first, falling back to the root helper when the daemon is unavailable. */
+    private fun readBatch(paths: List<String>): List<String>? =
+        readViaDaemon(paths) ?: if (helperStatus.value is HelperStatus.Up) client.read(paths).getOrNull() else null
+
     /** Background in-game core sample via the native C++ daemon's binary `SAMPLE_POWER` op. */
     private fun samplePowerNative(p: SamplePaths): NativeCoreReading? {
         val daemon = PanelRuntime.daemonIfConnected() ?: return null
@@ -491,7 +520,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
             gpuZonePaths = p.gpuZones,
             battZonePaths = p.batteryZones,
             skinZonePaths = p.skinZones,
-            fanDutyPath = FanNodes.DUTY,
+            fanDutyPath = FanNodes.DUTY.takeIf { HardwareGate.mayRead(it) }.orEmpty(),
             readProcStat = true,
         ) ?: return null
         val stat = if (res.cores.isEmpty()) {
@@ -535,7 +564,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     /** Without the helper: direct reads, then one root call for the root-only GPU and fan nodes that failed. */
     private fun readDirect(paths: List<String>): List<String> {
         val texts = paths.map { RealSysFs.read(it) }.toMutableList()
-        val missing = paths.indices.filter { i -> texts[i] == null && rootOnly(paths[i]) }
+        val missing = paths.indices.filter { i -> texts[i] == null && rootOnly(paths[i]) && HardwareGate.mayRead(paths[i]) }
         val command = "for f in ${missing.joinToString(" ") { RootClient.quote(paths[it]) }}; do echo \"$(cat \$f 2>/dev/null)\"; done | tr '\\n' '|'"
         if (missing.isNotEmpty() && command.length <= ROOT_COMMAND_MAX) {
             val out = RootClient.shared.run(command)?.split('|')
@@ -560,8 +589,11 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     private fun batterySticky(): BatterySticky? =
         cachedBattery ?: app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::parseBatteryIntent)
 
-    private fun batteryThermal(): BatteryThermal? =
-        batterySticky()?.let { BatteryThermal(plugged = it.plugged, tempC = it.tempC) }
+    private fun batteryThermal(): BatteryThermal? {
+        // Refresh thermal status directly during screen-off checks so a missed listener callback in Doze can't leave a stale SEVERE/CRITICAL reading.
+        runCatching { cachedThermalStatus = pm.currentThermalStatus }
+        return batterySticky()?.let { BatteryThermal(plugged = it.plugged, tempC = it.tempC) }
+    }
 
     private fun battery(): BatteryNow? {
         val info = batterySticky() ?: return null

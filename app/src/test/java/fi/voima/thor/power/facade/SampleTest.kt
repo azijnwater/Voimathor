@@ -138,6 +138,31 @@ class SampleTest {
         assertNull("direct power with an unreadable USB node", sampler.read().wholeDrawW)
     }
 
+    @Test fun onAWeakChargerTheDrawShownHasBothParts() {
+        fs.files[UsbInput.CURRENT] = "1200000"
+        fs.files[UsbInput.VOLTAGE] = "5000000"
+        val sampler = Sampler(
+            paths = { paths },
+            helper = { p -> p.map { fs.read(it).orEmpty() } },
+            direct = { p -> p.map { "" } },
+            battery = { BatteryNow(80, -800_000, 4_000, plugged = true) },
+            thermal = { 0 },
+            fps = { null },
+            now = { 0L },
+            freshMs = 0,
+        )
+        val fan = sampler.read()
+        assertEquals("6 W from USB and 3.2 W from the battery", 9.2, sampler.sample.value.watts!!, 1e-9)
+        assertFalse(sampler.sample.value.charging)
+        assertEquals("the fan gets what it got before", 3.2, fan.drawW!!, 1e-9)
+        assertTrue("and knows that it is a part", fan.drawIsPart)
+        fs.files.remove(UsbInput.CURRENT)
+        val unread = sampler.read()
+        assertNull("the battery's part alone isn't the draw", sampler.sample.value.watts)
+        assertEquals(3.2, unread.drawW!!, 1e-9)
+        assertTrue(unread.drawIsPart)
+    }
+
     @Test fun samplerReadsThroughTheHelperOncePerSecondAndFallsBack() {
         var now = 0L
         val requests = mutableListOf<String>()
@@ -354,9 +379,36 @@ class SampleTest {
         fs.files["/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"] = "-15 %"
         val s = paths.parse(paths.paths.map { fs.read(it).orEmpty() })
         assertEquals(72, s.cpuC)
+        assertNull(s.aynCpuC)
+        assertEquals(72, s.shownCpuC)
         assertNull(s.gpuC)
         assertNull(s.gpuBusy)
         assertEquals(Int.MAX_VALUE, SamplePaths.parseLeadingInt("999999999999999"))
+    }
+
+    @Test fun parseExtractsAynZone48WhileKeepingHottestCoreForGuards() {
+        val with48 = paths.copy(
+            cpuZones = listOf(
+                "/sys/class/thermal/thermal_zone0/temp",
+                "/sys/class/thermal/thermal_zone48/temp",
+                "/sys/class/thermal/thermal_zone1/temp",
+            ),
+        )
+        fs.files["/sys/class/thermal/thermal_zone0/temp"] = "81000"
+        fs.files["/sys/class/thermal/thermal_zone48/temp"] = "79000"
+        fs.files["/sys/class/thermal/thermal_zone1/temp"] = "87000"
+
+        val ui = with48.parse(with48.paths.map { fs.read(it).orEmpty() })
+        assertEquals(87, ui.cpuC)
+        assertEquals(79, ui.aynCpuC)
+        assertEquals(79, ui.shownCpuC)
+        assertEquals(87, ui.readings().cpuC)
+
+        val core = with48.parseCore(with48.corePaths.map { fs.read(it).orEmpty() })
+        assertEquals(87, core.cpuC)
+        assertEquals(79, core.aynCpuC)
+        assertEquals(79, core.shownCpuC)
+        assertEquals(87, core.readings().cpuC)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

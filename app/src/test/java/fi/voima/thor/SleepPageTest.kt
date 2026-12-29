@@ -186,14 +186,6 @@ class SleepPageTest {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class SleepPageCopyTest {
-    @Test fun syncSaysWhatIsMissing() {
-        val missing = fi.voima.thor.sleep.AppStatus(installed = false, version = null, state = null, usable = false)
-        val old = fi.voima.thor.sleep.AppStatus(installed = true, version = "3.10", state = null, usable = true)
-        assertEquals("Needs BasicSync 3.19 or newer, which is not installed.", fi.voima.thor.ui.sleep.syncNeeds(missing, on = false))
-        assertEquals("Turn on BasicSync above first.", fi.voima.thor.ui.sleep.syncNeeds(old, on = false))
-        assertEquals("Needs BasicSync 3.19 or newer; version 3.10 is installed.", fi.voima.thor.ui.sleep.syncNeeds(old, on = true))
-    }
-
     @Test fun foldedActivityShowsItsFirstStepAndTheRestOnPress() {
         assertEquals("Screen off", fi.voima.thor.ui.sleep.activityPreview(listOf("Screen off")))
         assertEquals("Screen off\n2 more. Press to show all.", fi.voima.thor.ui.sleep.activityPreview(listOf("Screen off", "Wi-Fi off", "Asleep")))

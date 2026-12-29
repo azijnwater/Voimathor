@@ -33,6 +33,14 @@ val settingsFormat = 1
 // only on the Base, Pro and Max. The APK carries which one it is as meta-data, so a finished APK can be checked.
 val lite: Boolean = providers.gradleProperty("voimathor.lite").getOrElse("false").toBooleanStrict()
 
+// The Retroid Pocket Duo test: -Pvoimathor.duo=true makes a small app of its own from src/duo, with its own id, name and
+// manifest and without permissions, native code, services or the updater. It borrows only the panel's drawing from the
+// app. Every other build leaves src/duo out.
+val duo: Boolean = providers.gradleProperty("voimathor.duo").getOrElse("false").toBooleanStrict()
+// The Retroid Pocket Duo test build: Voimathor itself, for that device only. (voimathor.duo is the old logging app.)
+val retroid = providers.gradleProperty("voimathor.retroid").orNull == "true"
+require(listOf(duo, lite, retroid).count { it } <= 1) { "voimathor.duo, voimathor.lite and voimathor.retroid are different builds" }
+
 // The GitHub API the updater asks. A local test server for the updater sets it to an http:// address; then that one
 // host may be reached without TLS. Normal builds keep api.github.com and no cleartext.
 val updateApi: String = providers.gradleProperty("voimathor.updateApi").getOrElse("https://api.github.com").trimEnd('/')
@@ -51,7 +59,14 @@ android {
     compileSdk = 35
     ndkVersion = "28.2.13676358"
 
-    externalNativeBuild {
+    if (duo) {
+        sourceSets["main"].apply {
+            manifest.srcFile("src/duo/AndroidManifest.xml")
+            java.srcDir("src/duo/java")
+            res.srcDir("src/duo/res")
+        }
+        sourceSets["test"].java.srcDir("src/testDuo/java")
+    } else externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
@@ -59,19 +74,20 @@ android {
     }
 
     defaultConfig {
-        applicationId = "fi.voima.thor"
+        applicationId = if (duo) "fi.voima.duo" else "fi.voima.thor"
         // Thor-only: Android 13 (API 33).
         minSdk = 33
         targetSdk = 35
-        versionCode = voimaVersionCode
-        versionName = voimaVersion
+        versionCode = if (duo) 4 else voimaVersionCode
+        versionName = if (duo) "0.4" else voimaVersion
         ndk { abiFilters += "arm64-v8a" }
         buildConfigField("String", "UPDATE_REPO", "\"azijnwater/Voimathor\"")
         buildConfigField("String", "UPDATE_API", "\"$updateApi\"")
         buildConfigField("int", "SETTINGS_FORMAT", "$settingsFormat")
         manifestPlaceholders["settingsFormat"] = settingsFormat
         buildConfigField("boolean", "THOR_LITE", "$lite")
-        manifestPlaceholders["builtFor"] = if (lite) "LITE" else "THOR"
+        buildConfigField("boolean", "RETROID_DUO", "$retroid")
+        manifestPlaceholders["builtFor"] = if (retroid) "DUO" else if (lite) "LITE" else "THOR"
     }
 
     // Keep in sync with res/xml/locales_config.xml and AppLanguage in Words.kt;
@@ -96,8 +112,16 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), if (duo) "proguard-duo.pro" else "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("voimathor")
+        }
+        // Thor Lite release build as its own build type so a full release builds regular + Lite in one parallel run
+        // without clobbering release intermediates. -Pvoimathor.lite=true on release still works for ad-hoc builds.
+        create("releaseLite") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            buildConfigField("boolean", "THOR_LITE", "true")
+            manifestPlaceholders["builtFor"] = "LITE"
         }
     }
     // Release lint takes minutes on a small build machine; debug builds are what gets tested.
@@ -142,6 +166,7 @@ android {
                             "fi/voima/thor/KeyboardRenderTest.class",
                             "fi/voima/thor/ScreenshotTest.class",
                             "fi/voima/thor/power/overlay/OverlayShotsTest.class",
+                            "fi/voima/thor/recents/RecentsRenderTest.class",
                         )
                     }
                     if (voimaIcons == null) it.exclude("fi/voima/thor/IconRenderTest.class")
@@ -200,6 +225,7 @@ kotlin {
 }
 
 dependencies {
+    compileOnly(project(":hidden-stubs"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.savedstate.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

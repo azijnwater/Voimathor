@@ -125,7 +125,20 @@ data class DaemonDiagnostics(
     val stockPid: Int,
     val suppressionActive: Boolean,
     val interactive: Boolean,
+    /** Null from a daemon of an older version. */
+    val stockReturns: StockReturns? = null,
 )
+
+/** How often the stock panel came back since the daemon started, and [secondsAgo] and how the last time was. */
+data class StockReturns(val count: Int, val secondsAgo: Int, val last: StockReturn?)
+
+/** The daemon's own numbers, from 1. */
+enum class StockReturn(val text: String) {
+    NEW_PROCESS("a new process: Android, an update or another app started it"),
+    RUNS_AGAIN("the same process, woken by something else"),
+    NO_PROCESS("its process was gone"),
+    SERVICE_STARTED("its service was started, seen after a wake or unlock"),
+}
 
 data class NativeCoreStat(
     val cpuId: Int,

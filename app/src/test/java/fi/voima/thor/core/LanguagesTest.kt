@@ -82,7 +82,8 @@ class LanguagesTest {
     /** One text for every number is right in English at best: Russian has three forms. */
     @Test fun whatCountsHasPluralForms() {
         val counts = Regex("""%\d\$[sd] (apps?|background|buttons?|days|games?|more|pages?|profiles?|setups?|sleeps?|tiles? on|times)\b|^1 (app|game|page|saved)\b""")
-        assertEquals(emptyList<String>(), english.strings.filter { counts.containsMatchIn(it.value) }.keys.toList())
+        // x_buttons is a layout name ("Xbox buttons"), not a count.
+        assertEquals(emptyList<String>(), english.strings.filter { counts.containsMatchIn(it.value) && it.key != "x_buttons" }.keys.toList())
     }
 
     /** A text with a space at its end is stuck to another one, in an order that suits English only. */

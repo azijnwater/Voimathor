@@ -1,5 +1,6 @@
 package fi.voima.thor.power.helper
 
+import fi.voima.thor.core.HardwareGate
 import fi.voima.thor.power.device.FrameGenMath
 import fi.voima.thor.power.device.GpuPeriodicity
 import fi.voima.thor.power.device.Latency
@@ -410,7 +411,7 @@ class TracefsGpuProbe(
     }.getOrNull()
 
     private fun writeText(file: File, value: String): Boolean {
-        if (!file.exists()) return false
+        if (!HardwareGate.mayWrite(file.path) || !file.exists()) return false
         return runCatching {
             // Linux tracefs parsers (trace_clock, filter, enable, tracing_on) require a trailing newline;
             // empty string truncates the trace buffer.

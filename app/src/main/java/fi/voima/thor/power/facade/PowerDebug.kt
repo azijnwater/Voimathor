@@ -43,6 +43,7 @@ object PowerDebug {
             "game=${st.game}",
             "target=${Banner.shareName(st.frameTarget.running)}(${st.frameTarget.fps}@${st.frameTarget.screenHz})",
             "gpuLevel=${a?.gpuLevel}",
+            "gpuTaker=${st.gpuTaker}",
             "parked=${a?.parked ?: false}",
             "fan=${s.fanMode?.name ?: "UNMANAGED"}",
             "duty=${st.fanPercent?.let { "$it%" }}",

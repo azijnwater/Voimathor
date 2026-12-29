@@ -1,5 +1,53 @@
 [
   {
+    "version": "1.5.3",
+    "nightly": true,
+    "New": [
+      {"text": "New Recent apps: open, swap, minimize and close apps by button or touch.", "open": "shortcuts"},
+      {"text": "Swipe up or press Recents for Voimathor's recent apps, even with Focus locked."},
+      {"text": "Gyro aiming maps moving the Thor to the right stick per game.", "open": "power"},
+      {"text": "Test gyro is a 45-second archery game with points and a best score.", "open": "power"},
+      {"text": "Play the archery game straight from Home, with your best score shown."},
+      {"text": "Stick lights can follow screen colors in Auto or two Custom spots.", "open": "lights"},
+      {"text": "Type a hex color for the stick lights, such as #FF5A00.", "open": "lights"},
+      {"text": "Equalizer under Better speakers with four presets, plus a song to hear the difference.", "open": "system"},
+      {"text": "Color strength for both screens, if the colors look too strong.", "open": "system"},
+      {"text": "Give any app its own Xbox or Nintendo buttons under Power > Games.", "open": "power"},
+      {"text": "New Minimize tile and shortcuts, plus Quick Settings and Clear All Tasks shortcuts.", "open": "shortcuts"},
+      {"text": "Shortcuts can leave Home and other buttons to apps such as Homie.", "open": "shortcuts"},
+      {"text": "Keyboard adds clipboard paste, emoji with skin tones, and QWERTZ and AZERTY layouts."}
+    ],
+    "Changes": [
+      {"text": "The panel comes back when the bottom screen turns on if it was open."},
+      {"text": "Better speakers sounds fuller and louder, also in games.", "open": "system"},
+      {"text": "Button and setup sounds are 6 dB louder and no longer overlap."},
+      {"text": "In-game mode, fan and FPS changes save to the game with per-game settings on.", "open": "power"},
+      {"text": "The panel's Fan menu puts Off at 0% and trims clutter.", "open": "power"},
+      {"text": "Performance Mode hides Custom until you set custom limits or a profile.", "open": "power"},
+      {"text": "Sleep removes Syncthing, BasicSync and Key Mapper; Wireless Debugging returns on trusted Wi-Fi.", "open": "sleep"},
+      {"text": "The stick and D-pad move section by section and stop at row ends."},
+      {"text": "Bug reports break down Voimathor's storage folders; About credits and license updated to GPL 2.0.", "open": "system"}
+    ],
+    "Fixes": [
+      {"text": "Turning off the bottom screen no longer slows down games on the top screen."},
+      {"text": "Voimathor leaves the GPU alone while DroidDeck controls it.", "open": "power"},
+      {"text": "Notification access is no longer greyed out when music controls ask for it."},
+      {"text": "Auto gives games back their 60 fps and counts real frames with frame generation.", "open": "power"},
+      {"text": "The fan no longer blasts while sleeping on a charger when cool.", "open": "power"},
+      {"text": "Battery Saver from sleep no longer returns after charging or switches Android's theme.", "open": "sleep"},
+      {"text": "Better speakers pauses while audio streams over scrcpy or dualcpy.", "open": "system"},
+      {"text": "The Mute shortcut silences both screens and gives volume back, headphones included.", "open": "shortcuts"},
+      {"text": "Shortcuts with Back, Start, Select or holds work reliably without leaking to games.", "open": "shortcuts"},
+      {"text": "AYN's own panel stays away faster, and Command Panel and Thor Guard are detected."},
+      {"text": "Instant Replay's disk buffer enforces a hard size cap.", "open": "capture"},
+      {"text": "Focus Mode no longer changes AYN's Home and Back focus lock setting."},
+      {"text": "Close active app and Close game also remove the app from Recent apps.", "open": "shortcuts"},
+      {"text": "Typing on the bottom screen no longer hides the app; six keyboard bugs fixed."},
+      {"text": "Chip temperature, panel Fan tile, overlay readings and Reset now stay accurate.", "open": "power"},
+      {"text": "Small fixes for setup, game settings, fan curves, sleep history and private bug reports."}
+    ]
+  },
+  {
     "version": "1.5.2",
     "nightly": true,
     "New": [

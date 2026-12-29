@@ -15,6 +15,12 @@ class LookTest {
     private val red = Rgb(255, 0, 0)
     private val green = Rgb(0, 255, 0)
 
+    @Test fun aTypedColourHasSixDigitsOrThree() {
+        val orange = Rgb(0xFF, 0x55, 0x00)
+        listOf("#FF5500", "ff5500", " #f50 ", "F50").forEach { assertEquals(it, orange, Rgb.typed(it)) }
+        listOf("", "#", "F5", "FF55", "FF550", "FFFF5500", "##F50", "G50", "-50", "orange").forEach { assertNull(it, Rgb.typed(it)) }
+    }
+
     @Test fun rgbParsesBothFormsAndWritesUpperCase() {
         assertEquals(Rgb(0x3F, 0x6B, 0xFF), Rgb.parse("#ff3f6bff"))
         assertEquals(Rgb(0x3F, 0x6B, 0xFF), Rgb.parse("#3F6BFF"))

@@ -9,8 +9,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Adds type 2021 windows for the app from the root helper, which runs already, so that opening one doesn't wait for a
- * new [PanelWorkerMain]. It speaks the worker's [WorkerProtocol.TX_WINDOW_SESSION_TRANSACT] and nothing else.
+ * Adds type 2021 windows for the app and serves its recent apps screen from the root helper, which runs already, so that
+ * neither waits for a new [PanelWorkerMain]. It speaks the worker's [WorkerProtocol.TX_WINDOW_SESSION_TRANSACT] and
+ * [WorkerProtocol.TX_RECENT_TASKS] and nothing else.
  *
  * The helper also drives the fan. So this keeps no state, takes no lock and runs only on Binder's own threads: a call
  * that hangs in Android holds one of those and nothing the fan needs. Nothing may leave [onTransact] as an exception,
@@ -19,22 +20,25 @@ import java.util.concurrent.atomic.AtomicReference
 internal class HelperWindowRelay(
     private val appUid: Int,
     private val allowedCodes: Set<Int> = WindowSessionRelay.addCodes,
+    private val recentTasks: RecentTasks = RecentTasks.android,
 ) : Binder() {
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean = try {
-        if (code != WorkerProtocol.TX_WINDOW_SESSION_TRANSACT || getCallingUid() != appUid) {
+        if (code !in CODES || getCallingUid() != appUid) {
             false
         } else {
             data.enforceInterface(WorkerProtocol.DESCRIPTOR)
-            WindowSessionRelay.forward(data.readStrongBinder(), data.readInt(), data.readInt(), data, reply, allowedCodes)
+            if (code == WorkerProtocol.TX_RECENT_TASKS) recentTasks.serve(data, reply)
+            else WindowSessionRelay.forward(data.readStrongBinder(), data.readInt(), data.readInt(), data, reply, allowedCodes)
             true
         }
     } catch (t: Throwable) {
-        runCatching { Log.w(TAG, "Window call failed", t) }
+        runCatching { Log.w(TAG, "Call $code failed", t) }
         false
     }
 
     companion object {
         private const val TAG = "HelperWindowRelay"
+        private val CODES = setOf(WorkerProtocol.TX_WINDOW_SESSION_TRANSACT, WorkerProtocol.TX_RECENT_TASKS)
 
         /** Helper side. Returns at once: the system and the app are waited for on a thread of its own. */
         fun offer(appUid: Int) {
@@ -55,6 +59,7 @@ internal class HelperWindowRelay(
 internal object HelperRelay {
     private const val ANSWER_MS = 200L
     private val current = AtomicReference<IBinder?>(null)
+    @Volatile var onChange: (() -> Unit)? = null
 
     val live: IBinder? get() = current.get()?.takeIf { it.isBinderAlive }
 
@@ -73,10 +78,12 @@ internal object HelperRelay {
     /** A new helper replaces the one before it, whose death may only be heard later. */
     fun onReceived(binder: IBinder): Boolean {
         current.set(binder)
-        return runCatching { binder.linkToDeath({ drop(binder) }, 0) }.onFailure { drop(binder) }.isSuccess
+        val ok = runCatching { binder.linkToDeath({ drop(binder) }, 0) }.onFailure { drop(binder) }.isSuccess
+        if (ok) runCatching { onChange?.invoke() }
+        return ok
     }
 
     fun drop(binder: IBinder) {
-        current.compareAndSet(binder, null)
+        if (current.compareAndSet(binder, null)) runCatching { onChange?.invoke() }
     }
 }

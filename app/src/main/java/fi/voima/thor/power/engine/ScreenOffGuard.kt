@@ -12,11 +12,13 @@ import fi.voima.thor.power.store.FanPoint
 internal class ScreenOffGuard(private val now: () -> Long) {
     private var spinning = false
     private var warmAt: Long? = null
+    private var chipWarmStreak = 0
 
     /** A fan that turns when the screen goes off goes on until the readings are below the release point. */
     fun begin(spinning: Boolean) {
         this.spinning = spinning
         warmAt = null
+        chipWarmStreak = 0
     }
 
     /** [justOff]: the chip is still warm from use, and cools within seconds. */
@@ -25,9 +27,23 @@ internal class ScreenOffGuard(private val now: () -> Long) {
         val battery = driven?.batteryGuard ?: FanProfiles.BATTERY_GUARD
         val skin = driven?.skinGuard ?: FanProfiles.SKIN_GUARD
         val chip = if (r.plugged && !justOff) CHARGING_CHIP else emptyList()
+        val rawChipDuty = FanSpeed.guardCurve(chip, r.hotterC?.toDouble())
+        val chipDuty = if (rawChipDuty > 0) {
+            chipWarmStreak++
+            // A single background wake on the charger can briefly spike one CPU core past 65 °C while the Thor is cool.
+            // Require two consecutive warm checks unless already spinning or past CHARGING_CHIP_IMMEDIATE_C.
+            if (spinning || (r.hotterC ?: 0) >= CHARGING_CHIP_IMMEDIATE_C || chipWarmStreak >= CHARGING_CHIP_STREAK) {
+                rawChipDuty
+            } else {
+                0
+            }
+        } else {
+            chipWarmStreak = 0
+            0
+        }
         val batteryC = listOfNotNull(r.batteryC, r.batteryZoneC).filter { it.isFinite() }.maxOrNull()
         val fused = FanSpeed.fuse(
-            socDuty = FanSpeed.guardCurve(chip, r.hotterC?.toDouble()),
+            socDuty = chipDuty,
             batteryC = batteryC, skinC = r.skinC, rawSocC = r.hotterC, thermalStatus = r.thermalStatus,
             batteryGuard = battery, skinGuard = skin,
         ).percent
@@ -46,9 +62,11 @@ internal class ScreenOffGuard(private val now: () -> Long) {
     companion object {
         const val RELEASE_C = 2
         const val BLIND_PERCENT = 30
-        const val HOLD_MS = 10 * 60_000L
+        const val HOLD_MS = 3 * 60_000L
+        const val CHARGING_CHIP_STREAK = 2
+        const val CHARGING_CHIP_IMMEDIATE_C = 80
 
-        /** AYN keeps its Smart mode running on the charger with the screen off: 45 % at 65 °C, 100 % at 105 °C. */
-        val CHARGING_CHIP: List<FanPoint> = listOf(FanPoint(50, 36), FanPoint(65, 45), FanPoint(105, 100))
+        /** Charging chip guard while asleep: quiet below 65 °C, cools sustained warmth above 65 °C. */
+        val CHARGING_CHIP: List<FanPoint> = listOf(FanPoint(65, 30), FanPoint(75, 45), FanPoint(105, 100))
     }
 }

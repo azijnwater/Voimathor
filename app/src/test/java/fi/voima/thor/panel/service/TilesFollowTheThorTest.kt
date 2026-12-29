@@ -16,6 +16,7 @@ import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.root.RootTransport
 import fi.voima.thor.dual.HostPanelTiles
 import fi.voima.thor.panel.host.HostTilesContract
+import fi.voima.thor.panel.model.MinimizeTarget
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.root.ScreenRecordState
 import fi.voima.thor.panel.theme.PanelThemeId
@@ -95,6 +96,7 @@ class TilesFollowTheThorTest {
         PanelTile.MANAGE_SLEEP -> outside { on -> VoimaSleep.setEnabled(app, on) }
         PanelTile.THEME_MODE -> outside { dark -> runtime.themeId = if (dark) PanelThemeId.STOCK_DARK else PanelThemeId.STOCK_LIGHT }
         PanelTile.SCREENSHOT -> outside { on -> runtime.screenshotTargetMode = if (on) 1 else 0 }
+        PanelTile.MINIMIZE -> outside { on -> runtime.minimizeTarget = if (on) MinimizeTarget.BOTTOM else MinimizeTarget.TOP }
         PanelTile.SCREEN_RECORD -> outside { on -> runtime.updateRecordingState(ScreenRecordState(recording = on)) }
         PanelTile.DISPLAYS_OFF -> outside(runtime::onDisplaysOffChanged)
         PanelTile.SCREEN_CAST -> Follows.Elsewhere("the root worker tells; castingIsHeardOnlyWhileThePanelIsOpen checks the signal")
@@ -200,6 +202,26 @@ class TilesFollowTheThorTest {
         settle()
         assertEquals(70, runtime.uiState.value.customFanSpeed)
         assertEquals(1, runtime.uiState.value.triggerMode.value)
+    }
+
+    /** Each output has a volume of its own, and Android doesn't call the change to another one a volume change. */
+    @Test fun theVolumeSliderFollowsTheOutputInUse() {
+        fun volumeIs(step: Int) = app.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
+        fun outputChanged(stream: Int) = app.sendBroadcast(
+            Intent("android.media.STREAM_DEVICES_CHANGED_ACTION").putExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", stream),
+        )
+        volumeIs(12)
+        app.sendBroadcast(Intent("android.media.VOLUME_CHANGED_ACTION"))
+        settle()
+        assertEquals(80, runtime.uiState.value.topVolume)
+
+        volumeIs(4)
+        outputChanged(AudioManager.STREAM_ALARM)
+        settle()
+        assertEquals("another stream", 80, runtime.uiState.value.topVolume)
+        outputChanged(AudioManager.STREAM_MUSIC)
+        settle()
+        assertEquals(27, runtime.uiState.value.topVolume)
     }
 
     @Test fun wifiStaysOnWhileAndroidIsStillTurningItOn() {

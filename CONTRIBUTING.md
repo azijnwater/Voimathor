@@ -55,4 +55,4 @@ release first, and back up your settings in System > Backup & reset if you want 
   uninstalled.
 - Keep a pull request to one change, and say in it how you tested it on the Thor.
 
-By sending a pull request you agree that your change is released under the GPL-3.0, like the rest of Voimathor.
+By sending a pull request you agree that your change is released under the GPL-2.0, like the rest of Voimathor.

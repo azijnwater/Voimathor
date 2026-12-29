@@ -49,6 +49,18 @@ class RingGaugePolicyTest {
     }
 
     @Test
+    fun snapsNonInitialLargeDeltaWhenAnimationsDisabledInGame() {
+        assertEquals(
+            RingGaugeUpdate.Snap(0.80f),
+            RingGaugePolicy.decide(currentFraction = 0.20f, targetFraction = 0.80f, isInitial = false, animateUpdates = false),
+        )
+        assertEquals(
+            RingGaugeUpdate.Animate(0f, 0.50f, 300),
+            RingGaugePolicy.decide(currentFraction = 0f, targetFraction = 0.50f, isInitial = true, animateUpdates = false),
+        )
+    }
+
+    @Test
     fun quadraticEaseOutMatchesCurve() {
         assertEquals(0f, RingGaugePolicy.easeOutQuad(0f), 1e-6f)
         assertEquals(0.75f, RingGaugePolicy.easeOutQuad(0.5f), 1e-6f)

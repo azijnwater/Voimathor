@@ -19,6 +19,10 @@ import fi.voima.thor.power.facade.VoimaPower
  *        (prints the lights state line; the lights only act once VoimaLights is started)
  */
 class DebugReceiver : BroadcastReceiver() {
+    private companion object {
+        var gyro: fi.voima.thor.power.gyro.GyroFeed? = null
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         val core = VoimaCore.get(context)
         val arg = intent.getStringExtra("arg")
@@ -29,6 +33,28 @@ class DebugReceiver : BroadcastReceiver() {
                     "exec" -> RootClient.shared.exec(arg.orEmpty()).toString()
                     "state" -> "sleep=${fi.voima.thor.sleep.VoimaSleep.summary(context)} sample=${VoimaPower.sample(context).value}"
                     // Power's global mode, and the state line (mode, manage, helper, game, target, GPU level, park, fan, duty).
+                    // `gyro <1..10> [code of a button to hold]`, or `gyro off`. Needs a controller shortcut, which keeps the helper for input.
+                    "gyro" -> {
+                        val words = arg.orEmpty().split(' ', ',')
+                        val feed = gyro ?: fi.voima.thor.power.gyro.GyroFeed(context.applicationContext, fi.voima.thor.core.helper.HelperClient.of(context)).also { gyro = it }
+                        words[0].toIntOrNull()?.let { feed.start(it, false, words.getOrNull(1)?.toIntOrNull()) ?: "gyro on" } ?: "gyro off".also { feed.stop() }
+                    }
+                    // Turns the view of the open Test gyro popup as the gyroscope would: `archery <x> <y> <z in rad/s> <ms>`. Always answers with the round.
+                    // `best <points>` puts the player's best score back after a round for testing.
+                    "archery" -> if (arg == "best") {
+                        core.settings.update { it.copy(archeryRecord = intent.getStringExtra("value")!!.toInt()) }; "ok"
+                    } else {
+                        val feed = fi.voima.thor.ui.power.GyroTestFeed
+                        val words = arg.orEmpty().split(' ', ',').mapNotNull { it.toFloatOrNull() }
+                        val turn = feed.turn
+                        if (turn != null && words.size == 4) try {
+                            feed.feeding = true
+                            repeat((words[3] / 10).toInt()) { turn(words[0], words[1], words[2], System.nanoTime()); Thread.sleep(10) }
+                        } finally {
+                            feed.feeding = false
+                        }
+                        feed.state?.invoke() ?: "Test gyro is closed"
+                    }
                     "profile", "power", "fan" -> VoimaPower.debug(context, intent.getStringExtra("op")!!, arg) ?: "unknown op"
                     // Instant replay: on, off, press (as the panel tile), save <S30|M1|M5>, quality <P1080_60|P720_60|P720_30>,
                     // audio <OFF|GAME|GAME_AND_MIC>, length <...>, mode <ALWAYS|GAMES_ONLY>; always answers with the status and buffer.
@@ -47,9 +73,44 @@ class DebugReceiver : BroadcastReceiver() {
                         }
                         "${r.status.value} ${r.bufferSummary()} ${r.settings.value}"
                     }
+                    "replace_recents" -> {
+                        val runtime = fi.voima.thor.panel.service.PanelRuntime.get(context)
+                        if (arg == "on" || arg == "off") {
+                            runtime.replaceAndroidsRecents = (arg == "on")
+                        }
+                        "replace_androids_recents=${runtime.replaceAndroidsRecents}"
+                    }
                     "shortcut" -> {
                         fi.voima.thor.dual.ControllerShortcuts.get(context).run(fi.voima.thor.core.ShortcutPick.decode(arg)!!)
                         "ran $arg"
+                    }
+                    // Feeds ThorPanelService.onButton through the real ButtonGate.
+                    // arg: "BACK:150" (single press held 150ms) or "BACK:120,100,120" (double press: hold1, gap, hold2).
+                    "button" -> {
+                        val runtime = fi.voima.thor.panel.service.PanelRuntime.get(context)
+                        val fn = runtime.debugButton ?: error("service not running")
+                        val parts = (arg ?: "BACK:150").split(':')
+                        val name = parts[0]
+                        val times = parts.getOrElse(1) { "150" }.split(',').map { it.toLong() }
+                        if (times.size == 1) {
+                            val kDown = fn(name, true)
+                            Thread.sleep(times[0])
+                            val upAt = android.os.SystemClock.elapsedRealtime()
+                            val kUp = fn(name, false)
+                            Log.i("VoimaRecents", "debug button $name up at $upAt (held ${times[0]} ms)")
+                            "single $name down=$kDown up=$kUp upAt=$upAt"
+                        } else {
+                            val k1d = fn(name, true)
+                            Thread.sleep(times[0])
+                            val k1u = fn(name, false)
+                            Thread.sleep(times[1])
+                            val d2At = android.os.SystemClock.elapsedRealtime()
+                            val k2d = fn(name, true)
+                            Thread.sleep(times.getOrElse(2) { times[0] })
+                            val k2u = fn(name, false)
+                            Log.i("VoimaRecents", "debug button $name double d2At=$d2At")
+                            "double $name k1=$k1d/$k1u k2=$k2d/$k2u d2At=$d2At"
+                        }
                     }
                     "toast" -> { fi.voima.thor.panel.overlay.Toasts.show(context, arg ?: "Test"); "ok" }
                     "lights" -> fi.voima.thor.lights.VoimaLights.debug(context, arg, intent.getStringExtra("value"))
@@ -89,9 +150,28 @@ class DebugReceiver : BroadcastReceiver() {
                             "saver=${sw.batterySaver} lid=${it.capabilities.lidFound} saverControl=${it.capabilities.batterySaverControl} " +
                             "restore=${it.pendingRestore} last=${it.log.firstOrNull()?.let { g -> "${g.kind} ${g.steps}" }}"
                     }
+                    // Picks a preset by name, "off", or "custom" with ten values, and tells what the engine then had.
+                    "equalizer" -> {
+                        if (arg != null) core.settings.update {
+                            it.copy(
+                                equalizer = fi.voima.thor.sound.EqualizerPreset.parse(arg.uppercase()),
+                                equalizerCustom = fi.voima.thor.sound.parseCurve(intent.getStringExtra("value")) ?: it.equalizerCustom,
+                            )
+                        }
+                        Thread.sleep(3_000)
+                        val equalizer = fi.voima.thor.sound.VoimaEqualizer
+                        "${core.settings.value.equalizer} ${core.settings.value.equalizerCustom} ${equalizer.state.value}\n${equalizer.report()}"
+                    }
                     "bugreport" -> fi.voima.thor.ui.screens.BugReport.read(context).let { text ->
                         java.io.File(context.cacheDir, "bugreport.txt").writeText(text)
                         "bugreport ${text.length} chars in cache/bugreport.txt"
+                    }
+                    "recents" -> {
+                        val runtime = fi.voima.thor.panel.service.PanelRuntime.get(context)
+                        val root = runtime.recentsRoot
+                        if (arg == "on" || arg == "off") runtime.replaceAndroidsRecents = arg == "on"
+                        val ov = root.overview()
+                        "ready=${root.ready} replace=${runtime.replaceAndroidsRecents} displayMode=${runtime.controls.state.value.displayMode} overview=$ov"
                     }
                     else -> "unknown op"
                 }

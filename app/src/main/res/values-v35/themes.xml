@@ -1,0 +1,6 @@
+<resources>
+    <!-- From Android 15 an app draws under the system bars unless it says otherwise, and the bars would cover the page. -->
+    <style name="Theme.Voima" parent="Theme.Voima.Bars">
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>

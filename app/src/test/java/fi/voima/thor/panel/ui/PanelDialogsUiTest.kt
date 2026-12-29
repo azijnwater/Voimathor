@@ -9,15 +9,20 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import fi.voima.thor.panel.host.HostTileOption
+import fi.voima.thor.panel.host.HostTileState
 import fi.voima.thor.panel.host.LightChip
 import fi.voima.thor.panel.host.LightDot
 import fi.voima.thor.panel.host.LightsPanelState
+import fi.voima.thor.panel.host.PanelGameScope
 import fi.voima.thor.panel.host.PerformanceOption
 import fi.voima.thor.panel.host.ReplaySaveOption
 import fi.voima.thor.panel.theme.PanelStyle
@@ -163,7 +168,7 @@ class PanelDialogsUiTest {
         rule.onNodeWithText("30 FPS").assertIsDisplayed().performClick()
         assertEquals(30, fps)
 
-        rule.onNodeWithText("Record Both Screens").assertIsDisplayed().performClick()
+        rule.onNodeWithText("Both Screens").assertIsDisplayed().performClick()
         assertEquals(2, startedTarget)
         assertTrue(dismissed)
     }
@@ -236,7 +241,7 @@ class PanelDialogsUiTest {
         ThorPanelUiState(
             fanMode = 6,
             customFanSpeed = 73,
-            fanOptions = listOf(PerformanceOption(1, "Quiet"), PerformanceOption(6, "Your own speed")),
+            fanOptions = listOf(PerformanceOption(1, "Quiet"), PerformanceOption(6, "Custom")),
             activeDialog = PanelDialog.FanControl,
         ),
     )
@@ -381,7 +386,7 @@ class PanelDialogsUiTest {
         }
         rule.onNodeWithText("Capture Screenshot").assertIsDisplayed()
         rule.onNodeWithText("Join Both Screens").assertIsDisplayed()
-        rule.onNodeWithText("Capture Bottom Screen").performClick()
+        rule.onNodeWithContentDescription("Capture Bottom Screen").assertIsDisplayed().performClick()
         rule.mainClock.advanceTimeBy(500)
         assertEquals(1 to true, captured)
         assertTrue(dismissed)
@@ -396,9 +401,129 @@ class PanelDialogsUiTest {
             )
         }
         rule.onNodeWithText("Screenshot").assertIsDisplayed()
-        rule.onNodeWithText("Capture bottom screen").assertIsDisplayed()
+        rule.onNodeWithText("Bottom screen").assertIsDisplayed()
         rule.onNodeWithText("Join both screens").assertIsDisplayed()
-        rule.onAllNodesWithText("Capture Bottom Screen").assertCountEquals(0)
+        rule.onAllNodesWithText("Bottom Screen").assertCountEquals(0)
+    }
+
+    @Test
+    fun performanceDialogSelectsUseGlobalUntilAGameChoiceIsMade() {
+        val options = listOf(
+            PerformanceOption(1, "Auto"),
+            PerformanceOption(0, "Balanced"),
+            PerformanceOption(2, "Max"),
+        )
+        val global = PerformanceOption(PanelGameScope.GENERAL, "Use global (Balanced)")
+        var uiState by mutableStateOf(
+            ThorPanelUiState(
+                performanceOptions = options,
+                performanceMode = 0,
+                gameScope = PanelGameScope(generalMode = global, modeUsesGlobal = true),
+                activeDialog = PanelDialog.PerformanceMode,
+            ),
+        )
+        rule.setContent { ThorPanelScreen(state = uiState, callbacks = ThorPanelCallbacks()) }
+        rule.onNodeWithText("This game").assertIsDisplayed()
+        rule.onNodeWithText("Use global (Balanced)").assertIsDisplayed().assertIsSelected()
+        rule.onNodeWithText("Balanced").assertIsNotSelected()
+
+        // Picking Max keeps Use global in place and moves only the selection.
+        uiState = uiState.copy(performanceMode = 2, gameScope = PanelGameScope(generalMode = global, modeUsesGlobal = false))
+        rule.waitForIdle()
+        rule.onNodeWithText("Use global (Balanced)").assertIsDisplayed().assertIsNotSelected()
+        rule.onNodeWithText("Max").assertIsSelected()
+    }
+
+    @Test
+    fun fanDialogSelectsUseGlobalUntilAGameChoiceIsMade() {
+        val options = listOf(
+            PerformanceOption(1, "Quiet"),
+            PerformanceOption(5, "Performance"),
+            PerformanceOption(6, "Custom"),
+        )
+        val global = PerformanceOption(PanelGameScope.GENERAL, "Use global (Quiet)")
+        var uiState by mutableStateOf(
+            ThorPanelUiState(
+                fanOptions = options,
+                fanMode = 1,
+                gameScope = PanelGameScope(generalFan = global, fanUsesGlobal = true),
+                activeDialog = PanelDialog.FanControl,
+            ),
+        )
+        rule.setContent { ThorPanelScreen(state = uiState, callbacks = ThorPanelCallbacks()) }
+        rule.onNodeWithText("This game").assertIsDisplayed()
+        rule.onNodeWithText("Use global (Quiet)").assertIsDisplayed().assertIsSelected()
+        rule.onNodeWithText("Quiet").assertIsNotSelected()
+
+        uiState = uiState.copy(fanMode = 5, gameScope = PanelGameScope(generalFan = global, fanUsesGlobal = false))
+        rule.waitForIdle()
+        rule.onNodeWithText("Use global (Quiet)").assertIsDisplayed().assertIsNotSelected()
+        rule.onNodeWithText("Performance").assertIsSelected()
+    }
+
+    @Test
+    fun fpsDialogSelectsUseGlobalUntilAGameChoiceIsMade() {
+        val options = listOf(
+            HostTileOption(PanelGameScope.GENERAL, "Use global (60 FPS)"),
+            HostTileOption(1, "120 FPS"),
+            HostTileOption(2, "60 FPS"),
+            HostTileOption(3, "40 FPS"),
+        )
+        var uiState by mutableStateOf(
+            ThorPanelUiState(
+                fpsTarget = HostTileState(active = true, label = "60 FPS", options = options, selected = PanelGameScope.GENERAL, note = "This game"),
+                activeDialog = PanelDialog.FpsTarget,
+            ),
+        )
+        rule.setContent { ThorPanelScreen(state = uiState, callbacks = ThorPanelCallbacks()) }
+        rule.onNodeWithText("This game").assertIsDisplayed()
+        rule.onNodeWithText("Use global (60 FPS)").assertIsDisplayed().assertIsSelected()
+        rule.onNodeWithText("60 FPS").assertIsNotSelected()
+
+        uiState = uiState.copy(fpsTarget = uiState.fpsTarget!!.copy(label = "40 FPS", selected = 3))
+        rule.waitForIdle()
+        rule.onNodeWithText("Use global (60 FPS)").assertIsDisplayed().assertIsNotSelected()
+        rule.onNodeWithText("40 FPS").assertIsSelected()
+    }
+
+    @Test
+    fun fanSliderSnapsBetweenZeroAndTwentyAndShowsZeroPercentForOff() {
+        assertEquals(0, snapFanSliderPercent(0))
+        assertEquals(0, snapFanSliderPercent(9))
+        assertEquals(20, snapFanSliderPercent(10))
+        assertEquals(20, snapFanSliderPercent(19))
+        assertEquals(20, snapFanSliderPercent(20))
+        assertEquals(65, snapFanSliderPercent(65))
+
+        rule.setContent {
+            ThorPanelScreen(
+                state = ThorPanelUiState(
+                    fanMode = 0, // Off
+                    customFanSpeed = 50,
+                    fanOptions = listOf(PerformanceOption(4, "Auto"), PerformanceOption(1, "Quiet")),
+                    activeDialog = PanelDialog.FanControl,
+                ),
+                callbacks = ThorPanelCallbacks(),
+            )
+        }
+        rule.onNodeWithText("0%").assertIsDisplayed()
+        rule.onAllNodesWithText("Off").assertCountEquals(0)
+    }
+
+    @Test
+    fun fanSliderAlwaysShowsAtBottomEvenWhenPresetIsSelected() {
+        rule.setContent {
+            ThorPanelScreen(
+                state = ThorPanelUiState(
+                    fanMode = 1, // Quiet
+                    customFanSpeed = 50,
+                    fanOptions = listOf(PerformanceOption(4, "Auto"), PerformanceOption(1, "Quiet")),
+                    activeDialog = PanelDialog.FanControl,
+                ),
+                callbacks = ThorPanelCallbacks(),
+            )
+        }
+        rule.onNodeWithText("50%").assertIsDisplayed()
     }
 
     @Test

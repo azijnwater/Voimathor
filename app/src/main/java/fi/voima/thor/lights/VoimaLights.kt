@@ -1,5 +1,7 @@
 package fi.voima.thor.lights
 
+import fi.voima.thor.core.Thor
+import fi.voima.thor.core.Feature
 import android.content.Context
 import kotlinx.coroutines.flow.StateFlow
 
@@ -31,11 +33,13 @@ object VoimaLights {
 
     /** Safe to call repeatedly. Before setup is finished only a pending hand-back runs; off a Thor, nothing. */
     fun start(context: Context) {
+        if (testCore == null && !Thor.has(Feature.LIGHTS)) return
         testCore?.start() ?: host(context).start()
     }
 
     /** Runs lights before setup is finished, for the wizard's Lights step. */
     fun startForSetup(context: Context) {
+        if (testCore == null && !Thor.has(Feature.LIGHTS)) return
         testCore?.startForSetup() ?: host(context).startForSetup()
     }
 
@@ -48,7 +52,7 @@ object VoimaLights {
     fun onReplaySaved(context: Context) = of(context).onReplaySaved()
 
     /** The lights diagnostics text. Reads the device and asks the helper; call it off the main thread. */
-    fun diagnosticsText(context: Context): String = host(context).diagnosticsText()
+    fun diagnosticsText(context: Context, hidePresetNames: Boolean = false): String = host(context).diagnosticsText(hidePresetNames)
 
     /**
      * The debug receiver ops: `lights` prints the state line; `preset <name>` picks a preset by name (any

@@ -1,5 +1,6 @@
 package fi.voima.thor.ui.setup
 
+import fi.voima.thor.core.Feature
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -115,18 +116,28 @@ import fi.voima.thor.panel.ui.ThorPanelUiState
 import fi.voima.thor.ui.components.MoveKeys
 import fi.voima.thor.ui.components.holdsFocus
 import fi.voima.thor.ui.NO_SETTINGS_PAGE
+import fi.voima.thor.ui.OTHER_ACCESS_GUARDED
+import fi.voima.thor.ui.openAccessPage
 import fi.voima.thor.ui.assistant.PanelSettings
 import fi.voima.thor.ui.assistant.PanelEditorPage
 import fi.voima.thor.ui.assistant.canEditOnBothScreens
 import fi.voima.thor.ui.assistant.displayMode
 import fi.voima.thor.ui.components.ActionPill
+import fi.voima.thor.ui.components.AreaEdges
 import fi.voima.thor.ui.components.ChipShape
+import fi.voima.thor.ui.components.FocusArea
+import fi.voima.thor.ui.components.FocusAreaTarget
+import fi.voima.thor.ui.components.FocusStrip
+import fi.voima.thor.ui.components.LocalFocusArea
+import fi.voima.thor.ui.components.LocalFocusGrid
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.Status
 import fi.voima.thor.ui.components.StatusDot
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.WithFocusNavigation
 import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.components.focusClick
+import fi.voima.thor.ui.components.rememberFocusArea
 import fi.voima.thor.ui.openOther
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaTheme
@@ -197,12 +208,14 @@ internal fun seedStarterPanelIfFresh(ctx: Context, core: VoimaCore, runtime: Pan
     if (runtime.prefs.contains(TileOrder.KEY_ORDER) || runtime.prefs.contains(TileOrder.KEY_DISABLED)) {
         return false
     }
-    val starterSet = STARTER_TILE_KEYS.toSet()
+    val offered = Thor.profile.tiles?.map { it.key }
+    val starter = offered ?: STARTER_TILE_KEYS
+    val starterSet = starter.toSet()
     val rest = PanelTile.defaultOrder.filterNot { it in starterSet }
     Assistant.keepReplayTile(ctx)
     runtime.restoreTiles(
         TileOrderState(
-            order = STARTER_TILE_KEYS + rest,
+            order = starter + rest,
             disabled = rest.toSet(),
             known = PanelTile.allKeys,
         ),
@@ -334,7 +347,10 @@ internal fun SetupWizard(
             when (it) {
                 Step.COOLING -> power
                 Step.LIGHTS -> lights
-                Step.SLEEP -> sleep
+                Step.SLEEP -> sleep && Thor.has(Feature.SLEEP) && !Thor.isDuo()
+                Step.MEET_PANEL -> Thor.has(Feature.STOCK_TAKEOVER)
+                Step.BOTH_SCREENS -> Thor.has(Feature.KEYBOARD)
+                Step.REPLAY -> Thor.has(Feature.REPLAY)
                 else -> true
             }
         }
@@ -511,7 +527,9 @@ internal fun SetupWizard(
     }
 
     val primary = remember { FocusRequester() }
-    val content = remember { FocusRequester() }
+    val headerArea = rememberFocusArea()
+    val stepArea = rememberFocusArea()
+    val footerArea = rememberFocusArea()
     val accessFocus = remember { FocusRequester() }
     val languageFocus = remember { FocusRequester() }
     // Setup itself, for when no control has the focus: a touch takes it off them. Without it Android gives A and Y, as
@@ -527,7 +545,7 @@ internal fun SetupWizard(
                 step == Step.LANGUAGE -> languageFocus.requestFocus()
                 step == Step.ACCESS && !activeActions.enabled -> accessFocus.requestFocus()
                 step == Step.ACCESS || step == Step.WELCOME || step == Step.FINISH || step == Step.COOLING && powerOnPanel != null -> primary.requestFocus()
-                else -> content.requestFocus()
+                else -> stepArea.focus()
             }
         }
         if (!hasFocus) runCatching { primary.requestFocus() }
@@ -545,30 +563,31 @@ internal fun SetupWizard(
     if (pageOpen) {
         val panel = remember(ctx) { PanelSettings(ctx) }
         val snap = panel.snapshot()
-        val page = remember { FocusRequester() }
-        Box(
-            Modifier
-                .soundsOnMove(sound)
-                .holdsFocus { page.requestFocus() }
-                .fillMaxSize()
-                .background(Voima.Surface)
-                .displayCutoutPadding()
-                .navigationBarsPadding()
-                .focusRequester(page)
-                .focusGroup(),
-        ) {
-            CompositionLocalProvider(LocalPressSound provides presses) { if (step == Step.BOTH_SCREENS) {
-                StayingAppsPage(panel, snap, undo) { pageOpen = false }
-            } else {
-                Box(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)) {
-                    PanelEditorPage(
-                        panel = panel,
-                        s = snap,
-                        bothScreens = dualScreenOverride,
-                        onClose = { pageOpen = false },
-                    )
-                }
-            } }
+        val page = rememberFocusArea()
+        WithFocusNavigation(Modifier.fillMaxSize()) {
+            FocusArea(
+                handle = page,
+                modifier = Modifier
+                    .soundsOnMove(sound)
+                    .holdsFocus { page.focus() }
+                    .fillMaxSize()
+                    .background(Voima.Surface)
+                    .displayCutoutPadding()
+                    .navigationBarsPadding(),
+            ) {
+                CompositionLocalProvider(LocalPressSound provides presses) { if (step == Step.BOTH_SCREENS) {
+                    StayingAppsPage(panel, snap, undo) { pageOpen = false }
+                } else {
+                    Box(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)) {
+                        PanelEditorPage(
+                            panel = panel,
+                            s = snap,
+                            bothScreens = dualScreenOverride,
+                            onClose = { pageOpen = false },
+                        )
+                    }
+                } }
+            }
         }
         return
     }
@@ -578,7 +597,6 @@ internal fun SetupWizard(
     // The key setup itself answered when it went down. The step it opened has the focus by the time the player lets go, and
     // would take that for a press.
     var taken by remember { mutableStateOf<Key?>(null) }
-    var held by remember { mutableStateOf(false) }
     fun useButtons() { runCatching { input.requestInputMode(InputMode.Keyboard) } }
 
     // B / Back goes one step back; on the first step a rerun exits, a first run leaves the app as usual.
@@ -633,6 +651,7 @@ internal fun SetupWizard(
         accessScope.launch { opening.end() }
         return true
     }
+    WithFocusNavigation(Modifier.fillMaxSize()) {
     Box(Modifier.fillMaxSize()) {
         SetupScenery(change, dark, Modifier.fillMaxSize(), SealStage.sky)
         SetupWake(flight, Modifier.fillMaxSize())
@@ -648,7 +667,6 @@ internal fun SetupWizard(
                     .displayCutoutPadding()
                     .soundsOnMove(sound)
                     .onPreviewKeyEvent { e ->
-                        held = e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount > 0
                         if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0 && endIntro()) {
                             taken = e.key
                             return@onPreviewKeyEvent true
@@ -680,72 +698,71 @@ internal fun SetupWizard(
                     .focusTarget(),
             ) {
                 // Calm header: seal mark, animated pill progress bar, step counter.
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .padding(horizontal = 28.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                FocusArea(
+                    handle = headerArea,
+                    edges = AreaEdges(down = FocusAreaTarget.FirstReady(listOf(stepArea, footerArea))),
                 ) {
-                    Image(painterResource(R.drawable.ic_mark), contentDescription = null, modifier = Modifier.size(26.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Txt("Voimathor", style = VoimaType.Heading)
-                    Spacer(Modifier.weight(1f))
-                    // Smoothly animated progress pills.
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        steps.forEachIndexed { i, _ ->
-                            val pillWidth = animateDpAsState(
-                                targetValue = if (i == index) 26.dp else 8.dp,
-                                animationSpec = Motion.travel(),
-                                label = "pill_w_$i",
-                            )
-                            val pillColor = animateColorAsState(
-                                targetValue = when {
-                                    i < index -> Voima.Accent.copy(alpha = 0.72f)
-                                    i == index -> Voima.Accent
-                                    else -> Voima.Border
-                                },
-                                animationSpec = Motion.enter(),
-                                label = "pill_c_$i",
-                            )
-                            Box(
-                                Modifier
-                                    .layout { m, _ ->
-                                        val p = m.measure(Constraints.fixed(pillWidth.value.roundToPx().coerceAtLeast(0), 7.dp.roundToPx()))
-                                        layout(p.width, p.height) { p.place(0, 0) }
-                                    }
-                                    .drawBehind { drawRoundRect(pillColor.value, cornerRadius = CornerRadius(size.height / 2)) },
-                            )
+                    FocusStrip {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .padding(horizontal = 28.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Image(painterResource(R.drawable.ic_mark), contentDescription = null, modifier = Modifier.size(26.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Txt("Voimathor", style = VoimaType.Heading)
+                            Spacer(Modifier.weight(1f))
+                            // Smoothly animated progress pills.
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                steps.forEachIndexed { i, _ ->
+                                    val pillWidth = animateDpAsState(
+                                        targetValue = if (i == index) 26.dp else 8.dp,
+                                        animationSpec = Motion.travel(),
+                                        label = "pill_w_$i",
+                                    )
+                                    val pillColor = animateColorAsState(
+                                        targetValue = when {
+                                            i < index -> Voima.Accent.copy(alpha = 0.72f)
+                                            i == index -> Voima.Accent
+                                            else -> Voima.Border
+                                        },
+                                        animationSpec = Motion.enter(),
+                                        label = "pill_c_$i",
+                                    )
+                                    Box(
+                                        Modifier
+                                            .layout { m, _ ->
+                                                val p = m.measure(Constraints.fixed(pillWidth.value.roundToPx().coerceAtLeast(0), 7.dp.roundToPx()))
+                                                layout(p.width, p.height) { p.place(0, 0) }
+                                            }
+                                            .drawBehind { drawRoundRect(pillColor.value, cornerRadius = CornerRadius(size.height / 2)) },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Txt(str(R.string.x_of_x, index + 1, steps.size), style = VoimaType.Label)
+                            Spacer(Modifier.width(14.dp))
+                            SoundButton(sound) { on -> core.settings.update { it.copy(sounds = on) } }
+                            if (exit != null) {
+                                Spacer(Modifier.width(8.dp))
+                                fi.voima.thor.ui.components.SmallButton(str(R.string.exit_setup)) { leave() }
+                            }
                         }
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Txt(str(R.string.x_of_x, index + 1, steps.size), style = VoimaType.Label)
-                    Spacer(Modifier.width(14.dp))
-                    SoundButton(sound) { on -> core.settings.update { it.copy(sounds = on) } }
-                    if (exit != null) {
-                        Spacer(Modifier.width(8.dp))
-                        fi.voima.thor.ui.components.SmallButton(str(R.string.exit_setup)) { leave() }
                     }
                 }
 
                 // Smooth directional slide + fade between steps.
-                Box(
-                    Modifier.weight(1f).fillMaxWidth()
-                        // Down from the last row goes on to A, also where Skip is nearer: Skip would undo what was just picked.
-                        .focusProperties {
-                            // Held sideways it stops at the last choice, not on a button of setup's own.
-                            this.exit = {
-                                when {
-                                    it == FocusDirection.Down && activeActions.enabled -> primary
-                                    held && (it == FocusDirection.Left || it == FocusDirection.Right) -> FocusRequester.Cancel
-                                    else -> FocusRequester.Default
-                                }
-                            }
-                        }
-                        .focusGroup(),
+                // Down from the last row goes on to Continue, never to Skip (which would undo what was just picked).
+                val stepDown = if (activeActions.enabled) FocusAreaTarget.Node(primary) else FocusAreaTarget.Area(footerArea)
+                FocusArea(
+                    handle = stepArea,
+                    edges = AreaEdges(up = FocusAreaTarget.Area(headerArea), down = stepDown),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) {
                     AnimatedContent(
                         targetState = step,
@@ -755,8 +772,9 @@ internal fun SetupWizard(
                         label = "setup_step",
                     ) { target ->
                         val isCurrent = target == step
-                        // The step that slides away keeps its controls for a moment, and must not get the focus.
-                        Box(if (isCurrent) Modifier.focusRequester(content).focusGroup() else Modifier) { VoimaTheme(dark || target.scene.night) { CompositionLocalProvider(LocalPressSound provides presses, LocalSealWear provides target.scene.wear) {
+                        // The step that slides away keeps its controls for a moment, and must not register or take focus.
+                        val exitingLocals = if (isCurrent) emptyArray() else arrayOf(LocalFocusArea provides null, LocalFocusGrid provides null)
+                        Box(if (isCurrent) Modifier else Modifier.focusProperties { canFocus = false }) { CompositionLocalProvider(*exitingLocals) { VoimaTheme(dark || target.scene.night) { CompositionLocalProvider(LocalPressSound provides presses, LocalSealWear provides target.scene.wear) {
                             val computed = when (target) {
                                 Step.LANGUAGE -> LanguageStep(undo, dualScreenLive, languageFocus)
                                 Step.WELCOME -> {
@@ -774,7 +792,7 @@ internal fun SetupWizard(
                                 Step.COOLING -> if (power) CoolingStep(undo, firstRun = exit == null, panelPage = powerOnPanel, isCurrent = isCurrent) else StepActions()
                                 Step.LIGHTS -> LightsStep(undo, dualScreenLive && isCurrent, index, steps.size)
                                 Step.REPLAY -> ReplayStep(undo, suggestReplay, dualScreenLive && isCurrent, index, steps.size)
-                                Step.SLEEP -> SleepStep(exit == null, dualScreenLive && isCurrent, index, steps.size, primary)
+                                Step.SLEEP -> SleepStep(exit == null, dualScreenLive && isCurrent, index, steps.size)
                                 Step.FINISH -> {
                                     FinishStep(replaceStock, dualScreenLive && isCurrent, index, steps.size)
                                     StepActions(str(R.string.start_using_voimathor), enabled = true, skippable = false)
@@ -782,35 +800,43 @@ internal fun SetupWizard(
                             }
                             // In here, so a change inside the step also reaches the footer.
                             if (isCurrent) activeActions = computed
-                        } } }
+                        } } } }
                     }
                 }
 
                 val compact = compactWidth()
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = if (compact) 12.dp else 28.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                FocusArea(
+                    handle = footerArea,
+                    edges = AreaEdges(up = FocusAreaTarget.FirstReady(listOf(stepArea, headerArea))),
+                    defaultTarget = { primary.takeIf { activeActions.enabled } },
                 ) {
-                    val face = faceButtons()
-                    if (index > 0) FooterButton(face.name(FaceButtons.B), str(R.string.back), primary = false) { back() }
-                    Spacer(Modifier.weight(1f))
-                    if (step == Step.ACCESS && !accessReady) {
-                        Txt(
-                            if (compact) str(R.string.permissions_required) else str(R.string.allow_the_required_permissions_to_continue),
-                            style = VoimaType.Muted,
-                        )
+                    FocusStrip {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = if (compact) 12.dp else 28.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            val face = faceButtons()
+                            if (index > 0) FooterButton(face.name(FaceButtons.B), str(R.string.back), primary = false) { back() }
+                            Spacer(Modifier.weight(1f))
+                            if (step == Step.ACCESS && !accessReady) {
+                                Txt(
+                                    if (compact) str(R.string.permissions_required) else str(R.string.allow_the_required_permissions_to_continue),
+                                    style = VoimaType.Muted,
+                                )
+                            }
+                            if (activeActions.skippable) FooterButton(face.name(FaceButtons.Y), str(R.string.skip), primary = false) { skip() }
+                            FooterButton(
+                                glyph = "START",
+                                text = activeActions.primary,
+                                primary = true,
+                                enabled = activeActions.enabled,
+                                modifier = Modifier.focusRequester(primary),
+                            ) { next() }
+                        }
                     }
-                    if (activeActions.skippable) FooterButton(face.name(FaceButtons.Y), str(R.string.skip), primary = false) { skip() }
-                    FooterButton(
-                        glyph = "START",
-                        text = activeActions.primary,
-                        primary = true,
-                        enabled = activeActions.enabled,
-                        modifier = Modifier.focusRequester(primary),
-                    ) { next() }
                 }
             }
         }
@@ -822,6 +848,7 @@ internal fun SetupWizard(
                 Modifier.fillMaxSize().pointerInput(Unit) { awaitEachGesture { awaitFirstDown().consume(); endIntro() } },
             )
         }
+    }
     }
 
     LaunchedEffect(step, activeActions.enabled, pageOpen) { if (!pageOpen) land() }
@@ -944,6 +971,7 @@ fun AccessRows(
                         checking = false
                     }
                 }
+                g == Grant.OVERLAY || g == Grant.USAGE -> ctx.openAccessPage(OTHER_ACCESS_GUARDED) { ctx.startActivity(manual) }
                 manual != null -> ctx.openOther(NO_SETTINGS_PAGE) { ctx.startActivity(manual) }
             }
         }) {

@@ -34,6 +34,7 @@ import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.SavedSetup
 import fi.voima.thor.ui.GuardDraft
 import fi.voima.thor.ui.NO_FILE_PICKER
+import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.SecondaryButton
 import fi.voima.thor.ui.components.Section
@@ -97,7 +98,7 @@ internal fun SavedProfilesPage(core: PowerCore, st: PowerState, tables: Tables?)
             }
         }
         if (s.setups.isEmpty()) EmptySpot(SealMood.BREEZY, str(R.string.no_saved_profiles_yet), SealWear.SCARF)
-        Row { SecondaryButton(str(R.string.new_profile)) { editing = NEW_PROFILE } }
+        FocusStrip { Row { SecondaryButton(str(R.string.new_profile)) { editing = NEW_PROFILE } } }
     }
     ProfilesBackup(core)
 }
@@ -134,9 +135,11 @@ private fun ProfileEditor(
     BackHandler { gate.leave(onDone) }
 
     Section(if (setup == null) str(R.string.new_profile) else str(R.string.edit_x, setup.name)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-            SecondaryButton(str(R.string.cancel), onClick = onDone)
-            PrimaryButton(str(R.string.save), enabled = name.isNotBlank()) { if (save()) onDone() }
+        FocusStrip {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                SecondaryButton(str(R.string.cancel), onClick = onDone)
+                PrimaryButton(str(R.string.save), enabled = name.isNotBlank()) { if (save()) onDone() }
+            }
         }
         TextInputRow(str(R.string.profile_name), name, placeholder = str(R.string.name)) { name = it }
         if (tables == null) {
@@ -152,12 +155,14 @@ private fun ProfileEditor(
         if (setup != null) {
             if (confirmDelete) {
                 Txt(str(R.string.delete_x_for_good_this_cannot_be_undone, setup.name), style = VoimaType.Muted)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryButton(str(R.string.keep_it)) { confirmDelete = false }
-                    SecondaryButton(str(R.string.delete_for_good)) { onDelete(); onDone() }
+                FocusStrip {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryButton(str(R.string.keep_it)) { confirmDelete = false }
+                        SecondaryButton(str(R.string.delete_for_good)) { onDelete(); onDone() }
+                    }
                 }
             } else {
-                Row { SecondaryButton(str(R.string.delete)) { confirmDelete = true } }
+                FocusStrip { Row { SecondaryButton(str(R.string.delete)) { confirmDelete = true } } }
             }
         }
     }

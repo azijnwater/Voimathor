@@ -5,12 +5,16 @@ import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.About
 import fi.voima.thor.core.Problem
 import fi.voima.thor.core.ProblemLog
+import fi.voima.thor.panel.root.WatchdogPolicy
+import fi.voima.thor.power.auto.AutoLog
+import fi.voima.thor.power.auto.AutoSample
 import fi.voima.thor.power.auto.AutoStatus
 import fi.voima.thor.power.auto.FrameGen
 import fi.voima.thor.power.device.FrameGenSource
 import fi.voima.thor.power.auto.ResolvedTarget
 import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.device.Limits
+import fi.voima.thor.power.device.SysFs
 import fi.voima.thor.power.engine.Desired
 import fi.voima.thor.power.engine.FanWant
 import fi.voima.thor.power.engine.Source
@@ -51,11 +55,30 @@ class PowerDiagnosticsTest {
     private val auto = MutableStateFlow<AutoStatus?>(
         AutoStatus("com.game", "com.game", ResolvedTarget(FrameShare.HALF, 60, 120), 4, 492, parked = true, cooling = false, notRendering = false),
     )
+    private val autoLog = AutoLog { clock }
     private val core = PowerCore(
         store, engine, FakeEnv(), MutableStateFlow(HelperStatus.Up(2)), auto, MutableStateFlow("com.game"),
         MutableStateFlow(tables), MutableStateFlow(PowerSample()), CoroutineScope(Dispatchers.Unconfined),
-        reads = reads, clock = { clock },
+        reads = reads, autoLog = autoLog, clock = { clock },
     )
+
+    @Test fun theLastGameUnderAutoStaysInTheReportAfterItClosed() {
+        assertTrue("None since Voimathor started" in core.diagnosticsText())
+        repeat(9) { autoLog.add("com.game", "com.game#steam:42", 60, 7, AutoSample(30.0, 30, true, 55, 50), tried = it == 3) }
+        autoLog.add("com.game", "com.game#steam:42", 60, 5, AutoSample(60.0, 0, true, 70, 50), tried = false)
+        auto.value = null
+        clock = 5 * 60_000
+
+        val text = core.diagnosticsText()
+        for (line in listOf(
+            "Last game: com.game#steam:42, target 60 fps, 5 min ago", "Last reading: 60 fps, GPU 70 % busy at level 5",
+            "Under target: 9 s of 10 s, 1 tries at a faster level", "GPU level 7: 9 s, 30 fps, 55 % busy",
+        )) assertTrue("$line in $text", line in text)
+
+        val shared = core.diagnosticsText(nameOnlySavedGames = true)
+        assertTrue("Last game: a game, target 60 fps" in shared)
+        assertFalse("a game without its own settings isn't named", "steam:42" in shared)
+    }
 
     @Test fun textHasEverySection() {
         core.createSetup("Quiet", Limits(mapOf(7 to 2_419_200), 492_000))
@@ -104,6 +127,19 @@ class PowerDiagnosticsTest {
         assertTrue("Game in front: com.game\n" in named)
         assertTrue("Auto session: com.game\n" in named)
         assertTrue("Auto session: com.game (com.game)\n" in core.diagnosticsText())
+    }
+
+    @Test fun theBugReportLeavesOutTheNamesThePlayerGaveToSetups() {
+        val setup = core.createSetup("Anna's Thor", Limits(mapOf(7 to 2_419_200), 492_000))
+        core.selectSetup(setup.id)
+
+        val report = core.diagnosticsText(nameOnlySavedGames = true)
+        assertFalse(report, "Anna" in report)
+        assertTrue(report, "Selected setup: ${setup.id}\n" in report)
+        assertTrue(report, "policy7 2419200 kHz, GPU 492000 kHz (${setup.id})\n" in report)
+
+        val own = core.diagnosticsText()
+        assertTrue(own, "Selected setup: Anna's Thor\n" in own && "Anna's Thor: policy7 2419200 kHz" in own)
     }
 
         @Test fun aProblemsDetailShowsWhatWasAskedAndReadBack() {
@@ -163,5 +199,34 @@ class PowerDiagnosticsTest {
         val overlay = a.copy(frameGen = FrameGen(2, 30.0, 60.0, FrameGenSource.OVERLAY, "com.fg.overlay/Overlay#9"))
         assertEquals("2x, 30 rendered, 60 handed over, from overlay com.fg.overlay/Overlay#9", PowerDiagnostics.frameGen(overlay))
         assertEquals("2x, 30 rendered, 60 handed over, from another app's overlay", PowerDiagnostics.frameGen(overlay, hideOverlay = true))
+    }
+
+    @Test fun deviceNowReadUsesSingleBatchedReadAll() {
+        val singleReads = mutableListOf<String>()
+        val batchReads = mutableListOf<List<String>>()
+        val counting = object : SysFs {
+            override fun read(path: String): String? {
+                singleReads += path
+                return fs.read(path)
+            }
+            override fun readAll(paths: List<String>): Map<String, String> {
+                batchReads += paths
+                return fs.readAll(paths)
+            }
+            override fun list(dir: String): List<String> = fs.list(dir)
+        }
+
+        val now = DeviceNow.read(counting, tables, " 6 ")
+        assertEquals(0, singleReads.size)
+        assertEquals(1, batchReads.size)
+        assertEquals(11, batchReads.single().size)
+        assertTrue(batchReads.single().all(WatchdogPolicy::isAllowedReadPath))
+        assertEquals("2419200", now.capsKhz[7])
+        assertEquals("walt", now.governors[7])
+        assertEquals("4", now.gpuMaxLevel)
+        assertEquals("0-7", now.online)
+        assertEquals("6", now.fanMode)
+        assertEquals("20000", now.duty)
+        assertEquals(null, now.fanState)
     }
 }

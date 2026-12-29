@@ -7,6 +7,7 @@ import fi.voima.thor.lights.LightsLedger
 import fi.voima.thor.lights.LightsPlayer
 import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.ScreenSpot
 import fi.voima.thor.lights.Speed
 import fi.voima.thor.power.device.HandBackState
 import org.junit.Assert.assertEquals
@@ -26,7 +27,12 @@ class LightsWireTest {
                 9_000_000_000L,
                 beat = true,
             ),
-            Request.LightsInputs(14, charging = true, brightness = "0.35", sticks = "1,0"),
+            Request.LightsLook(
+                Look(Effect.SCREEN, screenCustom = true, leftSpot = ScreenSpot(15, 75), rightSpot = ScreenSpot(85, 25)),
+                42_000L,
+                beat = false,
+            ),
+            Request.LightsInputs(14, charging = true, brightness = "0.35", sticks = "1,0", bottomOnly = true),
             Request.LightsInputs(100, charging = false, brightness = null, sticks = null),
             Request.LightsStop,
             Request.LightsPut(LightSettings.KEY_BRIGHTNESS, "0.6"),
@@ -35,6 +41,8 @@ class LightsWireTest {
             Request.LightsStats,
             Request.LightsLedger(LightsLedger(colourRecorded = true, colourBefore = "#ff00E6FF,#ff3F6BFF")),
             Request.LightsLedger(LightsLedger(colourRecorded = true, colourBefore = null)),
+            Request.LightsPreview(fi.voima.thor.lights.StickPair(Rgb(10, 20, 30), Rgb(200, 100, 50))),
+            Request.LightsPreview(null),
         )
         for (r in requests) {
             val line = r.encode()

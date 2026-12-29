@@ -28,15 +28,13 @@ class PanelFanMenuTest {
 
     @Before @After fun forget() = runtime.prefs.remove(PanelPrefs.KEY_FAN_MENU)
 
-    @Test fun startsWithTheFiveProfiles() = assertEquals(FanMode.PROFILES.toSet(), menu())
+    @Test fun startsWithPanelMenuModes() = assertEquals(FanMode.PANEL_MENU.toSet(), menu())
 
     @Test fun chipsAddAndRemoveButOneThatCoolsStays() {
         rule.setContent { VoimaTheme { PanelFanMenu() } }
-        rule.onNodeWithText("Off").performClick()
-        assertEquals(FanMode.PROFILES.toSet() + FanMode.OFF, menu())
-        listOf("Auto", "Performance", "Balanced", "Your own speed").forEach { rule.onNodeWithText(it).performClick() }
-        assertEquals(setOf(FanMode.QUIET, FanMode.OFF), menu())
+        listOf("Auto", "Performance", "Balanced", "Custom").forEach { rule.onNodeWithText(it).performClick() }
+        assertEquals(setOf(FanMode.QUIET, FanMode.STOCK), menu())
         rule.onNodeWithText("Quiet").performClick()
-        assertEquals(setOf(FanMode.QUIET, FanMode.OFF), menu())
+        assertEquals(setOf(FanMode.QUIET, FanMode.STOCK), menu())
     }
 }

@@ -43,6 +43,8 @@ import fi.voima.thor.update.row
 import fi.voima.thor.ui.components.holdsFocus
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.ChoiceRow
+import fi.voima.thor.ui.components.FocusArea
+import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.RowShape
 import fi.voima.thor.ui.components.SecondaryButton
@@ -50,6 +52,7 @@ import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.WithFocusNavigation
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 
@@ -144,31 +147,37 @@ internal fun UpdateCard(
     onInstall: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Column(
-        Modifier.holdsFocus { first.requestFocus() }.padding(horizontal = 24.dp).background(Voima.Raised, RowShape).padding(24.dp).widthIn(max = 480.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Txt(
-                if (release.toStable) str(R.string.switch_to_stable_x, release.version) else str(R.string.install_voimathor_x, release.version),
-                Modifier.weight(1f),
-                style = VoimaType.Heading,
-            )
-            UpdateParcel(release.version.isNightly && !release.toStable)
-        }
-        Txt(
-            str(if (release.toStable) R.string.voimathor_closes_and_opens_again_with_a_copy else R.string.voimathor_closes_and_opens_again_in_a_few),
-            style = VoimaType.Body,
-        )
-        if (release.notes.isNotBlank()) {
-            Column(Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
-                Txt(release.notes, style = VoimaType.Muted)
+    WithFocusNavigation {
+        FocusArea {
+            Column(
+                Modifier.holdsFocus { first.requestFocus() }.padding(horizontal = 24.dp).background(Voima.Raised, RowShape).padding(24.dp).widthIn(max = 480.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Txt(
+                        if (release.toStable) str(R.string.switch_to_stable_x, release.version) else str(R.string.install_voimathor_x, release.version),
+                        Modifier.weight(1f),
+                        style = VoimaType.Heading,
+                    )
+                    UpdateParcel(release.version.isNightly && !release.toStable)
+                }
+                Txt(
+                    str(if (release.toStable) R.string.voimathor_closes_and_opens_again_with_a_copy else R.string.voimathor_closes_and_opens_again_in_a_few),
+                    style = VoimaType.Body,
+                )
+                if (release.notes.isNotBlank()) {
+                    Column(Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
+                        Txt(release.notes, style = VoimaType.Muted)
+                    }
+                }
+                FocusStrip {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                        val install = if (release.toStable) str(R.string.t_switch) else str(R.string.install)
+                        SecondaryButton(dismissLabel, if (focusInstall) Modifier else Modifier.focusRequester(first), onClick = onDismiss)
+                        PrimaryButton(install, if (focusInstall) Modifier.focusRequester(first) else Modifier, onClick = onInstall)
+                    }
+                }
             }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-            val install = if (release.toStable) str(R.string.t_switch) else str(R.string.install)
-            SecondaryButton(dismissLabel, if (focusInstall) Modifier else Modifier.focusRequester(first), onClick = onDismiss)
-            PrimaryButton(install, if (focusInstall) Modifier.focusRequester(first) else Modifier, onClick = onInstall)
         }
     }
 }

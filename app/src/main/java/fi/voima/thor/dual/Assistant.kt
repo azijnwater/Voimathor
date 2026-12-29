@@ -1,5 +1,6 @@
 package fi.voima.thor.dual
 
+import fi.voima.thor.core.Feature
 import android.content.Context
 import android.content.Intent
 import fi.voima.thor.core.Thor
@@ -26,7 +27,7 @@ object Assistant {
         // The Lights tile and dialog, and the Mode page's stick-light slider, go through lights.
         fi.voima.thor.lights.LightsPanel.install(app)
         startPanelService(app, ThorPanelService.ACTION_START)
-        fi.voima.thor.replay.Replay.get(app).start()
+        if (Thor.has(Feature.REPLAY)) fi.voima.thor.replay.Replay.get(app).start()
         ControllerShortcuts.get(app)
         fi.voima.thor.power.charge.ChargeLimiter.get(app).start()
         Thread({

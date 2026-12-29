@@ -17,7 +17,7 @@ import java.io.OutputStream
  * The three settings, AYN's app and the light chip as on a Thor: a setting that changes makes AYN's app write all three
  * to the chip, one that stays the same does nothing. A chip without power takes a colour, reports success and shows nothing.
  */
-private class FakeSticks {
+internal class FakeSticks {
     val settings = mutableMapOf(
         LightSettings.KEY_ENABLED to "1,1",
         LightSettings.KEY_COLOR to "#ff00E6FF,#ff3F6BFF",
@@ -386,8 +386,8 @@ class LightsChipCoreTest {
         override fun stop() = Unit
         override fun connected() = true
         override fun look(look: Look, startMs: Long, beat: Boolean) = Result.success(player.play(look, startMs, beat))
-        override fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?) =
-            Result.success(player.inputs(batteryPercent, charging, brightness, sticks))
+        override fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?, bottomOnly: Boolean) =
+            Result.success(player.inputs(batteryPercent, charging, brightness, sticks, bottomOnly))
         override fun stopPlaying() = Result.success(player.stop())
         override fun put(key: String, value: String?) = Result.success(Unit).also { player.put(key, value) }
         override fun ledger(ledger: LightsLedger) = Result.success(player.ledger(ledger))

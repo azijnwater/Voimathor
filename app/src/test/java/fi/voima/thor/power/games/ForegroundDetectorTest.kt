@@ -60,6 +60,25 @@ class ForegroundDetectorTest {
         assertEquals("com.game.b", tick())
     }
 
+    @Test fun homeAndVoimathorTakeTheGamesPlaceAtOnceAndAKeyboardDoesNot() {
+        resume("com.game.a")
+        tick()
+        assertTrue(detector.shown)
+        resume("com.google.android.inputmethod.latin")
+        assertEquals("com.game.a", tick())
+        assertTrue(detector.shown)
+        for (pkg in listOf("com.android.launcher3", "fi.voima.thor")) {
+            resume("com.game.a")
+            tick()
+            assertTrue(detector.shown)
+            resume(pkg)
+            assertEquals("com.game.a", tick())
+            assertFalse(pkg, detector.shown)
+        }
+        assertNull(tick(3))
+        assertFalse(detector.shown)
+    }
+
     @Test fun aSecondaryHomeEventIsSkipped() {
         resume("com.game.a")
         tick()

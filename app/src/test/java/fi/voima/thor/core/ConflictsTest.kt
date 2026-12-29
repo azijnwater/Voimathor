@@ -81,4 +81,21 @@ class ConflictsTest {
             shadowOf(ctx.packageManager).removePackage(pkg)
         }
     }
+
+    @Test fun commandPanelWarnsOnPanelAndThorGuardOnlyReports() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val shadowPm = shadowOf(ctx.packageManager)
+        for (pkg in listOf("jr.brian.commandpannel", "com.thorguard.app")) {
+            shadowPm.installPackage(
+                PackageInfo().apply {
+                    packageName = pkg
+                    applicationInfo = ApplicationInfo().apply { packageName = pkg; enabled = true }
+                },
+            )
+        }
+        assertEquals(listOf(Conflict.PANEL), Conflict.installed(ctx))
+        val reported = ReportedApps.installed(ctx)
+        assertTrue(reported.any { it.startsWith("jr.brian.commandpannel (") })
+        assertTrue(reported.any { it == "com.thorguard.app (memory, clocks, sound)" })
+    }
 }

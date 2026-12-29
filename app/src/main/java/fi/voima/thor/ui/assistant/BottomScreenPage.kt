@@ -1,5 +1,6 @@
 package fi.voima.thor.ui.assistant
 
+import fi.voima.thor.core.Feature
 import androidx.annotation.StringRes
 import fi.voima.thor.R
 import fi.voima.thor.core.Thor
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FilterNone
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SwapVert
@@ -31,10 +33,12 @@ import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.TileOrder
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.ui.LocalNav
+import fi.voima.thor.ui.components.FocusFlowRow
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.SecondaryButton
 import fi.voima.thor.ui.components.Section
+import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.SubPageHeader
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.StatusDot
@@ -115,7 +119,7 @@ fun BottomScreenPage() {
                 modifier = Modifier.focusOnReturn(AssistantTab.SWAP_SCREENS.name),
             ) { child = AssistantTab.SWAP_SCREENS.name }
         }
-        listOf(
+        if (Thor.has(Feature.SHORTCUTS)) listOf(
             Triple(AssistantTab.HOME_TOP, snap.homeAppTop, Thor.TOP_DISPLAY),
             Triple(AssistantTab.HOME_BOTTOM, snap.homeAppBottom, Thor.BOTTOM_DISPLAY),
         ).forEach { (tab, picked, display) ->
@@ -126,6 +130,7 @@ fun BottomScreenPage() {
                 modifier = Modifier.focusOnReturn(tab.name).run { if (tab == AssistantTab.HOME_TOP) changeTarget("home-apps") else this },
             ) { child = tab.name }
         }
+        if (Thor.has(Feature.RECENTS)) ToggleRow(str(R.string.replace_androids_recent_apps), snap.replaceAndroidsRecents, icon = Icons.Rounded.FilterNone) { on -> panel.write { replaceAndroidsRecents = on } }
     }
     MediaSettings(panel, snap.revision)
     ShowOnPanelSection(panel, snap)
@@ -162,7 +167,7 @@ private fun PanelCard(
                         style = VoimaType.Muted,
                     )
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FocusFlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryButton(str(R.string.edit_panel), Modifier.focusOnReturn(AssistantTab.EDIT_PANEL.name)) { open(AssistantTab.EDIT_PANEL) }
                     if (!connected) {
                         SecondaryButton(if (reconnect.busy) str(R.string.reconnecting) else str(R.string.reconnect)) { if (!reconnect.busy) reconnect.run() }

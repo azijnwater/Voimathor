@@ -1,5 +1,6 @@
 package fi.voima.thor.core.helper
 
+import fi.voima.thor.core.HardwareGate
 import fi.voima.thor.power.device.RealSysFs
 import fi.voima.thor.power.device.Step
 import fi.voima.thor.power.device.SysFs
@@ -80,7 +81,7 @@ class RealDeviceIo(
         }
     }
 
-    @Synchronized override fun read(path: String): String? = runCatching {
+    @Synchronized override fun read(path: String): String? = if (!HardwareGate.mayRead(path)) null else runCatching {
         val stopAfterProcStatCpu = path == PROC_STAT_PATH
         val singleReadHint = isSysfs(path)
         val n = if (isCacheable(path)) readCached(path, stopAfterProcStatCpu, singleReadHint) else readUncached(path)
@@ -183,10 +184,10 @@ class RealDeviceIo(
     }
 
     override fun write(path: String, value: String): Boolean =
-        runCatching { FileOutputStream(path).use { it.write(value.toByteArray()) } }.isSuccess
+        HardwareGate.mayWrite(path) && runCatching { FileOutputStream(path).use { it.write(value.toByteArray()) } }.isSuccess
 
     override fun chmod(path: String, mode: String): Boolean =
-        runCatching { setMode(path, mode.toInt(8)) }.isSuccess
+        HardwareGate.mayWrite(path) && runCatching { setMode(path, mode.toInt(8)) }.isSuccess
 
     override fun commandLines(): List<String> = readCommandLines()
 
@@ -197,7 +198,7 @@ class RealDeviceIo(
     /** All of [command]'s stdout; null when it couldn't run or timed out. */
     fun shellText(command: String): String? = exec(command)?.second
 
-    private fun exec(command: String): Pair<Int, String>? = runCatching {
+    private fun exec(command: String): Pair<Int, String>? = if (!HardwareGate.mayRun(command)) null else runCatching {
         val p = ProcessBuilder("sh", "-c", command)
             .redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
             .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))

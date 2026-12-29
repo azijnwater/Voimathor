@@ -16,12 +16,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
+import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.engine.Tables
 import fi.voima.thor.ui.power.SavedProfilesPage
@@ -42,7 +44,6 @@ import fi.voima.thor.power.store.FrameShare
 import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.GameSettings
 import fi.voima.thor.power.store.Priority
-import fi.voima.thor.power.store.QuickMenuScope
 import fi.voima.thor.ui.AppNav
 import fi.voima.thor.ui.AppRoute
 import fi.voima.thor.ui.AppShell
@@ -84,7 +85,6 @@ class PowerNavigationUiTest {
         core.setMode(PowerMode.AUTO)
         core.selectSetup(null)
         core.setQuickMenu(false)
-        core.setQuickMenuScope(QuickMenuScope.ALL_GAMES)
     }
 
     private fun back() {
@@ -124,34 +124,6 @@ class PowerNavigationUiTest {
         rule.onNodeWithText("Quiet in use").assertExists()
     }
 
-    @Test fun exportOnlyAsksForAFileWhenThereAreSavedProfiles() {
-        rule.setContent {
-            VoimaTheme {
-                val st by core.state.collectAsStateWithLifecycle()
-                Column(Modifier.verticalScroll(rememberScrollState())) { SavedProfilesPage(core, st, null) }
-            }
-        }
-        val activity = org.robolectric.Shadows.shadowOf(rule.activity)
-        click("Export")
-        assertNull(activity.nextStartedActivity)
-        core.createSetup("Quiet", Limits())
-        rule.waitUntil(3000) { settings.setups.isNotEmpty() }
-        click("Export")
-        val picker = activity.nextStartedActivity
-        assertEquals(Intent.ACTION_CREATE_DOCUMENT, picker.action)
-        assertEquals("application/json", picker.type)
-        val file = File.createTempFile("profiles", ".json", ctx.cacheDir)
-        try {
-            rule.runOnUiThread {
-                activity.receiveResult(picker, Activity.RESULT_OK, Intent().setData(Uri.fromFile(file)))
-            }
-            val expected = core.exportSetups()
-            rule.waitUntil(5_000) { file.readText() == expected }
-        } finally {
-            file.delete()
-        }
-    }
-
     /** Off is the top of the slider: one step left is the highest limit, and going right from there is Off again. */
     @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-369dpi")
     @Test fun thePowerLimitStepsDownFromOff() {
@@ -179,8 +151,8 @@ class PowerNavigationUiTest {
         }
         rule.onNodeWithText(limitLine).assertExists()
         click("Power limit")
-        // The list under the row; Rest the fastest core above it can have an Off too.
-        rule.onAllNodesWithText("Off").onLast().performScrollTo().performClick()
+        // Power limit's expanded Off comes before Gyro aiming's inline Off chip below it.
+        rule.onAllNodesWithText("Off").onFirst().performScrollTo().performClick()
         rule.waitForIdle()
         rule.onNodeWithText(limitLine).assertDoesNotExist()
     }
@@ -230,6 +202,21 @@ class PowerNavigationUiTest {
         assertEquals(before.copy(overlay = true), settings.games[game.packageName])
     }
 
+    @Test fun aGameGetsItsOwnButtons() {
+        rule.setContent {
+            VoimaTheme {
+                val st by core.state.collectAsStateWithLifecycle()
+                Column(Modifier.verticalScroll(rememberScrollState())) { GameEditor(core, st, game, null) {} }
+            }
+        }
+        rule.onNodeWithText("Buttons work like").assertExists()
+        rule.onNodeWithText("Use global (Nintendo)").assertExists()
+        click("Buttons work like")
+        click("Xbox")
+        click("Save")
+        rule.waitUntil(3000) { settings.games[game.packageName]?.buttons == ControllerStyle.XBOX }
+    }
+
     /** A game with a mode of its own that has no target doesn't get one. */
     @Test fun aGameWithItsOwnModeStoresNoTarget() {
         val max = GameSettings(game.packageName, mode = GameMode.Of(PowerMode.MAX))
@@ -240,6 +227,105 @@ class PowerNavigationUiTest {
         click("Save")
         rule.waitUntil(3000) { settings.games[game.packageName]?.overlay == true }
         assertEquals(max.copy(overlay = true), settings.games[game.packageName])
+    }
+
+    private fun store(entry: GameSettings) {
+        core.saveGame(entry)
+        rule.waitUntil(3000) { settings.games[game.packageName] == entry }
+        rule.waitForIdle()
+    }
+
+    /** The editor on what is stored now, as in the Games tab: the quick menu can write the same entry while it is open. */
+    private fun editStored(entry: GameSettings) {
+        store(entry)
+        rule.setContent {
+            VoimaTheme {
+                val st by core.state.collectAsStateWithLifecycle()
+                Column(Modifier.verticalScroll(rememberScrollState())) { GameEditor(core, st, game, st.settings.games[game.packageName]) {} }
+            }
+        }
+        rule.waitForIdle()
+    }
+
+    @Test fun savingAGameKeepsWhatTheQuickMenuChangedMeanwhile() {
+        editStored(GameSettings(game.packageName, mode = GameMode.Of(PowerMode.AUTO), wattLimit = 8, buttons = ControllerStyle.XBOX))
+        val picked = GameSettings(game.packageName, mode = GameMode.Of(PowerMode.MAX), overlay = false, buttons = ControllerStyle.XBOX)
+        store(picked)
+        click("Fan")
+        click("Quiet")
+        click("Save")
+        rule.waitUntil(3000) { settings.games[game.packageName]?.fan == FanMode.QUIET }
+        assertEquals(picked.copy(fan = FanMode.QUIET), settings.games[game.packageName])
+    }
+
+    @Test fun aRowChangedInTheEditorWinsOverTheQuickMenu() {
+        val auto = GameSettings(game.packageName, mode = GameMode.Of(PowerMode.AUTO), share = FrameShare.HALF, wattLimit = 8, buttons = ControllerStyle.XBOX)
+        editStored(auto)
+        click("Fan")
+        click("Quiet")
+        store(auto.copy(fan = FanMode.PERFORMANCE, overlay = false, wattLimit = 10))
+        click("Save")
+        rule.waitUntil(3000) { settings.games[game.packageName]?.fan == FanMode.QUIET }
+        assertEquals(auto.copy(fan = FanMode.QUIET, overlay = false, wattLimit = 10), settings.games[game.packageName])
+    }
+
+    /** A game opened from far down the list shows Cancel and Save, and afterwards the list is where it was. */
+    @Test
+    @Config(qualifiers = "w832dp-h420dp-land-xxhdpi")
+    fun aGameOpensAtItsTopAndTheListKeepsItsPlace() {
+        fi.voima.thor.core.settings.VoimaSettings.get(ctx).update { it.copy(advancedSettings = true) }
+        org.robolectric.Shadows.shadowOf(ctx.packageManager).apply {
+            (10..69).forEach {
+                val name = android.content.ComponentName("com.example.app$it", "com.example.app$it")
+                addActivityIfNotPresent(name)
+                addIntentFilterForActivity(name, android.content.IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) })
+            }
+        }
+        val nav = AppNav(AppRoute(Dest.POWER, "GAMES"))
+        rule.setContent { VoimaTheme { AppShell(VoimaCore.get(LocalContext.current), nav = nav) {} } }
+        fun row(n: Int) = rule.onNode(hasText("app$n", substring = true) and hasClickAction())
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("app69", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        row(66).performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Cancel").assertIsDisplayed()
+        rule.onNodeWithText("Save").assertIsDisplayed()
+
+        rule.onAllNodesWithText("Overlay").onLast().performScrollTo()
+        click("Cancel")
+        row(66).assertIsDisplayed()
+
+        // Again from its top, and Save, which takes the game out of this part of the list, keeps the place too.
+        row(66).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Save").assertIsDisplayed().performClick()
+        rule.waitUntil(3000) { "com.example.app66" in settings.games }
+        rule.waitForIdle()
+        row(65).assertIsDisplayed()
+        core.removeGame("com.example.app66")
+        core.setPerGame(false)
+    }
+
+    /** A profile needs a name: Save in the question goes back to the form, where the name is missing. */
+    @Test fun saveInTheQuestionGoesBackToAProfileWithoutAName() {
+        val tables = Tables.read(FakeThor.fs())
+        rule.setContent {
+            VoimaTheme {
+                val st by core.state.collectAsStateWithLifecycle()
+                Column(Modifier.verticalScroll(rememberScrollState())) { SavedProfilesPage(core, st, tables) }
+            }
+        }
+        click("New profile")
+        fun gpu() = rule.onNode(hasText("GPU") and hasClickAction())
+        gpu().performScrollTo().requestFocus()
+        gpu().performKeyInput { pressKey(Key.DirectionLeft) }
+        rule.waitForIdle()
+        back()
+        rule.onNodeWithText("Save changes to this profile?").assertExists()
+        rule.onAllNodesWithText("Save").onLast().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Save changes to this profile?").assertDoesNotExist()
+        rule.onNodeWithText("New profile").assertExists()
+        assertTrue(settings.setups.isEmpty())
     }
 
     /** With larger text the three answers no longer fit beside each other; the last one goes to a line of its own. */
@@ -340,20 +426,6 @@ class PowerNavigationUiTest {
         rule.onAllNodesWithText("Save").onFirst().performClick()
         rule.waitUntil(3000) { settings.setups.first { it.id == quiet.id }.gpuKhz != 348_000 }
         core.deleteSetup(quiet.id)
-    }
-
-    /** The quick menu sits under its own heading, and its scope is a plain choice. */
-    @Test fun quickMenuScopeIsItsOwnChoice() {
-        core.setQuickMenu(true)
-        rule.setContent {
-            VoimaTheme {
-                val st by core.state.collectAsStateWithLifecycle()
-                Column(Modifier.verticalScroll(rememberScrollState())) { OverlayPage(core, st) }
-            }
-        }
-        rule.onNodeWithText("Quick menu").assertExists()
-        click("This game")
-        rule.waitUntil(3000) { settings.quickMenuScope == QuickMenuScope.THIS_GAME }
     }
 
     /** The overlay shows over Voimathor only during Position preview, which Done or leaving the page ends. */

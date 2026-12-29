@@ -321,6 +321,49 @@ class PanelWorkerClient(
         }, { it.readStrongBinder() })
     }
 
+    /** Whether [recentTasks] can ask a root process that runs already. */
+    val recentTasksReady: Boolean get() = HelperRelay.live != null || isConnected
+
+    /** Whether the persistent root helper is live (required for token-scoped StatusBar disable flags and evdev fds). */
+    val helperReady: Boolean get() = HelperRelay.live != null
+    val helper: Any? get() = HelperRelay.live
+
+    /**
+     * One request of the recent apps screen, to the root helper when it runs and else to the worker. Null when neither answered.
+     * It can wait on Android for good, so call it on a thread that may be left behind.
+     */
+    fun <T : Any> recentTasks(
+        op: Int,
+        task: Int = -1,
+        display: Int = -1,
+        helperOnly: Boolean = false,
+        extra: ((Parcel) -> Unit)? = null,
+        read: (Parcel) -> T?,
+    ): T? {
+        // A new helper takes the place of one that is gone, and a request that was carried out can be sent again.
+        val targets = if (helperOnly) listOf({ HelperRelay.live }) else listOf({ HelperRelay.live }, ::ensureConnected)
+        for (root in targets) {
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                data.writeInterfaceToken(WorkerProtocol.DESCRIPTOR)
+                data.writeInt(op)
+                data.writeInt(task)
+                data.writeInt(display)
+                extra?.invoke(data)
+                if (root()?.transact(WorkerProtocol.TX_RECENT_TASKS, data, reply, 0) != true) continue
+                reply.readException()
+                return read(reply)
+            } catch (t: Exception) {
+                Log.w(TAG, "Recent apps request $op failed", t)
+            } finally {
+                data.recycle()
+                reply.recycle()
+            }
+        }
+        return null
+    }
+
     fun clearAllRecentTasks(): Int {
         val binder = ensureConnected() ?: return -1
         return transact(binder, WorkerProtocol.TX_CLEAR_ALL_RECENT_TASKS, {}, { it.readInt() }) ?: -1

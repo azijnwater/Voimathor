@@ -31,6 +31,16 @@ data class Rgb(val r: Int, val g: Int, val b: Int) {
             return digits.takeLast(6).toIntOrNull(16)?.let(::of)
         }
 
+        /** What a player types: `RRGGBB` or `RGB`, with or without `#`, any case; null for anything else. */
+        fun typed(text: String): Rgb? {
+            val digits = text.trim().removePrefix("#")
+            return when (digits.length) {
+                6 -> parse(digits)
+                3 -> parse(digits.map { "$it$it" }.joinToString(""))
+                else -> null
+            }
+        }
+
         /** [from] at t = 0 to [to] at t = 1. */
         fun blend(from: Rgb, to: Rgb, t: Double): Rgb {
             val k = t.coerceIn(0.0, 1.0)
@@ -84,7 +94,9 @@ data class StickPair(val left: Rgb, val right: Rgb) {
 }
 
 enum class Effect(@StringRes private val labelRes: Int) {
-    STATIC(R.string.t_static), BREATHE(R.string.breathe), CYCLE(R.string.cycle), BATTERY(R.string.battery), TEMPERATURE(R.string.temperature);
+    STATIC(R.string.t_static), BREATHE(R.string.breathe), CYCLE(R.string.cycle), BATTERY(R.string.battery), TEMPERATURE(R.string.temperature),
+    /** The colours of the picture on the screen, each stick from its own side. */
+    SCREEN(R.string.screen_colors);
 
     val label: String get() = str(labelRes)
 
@@ -115,6 +127,25 @@ enum class InGameLights(@StringRes private val labelRes: Int) {
     val label: String get() = str(labelRes)
 }
 
+/** A spot on the screen as percentages 0 to 100 from top-left. */
+data class ScreenSpot(val x: Int, val y: Int) {
+    val clamped: ScreenSpot get() = ScreenSpot(x.coerceIn(0, 100), y.coerceIn(0, 100))
+    val encoded: String get() = "$x,$y"
+
+    companion object {
+        val LEFT = ScreenSpot(22, 50)
+        val RIGHT = ScreenSpot(78, 50)
+
+        fun parse(text: String?): ScreenSpot? {
+            val parts = text?.trim()?.split(',') ?: return null
+            if (parts.size != 2) return null
+            val x = parts[0].trim().toIntOrNull() ?: return null
+            val y = parts[1].trim().toIntOrNull() ?: return null
+            return ScreenSpot(x.coerceIn(0, 100), y.coerceIn(0, 100))
+        }
+    }
+}
+
 /** What the sticks show. With [same], the left colour goes on both sticks and [right] is only kept. */
 data class Look(
     val effect: Effect = Effect.STATIC,
@@ -123,6 +154,9 @@ data class Look(
     val right: Rgb = THOR_BLUE,
     val speed: Speed = Speed.MEDIUM,
     val whileCharging: ChargingRule = ChargingRule.KEEP,
+    val screenCustom: Boolean = false,
+    val leftSpot: ScreenSpot = ScreenSpot.LEFT,
+    val rightSpot: ScreenSpot = ScreenSpot.RIGHT,
 ) {
     /** The colours Static and Breathe put on the sticks. */
     val colours: StickPair get() = StickPair(left, if (same) left else right)
@@ -138,6 +172,9 @@ data class Look(
             left = if (effect.usesColours) left else d.left,
             right = if (effect.usesColours && !same) right else d.right,
             speed = if (effect.usesSpeed) speed else d.speed,
+            screenCustom = if (effect == Effect.SCREEN) screenCustom else d.screenCustom,
+            leftSpot = if (effect == Effect.SCREEN && screenCustom) leftSpot else d.leftSpot,
+            rightSpot = if (effect == Effect.SCREEN && screenCustom) rightSpot else d.rightSpot,
         )
     }
 
@@ -148,7 +185,9 @@ data class Look(
      * pick of Rainbow and back to Static still has the owner's colours.
      */
     fun picking(preset: Look): Look =
-        if (preset.effect.usesColours) preset else preset.copy(same = same, left = left, right = right)
+        (if (preset.effect.usesColours) preset else preset.copy(same = same, left = left, right = right)).let {
+            if (preset.effect == Effect.SCREEN) it else it.copy(screenCustom = screenCustom, leftSpot = leftSpot, rightSpot = rightSpot)
+        }
 
     companion object {
         val THOR_BLUE = Rgb(0x3F, 0x6B, 0xFF)

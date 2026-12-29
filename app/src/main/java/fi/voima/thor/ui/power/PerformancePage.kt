@@ -55,6 +55,7 @@ import fi.voima.thor.ui.celsius
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.ChoiceChips
 import fi.voima.thor.ui.components.ChoiceRow
+import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.Metric
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.PrimaryButton
@@ -135,6 +136,7 @@ private fun Attention(core: PowerCore, st: PowerState) {
         if (down != null) add {
             SettingRow(str(R.string.the_root_helper_is_not_running), onClick = core::retryHelper, icon = Icons.Rounded.Refresh) { ActionPill(str(R.string.try_again)) }
         }
+        if (st.managing && st.gpuTaker != null) add { Notice(str(R.string.droiddeck_controls_the_gpu)) }
         // The engine reports the helper as its problem too.
         st.problem?.takeIf { st.managing && it != down?.message }?.let {
             add { Notice(remember(it, LocalLanguage.current) { EnglishLines(R.array.power_problems).of(it) }, Status.ERROR) }
@@ -156,7 +158,7 @@ internal fun LiveSection(st: PowerState, sample: PowerSample) {
             }
             val (label, value) = drawTile(sample)
             Metric(label, value, Icons.Rounded.Bolt, w)
-            Metric(str(R.string.cpu_temp), sample.cpuC?.let(::celsius) ?: "-", Icons.Rounded.Thermostat, w)
+            Metric(str(R.string.cpu_temp), sample.shownCpuC?.let(::celsius) ?: "-", Icons.Rounded.Thermostat, w)
             Metric(str(R.string.gpu_temp), sample.gpuC?.let(::celsius) ?: "-", Icons.Rounded.Thermostat, w)
         }
     }
@@ -214,9 +216,8 @@ internal fun FrameTargetRow(
     ChoiceRow(str(R.string.target_fps), note, offers.reversed(), offers.firstOrNull { it.share == running }, { it.label }, icon = Icons.Rounded.Speed) { onPick(it.share) }
 }
 
-/** Why the target isn't capping the game now, when frame generation is the reason. */
-internal fun frameGenNote(st: PowerState): String? =
-    fi.voima.thor.power.auto.FrameGenText.PACES.takeIf { st.auto?.frameGenPaces == true }
+/** What the target does now, when frame generation makes that something else than usual. */
+internal fun frameGenNote(st: PowerState): String? = fi.voima.thor.power.auto.FrameGenText.note(st.auto)
 
 /** What parking does, in plain words. */
 internal val PARK_DETAIL: String get() = str(R.string.turns_the_big_core_off_while_the_game)
@@ -261,7 +262,7 @@ private fun ClockLimitsSection(core: PowerCore, st: PowerState, tables: Tables?,
                 }
             }
             tables.gpu?.let { g -> GpuStepper(g, limits.gpuKhz ?: g.khz(0), sample.gpuMhz) { core.setCustomGpu(it) } }
-            Row { PrimaryButton(if (s.selectedSetup == null) str(R.string.apply_limits) else str(R.string.apply_these_limits)) { core.applyLimits() } }
+            FocusStrip { Row { PrimaryButton(if (s.selectedSetup == null) str(R.string.apply_limits) else str(R.string.apply_these_limits)) { core.applyLimits() } } }
         }
         ChoiceRow(str(R.string.cpu_governor), null, CustomGovernor.entries, s.customGovernor, ::governorName, icon = Icons.Rounded.Tune) { core.setCustomGovernor(it) }
         ThorRefreshRow()

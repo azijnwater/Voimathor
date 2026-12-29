@@ -7,6 +7,9 @@ import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
@@ -217,6 +220,27 @@ open class ScreenTourTest {
         snap("power_limit_game", dir)
     }
 
+    @Test fun aGamesOwnButtons() {
+        val dir = out()
+        val core = fi.voima.thor.power.facade.VoimaPower.of(rule.activity)
+        rule.mainClock.autoAdvance = false
+        val own = GameSettings("example.game", buttons = fi.voima.thor.panel.controls.ControllerStyle.XBOX)
+        rule.setContent {
+            VoimaTheme {
+                Box(Modifier.fillMaxSize().background(Voima.Muted).verticalScroll(rememberScrollState())) {
+                    GameEditor(core, core.state.value, InstalledApp("example.game", "Arcade"), own) {}
+                }
+            }
+        }
+        settle()
+        rule.mainClock.autoAdvance = true
+        rule.onAllNodesWithText(shown("Buttons work like")).onFirst().performScrollTo()
+        settle()
+        snap("game_buttons", dir)
+        tap("Buttons work like")
+        snap("game_buttons_open", dir)
+    }
+
     @Test fun bottomScreenNextToAnotherPanel() {
         val pkg = fi.voima.thor.core.Conflict.PANEL.pkg
         val info = android.content.pm.ApplicationInfo().apply { packageName = pkg; enabled = true }
@@ -235,6 +259,16 @@ open class ScreenTourTest {
     @Test fun lights() = tour(Dest.LIGHTS)
     @Test fun lightsPresets() = tour(Dest.LIGHTS, "presets" to listOf("All presets"))
     @Test fun lightsPicker() = tour(Dest.LIGHTS, "picker" to listOf("Left"))
+    @Test fun lightsPickerTyping() {
+        val dir = out()
+        shell(Dest.LIGHTS)
+        tap("Left")
+        rule.onNodeWithContentDescription(shown("Hex color")).performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        rule.onNodeWithContentDescription(shown("Hex color")).performTextReplacement("#FF5A00")
+        settle()
+        snap("lights_picker_typing", dir)
+    }
 
     /** While gaming without what it needs: Manage power off, then another power app installed. */
     @Test fun lightsNeedPower() {
@@ -319,7 +353,10 @@ open class ScreenTourTest {
         val dir = out()
         shell(Dest.BOTTOM_SCREEN)
         tap("Show music controls")
-        val intent = org.robolectric.Shadows.shadowOf(rule.activity).nextStartedActivity
+        // Opens once root was asked to lift Android's block.
+        var opened: android.content.Intent? = null
+        rule.waitUntil(5_000) { opened = opened ?: org.robolectric.Shadows.shadowOf(rule.activity).nextStartedActivity; opened != null }
+        val intent = checkNotNull(opened)
         org.junit.Assert.assertTrue(intent.action in setOf(
             android.provider.Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS,
             android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
@@ -382,6 +419,12 @@ open class ScreenTourTest {
         picker(102, press = fi.voima.thor.core.ButtonPress.TWICE, fixed = true)
         settle()
         snap("shortcut_home_twice", dir)
+        picker(102, press = fi.voima.thor.core.ButtonPress.CLICK, fixed = true)
+        settle()
+        snap("shortcut_home_press", dir)
+        picker(194, press = fi.voima.thor.core.ButtonPress.HOLD, fixed = true)
+        settle()
+        snap("shortcut_ayn_hold", dir)
         picker(314, 315, press = fi.voima.thor.core.ButtonPress.HOLD, fixed = false)
         settle()
         snap("shortcut_combination", dir)
@@ -423,6 +466,60 @@ open class ScreenTourTest {
             settings.update { it.copy(betterSpeakers = false) }
             waitUntil("off") { speakers.state.value == fi.voima.thor.sound.SpeakersState.OFF }
         }
+    }
+    /** The song under Better speakers, and the line that takes its place with headphones. */
+    @Test fun systemSpeakerSong() {
+        val dir = out()
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val media = android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
+        fun plays(type: Int) = shadowOf(ctx.getSystemService(android.media.AudioManager::class.java)).setAudioDevicesForAttributes(
+            media, com.google.common.collect.ImmutableList.of(org.robolectric.shadows.AudioDeviceInfoBuilder.newBuilder().setType(type).build()),
+        )
+        plays(android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        shell(Dest.SYSTEM)
+        rule.mainClock.autoAdvance = true
+        rule.onAllNodesWithText(shown("Device health")).onFirst().performScrollTo()
+        settle()
+        snap("system_speaker_song", dir)
+        plays(android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+        fi.voima.thor.sound.VoimaSpeakers.outputPicked()
+        waitUntil("headphones", between = { settle() }) {
+            rule.onAllNodesWithText(shown("Only for the Thor's speakers")).fetchSemanticsNodes().isNotEmpty()
+        }
+        snap("system_speaker_song_headphones", dir)
+    }
+    /** The equalizer under Better speakers: off, a preset and Custom. */
+    @Test fun systemEqualizer() {
+        val dir = out()
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        org.robolectric.shadows.ShadowAudioEffect.addEffect(
+            android.media.audiofx.AudioEffect.EFFECT_TYPE_EQUALIZER.toString().let { type ->
+                android.media.audiofx.AudioEffect.Descriptor(type, type, android.media.audiofx.AudioEffect.EFFECT_INSERT, "Equalizer", "Thor")
+            },
+        )
+        val media = android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
+        shadowOf(ctx.getSystemService(android.media.AudioManager::class.java)).setAudioDevicesForAttributes(
+            media,
+            com.google.common.collect.ImmutableList.of(
+                org.robolectric.shadows.AudioDeviceInfoBuilder.newBuilder().setType(android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER).build(),
+            ),
+        )
+        val settings = fi.voima.thor.core.settings.VoimaSettings.get(ctx)
+        val curve = listOf(5, 3, 0, -2, -4, 0, 2, 6, 4, -10)
+        shell(Dest.SYSTEM)
+        rule.mainClock.autoAdvance = true
+        fun shot(name: String, preset: fi.voima.thor.sound.EqualizerPreset?) {
+            settings.update { it.copy(equalizer = preset, equalizerCustom = curve) }
+            settle()
+            rule.onAllNodesWithText(shown("Device health")).onFirst().performScrollTo()
+            settle()
+            snap("system_equalizer_$name", dir)
+        }
+        waitUntil("the presets", between = { settle() }) { onScreen(shown("Bass")) }
+        shot("off", null)
+        shot("preset", fi.voima.thor.sound.EqualizerPreset.BASS)
+        shot("custom", fi.voima.thor.sound.EqualizerPreset.CUSTOM)
+        settings.update { it.copy(equalizer = null, equalizerCustom = null) }
     }
     @Test fun systemLanguages() = tour(Dest.SYSTEM, "languages" to listOf("Language"))
     @Test fun systemAccess() = tour(Dest.SYSTEM, "access" to listOf("Permissions"))

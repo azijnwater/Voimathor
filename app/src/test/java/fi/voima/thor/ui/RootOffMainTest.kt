@@ -110,10 +110,23 @@ class RootOffMainTest {
 class RootOffMainServiceTest {
     private val ctx = ApplicationProvider.getApplicationContext<Context>()
     private val before = RootClient.shared.transport
+    private val hostDelegateBefore = fi.voima.thor.panel.host.HostTilesContract.delegate
+    private val replayDelegateBefore = fi.voima.thor.panel.host.ReplayPanelContract.delegate
     private val asked = CopyOnWriteArrayList<String>()
     private val waits = CopyOnWriteArrayList<String>()
 
     @After fun restore() {
+        val runtime = fi.voima.thor.panel.service.PanelRuntime.get(ctx)
+        runtime.onOverlayVisibilityChanged(false)
+        val flushed = java.util.concurrent.CountDownLatch(1)
+        runtime.prefs.writeAsync { flushed.countDown() }
+        flushed.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        runtime.bridge.shutdown()
+        fi.voima.thor.power.facade.VoimaPower.reset(ctx)
+        fi.voima.thor.sleep.VoimaSleep.reset(ctx)
+        fi.voima.thor.lights.VoimaLights.reset(ctx)
+        fi.voima.thor.panel.host.HostTilesContract.delegate = hostDelegateBefore
+        fi.voima.thor.panel.host.ReplayPanelContract.delegate = replayDelegateBefore
         RootClient.shared.transport = before
         shadowOf(Looper.getMainLooper()).idle()
     }

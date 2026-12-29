@@ -43,7 +43,6 @@ import fi.voima.thor.power.store.OverlayLayout
 import fi.voima.thor.power.store.OverlayPosition
 import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.Priority
-import fi.voima.thor.power.store.QuickMenuScope
 import fi.voima.thor.replay.CaptureShortcuts
 import fi.voima.thor.replay.ClipLength
 import fi.voima.thor.replay.ReplayAudio
@@ -346,6 +345,9 @@ class AppConfigResetAndBackupTest {
     /** The switch and the logger itself; a restore runs on the main thread, where root may not be asked. */
     @Test
     fun restoringOrResettingTheWifiLogSettingAlsoStopsOrStartsTheLogger() {
+        // The logger is the Thor's; an unknown device's services are left alone.
+        org.robolectric.shadows.ShadowBuild.setModel("AYN Thor")
+        org.robolectric.shadows.ShadowBuild.setSystemOnChipModel("QCS8550")
         val before = RootClient.shared.transport
         val sent = CopyOnWriteArrayList<String>()
         RootClient.shared.transport = RootTransport { command ->
@@ -564,7 +566,6 @@ class AppConfigResetAndBackupTest {
                 overlayPosition = OverlayPosition(120, 48),
                 quickMenu = true,
                 shortcut = listOf(102, 103),
-                quickMenuScope = QuickMenuScope.ALL_GAMES,
                 games = mapOf(
                     "com.example.game" to GameSettings(
                         pkg = "com.example.game",
@@ -624,10 +625,6 @@ class AppConfigResetAndBackupTest {
                 untilMinute = 6 * 60,
                 lidStayAsleep = true,
                 lidCharge = true,
-                syncthing = true,
-                syncthingPackage = "com.github.catfriend1.syncthingandroid",
-                basicSync = true,
-                syncAroundSleep = true,
             ),
         )
         for (file in SleepHost.SLEEP_PREFS_FILES) {

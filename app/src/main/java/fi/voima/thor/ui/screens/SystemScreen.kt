@@ -1,5 +1,11 @@
 package fi.voima.thor.ui.screens
 
+import fi.voima.thor.ui.setup.DUO_NOTE
+import fi.voima.thor.core.Feature
+import fi.voima.thor.ui.percent
+import fi.voima.thor.ui.components.SliderRow
+import fi.voima.thor.display.ScreenColors
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
@@ -30,7 +36,6 @@ import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import fi.voima.thor.core.Words
@@ -93,12 +98,13 @@ import fi.voima.thor.ui.assistant.PanelSettings
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.advanced
 import fi.voima.thor.lights.VoimaLights
-import fi.voima.thor.sound.SpeakersState
 import fi.voima.thor.sound.VoimaSpeakers
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.DangerButton
+import fi.voima.thor.ui.components.FocusArea
+import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.RowShape
@@ -109,6 +115,7 @@ import fi.voima.thor.ui.components.Status
 import fi.voima.thor.ui.components.StatusDot
 import fi.voima.thor.ui.components.SubPageHeader
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.WithFocusNavigation
 import fi.voima.thor.ui.focusOnReturn
 import fi.voima.thor.ui.getValue
 import fi.voima.thor.ui.lights.LightsDiagnosticsRow
@@ -131,7 +138,8 @@ enum class SystemPage(@StringRes private val labelRes: Int, val icon: ImageVecto
     HEALTH(R.string.device_health, Icons.Rounded.MonitorHeart),
     CHANGELOG(R.string.changelog, Icons.Rounded.NewReleases),
     CREDITS(R.string.credits, Icons.Rounded.Favorite),
-    DIAGNOSTICS(R.string.diagnostics, Icons.Rounded.BugReport);
+    DIAGNOSTICS(R.string.diagnostics, Icons.Rounded.BugReport),
+    PROBLEM_REPORT(R.string.report_a_problem, Icons.Rounded.BugReport);
 
     val label: String get() = str(labelRes)
 }
@@ -156,7 +164,8 @@ fun SystemScreen(
             SystemPage.HEALTH -> DevicePage(remember { VoimaPower.of(ctx) })
             SystemPage.CHANGELOG -> ChangelogScreen()
             SystemPage.CREDITS -> CreditsPage()
-            SystemPage.DIAGNOSTICS -> DiagnosticsPage()
+            SystemPage.DIAGNOSTICS -> DiagnosticsPage { child = SystemPage.PROBLEM_REPORT.name }
+            SystemPage.PROBLEM_REPORT -> ProblemReportPage()
         }
         return
     }
@@ -184,18 +193,14 @@ fun SystemScreen(
     }
     UpdatesSection()
     val speakers by VoimaSpeakers.state.collectAsState()
-    if (hasUltraBlack) ScreensSection(remember { PanelRuntime.get(ctx) })
-    Section(str(R.string.this_thor)) {
-        ToggleRow(
-            str(R.string.better_speakers),
-            app.betterSpeakers,
-            when (speakers) {
-                SpeakersState.OTHER_APP -> str(R.string.off_because_of_another_sound_app)
-                SpeakersState.FAILED -> str(R.string.not_working_turn_it_off_and_on)
-                else -> null
-            },
-            icon = Icons.Rounded.Speaker,
-        ) { on -> settings.update { it.copy(betterSpeakers = on) } }
+    Section(str(R.string.screens)) {
+        if (hasUltraBlack) UltraBlackRow(remember { PanelRuntime.get(ctx) })
+        SliderRow(
+            str(R.string.color_strength), app.saturation, ScreenColors.LEAST..ScreenColors.FULL, step = 5, ::percent, icon = Icons.Rounded.Palette,
+        ) { percent -> settings.update { it.copy(saturation = percent) } }
+    }
+    Section(if (Thor.isDuo()) str(R.string.this_device) else str(R.string.this_thor)) {
+        if (Thor.has(Feature.SOUND)) BetterSpeakers(app.betterSpeakers, speakers, equalizer = { SpeakerEqualizer(settings) }) { on -> settings.update { it.copy(betterSpeakers = on) } }
         Open(SystemPage.ACCESS, value = status.takeIf { it.isNotEmpty() }?.let(::accessSummary))
         Open(SystemPage.HEALTH, str(R.string.battery_storage_charging_displays_and))
         if (advanced) Open(SystemPage.DIAGNOSTICS, str(R.string.reports_and_the_bottom_screen_panels))
@@ -206,7 +211,9 @@ fun SystemScreen(
     )
     Section(str(R.string.about)) {
         if (Thor.isLite()) SettingRow(str(R.string.thor_lite_support_is_experimental), LITE_ABOUT, icon = Icons.Rounded.Info) { StatusDot(Status.WARN) }
+        if (Thor.isDuo()) SettingRow(str(R.string.retroid_pocket_duo_test), DUO_NOTE, icon = Icons.Rounded.Info) { StatusDot(Status.WARN) }
         LinksRow()
+        if (Thor.underTest()) Open(SystemPage.PROBLEM_REPORT, str(R.string.save_or_copy_a_problem_report_and_self_check))
         BugReportRow()
         Open(SystemPage.CHANGELOG)
         Open(SystemPage.CREDITS)
@@ -219,9 +226,9 @@ private fun rememberHasUltraBlack(): Boolean {
     return remember { VendorFirmware.of(ctx).offers(PanelTile.ULTRA_BLACK) }
 }
 
-/** The Thor's own settings for its screens, written as the panel's tiles write them. */
+/** The Thor's own setting for its screens, written as the panel's tile writes it. */
 @Composable
-internal fun ScreensSection(runtime: PanelRuntime) {
+internal fun UltraBlackRow(runtime: PanelRuntime) {
     val thor by runtime.controls.state.collectAsStateWithLifecycle()
     // Nothing tells when AYN's settings change it. With them on the other screen this one stays resumed, and only the
     // focus shows that the player came back.
@@ -229,9 +236,7 @@ internal fun ScreensSection(runtime: PanelRuntime) {
         runtime.prefs.writeAsync { runtime.controls.refreshUltraBlack() }
         onPauseOrDispose {}
     }
-    Section(str(R.string.screens)) {
-        ToggleRow(str(R.string.ultra_black), thor.ultraBlack, icon = Icons.Rounded.Contrast) { runtime.pressTile(PanelTile.ULTRA_BLACK) }
-    }
+    ToggleRow(str(R.string.ultra_black), thor.ultraBlack, icon = Icons.Rounded.Contrast) { runtime.pressTile(PanelTile.ULTRA_BLACK) }
 }
 
 @Composable
@@ -279,10 +284,12 @@ private fun LinksRow() {
         Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = Voima.Accent)
         Txt(name, style = VoimaType.RowTitle, maxLines = 1)
     }
-    if (compactWidth()) Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        links.forEach { (icon, name, url) -> Link(icon, name, url, Modifier.fillMaxWidth()) }
-    } else Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        links.forEach { (icon, name, url) -> Link(icon, name, url, Modifier.weight(1f)) }
+    FocusStrip {
+        if (compactWidth()) Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            links.forEach { (icon, name, url) -> Link(icon, name, url, Modifier.fillMaxWidth()) }
+        } else Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            links.forEach { (icon, name, url) -> Link(icon, name, url, Modifier.weight(1f)) }
+        }
     }
 }
 
@@ -401,29 +408,35 @@ internal fun BackupAndResetSection(
             onDismissRequest = { pendingImportJson = null },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            Column(
-                Modifier
-                    .holdsFocus { cancelFocus.requestFocus() }
-                    .padding(horizontal = 24.dp)
-                    .background(Voima.Raised, RowShape)
-                    .padding(24.dp)
-                    .widthIn(max = 460.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Txt(str(R.string.replace_your_current_settings_with_this), style = VoimaType.Heading)
-                Txt(
-                    str(R.string.your_panel_layout_and_look_power_and_fan),
-                    style = VoimaType.Muted,
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                    SecondaryButton(str(R.string.cancel), Modifier.focusRequester(cancelFocus)) {
-                        pendingImportJson = null
-                    }
-                    PrimaryButton(str(R.string.load_config)) {
-                        pendingImportJson = null
-                        when (val r = AppConfigBackup.importJson(ctx, json)) {
-                            is ConfigImportResult.Success -> notify(AppConfigBackup.RESTORED)
-                            is ConfigImportResult.Error -> notify(r.message, isError = true)
+            WithFocusNavigation {
+                FocusArea {
+                    Column(
+                        Modifier
+                            .holdsFocus { cancelFocus.requestFocus() }
+                            .padding(horizontal = 24.dp)
+                            .background(Voima.Raised, RowShape)
+                            .padding(24.dp)
+                            .widthIn(max = 460.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Txt(str(R.string.replace_your_current_settings_with_this), style = VoimaType.Heading)
+                        Txt(
+                            str(R.string.your_panel_layout_and_look_power_and_fan),
+                            style = VoimaType.Muted,
+                        )
+                        FocusStrip {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                                SecondaryButton(str(R.string.cancel), Modifier.focusRequester(cancelFocus)) {
+                                    pendingImportJson = null
+                                }
+                                PrimaryButton(str(R.string.load_config)) {
+                                    pendingImportJson = null
+                                    when (val r = AppConfigBackup.importJson(ctx, json)) {
+                                        is ConfigImportResult.Success -> notify(AppConfigBackup.RESTORED)
+                                        is ConfigImportResult.Error -> notify(r.message, isError = true)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -438,31 +451,37 @@ internal fun BackupAndResetSection(
             onDismissRequest = { confirmReset = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            Column(
-                Modifier
-                    .holdsFocus { cancelFocus.requestFocus() }
-                    .padding(horizontal = 24.dp)
-                    .background(Voima.Raised, RowShape)
-                    .padding(24.dp)
-                    .widthIn(max = 480.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Txt(str(R.string.reset_all_settings), style = VoimaType.Heading)
-                Txt(
-                    str(R.string.this_resets_your_panel_layout_look_power),
-                    style = VoimaType.Body,
-                )
-                Txt(
-                    str(R.string.your_android_permissions_and_saved),
-                    style = VoimaType.Muted,
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                    SecondaryButton(str(R.string.cancel), Modifier.focusRequester(cancelFocus)) {
-                        confirmReset = false
-                    }
-                    DangerButton(str(R.string.reset_start_fresh)) {
-                        confirmReset = false
-                        onResetAll()
+            WithFocusNavigation {
+                FocusArea {
+                    Column(
+                        Modifier
+                            .holdsFocus { cancelFocus.requestFocus() }
+                            .padding(horizontal = 24.dp)
+                            .background(Voima.Raised, RowShape)
+                            .padding(24.dp)
+                            .widthIn(max = 480.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Txt(str(R.string.reset_all_settings), style = VoimaType.Heading)
+                        Txt(
+                            str(R.string.this_resets_your_panel_layout_look_power),
+                            style = VoimaType.Body,
+                        )
+                        Txt(
+                            str(R.string.your_android_permissions_and_saved),
+                            style = VoimaType.Muted,
+                        )
+                        FocusStrip {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                                SecondaryButton(str(R.string.cancel), Modifier.focusRequester(cancelFocus)) {
+                                    confirmReset = false
+                                }
+                                DangerButton(str(R.string.reset_start_fresh)) {
+                                    confirmReset = false
+                                    onResetAll()
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -535,9 +554,12 @@ internal fun AccessContent(status: Map<Grant, Boolean>, onStatus: (Map<Grant, Bo
 
 /** System > Diagnostics (Advanced settings): the reports to copy, then the bottom screen panel's connection. */
 @Composable
-private fun DiagnosticsPage() {
+private fun DiagnosticsPage(onOpenProblemReport: () -> Unit = {}) {
     val ctx = LocalContext.current
     Section(str(R.string.reports)) {
+        if (Thor.underTest()) NavRow(str(R.string.report_a_problem), str(R.string.save_or_copy_a_problem_report_and_self_check), icon = Icons.Rounded.BugReport) {
+            onOpenProblemReport()
+        }
         BugReportRow()
         PowerDiagnosticsRow()
         if (remember { VoimaLights.of(ctx).state.value.supported }) LightsDiagnosticsRow()
@@ -564,13 +586,13 @@ private fun BugReportRow() {
     }, icon = Icons.Rounded.ContentCopy) { ActionPill(if (copying) str(R.string.copying) else str(R.string.copy)) }
 }
 
-internal val BUG_REPORT_NOTE: String get() = str(R.string.settings_this_thors_state_and_recent_events)
+internal val BUG_REPORT_NOTE: String get() = str(if (Thor.isDuo()) R.string.settings_this_devices_state_and_recent else R.string.settings_this_thors_state_and_recent_events)
 
 @Composable
 private fun CreditsPage() {
     Section("") {
         listOf(
-            "Voimathor" to str(R.string.free_software_under_the_gnu_gpl_version_3),
+            "Voimathor" to str(R.string.free_software_under_the_gnu_gpl_version_2),
             "Nunito, Fredoka and JetBrains Mono" to "via Nori-Oppi/brand · SIL OFL 1.1",
             "Atkinson Hyperlegible Next" to "Braille Institute and Applied Design Works · SIL OFL 1.1",
         ).forEach { (n, d) -> SettingRow(n, d) }

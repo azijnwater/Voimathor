@@ -2,12 +2,14 @@ package fi.voima.thor.power.store
 
 import fi.voima.thor.R
 import fi.voima.thor.core.str
+import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.power.device.CpuPolicy
 import fi.voima.thor.power.device.CustomGovernor
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.GpuTable
 import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.gyro.GyroConfig
 import kotlin.math.roundToInt
 
 /** The frame target: a fixed rate, 120 / [divisor] fps, whatever the screen runs at (FrameTarget). */
@@ -21,7 +23,6 @@ enum class OverlayElement { FPS, FPS_TREND, GPU_LOAD, GPU_CLOCK, GPU_TEMP, CPU_L
 
 enum class OverlayLayout { ONE_LINE, BLOCK }
 
-enum class QuickMenuScope { THIS_GAME, ALL_GAMES }
 
 data class FanPoint(val tempC: Int, val percent: Int)
 
@@ -44,6 +45,7 @@ sealed interface GameMode : java.io.Serializable {
 data class GameSettings(
     val pkg: String,
     val mode: GameMode? = null,
+    /** Also Off, which only the panel offers. */
     val fan: FanMode? = null,
     val share: FrameShare? = null,
     val park: Boolean? = null,
@@ -51,13 +53,21 @@ data class GameSettings(
     val overlay: Boolean? = null,
     /** Like [PowerSettings.wattLimit]: 0 is Off for this game. */
     val wattLimit: Int? = null,
+    /** Nintendo or Xbox. Never Off: the game would have no gamepad. */
+    val buttons: ControllerStyle? = null,
+    /** One steady speed from the panel's slider, with [fan] on Custom. Null then is the curve of Power > Fan. */
+    val fanSpeed: Int? = null,
+    /** Gyro aiming on the right stick; null is Off. */
+    val gyro: GyroConfig? = null,
 ) : java.io.Serializable {
     val isDefault: Boolean get() = this == GameSettings(pkg)
 
     fun normalized(setupIds: Set<String>): GameSettings = copy(
         mode = mode.takeUnless { it is GameMode.Setup && it.id !in setupIds },
-        fan = fan.takeUnless { it == FanMode.OFF },
+        fanSpeed = fanSpeed.takeIf { fan == FanMode.CUSTOM }?.coerceIn(PowerSettings.CURVE_SPEEDS),
         wattLimit = wattLimit?.let(PowerSettings::cleanWattLimit),
+        buttons = buttons.takeUnless { it == ControllerStyle.DISABLED },
+        gyro = gyro?.takeIf { it.active }?.normalized(),
     )
 }
 
@@ -85,6 +95,10 @@ data class PowerSettings(
     /** The panel's fan slider: Custom runs a flat curve at [fanSlider] while [fanSliderOn]. */
     val fanSlider: Int = 50,
     val fanSliderOn: Boolean = false,
+    /** True once the player has used the fan slider; hides the Custom row on the panel until then. */
+    val fanSliderUsed: Boolean = false,
+    /** Whether "Thor's own" shows in fan menus; always shown while it is the mode in effect. */
+    val showThorsOwnFan: Boolean = true,
     val perGame: Boolean = false,
     val banner: Boolean = true,
     val overlay: Boolean = false,
@@ -97,10 +111,19 @@ data class PowerSettings(
     val quickMenu: Boolean = false,
     /** Key codes held together; empty for none. */
     val shortcut: List<Int> = emptyList(),
-    val quickMenuScope: QuickMenuScope = QuickMenuScope.THIS_GAME,
     val games: Map<String, GameSettings> = emptyMap(),
     val setups: List<SavedSetup> = emptyList(),
 ) {
+    /** True when the player has a custom fan speed or curve set, so the Custom row should show. */
+    val hasCustomFan: Boolean
+        get() = fanSliderUsed || fanSliderOn || fanMode == FanMode.CUSTOM ||
+            games.values.any { it.fan == FanMode.CUSTOM || it.fanSpeed != null }
+
+    /** True when the player has custom limits, a saved profile, or Custom active, so Custom shows in power menus. */
+    val hasCustomPower: Boolean
+        get() = mode == PowerMode.CUSTOM || customLimits.cpuKhz.isNotEmpty() || customLimits.gpuKhz != null ||
+            setups.isNotEmpty() || games.values.any { it.mode == GameMode.Of(PowerMode.CUSTOM) || it.mode is GameMode.Setup }
+
     fun normalized(): PowerSettings {
         val ids = setups.map { it.id }.toSet()
         return copy(
@@ -109,7 +132,7 @@ data class PowerSettings(
             fanCurve = cleanCurve(fanCurve),
             fanShift = (stepped(fanShift.toDouble(), 5)).coerceIn(-30, 30),
             holdTempC = holdTempC.coerceIn(60, 88),
-            fanSlider = fanSlider.coerceIn(CURVE_SPEEDS),
+            fanSlider = fanSlider.coerceIn(PowerSettings.CURVE_SPEEDS),
             overlayElements = overlayElements.sorted().toSet(),
             overlaySize = stepped(overlaySize.toDouble(), 10).coerceIn(80, 150),
             overlayOpacity = stepped(overlayOpacity.toDouble(), 5).coerceIn(40, 100),

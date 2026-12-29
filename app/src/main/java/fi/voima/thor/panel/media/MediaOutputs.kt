@@ -42,6 +42,9 @@ data class MediaOutputs(
 
 private val media = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
 
+/** The ids of the outputs that media plays on now. */
+internal fun AudioManager.outputsInUse(): Set<Int> = getAudioDevicesForAttributes(media).mapTo(mutableSetOf()) { it.id }
+
 private fun AudioDeviceInfo.kind() = when (type) {
     AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> MediaOutput.Kind.SPEAKER
     AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET,
@@ -103,7 +106,7 @@ internal fun Context.mediaOutputs(select: Int? = null, privileged: Boolean = fal
         manual = manager.getMethod("getPreferredDeviceForStrategy", strategyClass).invoke(audio, strategy) != null
         accepted
     }.getOrDefault(false)
-    val active = audio.getAudioDevicesForAttributes(media).map { it.id }
+    val active = audio.outputsInUse()
     val devices = ports.map { port ->
         val kind = requireNotNull(port.kind())
         val name = when (kind) {

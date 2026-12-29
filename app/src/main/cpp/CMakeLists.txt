@@ -31,7 +31,8 @@ target_link_options(voima_panel_daemon PRIVATE
 find_library(LOG_LIB log REQUIRED)
 target_link_libraries(voima_panel_daemon PRIVATE ${LOG_LIB})
 
-add_library(voima_input SHARED voima_input.cpp)
+add_library(voima_input SHARED voima_input.cpp voima_screen.cpp voima_axis.cpp)
+target_link_libraries(voima_input PRIVATE android nativewindow)
 
 set_target_properties(voima_input PROPERTIES
     CXX_STANDARD 17

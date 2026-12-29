@@ -1,7 +1,11 @@
 package fi.voima.thor.power.store
 
+import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.power.device.FanPlans
 import fi.voima.thor.power.device.HandBackState
+
+/** The player's own controller layout, the one an app has instead, and the start of the Thor ([boot]) this happened in. */
+data class LayoutChange(val before: ControllerStyle, val set: ControllerStyle, val boot: Int)
 
 /**
  * What power changed on the Thor, with the value from before. Record before making a change; the first record of a kind
@@ -17,6 +21,8 @@ data class Ledger(
     val offlineCores: Set<Int> = emptySet(),
     /** AYN's `performance_mode` when power first tuned (Standard included); null when power hasn't tuned yet. */
     val perfModeBefore: Int? = null,
+    /** Set while the app in front has a controller layout of its own. */
+    val layout: LayoutChange? = null,
 ) {
     val isEmpty: Boolean get() = this == Ledger()
 
@@ -40,6 +46,7 @@ data class Ledger(
         fanDriven = fanDriven && !restored.fanDriven,
         fanBefore = fanBefore.takeUnless { restored.fanDriven },
         perfModeBefore = perfModeBefore.takeUnless { restored.perfModeBefore != null },
+        layout = layout.takeUnless { restored.layoutBefore != null },
     )
 
     /**
@@ -47,5 +54,5 @@ data class Ledger(
      * instead: this also runs when the app dies during a hot game, and in Off nothing would cool the Thor.
      */
     fun handBackState() =
-        HandBackState(governors, framePackages, fanDriven, fanBefore.takeIf { it != FanPlans.VENDOR_OFF }, perfModeBefore)
+        HandBackState(governors, framePackages, fanDriven, fanBefore.takeIf { it != FanPlans.VENDOR_OFF }, perfModeBefore, layout?.before)
 }

@@ -1,12 +1,17 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.panel.root.WatchdogPolicy
 import fi.voima.thor.power.device.FakeFs
 import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.device.SysFs
 import fi.voima.thor.power.engine.Tables
+import fi.voima.thor.power.overlay.powerState
+import fi.voima.thor.power.store.GameSettings
 import fi.voima.thor.power.store.PowerSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -45,8 +50,9 @@ class DevicePageTest {
     private val fs = FakeThor.fs()
     private val android = FakeDeviceAndroid()
     private var settings = PowerSettings()
+    private var game: String? = null
     private var baseline: Long? = 1_000_000
-    private val reader = DeviceReader(fs, android, { settings }, { Tables.read(fs) }, { baseline })
+    private val reader = DeviceReader(fs, android, { powerState(settings, game).fanInEffect }, { Tables.read(fs) }, { baseline })
 
     private fun battery(full: Long?, design: Long?) {
         full?.let { fs.files["${DeviceReader.BATTERY}/charge_full"] = "$it\n" } ?: fs.files.remove("${DeviceReader.BATTERY}/charge_full")
@@ -196,6 +202,24 @@ class DevicePageTest {
         assertEquals(NOT_REPORTED, reader.full().cooling.cpuText)
     }
 
+    @Test fun coolingNamesTheVendorsModeWhilePowerDoesNotManage() {
+        settings = PowerSettings(manage = false, fanMode = FanMode.QUIET)
+        android.vendorFan = 5
+        val c = reader.full().cooling
+        assertEquals("Performance", c.fanModeText)
+        assertEquals(false, c.managed)
+        assertNull("another power app", powerState(PowerSettings(fanMode = FanMode.QUIET)).copy(blocked = Blocked.STANDALONE).fanInEffect)
+    }
+
+    @Test fun coolingNamesTheFanOfTheGameInFront() {
+        settings = PowerSettings(perGame = true, fanMode = FanMode.QUIET, games = mapOf("com.g" to GameSettings("com.g", fan = FanMode.PERFORMANCE)))
+        assertEquals("Quiet", reader.full().cooling.fanModeText)
+        game = "com.g"
+        assertEquals("Performance", reader.full().cooling.fanModeText)
+        settings = settings.copy(perGame = false)
+        assertEquals("Quiet", reader.full().cooling.fanModeText)
+    }
+
     @Test fun specSheet() {
         fs.files["/sys/class/kgsl/kgsl-3d0/gpu_model"] = "Adreno740v2\n"
         fs.files["/sys/class/kgsl/kgsl-3d0/max_clock_mhz"] = "719\n"
@@ -219,11 +243,157 @@ class DevicePageTest {
             override fun socModel() = null
             override fun prop(name: String) = null
             override fun ramBytes() = null
-        }, { settings }, { null }, { null }).full().spec
+        }, { null }, { null }, { null }).full().spec
         assertEquals(NOT_REPORTED, empty.socText)
         assertEquals(NOT_REPORTED, empty.gpuText)
         assertEquals(NOT_REPORTED, empty.ramText)
         assertEquals(NOT_REPORTED, empty.storageText)
         assertEquals(emptyList<ClusterSpec>(), empty.clusters)
+    }
+
+    private class CountingSysFs(private val delegate: SysFs) : SysFs {
+        val singleReads = mutableListOf<String>()
+        val batchReads = mutableListOf<List<String>>()
+        val lists = mutableListOf<String>()
+
+        fun reset() {
+            singleReads.clear()
+            batchReads.clear()
+            lists.clear()
+        }
+
+        override fun read(path: String): String? {
+            singleReads += path
+            return delegate.read(path)
+        }
+
+        override fun readAll(paths: List<String>): Map<String, String> {
+            batchReads += paths
+            return delegate.readAll(paths)
+        }
+
+        override fun list(dir: String): List<String> {
+            lists += dir
+            return delegate.list(dir)
+        }
+    }
+
+    @Test fun fullBatchesSysfsReadsListsSocOnceAndReusesCachedGpuTable() {
+        fs.files["${DeviceReader.BATTERY}/charge_full"] = "4600000\n"
+        fs.files["${DeviceReader.BATTERY}/charge_full_design"] = "5000000\n"
+        fs.files["${DeviceReader.BATTERY}/cycle_count"] = "143\n"
+        val wearDir = "${DeviceReader.PLATFORM_SOC}/1d84000.ufshc/health_descriptor"
+        fs.files["$wearDir/life_time_estimation_a"] = "0x01\n"
+        fs.files["$wearDir/life_time_estimation_b"] = "0x03\n"
+        fs.files["/sys/fs/f2fs/dm-45/lifetime_write_kbytes"] = "3000000\n"
+        fs.files["${DeviceReader.UDC}/a600000.dwc3/maximum_speed"] = "super-speed\n"
+        fs.files["/sys/class/kgsl/kgsl-3d0/gpu_model"] = "Adreno740v2\n"
+        fs.files["/sys/class/kgsl/kgsl-3d0/max_clock_mhz"] = "719\n"
+        fs.files["${DeviceReader.UFS_LUN}/device/vendor"] = "SAMSUNG \n"
+        fs.files["${DeviceReader.UFS_LUN}/device/model"] = "KLUEG8UHGC-B0E1\n"
+        fs.files["${DeviceReader.UFS_LUN}/size"] = "${500_000_000_000L / 512}\n"
+
+        val cachedTables = Tables.read(fs)
+        val counting = CountingSysFs(fs)
+        val countedReader = DeviceReader(counting, android, { powerState(settings, game).fanInEffect }, { cachedTables }, { baseline })
+
+        val report = countedReader.full()
+        assertEquals(1, counting.lists.count { it == DeviceReader.PLATFORM_SOC })
+        assertEquals(1, counting.lists.count { it == DeviceReader.UDC })
+        assertEquals(0, counting.singleReads.size)
+        assertEquals(1, counting.batchReads.size)
+        assertEquals(12, counting.batchReads.single().size)
+        assertTrue(counting.batchReads.single().none { "gpu_available_frequencies" in it })
+        assertTrue(counting.batchReads.single().all(WatchdogPolicy::isAllowedReadPath))
+        assertEquals(92, report.battery.healthPercent)
+        assertEquals(1, report.storage.wearA)
+        assertEquals(3, report.storage.wearB)
+        assertEquals(2_000_000L, report.storage.writtenKb)
+        assertEquals("super-speed", report.charging.usbSpeed)
+        assertEquals("Adreno740v2, 719 MHz", report.spec.gpuText)
+        assertEquals("SAMSUNG KLUEG8UHGC-B0E1, 500.0 GB", report.spec.storageText)
+    }
+
+    @Test fun fullFallsBackToGpuProbeWhenCachedTablesLackGpu() {
+        fs.files["/sys/class/kgsl/kgsl-3d0/gpu_model"] = "Adreno740v2\n"
+        fs.files["/sys/class/kgsl/kgsl-3d0/max_clock_mhz"] = "719\n"
+        val withoutGpu = Tables.read(fs).copy(gpu = null)
+        val counting = CountingSysFs(fs)
+        val countedReader = DeviceReader(counting, android, { powerState(settings, game).fanInEffect }, { withoutGpu }, { baseline })
+
+        val report = countedReader.full()
+        assertTrue(counting.singleReads.any { it.endsWith("/gpu_available_frequencies") })
+        assertEquals(1, counting.batchReads.size)
+        assertEquals("Adreno740v2, 719 MHz", report.spec.gpuText)
+    }
+
+    @Test fun liveSkipsUdcScanAndMaximumSpeedReadOnceKnown() {
+        fs.files["${DeviceReader.UDC}/a600000.dwc3/maximum_speed"] = "super-speed\n"
+        val cachedTables = Tables.read(fs)
+        val counting = CountingSysFs(fs)
+        val countedReader = DeviceReader(counting, android, { powerState(settings, game).fanInEffect }, { cachedTables }, { baseline })
+
+        var report = countedReader.full()
+        assertEquals("super-speed", report.charging.usbSpeed)
+        counting.reset()
+
+        repeat(10) {
+            report = countedReader.live(report)
+        }
+        assertEquals(0, counting.lists.count { it == DeviceReader.UDC })
+        assertEquals(0, counting.singleReads.size)
+        assertEquals(0, counting.batchReads.size)
+        assertEquals("super-speed", report.charging.usbSpeed)
+        assertEquals("USB-C, super-speed", report.charging.portText)
+    }
+
+    @Test fun liveProbesUdcWhenInitiallyNullThenStopsOnceFound() {
+        val cachedTables = Tables.read(fs)
+        val counting = CountingSysFs(fs)
+        val countedReader = DeviceReader(counting, android, { powerState(settings, game).fanInEffect }, { cachedTables }, { baseline })
+
+        var report = countedReader.full()
+        assertNull(report.charging.usbSpeed)
+
+        fs.files["${DeviceReader.UDC}/a600000.dwc3/maximum_speed"] = "super-speed\n"
+        counting.reset()
+
+        repeat(10) {
+            report = countedReader.live(report)
+        }
+        assertEquals(1, counting.lists.count { it == DeviceReader.UDC })
+        assertEquals(0, counting.singleReads.size)
+        assertEquals(1, counting.batchReads.size)
+        assertEquals(listOf("${DeviceReader.UDC}/a600000.dwc3/maximum_speed"), counting.batchReads.single())
+        assertEquals("super-speed", report.charging.usbSpeed)
+    }
+
+    @Test fun helperFirstFsBatchesReadAllAndFallsBackPerMissingPath() {
+        val direct = CountingSysFs(FakeFs(mutableMapOf("/sys/a" to "directA\n", "/sys/b" to "directB\n")))
+        val batchCalls = mutableListOf<List<String>>()
+        var batchReply: ((List<String>) -> List<String>?) = { paths ->
+            paths.map { if (it == "/sys/a") " helperA \n" else "" }
+        }
+        val helperFs = HelperFirstFs({ paths ->
+            batchCalls += paths
+            batchReply(paths)
+        }, direct)
+
+        assertEquals(emptyMap<String, String>(), helperFs.readAll(emptyList()))
+        assertEquals(0, batchCalls.size)
+
+        val first = helperFs.readAll(listOf("/sys/a", "/sys/b", "/sys/a", "/sys/missing"))
+        assertEquals(1, batchCalls.size)
+        assertEquals(listOf("/sys/a", "/sys/b", "/sys/missing"), batchCalls.single())
+        assertEquals(mapOf("/sys/a" to "helperA", "/sys/b" to "directB"), first)
+        assertEquals(listOf("/sys/b", "/sys/missing"), direct.singleReads)
+
+        direct.reset()
+        batchCalls.clear()
+        batchReply = { null }
+        val fallback = helperFs.readAll(listOf("/sys/a", "/sys/b"))
+        assertEquals(1, batchCalls.size)
+        assertEquals(mapOf("/sys/a" to "directA", "/sys/b" to "directB"), fallback)
+        assertEquals(listOf("/sys/a", "/sys/b"), direct.singleReads)
     }
 }

@@ -11,11 +11,19 @@ import android.view.InputDevice
 import android.view.InputEvent
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import fi.voima.thor.BuildConfig
 import fi.voima.thor.lights.LightsPlayer
 import fi.voima.thor.lights.ProviderSettings
+import fi.voima.thor.lights.ScreenReader
+import fi.voima.thor.lights.SurfaceFlingerReader
 import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.root.HelperWindowRelay
+import fi.voima.thor.panel.root.TopFinger
+import fi.voima.thor.power.device.PowerPlans
 import fi.voima.thor.power.device.ThorLayout
+import fi.voima.thor.power.helper.ScreenHold
+import fi.voima.thor.power.helper.SurfaceFlingerModes
+import fi.voima.thor.power.helper.TwoWayPresses
 import fi.voima.thor.power.helper.DumpsysProcess
 import fi.voima.thor.power.helper.FirstOf
 import fi.voima.thor.power.helper.KeyMask
@@ -73,6 +81,7 @@ object HelperMain {
         }
         // What the app asks meanwhile waits in the socket.
         if (!EarlierHelpers(uid, Process.myPid()).awaitGone()) Log.w(TAG, "an earlier helper is still handing back")
+        TopFinger.libraries = argv[2]
         HelperWindowRelay.offer(uid)
 
         val io = RealDeviceIo({ path, mode -> Os.chmod(path, mode) })
@@ -82,7 +91,7 @@ object HelperMain {
         val helper = Helper(
             io = io,
             surface = FirstOf(BinderDump, DumpsysProcess(io::shellText)),
-            now = { System.nanoTime() / 1_000_000 },
+            clock = { System.nanoTime() / 1_000_000 },
             openInput = pads::open,
             lights = LightsPlayer(
                 settings = settings,
@@ -97,11 +106,19 @@ object HelperMain {
                         else -> null
                     }
                 },
+                // Made when the effect first runs: nobody else needs any of it.
+                screen = lazy { runCatching { SurfaceFlingerReader().also { KeyMask.load(argv[2]) } }.onFailure { Log.w(TAG, "screen colours", it) }.getOrNull() }.let { r -> ScreenReader { r.value?.read(it) } },
             ),
             gpuProbe = TracefsGpuProbe(),
             pressKey = ::pressKey,
             writeHomeLock = { settings.put(ThorSystemControls.KEY_PREVENT_PRESS_HOME_ACCIDENTALLY, if (it) "1" else "0") },
             focusedDisplay = ::focusedDisplay,
+            screen = runCatching { ScreenHold(SurfaceFlingerModes(BinderDump::binder)) { refreshSetting(io) } }.onFailure { Log.w(TAG, "screen rate", it) }.getOrNull(),
+            gyroPad = fi.voima.thor.power.gyro.GyroPad({ io.read(fi.voima.thor.power.device.InputDeviceList.PATH).orEmpty() }) {
+                KeyMask.load(argv[2])
+                fi.voima.thor.power.gyro.GyroPad.openNode(it)
+            },
+            backSeen = { if (BuildConfig.DEBUG) Log.d(TwoWayPresses.TAG, it) },
             writeInput = { node, bytes -> runCatching { java.io.FileOutputStream(node).use { it.write(bytes) } }.isSuccess },
         )
         val ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "helper-tick").apply { isDaemon = true } }
@@ -152,6 +169,12 @@ object HelperMain {
             inject.invoke(manager, event, INJECT_ASYNC) as Boolean
         }
     }.onFailure { Log.w(TAG, "key $keyCode", it) }.getOrDefault(false)
+
+    /** `min_refresh_rate` and `peak_refresh_rate`. */
+    private fun refreshSetting(io: RealDeviceIo): Pair<Float?, Float?> {
+        fun read(key: String) = io.shell("settings get system $key")?.firstLine?.trim()?.toFloatOrNull()
+        return read(PowerPlans.REFRESH_MIN) to read(PowerPlans.REFRESH_PEAK)
+    }
 
     /** Where Android's focus is, in one call: `dumpsys input` says the same but prints everything else too. */
     private fun focusedDisplay(): Int? = runCatching {
@@ -211,6 +234,8 @@ object BinderDump : SurfaceDump {
             }.getOrNull()
         },
     )
+
+    fun binder(): IBinder? = binderCache.get()
 
     override fun dump(args: List<String>): String? = runCatching {
         val b = binderCache.get() ?: return null

@@ -183,20 +183,22 @@ class ScreenBlankingHost(
         runOnMain {
             when (state.displayMode) {
                 ThorSystemControls.DISPLAY_MODE_TOP_ONLY -> {
-                    if (bottomEntry == null) {
+                    val entry = bottomEntry
+                    if (entry == null) {
                         blankDisplay(Thor.BOTTOM_DISPLAY)
                     } else {
                         ipcExecutor.execute {
-                            bridge.setBottomScreenBlanked(blank = true, showCoverWindow = true)
+                            bridge.setBottomScreenBlanked(blank = true, showCoverWindow = !entry.privileged)
                         }
                     }
                 }
                 ThorSystemControls.DISPLAY_MODE_BOTTOM_ONLY -> {
-                    if (topEntry == null) {
+                    val entry = topEntry
+                    if (entry == null) {
                         blankDisplay(Thor.TOP_DISPLAY)
                     } else {
                         ipcExecutor.execute {
-                            bridge.setTopScreenBlanked(blank = true, showCoverWindow = true)
+                            bridge.setTopScreenBlanked(blank = true, showCoverWindow = !entry.privileged)
                         }
                     }
                 }
@@ -280,7 +282,7 @@ class ScreenBlankingHost(
         if (!attached) return false
 
         applyImmersiveSystemBars(view)
-        val entry = BlankWindowEntry(wm = wm, view = view)
+        val entry = BlankWindowEntry(wm = wm, view = view, privileged = lp.type == TYPE_BOOT_PROGRESS)
         if (displayId == Thor.TOP_DISPLAY) {
             topEntry = entry
         } else {
@@ -294,13 +296,20 @@ class ScreenBlankingHost(
             .setListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     view.animate().setListener(null)
+                    // Switch to OPAQUE once fully faded in so SurfaceFlinger culls everything beneath in HWC (DEVICE)
+                    // without blending, and skip the worker's redundant software cover when our own window is type 2021.
+                    if ((displayId == Thor.TOP_DISPLAY && topEntry === entry) ||
+                        (displayId == Thor.BOTTOM_DISPLAY && bottomEntry === entry)
+                    ) {
+                        setWindowFormat(entry, PixelFormat.OPAQUE)
+                    }
                     if (displayId == Thor.TOP_DISPLAY && topEntry === entry) {
                         ipcExecutor.execute {
-                            bridge.setTopScreenBlanked(blank = true, showCoverWindow = true)
+                            bridge.setTopScreenBlanked(blank = true, showCoverWindow = !entry.privileged)
                         }
                     } else if (displayId == Thor.BOTTOM_DISPLAY && bottomEntry === entry) {
                         ipcExecutor.execute {
-                            bridge.setBottomScreenBlanked(blank = true, showCoverWindow = true)
+                            bridge.setBottomScreenBlanked(blank = true, showCoverWindow = !entry.privileged)
                         }
                     }
                 }
@@ -320,6 +329,7 @@ class ScreenBlankingHost(
             bottomSize.stop()
         }
         clearBlankedMark(displayId)
+        setWindowFormat(entry, PixelFormat.TRANSLUCENT)
 
         entry.view.animate().setListener(null).cancel()
         entry.view.animate()
@@ -404,9 +414,17 @@ class ScreenBlankingHost(
         }
     }
 
+    private fun setWindowFormat(entry: BlankWindowEntry, format: Int) {
+        val lp = entry.view.layoutParams as? WindowManager.LayoutParams ?: return
+        if (lp.format == format) return
+        lp.format = format
+        runCatching { entry.wm.updateViewLayout(entry.view, lp) }
+    }
+
     private data class BlankWindowEntry(
         val wm: WindowManager,
         val view: View,
+        val privileged: Boolean,
     )
 
     companion object {

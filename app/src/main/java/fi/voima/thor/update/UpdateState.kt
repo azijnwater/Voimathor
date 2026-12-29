@@ -12,7 +12,9 @@ sealed interface UpdateState {
         /** A build installed over ADB stays. */
         DEBUG(R.string.off_in_debug_builds, R.string.install_a_release_build_to_get_updates),
         /** Regular releases don't run on a Thor Lite. */
-        LITE(R.string.this_test_version_doesnt_update_itself, R.string.look_for_a_newer_thor_lite_test_on);
+        LITE(R.string.this_test_version_doesnt_update_itself, R.string.look_for_a_newer_thor_lite_test_on),
+        /** A test build for another device, handed out by hand. */
+        TEST(R.string.this_test_version_doesnt_update_itself, R.string.look_for_a_newer_test_on_discord);
 
         val title: String get() = str(titleRes)
         val detail: String get() = str(detailRes)

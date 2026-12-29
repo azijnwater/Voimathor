@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.keyboard
 
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.os.ResultReceiver
@@ -23,10 +25,13 @@ class KeyboardIme : InputMethodService() {
     private var keys: KeyboardView? = null
     private var keysOf: KeyboardHost? = null
     private var metaState = 0
+    private var decidesFullscreen = false
+    private var upright: Pair<Resources, Resources>? = null
 
     override fun onCreate() {
         super.onCreate()
         current = this
+        KeyboardHost.current?.onImeStarted()
     }
 
     override fun onDestroy() {
@@ -65,7 +70,7 @@ class KeyboardIme : InputMethodService() {
     val screen: Int get() = runCatching { display?.displayId }.getOrNull() ?: 0
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
-        KeyboardHost.current?.onFieldChanged(this)
+        KeyboardHost.current?.onFieldChanged(this, restarting)
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -150,6 +155,29 @@ class KeyboardIme : InputMethodService() {
         return showsKeys
     }
     override fun onEvaluateFullscreenMode(): Boolean = false
+
+    /**
+     * AYN's Android decides about full screen without asking [onEvaluateFullscreenMode]: every input method that isn't on its
+     * own list gets it on a screen that is wider than high, as both of the Thor's are. Android's typing box then covers the
+     * app above the keys. It reads that shape from [getResources], so for the length of the decision those say upright.
+     */
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun updateFullscreenMode() {
+        decidesFullscreen = true
+        try {
+            super.updateFullscreenMode()
+        } finally {
+            decidesFullscreen = false
+        }
+    }
+
+    override fun getResources(): Resources {
+        val real = super.getResources()
+        if (!decidesFullscreen || real.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE) return real
+        return upright?.takeIf { it.first === real }?.second
+            ?: createConfigurationContext(Configuration().apply { orientation = Configuration.ORIENTATION_PORTRAIT }).resources
+                .also { upright = real to it }
+    }
 
     companion object {
         /** The running service; null while ours isn't the selected input method. */

@@ -19,6 +19,8 @@ data class LightsDiagnosticsData(
     val elapsedNow: Long,
     val ledger: LightsLedger,
     val problems: List<Problem>,
+    /** For the bug report: a preset the player named shows its id. */
+    val hidePresetNames: Boolean = false,
 )
 
 /** The text Copy lights diagnostics puts on the clipboard. */
@@ -29,6 +31,7 @@ object LightsDiagnostics {
 
         val st = d.state
         val s = st.settings
+        fun presetName(p: Preset) = if (d.hidePresetNames && !p.builtIn) p.id else p.name
         append("Voimathor lights diagnostics\n")
         line("App version", d.about?.appVersion)
         line("Android", d.about?.android)
@@ -45,8 +48,8 @@ object LightsDiagnostics {
         line("While charging", s.look.whileCharging.label)
         line("While gaming", s.inGame.label)
         line("Flash when a clip is saved", onOff(s.flashOnReplaySave))
-        line("Selected preset", st.selected?.name ?: "Custom")
-        line("Own presets", s.presets.joinToString(", ") { it.name }.ifEmpty { "none" })
+        line("Selected preset", st.selected?.let(::presetName) ?: "Custom")
+        line("Own presets", s.presets.joinToString(", ", transform = ::presetName).ifEmpty { "none" })
 
         section("Device now")
         line(LightSettings.KEY_ENABLED, d.now.sticks)

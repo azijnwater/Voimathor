@@ -40,6 +40,7 @@ class SegmentRing(
     private val segmentUs: Long = DEFAULT_SEGMENT_US,
     private val deleteDirOnClose: Boolean = false,
     private val openSegmentStream: (File) -> java.io.OutputStream = ::FileOutputStream,
+    private var maxBytes: Long? = null,
 ) {
     private class KeyPoint(val ptsUs: Long, val offset: Long, val endOffset: Long)
 
@@ -88,11 +89,13 @@ class SegmentRing(
         dir?.mkdirs()
     }
 
-    /** Updates the retention window without dropping buffered segments (pruning only if shortened). */
-    @Synchronized fun setWindowUs(newWindowUs: Long) {
+    /** Updates the retention window (and optional hard byte cap) without dropping buffered segments unless over budget. */
+    @Synchronized fun setWindowUs(newWindowUs: Long, newMaxBytes: Long? = maxBytes) {
         if (closed) return
         windowUs = newWindowUs
+        maxBytes = newMaxBytes
         prune()
+        maxBytes?.let { cap -> if (bytesBuffered > cap) enforceByteCap(cap) }
     }
 
     /**
@@ -218,6 +221,7 @@ class SegmentRing(
             lastAudioUs = ptsUs
         }
         if (segments.size >= 2 && segments[1].startUs <= newestUs - windowUs) prune()
+        maxBytes?.let { cap -> if (bytesBuffered > cap) enforceByteCap(cap) }
     }
 
     /** How far back a save can reach right now. */
@@ -360,6 +364,20 @@ class SegmentRing(
         var i = 1
         while (i + 1 < segments.size && segments[i + 1].startUs <= horizonUs) {
             if (segments[i].hasVideo) i++ else drop(segments.removeAt(i))
+        }
+    }
+
+    /** Hard cap so a missing-keyframe encoder stall can never fill storage. */
+    private fun enforceByteCap(cap: Long) {
+        while (segments.size > 1 && bytesBuffered > cap) {
+            drop(segments.removeFirst())
+        }
+        if (segments.size == 1 && bytesBuffered > cap) {
+            finishDiskSegment()
+            drop(segments.removeFirst())
+            awaitingSessionKeyframe = true
+            sessionAnchorUs = newestUs
+            sessionPtsOffsetUs = 0L
         }
     }
 

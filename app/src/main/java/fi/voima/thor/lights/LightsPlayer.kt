@@ -54,6 +54,7 @@ class LightsPlayer(
     private val now: () -> Long,
     private val temperatureC: () -> Double?,
     private val chip: StickChip = StickChip(),
+    private val screen: ScreenReader = ScreenReader { null },
     private val spawn: (name: String, body: () -> Unit) -> Unit = { name, body -> Thread(body, name).apply { isDaemon = true; start() } },
 ) {
     private val lock = Object()
@@ -65,6 +66,12 @@ class LightsPlayer(
     private var battery = 100
     private var charging = false
     private var heat: Heat? = null
+    private var glow = DARK
+    private var previewPair: StickPair? = null
+    private var bottomOnly = false
+    private var nextScreenAt = 0L
+    private var screenStill = 0
+    private var screenFails = 0
     private var ledger = LightsLedger()
 
     /** The brightness key's factor; null until the app or a [put] says what it is, and the chip waits for that. */
@@ -100,32 +107,46 @@ class LightsPlayer(
 
     fun stats(): PlayerStats = synchronized(lock) {
         val second = now() / 1000
+        val onChip = chip.isOpen && brightness != null
+        val fps = when {
+            look == null || !wasAnimated -> 0
+            look?.effect == Effect.SCREEN && !beat && onChip -> SCREEN_FPS
+            else -> FPS
+        }
         PlayerStats(
-            fps = if (look != null && wasAnimated) FPS else 0,
+            fps = fps,
             lastWriteAt = lastWriteAt.takeIf { writes > 0 },
             writesLastMinute = (0 until 60).sumOf { if (second - secondOf[it] < 60) perSecond[it] else 0 },
-            chip = chip.isOpen && brightness != null,
+            chip = onChip,
         )
     }
 
     fun play(look: Look, startMs: Long, beat: Boolean) = synchronized(lock) {
+        val sameScreen = this.look?.effect == Effect.SCREEN && look.effect == Effect.SCREEN && !this.beat && !beat && this.startMs == startMs
         this.look = look
         this.startMs = startMs
         this.beat = beat
         heat = null
+        if (!sameScreen) glow = DARK
+        nextScreenAt = 0L
+        screenStill = 0
+        screenFails = 0
         nextTempAt = 0L
         frameBase = now()
         nextFrameAt = frameBase
-        wasAnimated = false
-        dirty = true
-        lookWrites = 0
+        if (!sameScreen) {
+            wasAnimated = false
+            dirty = true
+            lookWrites = 0
+        }
         chip.open()
         ensureThread()
         lock.notifyAll()
     }
 
     /** [brightness] and [sticks] are the values of those keys, null when absent. */
-    fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?) = synchronized(lock) {
+    fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?, bottomOnly: Boolean = false) = synchronized(lock) {
+        this.bottomOnly = bottomOnly
         chip.sticks(sticks)
         dim(brightness)
         if (battery == batteryPercent && this.charging == charging) return
@@ -158,9 +179,19 @@ class LightsPlayer(
         }
     }
 
+    /** Feeds live preview colours into Screen's normal glow/smoothing path; null resumes reading the real screen. */
+    fun preview(pair: StickPair?) = synchronized(lock) {
+        if (previewPair == pair) return
+        previewPair = pair
+        nextScreenAt = 0L
+        screenStill = 0
+        lock.notifyAll()
+    }
+
     /** Stops playing; nothing more is written. No restore. */
     fun stop() = synchronized(lock) {
         look = null
+        previewPair = null
         dirty = false
     }
 
@@ -203,14 +234,19 @@ class LightsPlayer(
             readHeat(now - startMs)
             nextTempAt = now + TEMP_MS
         }
-        val inputs = Inputs(battery, charging, heat ?: Heat.steady(COOL_C))
+        val onScreen = look.effect == Effect.SCREEN && !beat
+        val looked = onScreen && now >= nextScreenAt
+        if (looked) lookAtScreen(look, now)
+        val inputs = Inputs(battery, charging, heat ?: Heat.steady(COOL_C), glow)
         val elapsed = now - startMs
-        val animated = Effects.animated(look, inputs, elapsed, beat)
+        val moving = Effects.animated(look, inputs, elapsed, beat)
+        // Screen never settles in the setting: a picture that holds for a moment would have Android save its settings file each time.
+        val animated = moving || onScreen
         // The frame after an animation ends is drawn too, so a fade settles on its exact last colour.
         val settling = wasAnimated && !animated
-        if (dirty || reading || settling || animated && now >= nextFrameAt) {
+        val started = !animated || lookWrites >= START_WRITES && now >= aynPaintsUntil
+        if (dirty || reading || settling || looked || moving && now >= nextFrameAt) {
             val pair = Effects.frame(look, inputs, elapsed, beat)
-            val started = !animated || lookWrites >= START_WRITES && now >= aynPaintsUntil
             if (!dirty && animated && started && show(pair)) {
                 lastWrittenPair = null
                 lastWriteAt = now
@@ -221,19 +257,44 @@ class LightsPlayer(
         }
         wasAnimated = animated
         var wake = if (dirty) now + KEEP_MS else Long.MAX_VALUE
-        if (animated) {
-            // Frame k is due at frameBase + ceil(k * 1000 / FPS): never more than FPS in any second.
-            val k = (now - frameBase) * FPS / 1000 + 1
-            nextFrameAt = frameBase + (k * 1000 + FPS - 1) / FPS
+        if (moving) {
+            val rate = if (onScreen && started && chip.isOpen && brightness != null) SCREEN_FPS else FPS
+            // Frame k is due at frameBase + ceil(k * 1000 / rate): never more than rate in any second.
+            val k = (now - frameBase) * rate / 1000 + 1
+            nextFrameAt = frameBase + (k * 1000 + rate - 1) / rate
             wake = minOf(wake, nextFrameAt)
         }
         if (temperature) wake = minOf(wake, nextTempAt)
+        if (onScreen) wake = minOf(wake, nextScreenAt)
         return if (wake == Long.MAX_VALUE) null else wake - now
     }
 
     private fun readHeat(atMs: Long) {
         val t = temperatureC() ?: return
         heat = heat?.next(t, atMs) ?: Heat.steady(t)
+    }
+
+    /** A picture that stands still is looked at less often. After [SCREEN_FAILS] that couldn't be read it is only tried now and then. */
+    private fun lookAtScreen(look: Look, now: Long) {
+        val override = previewPair
+        if (override != null) {
+            screenFails = 0
+            val next = glow.next(override, now - startMs)
+            screenStill = if (next == glow) screenStill + 1 else 0
+            glow = next
+            nextScreenAt = now + SCREEN_MS
+            return
+        }
+        val picture = runCatching { screen.read(bottomOnly) }.getOrNull()
+        screenFails = if (picture == null) screenFails + 1 else 0
+        val next = picture?.let { glow.next(ScreenColours.of(it, look.screenCustom, look.leftSpot, look.rightSpot), now - startMs) } ?: glow
+        screenStill = if (next == glow) screenStill + 1 else 0
+        glow = next
+        nextScreenAt = now + when {
+            screenFails >= SCREEN_FAILS -> SCREEN_RETRY_MS
+            screenStill >= SCREEN_STILL -> SCREEN_SLOW_MS
+            else -> SCREEN_MS
+        }
     }
 
     /** On the chip alone. False when that isn't possible. */
@@ -322,9 +383,18 @@ class LightsPlayer(
     companion object {
         const val THREAD = "lights"
         const val FPS = 10
+        const val SCREEN_FPS = 30
         const val KEEP_MS = 5_000L
         const val TEMP_MS = 5_000L
         const val MIN_COLOR_DELTA = 4
+
+        /** How often Screen looks at the screen, and how often once [SCREEN_STILL] looks in a row were the same. */
+        const val SCREEN_MS = 125L
+        const val SCREEN_SLOW_MS = 500L
+        const val SCREEN_STILL = 8
+        private const val SCREEN_FAILS = 5
+        private const val SCREEN_RETRY_MS = 30_000L
+        private val DARK = StickPair.both(Rgb(0, 0, 0)).let { Glow(it, it, 0) }
         const val AYN_PAINTS_MS = 1_000L
 
         /**

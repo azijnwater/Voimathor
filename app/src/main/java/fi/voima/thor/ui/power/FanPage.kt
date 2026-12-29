@@ -75,6 +75,8 @@ import fi.voima.thor.ui.percent
 import fi.voima.thor.ui.components.CheckChip
 import fi.voima.thor.ui.components.ChipShape
 import fi.voima.thor.ui.components.ChoiceChips
+import fi.voima.thor.ui.components.FocusFlowRow
+import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.Metric
 import fi.voima.thor.ui.components.RowShape
 import fi.voima.thor.ui.components.SecondaryButton
@@ -132,16 +134,17 @@ internal fun FanPage(core: PowerCore, st: PowerState) {
     }
 
     val socC = hotter(sample.cpuC, sample.gpuC)
+    val chipC = sample.aynCpuC ?: socC
     val advanced = advanced()
     Section(str(R.string.profile)) {
-        // Thor's own is a chip too, so one chip is always picked: with nothing stored the Thor runs the fan as well.
-        ChoiceChips(shownFanModes(s.fanMode, advanced), s.fanMode ?: FanMode.STOCK, Banner::fanName) {
+        // Thor's own is a chip too when enabled or in effect, so one chip is always picked.
+        ChoiceChips(shownFanModes(s.fanMode, advanced, s.showThorsOwnFan), s.fanMode ?: FanMode.STOCK, Banner::fanName) {
             testPercent = null
             core.setFanMode(it)
         }
         fanModeLine(s.fanMode)?.let { Txt(it, style = VoimaType.Muted) }
     }
-    FanNowSection(sample, socC)
+    FanNowSection(sample, chipC)
 
     val mode = s.fanMode
     when {
@@ -162,33 +165,41 @@ internal fun FanPage(core: PowerCore, st: PowerState) {
         mode != null && FanProfiles.curveFor(mode) != null ->
             PresetCurve(core, str(R.string.x_curve, Banner.fanName(mode)), FanProfiles.curveFor(mode), mode, sample, socC)
     }
-    PanelFanMenu()
+    PanelFanMenu(core, s)
 }
 
 /** Which fan modes the bottom panel's Fan menu offers. One that keeps the fan going always stays. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PanelFanMenu() {
+internal fun PanelFanMenu(core: PowerCore? = null, s: PowerSettings? = null) {
     val ctx = LocalContext.current
     val runtime = remember(ctx) { PanelRuntime.get(ctx) }
     val rev by runtime.prefs.revision.collectAsStateWithLifecycle()
     val shown = remember(rev) { runtime.fanMenu }
+    val panelModes = FanMode.PANEL_MENU.filter { it != FanMode.STOCK }
     Section(str(R.string.in_the_panels_fan_menu)) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            FanMode.PANEL_MENU.forEach { mode ->
+        FocusFlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            panelModes.forEach { mode ->
                 val on = mode.value in shown
                 CheckChip(PanelDelegate.fanName(mode), on) {
                     val next = if (on) shown - mode.value else shown + mode.value
-                    if (next.any { it != FanMode.OFF.value }) runtime.fanMenu = next
+                    if (next.any { it != FanMode.OFF.value && it != FanMode.STOCK.value }) runtime.fanMenu = next
                 }
+            }
+        }
+        if (core != null && s != null) {
+            ToggleRow(str(R.string.show_thors_own), s.showThorsOwnFan, icon = Icons.Rounded.Air) {
+                core.setShowThorsOwnFan(it)
             }
         }
     }
 }
 
-/** The fan profiles offered: Custom (curves) only with Advanced settings on or while it runs; Thor's own last. */
-internal fun shownFanModes(current: FanMode?, advanced: Boolean): List<FanMode> =
-    FanMode.PROFILES.filter { advanced || it != FanMode.CUSTOM || it == current } + FanMode.STOCK
+/** The fan profiles offered: Custom (curves) only with Advanced settings on or while it runs; Thor's own when shown or in effect. */
+internal fun shownFanModes(current: FanMode?, advanced: Boolean, showThorsOwn: Boolean = true): List<FanMode> =
+    FanMode.PROFILES.filter { advanced || it != FanMode.CUSTOM || it == current } +
+        listOfNotNull(FanMode.STOCK.takeIf { showThorsOwn || current == null || current == FanMode.STOCK }) +
+        listOfNotNull(FanMode.OFF.takeIf { current == FanMode.OFF })
 
 /** Four readings in even boxes, as on the Performance tab. */
 @Composable
@@ -265,13 +276,15 @@ private fun PresetCurve(
                 Txt(str(now, socC?.let { celsius(it) } ?: "-", targetText, sample.fanPercent?.let { percent(it) } ?: "-"), style = VoimaType.Muted)
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (curve != null) {
-                SecondaryButton(str(R.string.customize_from_this)) {
-                    core.setFanCurve(curve)
-                    core.setFanShift(0)
-                    core.setFanStyle(FanStyle.CURVE)
-                    core.setFanMode(FanMode.CUSTOM)
+        FocusStrip {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (curve != null) {
+                    SecondaryButton(str(R.string.customize_from_this)) {
+                        core.setFanCurve(curve)
+                        core.setFanShift(0)
+                        core.setFanStyle(FanStyle.CURVE)
+                        core.setFanMode(FanMode.CUSTOM)
+                    }
                 }
             }
         }
@@ -397,26 +410,28 @@ private fun InteractiveCurveEditor(
         )
 
         // Point selector pills (P1 P2 P3 ... +) — D-pad friendly
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            points.forEachIndexed { i, p ->
-                PointPill(
-                    label = "P${i + 1} · ${p.tempC}°",
-                    selected = i == selIndex,
-                    onClick = { selected = i },
-                )
-            }
-            if (points.size < PowerSettings.CURVE_MAX_POINTS) {
-                SmallButton(str(R.string.add_2)) {
-                    val before = points
-                    val after = FanCurveEdit.add(before)
-                    if (after.size > before.size) {
-                        val added = after.indexOfFirst { it !in before }
-                        points = after
-                        if (added >= 0) selected = added
+        FocusStrip {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                points.forEachIndexed { i, p ->
+                    PointPill(
+                        label = "P${i + 1} · ${p.tempC}°",
+                        selected = i == selIndex,
+                        onClick = { selected = i },
+                    )
+                }
+                if (points.size < PowerSettings.CURVE_MAX_POINTS) {
+                    SmallButton(str(R.string.add_2)) {
+                        val before = points
+                        val after = FanCurveEdit.add(before)
+                        if (after.size > before.size) {
+                            val added = after.indexOfFirst { it !in before }
+                            points = after
+                            if (added >= 0) selected = added
+                        }
                     }
                 }
             }
@@ -427,74 +442,80 @@ private fun InteractiveCurveEditor(
             modifier = Modifier.fillMaxWidth().background(Voima.Sunken, RowShape).padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val effectivePct = FanSpeed.curve(points, selPoint.tempC.toDouble(), shift)
-                val at = celsius(selPoint.tempC)
-                val speed = percent(selPoint.percent)
-                Txt(
-                    if (shift != 0 && effectivePct > 0) str(R.string.point_x_x_x_shifted_x, selIndex + 1, at, speed, effectivePct)
-                    else str(R.string.point_x_x_x, selIndex + 1, at, speed),
-                    style = VoimaType.BodyStrong,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallButton(
-                        text = if (testPercent != null) str(R.string.stop_x_s, testSecondsLeft) else str(R.string.test_x, percent(effectivePct)),
-                        // The engine's test runs at 20 % or more, so it has nothing to play for a point at Off.
-                        enabled = testPercent != null || effectivePct > 0,
-                        onClick = { onToggleTest(effectivePct) },
+            FocusStrip {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val effectivePct = FanSpeed.curve(points, selPoint.tempC.toDouble(), shift)
+                    val at = celsius(selPoint.tempC)
+                    val speed = percent(selPoint.percent)
+                    Txt(
+                        if (shift != 0 && effectivePct > 0) str(R.string.point_x_x_x_shifted_x, selIndex + 1, at, speed, effectivePct)
+                        else str(R.string.point_x_x_x, selIndex + 1, at, speed),
+                        style = VoimaType.BodyStrong,
                     )
-                    if (points.size > PowerSettings.CURVE_MIN_POINTS) {
-                        SmallButton(str(R.string.remove)) {
-                            points = FanCurveEdit.remove(points, selIndex)
-                            selected = (selIndex - 1).coerceAtLeast(0)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SmallButton(
+                            text = if (testPercent != null) str(R.string.stop_x_s, testSecondsLeft) else str(R.string.test_x, percent(effectivePct)),
+                            // The engine's test runs at 20 % or more, so it has nothing to play for a point at Off.
+                            enabled = testPercent != null || effectivePct > 0,
+                            onClick = { onToggleTest(effectivePct) },
+                        )
+                        if (points.size > PowerSettings.CURVE_MIN_POINTS) {
+                            SmallButton(str(R.string.remove)) {
+                                points = FanCurveEdit.remove(points, selIndex)
+                                selected = (selIndex - 1).coerceAtLeast(0)
+                            }
                         }
                     }
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CompactStepControl(
-                    label = str(R.string.temp_2),
-                    value = celsius(selPoint.tempC),
-                    modifier = Modifier.weight(1f),
-                    onDec = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC - 1, selPoint.percent) },
-                    onInc = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC + 1, selPoint.percent) },
-                )
-                CompactStepControl(
-                    label = str(R.string.fan),
-                    value = if (selPoint.percent == 0) str(R.string.off) else percent(selPoint.percent),
-                    modifier = Modifier.weight(1f),
-                    onDec = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC, PowerSettings.pointStepDown(selPoint.percent)) },
-                    onInc = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC, PowerSettings.pointStepUp(selPoint.percent)) },
-                )
+            FocusStrip {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CompactStepControl(
+                        label = str(R.string.temp_2),
+                        value = celsius(selPoint.tempC),
+                        modifier = Modifier.weight(1f),
+                        onDec = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC - 1, selPoint.percent) },
+                        onInc = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC + 1, selPoint.percent) },
+                    )
+                    CompactStepControl(
+                        label = str(R.string.fan),
+                        value = if (selPoint.percent == 0) str(R.string.off) else percent(selPoint.percent),
+                        modifier = Modifier.weight(1f),
+                        onDec = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC, PowerSettings.pointStepDown(selPoint.percent)) },
+                        onInc = { points = FanCurveEdit.move(points, selIndex, selPoint.tempC, PowerSettings.pointStepUp(selPoint.percent)) },
+                    )
+                }
             }
         }
 
         // One-tap starter preset pills
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Txt(str(R.string.templates), style = VoimaType.Label)
-            // Cut the way the store does it. When that curve is stored already, nothing comes back to correct the page.
-            SmallButton(str(R.string.performance)) {
-                points = PowerSettings.cleanCurve(FanProfiles.PERFORMANCE_CURVE)
-                selected = 1
-            }
-            SmallButton(str(R.string.balanced)) {
-                points = PowerSettings.cleanCurve(FanProfiles.BALANCED_CURVE)
-                selected = 1
-            }
-            SmallButton(str(R.string.quiet)) {
-                points = PowerSettings.cleanCurve(FanProfiles.QUIET_CURVE)
-                selected = 1
+        FocusStrip {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Txt(str(R.string.templates), style = VoimaType.Label)
+                // Cut the way the store does it. When that curve is stored already, nothing comes back to correct the page.
+                SmallButton(str(R.string.performance)) {
+                    points = PowerSettings.cleanCurve(FanProfiles.PERFORMANCE_CURVE)
+                    selected = 1
+                }
+                SmallButton(str(R.string.balanced)) {
+                    points = PowerSettings.cleanCurve(FanProfiles.BALANCED_CURVE)
+                    selected = 1
+                }
+                SmallButton(str(R.string.quiet)) {
+                    points = PowerSettings.cleanCurve(FanProfiles.QUIET_CURVE)
+                    selected = 1
+                }
             }
         }
     }
@@ -526,7 +547,7 @@ private fun PointPill(label: String, selected: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .clip(ChipShape)
             .background(bg, ChipShape)
-            .focusClick(shape = ChipShape, onClick = onClick)
+            .focusClick(shape = ChipShape, selected = selected, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -574,8 +595,12 @@ internal object FanCurveEdit {
         return points.toMutableList().also { it[i] = p }
     }
 
-    /** The speed to store for a place at [drawn] % on the graph of a curve with [shift]. Off isn't shifted. */
-    fun unshifted(drawn: Int, shift: Int): Int = if (PowerSettings.pointPercent(drawn) == 0) 0 else drawn - shift
+    /**
+     * The speed to store for a place at [drawn] % on the graph of a curve with [shift]. Off isn't shifted, and only the
+     * bottom of the graph is Off: above it, a place that a curve shifted up can't reach is the lowest speed.
+     */
+    fun unshifted(drawn: Int, shift: Int): Int =
+        if (PowerSettings.pointPercent(drawn) == 0) 0 else (drawn - shift).coerceAtLeast(FanSpeed.MIN)
 
     fun remove(points: List<FanPoint>, i: Int): List<FanPoint> =
         if (points.size <= PowerSettings.CURVE_MIN_POINTS || i !in points.indices) points
@@ -639,7 +664,9 @@ internal fun InteractiveCurveGraph(
     var draggingIndex by remember { mutableIntStateOf(-1) }
     val latestPoints by rememberUpdatedState(points)
     val latestShift by rememberUpdatedState(shift)
-    val temps = graphTemps(points)
+    // Stays the same during a drag: with other temperatures along the edge the point would run ahead of the finger.
+    var dragTemps by remember { mutableStateOf<IntRange?>(null) }
+    val temps = dragTemps ?: graphTemps(points)
     val latestTemps by rememberUpdatedState(temps)
 
     val axisStyle = VoimaType.Muted.copy(fontSize = 10.sp, fontFamily = Mono)
@@ -725,6 +752,7 @@ internal fun InteractiveCurveGraph(
                     if (hitIdx != null) {
                         onSelect(hitIdx)
                         draggingIndex = hitIdx
+                        dragTemps = latestTemps
                         down.consume()
                         while (true) {
                             val ev = awaitPointerEvent()
@@ -735,6 +763,7 @@ internal fun InteractiveCurveGraph(
                             change.consume()
                         }
                         draggingIndex = -1
+                        dragTemps = null
                     } else {
                         // Check if this is a clean tap (no significant drag) inside the plot area → insert point
                         val startPos = down.position

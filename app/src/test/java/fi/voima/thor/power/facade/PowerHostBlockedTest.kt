@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.os.BatteryManager
+import android.os.PowerManager
 import android.view.Display
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.Thor
@@ -14,6 +15,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
@@ -61,6 +63,15 @@ class PowerHostBlockedTest {
         assertEquals(true, sample().docked)
         ExternalDisplays.external = null
         assertEquals(false, sample().docked)
+    }
+
+    @Test fun theHeatStatusIsReadAgain() {
+        val power = shadowOf(context.getSystemService(PowerManager::class.java))
+        assertEquals(PowerManager.THERMAL_STATUS_NONE, sample().thermalStatus)
+        power.setCurrentThermalStatus(PowerManager.THERMAL_STATUS_SEVERE)
+        assertEquals(PowerManager.THERMAL_STATUS_SEVERE, sample().thermalStatus)
+        power.setCurrentThermalStatus(PowerManager.THERMAL_STATUS_NONE)
+        assertEquals(PowerManager.THERMAL_STATUS_NONE, sample().thermalStatus)
     }
 
     /** Robolectric's added displays never count as presentation displays. */

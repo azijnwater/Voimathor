@@ -1,7 +1,9 @@
 package fi.voima.thor.power.games
 
 import fi.voima.thor.R
+import fi.voima.thor.core.settings.ButtonLook
 import fi.voima.thor.core.str
+import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.power.auto.FrameTarget
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.PowerMode
@@ -30,6 +32,7 @@ object Banner {
         add(name)
         add(modeText(g.mode ?: GameMode.Of(s.mode), g.share ?: s.frameShare, s, screenHz))
         g.fan?.let { add(str(R.string.fan_x, fanName(it))) }
+        g.buttons?.let { add(str(R.string.x_buttons, buttonsName(it))) }
     }.joinToString(" · ")
 
     fun modeText(mode: GameMode, share: FrameShare, s: PowerSettings, screenHz: Int?): String = when (mode) {
@@ -53,6 +56,12 @@ object Banner {
     }
 
     fun shareName(share: FrameShare): String = FrameTarget.name(share)
+
+    fun buttonsName(style: ControllerStyle): String = when (style) {
+        ControllerStyle.XBOX -> ButtonLook.XBOX.label
+        ControllerStyle.ODIN -> ButtonLook.NINTENDO.label
+        ControllerStyle.DISABLED -> str(R.string.off)
+    }
 
     fun fanName(mode: FanMode): String = when (mode) {
         FanMode.OFF -> str(R.string.off)

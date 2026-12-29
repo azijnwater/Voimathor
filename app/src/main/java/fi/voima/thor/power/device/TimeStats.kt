@@ -1,5 +1,7 @@
 package fi.voima.thor.power.device
 
+import kotlin.math.roundToLong
+
 /** One layer's block in a TimeStats dump. [presents] is the present-to-present histogram, ms bin to count. */
 data class LayerStats(
     val layerName: String,
@@ -14,8 +16,11 @@ data class TimeStatsDump(val refreshHz: Double?, val globalPresents: Map<Int, Lo
 /**
  * Frames in one read window: count, rate over the window's length, and how many were late. [repeats] are the late
  * frames that came exactly one screen refresh late: the frame before stayed up one refresh longer.
+ *
+ * TimeStats cuts each gap off to whole milliseconds, so [fps] reads too high: 62.5 at 60, 125 at 120. Auto's limits were
+ * measured with it. [shownFps] is without that error, for the player.
  */
-data class FrameWindow(val frames: Long, val fps: Double, val late: Long, val repeats: Long = 0)
+data class FrameWindow(val frames: Long, val fps: Double, val late: Long, val repeats: Long = 0, val shownFps: Double = fps)
 
 /** SurfaceFlinger's `--timestats` dump. */
 object TimeStats {
@@ -55,20 +60,28 @@ object TimeStats {
         var ms = 0L
         var late = 0L
         var repeats = 0L
+        var refreshes = 0L
+        val hz = refreshHz?.takeIf { it > 0 }
         val repeatUnder = repeatUnderMs(lateLimitMs, refreshHz)
         for ((bin, count) in presents) {
             frames += count
             ms += bin.toLong() * count
+            // A frame stays up for whole refreshes, which gives back what was cut off.
+            if (hz != null) refreshes += ((bin + 0.5) * hz / 1000.0).roundToLong().coerceAtLeast(1) * count
             if (bin >= lateLimitMs) {
                 late += count
                 if (bin < repeatUnder) repeats += count
             }
         }
+        val fps = if (ms > 0) frames * 1000.0 / ms else 0.0
+        // Less than 1 ms is cut off per frame. With another rate than the screen's real one the refreshes can say more.
+        val shownMs = if (hz != null) (refreshes * 1000.0 / hz).coerceIn(ms.toDouble(), (ms + frames).toDouble()) else ms.toDouble()
         return FrameWindow(
             frames = frames,
-            fps = if (ms > 0) frames * 1000.0 / ms else 0.0,
+            fps = fps,
             late = late,
             repeats = repeats,
+            shownFps = if (ms > 0) frames * 1000.0 / shownMs else 0.0,
         )
     }
 

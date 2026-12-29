@@ -1,5 +1,6 @@
 package fi.voima.thor.power.device
 
+import fi.voima.thor.core.HardwareGate
 import java.io.File
 import kotlin.math.abs
 
@@ -8,12 +9,20 @@ interface SysFs {
     /** The file's text, trimmed; null when it can't be read. */
     fun read(path: String): String?
 
+    /** Reads several files at once; missing or unreadable paths are omitted. */
+    fun readAll(paths: List<String>): Map<String, String> = buildMap(paths.size) {
+        for (path in paths) {
+            if (path !in this) read(path)?.let { put(path, it) }
+        }
+    }
+
     /** Names of the entries in [dir]; empty when it can't be listed. */
     fun list(dir: String): List<String>
 }
 
 object RealSysFs : SysFs {
-    override fun read(path: String): String? = runCatching { File(path).readText().trim() }.getOrNull()
+    override fun read(path: String): String? =
+        if (HardwareGate.mayRead(path)) runCatching { File(path).readText().trim() }.getOrNull() else null
     override fun list(dir: String): List<String> = File(dir).list()?.toList().orEmpty()
 }
 
@@ -171,6 +180,12 @@ object ThorLayout {
             battery = typed.filter { (_, t) -> t == "battery" }.map { it.first },
             skin = typed.filter { (_, t) -> t in SKIN_ZONES }.map { it.first },
         )
+    }
+
+    /** The zone of [type], else the first CPU zone, without `/temp`. */
+    fun cpuZone(fs: SysFs, type: String?): String? {
+        val named = type?.let { wanted -> fs.list(THERMAL).firstOrNull { it.startsWith("thermal_zone") && fs.read("$THERMAL/$it/type")?.trim() == wanted } }
+        return named?.let { "$THERMAL/$it" } ?: zones(fs).cpu.firstOrNull()?.removeSuffix("/temp")
     }
 
     private val WS = Regex("\\s+")

@@ -1,5 +1,7 @@
 package fi.voima.thor.ui.assistant
 
+import fi.voima.thor.core.Thor
+import fi.voima.thor.core.Feature
 import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Launch
@@ -8,6 +10,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.ui.platform.LocalContext
 import fi.voima.thor.R
@@ -20,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import fi.voima.thor.panel.keyboard.TypeLayout
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.StartPage
 import fi.voima.thor.ui.components.ChoiceRow
@@ -52,12 +56,12 @@ internal fun ButtonSections(panel: PanelSettings, s: PanelSettingsSnapshot, layo
     val scope = rememberCoroutineScope()
     var switching by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    val controlsEnabled = s.replaceStock && !switching
+    val controlsEnabled = (!Thor.has(Feature.STOCK_TAKEOVER) || s.replaceStock) && !switching
     val ctx = LocalContext.current
     val otherPanel = remember { Conflict.PANEL.installed(ctx) }
-    val needsPanel = if (s.replaceStock) null else str(R.string.use_this_panel_for_the_ayn_button_first)
+    val needsPanel = if (!Thor.has(Feature.STOCK_TAKEOVER) || s.replaceStock) null else str(R.string.use_this_panel_for_the_ayn_button_first)
 
-    Section(str(R.string.ayn_button), Modifier.changeTarget("ayn-button")) {
+    if (Thor.has(Feature.STOCK_TAKEOVER)) Section(str(R.string.ayn_button), Modifier.changeTarget("ayn-button")) {
         ToggleRow(
             str(R.string.use_this_panel_for_the_ayn_button),
             s.replaceStock,
@@ -84,7 +88,7 @@ internal fun ButtonSections(panel: PanelSettings, s: PanelSettingsSnapshot, layo
         }
     }
 
-    Section(str(R.string.keyboard)) {
+    if (Thor.has(Feature.KEYBOARD)) Section(str(R.string.keyboard)) {
         ToggleRow(
             str(R.string.use_it_for_every_text_field),
             s.keyboardForTextFields,
@@ -92,6 +96,14 @@ internal fun ButtonSections(panel: PanelSettings, s: PanelSettingsSnapshot, layo
             enabled = controlsEnabled,
             icon = Icons.Rounded.Keyboard,
         ) { v -> panel.write { keyboardForTextFields = v } }
+        ChoiceRow(
+            str(R.string.layout),
+            null,
+            TypeLayout.entries,
+            s.keyboardLayout,
+            { it.label },
+            icon = Icons.Rounded.Language,
+        ) { v -> panel.write { keyboardLayout = v } }
     }
 
     Section(str(R.string.opening)) {
@@ -111,7 +123,7 @@ internal fun ButtonSections(panel: PanelSettings, s: PanelSettingsSnapshot, layo
     }
 
     if (advanced()) Section(str(R.string.panel_buttons)) {
-        ToggleRow(str(R.string.recent_apps_button), s.showTasksButton, icon = Icons.Rounded.Apps) { v -> panel.write { showTasksButton = v } }
+        if (Thor.has(Feature.RECENTS)) ToggleRow(str(R.string.recent_apps_button), s.showTasksButton, icon = Icons.Rounded.Apps) { v -> panel.write { showTasksButton = v } }
         ToggleRow(str(R.string.edit_button), s.showEditButton, detail = str(R.string.opens_edit_panel_from_the_panel), icon = Icons.Rounded.Edit) { v -> panel.write { showEditButton = v } }
     }
 }

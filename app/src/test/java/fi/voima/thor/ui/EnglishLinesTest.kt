@@ -3,7 +3,6 @@ package fi.voima.thor.ui
 import fi.voima.thor.R
 import fi.voima.thor.core.helper.HelperClient
 import fi.voima.thor.power.engine.FanDriver
-import fi.voima.thor.sleep.BasicSyncMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
@@ -30,10 +29,6 @@ class EnglishLinesTest {
         assertEquals("已拔下电源", text.of("Unplugged"))
         assertEquals("睡眠指令发送时间：23:50:12.345", text.of("Sleep key at 23:50:12.345"))
         assertEquals("睡眠指令发送失败", text.of("Sleep key failed"))
-        assertEquals("BasicSync 已恢复为自动", text.of("BasicSync back to ${BasicSyncMode.AUTO.said}"))
-        assertEquals("BasicSync 已处于自动状态", text.of("BasicSync already ${BasicSyncMode.AUTO.said}"))
-        assertEquals("BasicSync 已恢复为手动启动", text.of("BasicSync back to ${BasicSyncMode.STARTED.said}"))
-        assertEquals("BasicSync 未确认手动启动", text.of("BasicSync did not confirm ${BasicSyncMode.STARTED.said}"))
     }
 
     @Test @Config(qualifiers = "zh-rCN") fun whySleepWasSkippedShowsInTheLanguage() {

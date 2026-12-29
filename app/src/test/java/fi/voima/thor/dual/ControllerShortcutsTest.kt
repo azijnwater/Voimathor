@@ -1,9 +1,17 @@
 package fi.voima.thor.dual
 
+import android.view.KeyEvent
+import fi.voima.thor.core.ButtonPress
+import fi.voima.thor.core.ShortcutAction
+import fi.voima.thor.core.ShortcutPick
 import fi.voima.thor.power.helper.HoldCombo
+import fi.voima.thor.replay.ControllerShortcut
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+@RunWith(RobolectricTestRunner::class)
 class ControllerShortcutsTest {
     @Test fun reAcquiringSameHelperConnectionResendsLiveAndHolds() {
         val sync = ShortcutSync()
@@ -28,6 +36,18 @@ class ControllerShortcutsTest {
         sync.sync(conn = null, wants = InputWants(emptyList(), false), sendHeard = { true }, sendHolds = { holdsSent += it; true }, sendLive = { liveSent += it; true })
         sync.sync(conn = 1, wants = InputWants(combo, false), sendHeard = { true }, sendHolds = { holdsSent += it; true }, sendLive = { liveSent += it; true })
         assertEquals("re-adding shortcut on same helper connection must re-send holds", listOf(combo, combo), holdsSent)
+    }
+
+    /** An app with the other controller layout: the right button sends B's code there, and the shortcut stays on it. */
+    @Test fun shortcutsStayOnTheirButtonsInAnAppWithTheOtherLayout() {
+        val mine = listOf(
+            ControllerShortcut(1, ShortcutPick(ShortcutAction.SCREENSHOT), setOf(304, 314)),
+            ControllerShortcut(2, ShortcutPick(ShortcutAction.RECENT_APPS), setOf(308), ButtonPress.CLICK),
+        )
+        assertEquals(mine, onOwnButtons(mine, swapped = false))
+        val there = onOwnButtons(mine, swapped = true)
+        assertEquals(listOf(setOf(305, 314), setOf(307)), there.map { it.buttons })
+        assertEquals(mine, onOwnButtons(there, swapped = true))
     }
 
     @Test fun unchangedStateOnSameConnectionDoesNotResend() {
@@ -81,5 +101,38 @@ class ControllerShortcutsTest {
         tell(null, keep = true, kept = true)
         tell(2, keep = false, kept = true)
         assertEquals("given back by the next helper", listOf(true, false), sent)
+    }
+
+    @Test fun aReleaseTheHelperMissedIsMadeUpForByTheNextOne() {
+        var works = true
+        val written = mutableListOf<Pair<Int, Boolean>>()
+        var keys = 0
+        val pad = PadPasses({ code, down -> if (works) written += code to down; works }) { keys++ }
+        pad.pass(158, true)
+        works = false
+        pad.pass(158, false)
+        pad.letGo()
+        works = true
+        pad.letGo()
+        pad.letGo()
+        assertEquals(listOf(158 to true, 158 to false), written)
+        assertEquals(0, keys)
+    }
+
+    @Test fun backThatCannotBeWrittenGoesAsAnAndroidKeyOnce() {
+        val keys = mutableListOf<Int>()
+        val pad = PadPasses({ _, _ -> false }) { keys += it }
+        pad.pass(158, true)
+        pad.pass(158, false)
+        assertEquals(listOf(KeyEvent.KEYCODE_BACK), keys)
+        pad.pass(102, true)
+        pad.pass(314, true)
+        pad.pass(315, true)
+        assertEquals(
+            listOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_START),
+            keys,
+        )
+        pad.pass(304, true)
+        assertEquals("only Back, Home, Select and Start have one", 4, keys.size)
     }
 }

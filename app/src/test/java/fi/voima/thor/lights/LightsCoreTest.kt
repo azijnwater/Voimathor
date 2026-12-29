@@ -54,6 +54,8 @@ class FakeLightsDevice(private val sys: FakeLightsSystem) : LightsDevice {
 class FakeLightsHelper(private val sys: FakeLightsSystem) : LightsHelper {
     var connected = false
     var holding = false
+    var failPuts = false
+    var failLook = false
     var looks = mutableListOf<Triple<Look, Long, Boolean>>()
 
     override fun start() {
@@ -67,14 +69,16 @@ class FakeLightsHelper(private val sys: FakeLightsSystem) : LightsHelper {
     }
 
     override fun connected() = connected
-    override fun look(look: Look, startMs: Long, beat: Boolean) = call("look ${look.effect} ${look.colours.keyValue} start=$startMs beat=$beat") {
-        looks += Triple(look, startMs, beat)
-    }
-    override fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?) = call("inputs $batteryPercent $charging" + if (sticks == Hardware.STICKS_OFF) " sticks off" else "")
+    override fun look(look: Look, startMs: Long, beat: Boolean) =
+        if (failLook) Result.failure(Exception("look failed"))
+        else call("look ${look.effect} ${look.colours.keyValue} start=$startMs beat=$beat") {
+            looks += Triple(look, startMs, beat)
+        }
+    override fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?, bottomOnly: Boolean) = call("inputs $batteryPercent $charging" + if (sticks == Hardware.STICKS_OFF) " sticks off" else "")
     override fun stopPlaying() = call("stop")
     /** Like the real client, which takes a write only from lights that hold the helper, also when power keeps it connected. */
     override fun put(key: String, value: String?) =
-        if (connected && holding) Result.success(sys.write("helper", key, value)) else Result.failure(Exception("down"))
+        if (connected && holding && !failPuts) Result.success(sys.write("helper", key, value)) else Result.failure(Exception("down"))
     override fun ledger(ledger: LightsLedger) = call("ledger ${ledger.colourBefore}")
 
     private fun call(line: String, then: () -> Unit = {}): Result<Unit> {
@@ -646,6 +650,73 @@ class LightsCoreTest {
         assertFalse(store.value.manage)
     }
 
+    /**
+     * A hand-back whose root failed, then a setting stored with Manage lights off and a restart with root. [shown] is on the
+     * sticks at the hand-back, [picked] is set in AYN's settings after it.
+     */
+    private fun colourAfterAFailedReset(
+        shown: String = ember.colours.keyValue,
+        picked: String? = null,
+        startWithoutRoot: Boolean = false,
+        handBack: () -> Unit = { core.reset() },
+    ): String? {
+        managed()
+        sys.keys[LightSettings.KEY_COLOR] = shown
+        helper.connected = false
+        rootWorks = false
+        handBack()
+        core.setFlashOnReplaySave(false)
+        run()
+        assertEquals(shown, sys.keys[LightSettings.KEY_COLOR])
+        if (picked != null) sys.keys[LightSettings.KEY_COLOR] = picked
+        if (startWithoutRoot) {
+            core = newCore()
+            core.start()
+            run()
+        }
+
+        rootWorks = true
+        store = LightsStore(context.getSharedPreferences(LightsStore.FILE, Context.MODE_PRIVATE))
+        core = newCore()
+        core.moveOver(context.getSharedPreferences("voima_power", Context.MODE_PRIVATE))
+        core.start()
+        run()
+        assertTrue(store.ledger.isEmpty)
+        return sys.keys[LightSettings.KEY_COLOR]
+    }
+
+    @Test fun theColourAResetCouldNotPutBackIsPutBackAlsoAfterASettingWasStored() {
+        assertEquals(FakeLightsSystem.OWNER, colourAfterAFailedReset())
+    }
+
+    @Test fun aColourPickedAfterAFailedResetStays() {
+        assertEquals("#ff00FF00,#ff00FF00", colourAfterAFailedReset(picked = "#ff00FF00,#ff00FF00"))
+    }
+
+    @Test fun aColourPickedBeforeAFailedResetStays() {
+        assertEquals("#ff00FF00,#ff00FF00", colourAfterAFailedReset(shown = "#ff00FF00,#ff00FF00"))
+    }
+
+    @Test fun aColourPickedBeforeAFailedManageOffStays() {
+        assertEquals("#ff00FF00,#ff00FF00", colourAfterAFailedReset(shown = "#ff00FF00,#ff00FF00") { core.setManage(false) })
+    }
+
+    @Test fun aStartWithoutRootKeepsWhatAFailedResetNoted() {
+        assertEquals(FakeLightsSystem.OWNER, colourAfterAFailedReset(startWithoutRoot = true))
+    }
+
+    @Test fun aColourPickedAfterAResetThatWorkedStays() {
+        managed()
+        core.reset()
+        run()
+        core.setFlashOnReplaySave(false)
+        sys.keys[LightSettings.KEY_COLOR] = "#ff00FF00,#ff00FF00"
+        core = newCore()
+        core.start()
+        run()
+        assertEquals("#ff00FF00,#ff00FF00", sys.keys[LightSettings.KEY_COLOR])
+    }
+
     // ---- Problems --------------------------------------------------------------------------------------------------
 
     @Test fun aFailedWriteIsShownUntilThatWriteWorks() {
@@ -718,6 +789,31 @@ class LightsCoreTest {
         core.reset()
         run()
         assertNull(core.state.value.problem)
+    }
+
+    @Test fun sendingALookDoesNotClearAFailedWriteOfAnotherKey() {
+        managed()
+        up()
+        helper.failPuts = true
+        rootWorks = false
+        core.setBrightness(50)
+        run()
+        val problem = "Could not write ${LightSettings.KEY_BRIGHTNESS}"
+        assertEquals(problem, core.state.value.problem)
+
+        core.setEffect(Effect.BREATHE)
+        run()
+        assertEquals("a look succeeding must not clear a brightness write error", problem, core.state.value.problem)
+    }
+
+    @Test fun aFailedColourRewritePublishesItsProblem() {
+        managed()
+        up()
+        helper.failLook = true
+        sys.keys[LightSettings.KEY_COLOR] = "111111,111111"
+        core.keyChanged(LightSettings.KEY_COLOR)
+        run(forMs = LightsCore.REWRITE_MS + 50)
+        assertTrue("rewrite failure should be published", core.state.value.problem != null)
     }
 
     // ---- Shared hardware values ------------------------------------------------------------------------------------

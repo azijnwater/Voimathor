@@ -33,6 +33,9 @@ internal fun settleSounds() {
 /** Android's sound service: while [away], every sound waits for it. */
 @Implements(SoundPool::class)
 class StuckSoundPool {
+    @Implementation(methodName = "native_setup")
+    fun setUp(maxStreams: Int, attributes: Any?, tag: String?): Int { streams = maxStreams; return 0 }
+
     @Implementation fun load(context: Context, resId: Int, priority: Int): Int = resId
 
     @Implementation fun play(soundID: Int, leftVolume: Float, rightVolume: Float, priority: Int, loop: Int, rate: Float): Int {
@@ -53,6 +56,7 @@ class StuckSoundPool {
         @Volatile var away: CountDownLatch? = null
         @Volatile var reached = CountDownLatch(1)
         @Volatile var released = 0
+        @Volatile var streams = 0
         @Volatile private var listener: SoundPool.OnLoadCompleteListener? = null
         val loading: MutableSet<Int> = ConcurrentHashMap.newKeySet()
         val played = CopyOnWriteArrayList<Int>()
@@ -122,7 +126,7 @@ class SoundThreadTest {
 
     @Test fun aSoundAskedForWhileItLoadsPlaysOnceItIsThereUnlessThatIsTooLate() {
         StuckSoundPool.loading += listOf(R.raw.setup_roll, R.raw.setup_light)
-        val sounds = ShortSounds(ctx, AudioAttributes.Builder().build(), atOnce = 3, files = listOf(R.raw.setup_roll, R.raw.setup_light))
+        val sounds = ShortSounds(ctx, AudioAttributes.Builder().build(), files = listOf(R.raw.setup_roll, R.raw.setup_light))
         sounds.play(R.raw.setup_roll, 0.3f)
         settleSounds()
         assertTrue(StuckSoundPool.played.isEmpty())
@@ -140,8 +144,15 @@ class SoundThreadTest {
         sounds.release()
     }
 
+    @Test fun aNewSoundReplacesTheLast() {
+        val sounds = ControlSounds(ctx)
+        settleSounds()
+        assertEquals(1, StuckSoundPool.streams)
+        sounds.release()
+    }
+
     @Test fun pressesDoNotPileUp() {
-        val sounds = ShortSounds(ctx, AudioAttributes.Builder().build(), atOnce = 3, files = listOf(R.raw.setup_move))
+        val sounds = ShortSounds(ctx, AudioAttributes.Builder().build(), files = listOf(R.raw.setup_move))
         settleSounds()
         StuckSoundPool.goAway()
         repeat(50) { sounds.play(R.raw.setup_move, 0.2f) }

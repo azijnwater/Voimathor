@@ -1,6 +1,8 @@
 package fi.voima.thor.core.helper
 
 import fi.voima.thor.lights.LightsPlayer
+import fi.voima.thor.power.gyro.Deflection
+import fi.voima.thor.power.gyro.GyroPad
 import fi.voima.thor.power.device.InputDeviceList
 import fi.voima.thor.power.device.InputRecord
 import fi.voima.thor.power.device.PadWriter
@@ -17,21 +19,25 @@ import fi.voima.thor.power.helper.FrameReader
 import fi.voima.thor.power.helper.GpuPeriodicityProbe
 import fi.voima.thor.power.helper.NoopGpuProbe
 import fi.voima.thor.power.helper.ComboHolds
+import fi.voima.thor.power.helper.ScreenHold
+import fi.voima.thor.power.helper.TwoWayPresses
 import fi.voima.thor.power.helper.SurfaceDump
 import fi.voima.thor.power.helper.SysDutyNode
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
- * The helper's logic for one connection: answers requests in order, keeps the fan, watches the buttons, plays the
+ * The helper's logic for one connection: answers requests in order, but for the [Quick] ones, keeps the fan, watches the buttons, plays the
  * lights, and hands back with the ledger copies the app last sent: an owner when it releases, and every owner still
  * held when the connection ends. The Android parts live in [HelperMain]; tests drive this with piped streams and fakes.
  */
 class Helper(
     private val io: DeviceIo,
     surface: SurfaceDump,
-    now: () -> Long,
+    private val clock: () -> Long,
     private val lights: LightsPlayer,
     openInput: (String) -> InputStream,
     gpuProbe: GpuPeriodicityProbe,
@@ -39,6 +45,10 @@ class Helper(
     writeInput: (node: String, bytes: ByteArray) -> Boolean = { _, _ -> false },
     private val writeHomeLock: (on: Boolean) -> Boolean = { false },
     private val focusedDisplay: () -> Int? = { null },
+    private val screen: ScreenHold? = null,
+    private val gyroPad: GyroPad? = null,
+    /** Told by which way each press of Back came. Of no other button. */
+    private val backSeen: (String) -> Unit = {},
 ) {
     constructor(
         io: DeviceIo,
@@ -48,10 +58,12 @@ class Helper(
         openInput: (String) -> InputStream,
     ) : this(io, surface, now, lights, openInput, NoopGpuProbe)
     private var out: LineOut? = null
-    private val keeper = FanKeeper(SysDutyNode(io), FanNodes.period(io), now)
-    private val holds = ComboHolds(now)
+    private val keeper = FanKeeper(SysDutyNode(io), FanNodes.period(io), clock)
+    private val holds = ComboHolds(clock)
     private val pad = PadWriter({ io.read(InputDeviceList.PATH).orEmpty() }, writeInput)
-    private val buttons = ButtonWatcher(io, openInput, { holds.active }, { r -> if (r.code in heard) emptyList() else onButton(r) }, { onButtonsGone() }) { p -> out?.send(p.encode()) }
+    private val buttons = ButtonWatcher(io, openInput, { holds.active }, ::fromPad, { onButtonsGone() }) { p -> out?.send(p.encode()) }
+    /** AYN's service may not ask about these, and then only the gamepad has them. */
+    private val twoWays = (InputDeviceList.DPAD + InputDeviceList.KEY_BACK).associateWith { TwoWayPresses(clock) }
     /** These come from the app, which hears of them first. The gamepad node has only what it let through. */
     @Volatile private var heard = emptySet<Int>()
     /** AYN's Home lock was on, and is off because the app asked. */
@@ -60,7 +72,7 @@ class Helper(
     private val frames = FrameReader(dumps, gpuProbe)
     @Volatile private var ledger = HandBackState()
 
-    /** Owners that sent a request since they last released. Touched on the serving thread only. */
+    /** Owners that sent a request since they last released. Touched on the thread that answers in order only. */
     private val held = mutableSetOf<HelperOwner>()
 
     val fanRewrites: Int get() = keeper.rewrites
@@ -83,7 +95,7 @@ class Helper(
 
     /**
      * Called with true when power first sends a request, and false when it releases, so tests observe power's hold
-     * through this hook. Serving thread only.
+     * through this hook. On the thread that answers in order.
      */
     var onPowerHeld: (Boolean) -> Unit = {}
 
@@ -97,11 +109,35 @@ class Helper(
     private var lastTickIntervalMs = 0L
 
     /** A record from a button reader thread, or a press the app passed on. */
-    private fun onButton(r: InputRecord): List<HelperPush> {
+    private fun onButton(r: InputRecord, atMs: Long = clock()): List<HelperPush> {
         val was = holds.pending
-        val pushes = holds.onRecord(r)
+        val pushes = holds.onRecord(r, atMs)
         if (holds.pending || was) updateTicker()
         return pushes
+    }
+
+    private fun fromPad(r: InputRecord): List<HelperPush> = when {
+        r.code in twoWays -> if (r.isKey && r.value != 2 && counts(r.code, "gamepad", r.held) { fromPad(r.held) }) onButton(r) else emptyList()
+        r.code in heard -> emptyList()
+        else -> onButton(r)
+    }
+
+    private fun fromApp(p: Request.Press): List<HelperPush> {
+        if (!counts(p.code, "service", p.down) { fromApp(p.down) }) return emptyList()
+        // A press that waited somewhere on its way still lasted as long as it did.
+        val now = clock()
+        return onButton(InputRecord.key(p.code, p.down), p.atMs?.coerceIn(now - LATEST_PRESS_MS, now) ?: now)
+    }
+
+    private fun counts(code: Int, way: String, down: Boolean, once: TwoWayPresses.() -> Boolean): Boolean {
+        val yes = twoWays[code]?.once() ?: true
+        if (code == InputDeviceList.KEY_BACK) backSeen("$way ${if (down) "down" else "up"}, ${if (yes) "counted" else "the same press again"}")
+        return yes
+    }
+
+    private fun pass(code: Int, down: Boolean): String {
+        if (down) twoWays[code]?.written()
+        return if (pad.pass(code, down)) Wire.ok() else Wire.err("could not pass $code on")
     }
 
     /** A gamepad went away, and what was held on it may never be let go. Buttons held elsewhere count again from their next press. */
@@ -131,10 +167,19 @@ class Helper(
     fun serve(input: InputStream, output: OutputStream): List<StepOutcome> {
         val lines = LineOut(output)
         out = lines
+        val inOrder = Executors.newSingleThreadExecutor { r -> Thread(r, "helper-requests").apply { isDaemon = true } }
         try {
-            input.bufferedReader().useLines { seq -> seq.forEach { lines.send(handle(it)) } }
+            input.bufferedReader().useLines { seq ->
+                seq.forEach { line ->
+                    val quick = Quick.unwrap(line)
+                    if (quick == null) inOrder.execute { lines.send(handle(line)) } else lines.send(Quick.wrap(quick.first, handleQuick(quick.second)))
+                }
+            }
         } catch (_: IOException) {
         }
+        // What is still being done ends before anything is handed back.
+        inOrder.shutdown()
+        while (!inOrder.awaitTermination(1, TimeUnit.MINUTES)) Unit
         out = null
         return HelperOwner.entries.filter { it in held }.flatMap { handBack(it) }
     }
@@ -149,7 +194,30 @@ class Helper(
         }
     }
 
-    internal fun handle(line: String): String = try {
+    /** On the thread that reads the connection: only what is done at once and takes no part in who holds the helper. */
+    private fun handleQuick(line: String): String = answer {
+        when (val r = Request.decode(line)) {
+            is Request.Press -> press(r)
+            is Request.Pass -> pass(r.code, r.down)
+            is Request.GyroTurn -> gyroTurn(r)
+            else -> Wire.err("not a quick request")
+        }
+    }
+
+    private fun press(r: Request.Press): String {
+        fromApp(r).forEach { out?.send(it.encode()) }
+        return Wire.ok()
+    }
+
+    private inline fun answer(work: () -> String): String = try {
+        work()
+    } catch (e: ProtocolException) {
+        Wire.err(e.message ?: "bad request")
+    } catch (e: Exception) {
+        Wire.err("${e.javaClass.simpleName}: ${e.message}")
+    }
+
+    internal fun handle(line: String): String = answer {
         val r = Request.decode(line)
         r.owner?.let { if (held.add(it) && it == HelperOwner.POWER) onPowerHeld(true) }
         when (r) {
@@ -165,33 +233,36 @@ class Helper(
             is Request.Key -> if (pressKey(r.keyCode)) Wire.ok() else Wire.err("could not press ${r.keyCode}")
             Request.FocusedDisplay -> focusedDisplay()?.let { Wire.ok("$it") } ?: Wire.err("no display in use")
             is Request.Heard -> { heard = r.codes; Wire.ok() }
-            is Request.Press -> { onButton(InputRecord.key(r.code, r.down)).forEach { out?.send(it.encode()) }; Wire.ok() }
-            is Request.Pass -> if (pad.pass(r.code, r.down)) Wire.ok() else Wire.err("could not pass ${r.code} on")
+            is Request.Press -> press(r)
+            is Request.Pass -> pass(r.code, r.down)
+            is Request.Gyro -> if (gyro(r)) Wire.ok() else Wire.err("no gamepad to add the gyroscope to")
+            is Request.GyroTurn -> gyroTurn(r)
+            is Request.CanPass -> Wire.ok(if (pad.has(r.code)) "1" else "0")
             is Request.Live -> { holds.live(r.on); buttons.update(); updateTicker(); Wire.ok() }
             is Request.HomeLock -> if (homeLock(r.on)) Wire.ok() else Wire.err("could not write the Home lock")
             is Request.Frames -> Wire.ok(FrameCodec.fields(frames.read(r.pkg, r.targetFps, r.refreshHz, r.probe, r.overlay, r.gpuSweep)))
+            Request.ReleaseScreenHz -> if (screen?.release() == true) Wire.ok() else Wire.err("could not release the screen's rate")
             Request.FramesStop -> { frames.stop(); Wire.ok() }
             is Request.LightsLook -> { lights.play(r.look, r.startMs, r.beat); Wire.ok() }
-            is Request.LightsInputs -> { lights.inputs(r.batteryPercent, r.charging, r.brightness, r.sticks); Wire.ok() }
+            is Request.LightsInputs -> { lights.inputs(r.batteryPercent, r.charging, r.brightness, r.sticks, r.bottomOnly); Wire.ok() }
             Request.LightsStop -> { lights.stop(); Wire.ok() }
             is Request.LightsPut -> if (lights.put(r.key, r.value)) Wire.ok() else Wire.err("could not write ${r.key}")
             is Request.LightsLedger -> { lights.ledger(r.ledger); Wire.ok() }
+            is Request.LightsPreview -> { lights.preview(r.pair); Wire.ok() }
             Request.LightsStats -> Wire.ok(LightsCodec.stats(lights.stats()))
         }
-    } catch (e: ProtocolException) {
-        Wire.err(e.message ?: "bad request")
-    } catch (e: Exception) {
-        Wire.err("${e.javaClass.simpleName}: ${e.message}")
     }
 
     private fun handBack(owner: HelperOwner): List<StepOutcome> = when (owner) {
         HelperOwner.POWER -> powerHandBack().outcomes
         HelperOwner.LIGHTS -> lights.handBack().map { StepOutcome(it) }
         HelperOwner.INPUT -> { inputHandBack(); emptyList() }
+        HelperOwner.GYRO -> { gyroPad?.stop(); emptyList() }
     }
 
-    /** The shortcuts let go: no combos, no live report, and the button reader closes. */
+    /** The shortcuts let go: no combos, no live report, nothing stays pressed, and the button reader closes. */
     private fun inputHandBack() {
+        pad.releaseAll()
         holds.watch(emptyList())
         holds.live(false)
         heard = emptySet()
@@ -199,6 +270,15 @@ class Helper(
         buttons.update()
         updateTicker()
     }
+
+    private fun gyro(r: Request.Gyro): Boolean = when {
+        gyroPad == null -> false
+        r.on -> gyroPad.start(r.hold)
+        else -> { gyroPad.stop(); true }
+    }
+
+    private fun gyroTurn(r: Request.GyroTurn): String =
+        if (gyroPad?.turn(Deflection(r.x / 1000f, r.y / 1000f)) == true) Wire.ok() else Wire.err("the gamepad is gone")
 
     private fun homeLock(on: Boolean?): Boolean {
         if (on != null && !writeHomeLock(on)) return false
@@ -224,6 +304,10 @@ class Helper(
                 inputHandBack()
                 Wire.ok()
             }
+            HelperOwner.GYRO -> {
+                gyroPad?.stop()
+                Wire.ok()
+            }
         }
     }
 
@@ -232,6 +316,9 @@ class Helper(
     companion object {
         /** A frame read makes several dumps; after one times out the rest return at once, so the app's death is seen within a second. */
         const val DUMP_TIMEOUT_MS = 750L
+
+        /** How long ago a press the app tells of can have been. */
+        private const val LATEST_PRESS_MS = 10_000L
         const val FAST_TICK_MS = 100L
         const val STEADY_TICK_MS = 500L
         /** The soonest tick a due combo asks for, so a late tick never spins. */

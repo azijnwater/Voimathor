@@ -1,5 +1,8 @@
 package fi.voima.thor.power.device
 
+import fi.voima.thor.panel.controls.ControllerStyle
+import fi.voima.thor.panel.controls.ThorSystemControls
+
 enum class PowerMode { AUTO, BATTERY_SAVER, BALANCED, MAX, CUSTOM }
 
 enum class CustomGovernor { POWER_SAVE, BALANCED, PERFORMANCE }
@@ -58,6 +61,10 @@ data class HandBackState(
     val fanBefore: Int? = null,
     /** AYN's `performance_mode` before power set it to Standard; null when power hasn't touched it. */
     val perfModeBefore: Int? = null,
+    /** The player's own controller layout while an app has another; null when the layout is the player's. */
+    val layoutBefore: ControllerStyle? = null,
+    /** Another app holds the GPU levels, so a hand-back leaves them alone. */
+    val gpuLeft: Boolean = false,
 ) {
     /** The same without the fan, which then stays as it is. */
     fun withoutFan() = copy(fanDriven = false, fanBefore = null)
@@ -134,6 +141,12 @@ object PowerPlans {
             if (gpu != null && caps.gpuLevel != null) add(Step.ExpectFile("${gpu.dir}/max_pwrlevel", caps.gpuLevel.toString()))
         }
 
+    /** The GPU's whole range, writable as the firmware leaves it. */
+    fun gpuOpen(gpu: GpuTable): List<Step> = listOf(
+        Step.Write("${gpu.dir}/max_pwrlevel", "0", WRITABLE, STOCK_MODE),
+        Step.Write("${gpu.dir}/min_pwrlevel", gpu.slowest.toString(), WRITABLE, STOCK_MODE),
+    )
+
     /** Puts the Thor back the way it runs with nothing managing it. */
     fun handBack(policies: List<CpuPolicy>, gpu: GpuTable?, possibleCpus: List<Int>, state: HandBackState): List<Step> = buildList {
         policies.forEach { p ->
@@ -141,14 +154,12 @@ object PowerPlans {
             add(Step.Write("${p.dir}/scaling_min_freq", p.bottom.toString(), WRITABLE, STOCK_MODE))
             add(governor(p, state.governors[p.id] ?: ModeCaps.scaler(p.governors)))
         }
-        if (gpu != null) {
-            add(Step.Write("${gpu.dir}/max_pwrlevel", "0", WRITABLE, STOCK_MODE))
-            add(Step.Write("${gpu.dir}/min_pwrlevel", gpu.slowest.toString(), WRITABLE, STOCK_MODE))
-        }
+        if (gpu != null && !state.gpuLeft) addAll(gpuOpen(gpu))
         possibleCpus.filter { it != 0 }.forEach { add(coreOnline(it, true)) }
         state.framePackages.sorted().forEach { addAll(FrameCap.clear(it)) }
         if (state.fanDriven) addAll(FanPlans.handBack(state.fanBefore))
         state.perfModeBefore?.let { add(perfMode(it)) }
+        state.layoutBefore?.let { addAll(layout(it)) }
     }
 
     /**
@@ -160,10 +171,17 @@ object PowerPlans {
 
     fun perfMode(value: Int): Step = settingsPut(PERF_MODE, value.toString())
 
+    /** AYN's controller layout, in the order the panel's own tile writes it. */
+    fun layout(style: ControllerStyle): List<Step> = listOf(
+        settingsPut(ThorSystemControls.KEY_TEMP_ABXY_LAYOUT_MODE, style.modeValue.toString()),
+        settingsPut(ThorSystemControls.KEY_FLIP_BUTTON_LAYOUT, style.flipButtonLayout.toString()),
+        settingsPut(ThorSystemControls.KEY_NO_CREATE_GAMEPAD_BUTTON_LAYOUT, style.noCreateGamepadLayout.toString()),
+    )
+
     /**
      * The part of [state] that running [plan] (its [handBack]) put back, from each step's [ok]: a governor when its
      * write worked, a package when every clear step worked, the fan when the whole mode change did, AYN's performance
-     * mode when its write did.
+     * mode when its write did, and the controller layout when all of it did.
      */
     fun restored(state: HandBackState, policies: List<CpuPolicy>, plan: List<Step>, ok: List<Boolean>): HandBackState {
         fun worked(steps: List<Step>) = steps.all { s -> plan.indexOf(s).let { i -> i >= 0 && ok.getOrElse(i) { false } } }
@@ -172,6 +190,7 @@ object PowerPlans {
             framePackages = state.framePackages.filter { worked(FrameCap.clear(it)) }.toSet(),
             fanDriven = state.fanDriven && worked(FanPlans.handBack(state.fanBefore)),
             perfModeBefore = state.perfModeBefore?.takeIf { worked(listOf(perfMode(it))) },
+            layoutBefore = state.layoutBefore?.takeIf { worked(layout(it)) },
         )
     }
 

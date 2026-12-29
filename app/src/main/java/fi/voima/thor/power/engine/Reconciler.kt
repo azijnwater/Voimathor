@@ -20,7 +20,7 @@ internal class LedgerBook(private val store: PowerStore, private val port: Power
     val value: Ledger get() = store.ledger
 
     /** What a hand-back run now puts back. */
-    fun handBackState(): HandBackState = store.ledger.handBackState().let {
+    fun handBackState(): HandBackState = store.ledger.handBackState().copy(gpuLeft = gpuLeft).let {
         val guard = guardedMode
         when {
             screenOn() -> it
@@ -28,6 +28,16 @@ internal class LedgerBook(private val store: PowerStore, private val port: Power
             guard != null -> it.copy(fanDriven = true, fanBefore = it.fanBefore ?: guard.takeIf { m -> m != FanPlans.VENDOR_OFF })
             else -> it.withoutFan()
         }
+    }
+
+    /** Another app holds the GPU levels. Not stored: a new process looks again before it writes. */
+    private var gpuLeft = false
+
+    /** [tell] is false once the helper has handed back: a ledger sent then would make it do so again. */
+    fun leaveGpu(left: Boolean, tell: Boolean = true) {
+        if (gpuLeft == left) return
+        gpuLeft = left
+        if (tell) push()
     }
 
     /** AYN's `fan_mode` while a guard runs the fan with the screen off, else null. */
@@ -171,6 +181,21 @@ internal class Reconciler(
             healed = true
         }
         if (healed) report(tables)
+    }
+
+    /** Whether the next [sync] writes the GPU levels. */
+    fun gpuDue(want: Desired): Boolean = when (val t = want.tuning) {
+        Tuning.Stock -> !stock
+        is Tuning.Tuned -> t.gpuLevel != null && applied[Key.Gpu] != t.gpuLevel.toString()
+    }
+
+    /** Another app took the GPU or gave it back: what power wrote there no longer counts. Pass [Tables] without a GPU meanwhile. */
+    fun forgetGpu(tables: Tables) {
+        unapply(Key.Gpu)
+        attempted.remove(Key.Gpu)
+        forgetFailure(Key.Gpu)
+        stock = false
+        report(tables)
     }
 
     private fun unapply(k: Key) {
