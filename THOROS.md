@@ -5,7 +5,7 @@ This experimental adaptation targets the AYN Thor running the ThorOS LineageOS f
 ## Changes
 
 - Recognises model Thor, device odin2thor, SoC QCS8550 and bottom display ID 1.
-- Keeps the standard Voimathor application ID, name and updater on stock Thor. The LineageOS profile uses a separate daemon socket and disables upstream APK updates on that ROM.
+- Keeps the standard Voimathor application ID, name and updater on stock Thor. The LineageOS profile uses a separate daemon socket and keeps upstream APK updates enabled.
 - Fan and lighting state is read when the panel opens or a control changes. The button listener holds one input stream open while the service runs.
 - Uses su for privileged operations and observes the gpio-keys F24 button without grabbing it. Native wake is left to the ROM.
 - Connects panel fan, performance and stick lighting controls to the AYN HAL services.
