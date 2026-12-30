@@ -38,7 +38,7 @@ internal class FanDriver(
     private var speed: Int? = null
     private val filter = ThermalFilter()
     private val hold = FanHold()
-    private val autoTier = AutoTierPicker()
+    private val autoTier = AutoTierChoice()
     private val zeroRpm = ZeroRpmGate()
     private val guardHold = GuardHold()
 
@@ -366,13 +366,15 @@ internal class FanDriver(
                 val (curve, shift) = when (want) {
                     is FanWant.Custom -> want.curve to want.shift
                     is FanWant.Auto ->
-                        FanProfiles.curveFor(autoTier.update(AutoSignals(want.gaming, r.drawW, r.gpuBusy, eff, r.docked))) to 0
+                        FanProfiles.curveFor(
+                            autoTier.update(AutoSignals(want.gaming, r.drawW, r.gpuBusy, eff, r.docked, r.drawIsPart)),
+                        ) to 0
                 }
                 zeroRpm.apply(curve, eff, FanSpeed.curve(curve, eff, shift))
             }
         }
         speed = socDuty
-        val fused = FanSpeed.fuse(
+        fun fuse(socDuty: Int) = FanSpeed.fuse(
             socDuty = socDuty,
             batteryC = f.batteryEmaC,
             skinC = f.skinEmaC,
@@ -381,7 +383,11 @@ internal class FanDriver(
             batteryGuard = want.batteryGuard,
             skinGuard = want.skinGuard,
         )
-        val percent = guardHold.apply(fused, want, r.hotterC, f.batteryEmaC, f.skinEmaC, r.thermalStatus)
+        val fused = fuse(socDuty)
+        // Where a warmer chip can stop the curve's fan, what a guard started is held by the guards' readings alone.
+        val stops = want is FanWant.Custom && want.holdC == null && FanSpeed.stopsWhileWarming(want.curve)
+        val held = guardHold.apply(if (stops) fuse(0) else fused, want, r.hotterC, f.batteryEmaC, f.skinEmaC, r.thermalStatus)
+        val percent = maxOf(fused.percent, held)
         val next = FanNodes.duty(percent, period ?: FanNodes.PERIOD_DEFAULT)
         val t = now()
         if ((next != duty || due(dutySentAt, REWRITE_MS)) && port.fan(next).isSuccess) {

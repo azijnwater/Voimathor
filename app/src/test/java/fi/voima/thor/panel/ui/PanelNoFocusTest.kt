@@ -96,7 +96,7 @@ class PanelNoFocusTest {
             "Settings" to panel.copy(activeTab = 1),
         ) + listOf(
             PanelDialog.PerformanceMode, PanelDialog.FanControl, PanelDialog.FpsTarget, PanelDialog.FocusMode,
-            PanelDialog.ControllerStyle, PanelDialog.ThemeMode, PanelDialog.TriggerMode, PanelDialog.Screenshot,
+            PanelDialog.ControllerStyle, PanelDialog.ThemeMode, PanelDialog.TriggerMode, PanelDialog.Minimize, PanelDialog.Screenshot,
             PanelDialog.ScreenRecord, PanelDialog.InstantReplay, PanelDialog.Lights, PanelDialog.CloseBottomScreenTip,
             PanelDialog.ConfirmCleanMemory, PanelDialog.ConfirmDisableController,
         ).map { "$it" to panel.copy(activeTab = 1, activeDialog = it, fanMode = 6) }

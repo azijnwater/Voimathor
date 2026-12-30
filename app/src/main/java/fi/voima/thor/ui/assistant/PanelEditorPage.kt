@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package fi.voima.thor.ui.assistant
 
 import fi.voima.thor.R
@@ -73,10 +75,16 @@ import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.panel.ui.PanelIconImage
 import fi.voima.thor.panel.ui.PanelIcons
+import fi.voima.thor.ui.components.AreaEdges
 import fi.voima.thor.ui.components.ChipShape
 import fi.voima.thor.ui.components.ChoiceChips
 import fi.voima.thor.ui.components.ChoiceRow
+import fi.voima.thor.ui.components.FocusArea
+import fi.voima.thor.ui.components.FocusAreaTarget
+import fi.voima.thor.ui.components.FocusFlowRow
+import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.PrimaryButton
+import fi.voima.thor.ui.components.rememberFocusArea
 import fi.voima.thor.ui.components.RowShape
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.SmallButton
@@ -167,6 +175,10 @@ internal fun PanelEditorPage(
     BackHandler { back() }
 
     val compact = compactWidth()
+    val barFocus = rememberFocusArea()
+    val layoutsFocus = rememberFocusArea()
+    val choicesFocus = rememberFocusArea()
+    val sideLayouts = !compact && both
     Column(
         Modifier.fillMaxSize().background(Voima.Surface).onPreviewKeyEvent { e ->
             val by = if (e.key == Key.ButtonL1) -1 else if (e.key == Key.ButtonR1) 1 else return@onPreviewKeyEvent false
@@ -177,21 +189,34 @@ internal fun PanelEditorPage(
         }.padding(top = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            val tileKey = edit.chosenTile
-            val title = tileKey?.let(PanelTile::fromKey)?.defaultLabel ?: edit.selected?.title ?: str(R.string.edit_panel)
-            Txt(title, Modifier.weight(1f), VoimaType.Heading, maxLines = 1)
-            edit.selected?.let { part ->
-                SmallButton(str(R.string.remove), enabled = tileKey == null || edit.tilePages.sumOf { it.size } > 1) {
-                    if (tileKey != null) editor.removeTile(tileKey) else editor.remove(part)
+        FocusArea(handle = barFocus, edges = AreaEdges(down = FocusAreaTarget.Area(choicesFocus))) {
+            FocusStrip {
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    val tileKey = edit.chosenTile
+                    val title = tileKey?.let(PanelTile::fromKey)?.defaultLabel ?: edit.selected?.title ?: str(R.string.edit_panel)
+                    Txt(title, Modifier.weight(1f), VoimaType.Heading, maxLines = 1)
+                    edit.selected?.let { part ->
+                        SmallButton(str(R.string.remove), enabled = tileKey == null || edit.tilePages.sumOf { it.size } > 1) {
+                            if (tileKey != null) editor.removeTile(tileKey) else editor.remove(part)
+                        }
+                        SmallButton(str(R.string.back)) { back() }
+                    }
+                    SmallButton(str(R.string.undo), enabled = edit.canUndo) { editor.undo() }
+                    PrimaryButton(str(R.string.done), onClick = onClose)
                 }
-                SmallButton(str(R.string.back)) { back() }
             }
-            SmallButton(str(R.string.undo), enabled = edit.canUndo) { editor.undo() }
-            PrimaryButton(str(R.string.done), onClick = onClose)
         }
         val choices: @Composable (Modifier) -> Unit = { m ->
-            Pane(m) { Choices(panel, s, editor, edit, layout, ui, withLayouts = !both || compact) }
+            FocusArea(
+                handle = choicesFocus,
+                edges = AreaEdges(
+                    up = FocusAreaTarget.Area(barFocus),
+                    left = if (sideLayouts) FocusAreaTarget.Area(layoutsFocus) else FocusAreaTarget.Wall,
+                ),
+                modifier = m,
+            ) {
+                Pane(Modifier.fillMaxSize()) { Choices(panel, s, editor, edit, layout, ui, withLayouts = !both || compact) }
+            }
         }
         when {
             compact -> {
@@ -203,7 +228,13 @@ internal fun PanelEditorPage(
                 val panelWidth = minOf(PANEL_WIDTH, maxWidth * 0.56f, maxHeight * PANEL_RATIO)
                 val layoutsWidth = if (maxWidth < 640.dp) 200.dp else 232.dp
                 Row(Modifier.fillMaxSize(), Arrangement.spacedBy(12.dp)) {
-                    if (both) Pane(Modifier.width(layoutsWidth).fillMaxHeight()) { Layouts(editor) }
+                    if (both) FocusArea(
+                        handle = layoutsFocus,
+                        edges = AreaEdges(up = FocusAreaTarget.Area(barFocus), right = FocusAreaTarget.Area(choicesFocus)),
+                        modifier = Modifier.width(layoutsWidth).fillMaxHeight(),
+                    ) {
+                        Pane(Modifier.fillMaxSize()) { Layouts(editor) }
+                    }
                     else EditablePanel(panelWidth)
                     choices(Modifier.weight(1f).fillMaxHeight())
                 }
@@ -232,9 +263,13 @@ private fun Title(text: String) = Txt(text, style = VoimaType.BodyStrong)
 @Composable
 private fun Layouts(editor: PanelEditor, perRow: Int = 2) {
     Title(str(R.string.layouts))
-    PanelPreset.entries.chunked(perRow).forEach { row ->
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
-            row.forEach { LayoutCard(it, Modifier.weight(1f)) { editor.use(it) } }
+    FocusStrip {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PanelPreset.entries.chunked(perRow).forEach { row ->
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
+                    row.forEach { LayoutCard(it, Modifier.weight(1f)) { editor.use(it) } }
+                }
+            }
         }
     }
 }
@@ -245,7 +280,7 @@ internal fun LayoutCard(preset: PanelPreset, modifier: Modifier, picked: Boolean
     val card = Voima.Raised
     val tiles = Voima.Accent.copy(alpha = 0.55f)
     Column(
-        modifier.semantics { selected = picked }.focusClick(RoundedCornerShape(14.dp), onClick = onClick)
+        modifier.semantics { selected = picked }.focusClick(RoundedCornerShape(14.dp), selected = picked, onClick = onClick)
             .then(if (picked) Modifier.border(2.dp, Voima.Accent, RoundedCornerShape(14.dp)) else Modifier).padding(6.dp),
         Arrangement.spacedBy(5.dp), Alignment.CenterHorizontally,
     ) {
@@ -285,9 +320,9 @@ private fun Choices(
             Details(panel, s, editor, part, layout)
             return@Column
         }
-        val free = PanelPart.entries.filter { it !in layout }
+        val free = PanelPart.entries.filter { it !in layout && it !in Thor.profile.missingParts }
         Title(if (free.isEmpty()) str(R.string.everything_is_on_the_panel) else str(R.string.add_to_the_panel))
-        FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
+        FocusFlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
             free.forEach { SmallButton("+ " + it.title) { editor.add(it, page.coerceIn(0, PanelGrid.PAGES - 1)) } }
             if (PanelGrid.hasGaps(layout.parts[page.coerceIn(0, PanelGrid.PAGES - 1)])) {
                 SmallButton(str(R.string.fill_the_gaps)) { editor.fillGaps(page) }
@@ -347,10 +382,11 @@ private fun Tiles(panel: PanelSettings, s: PanelSettingsSnapshot, editor: PanelE
             }
         }
     }
-    LazyVerticalGrid(
-        GridCells.Adaptive(92.dp), Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
+    FocusStrip(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            GridCells.Adaptive(92.dp), Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
         fun row(key: String, content: @Composable () -> Unit) = item(key, span = { GridItemSpan(maxLineSpan) }) { content() }
         if (free.isEmpty()) row("free") { Title(str(R.string.every_tile_is_on_the_panel)) }
         // A key of its own in each group: the grid scrolls along with its first row's key when a tile changes groups.
@@ -374,6 +410,7 @@ private fun Tiles(panel: PanelSettings, s: PanelSettingsSnapshot, editor: PanelE
                 )
             }
         }
+    }
     }
 }
 

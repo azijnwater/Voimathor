@@ -65,6 +65,7 @@ class LightsStore(private val prefs: SharedPreferences) {
             if (keepLedger != null) {
                 putBoolean(K_LEDGER_COLOUR, keepLedger.colourRecorded)
                 putString(K_LEDGER_COLOUR_BEFORE, keepLedger.colourBefore)
+                putString(K_LEDGER_COLOUR_LEFT, keepLedger.colourLeft)
                 putString(K_LEDGER_BRIGHTNESS_BEFORE, keepLedger.brightnessBeforeDim)
                 putBoolean(K_LEDGER_BRIGHTNESS_PICKED, keepLedger.brightnessPickedInGame)
                 putBoolean(K_LEDGER_STICKS_OFF, keepLedger.sticksOffInGame)
@@ -87,6 +88,8 @@ class LightsStore(private val prefs: SharedPreferences) {
     fun setRight(rgb: Rgb) = updateLook { it.copy(right = rgb) }
     fun setSpeed(speed: Speed) = updateLook { it.copy(speed = speed) }
     fun setWhileCharging(rule: ChargingRule) = updateLook { it.copy(whileCharging = rule) }
+    fun setScreenCustom(custom: Boolean) = updateLook { it.copy(screenCustom = custom) }
+    fun setScreenSpots(left: ScreenSpot, right: ScreenSpot) = updateLook { it.copy(leftSpot = left.clamped, rightSpot = right.clamped) }
     fun setInGame(rule: InGameLights) = update { it.copy(inGame = rule) }
     fun setFlashOnReplaySave(on: Boolean) = update { it.copy(flashOnReplaySave = on) }
 
@@ -126,6 +129,7 @@ class LightsStore(private val prefs: SharedPreferences) {
             prefs.edit()
                 .putBoolean(K_LEDGER_COLOUR, next.colourRecorded)
                 .putString(K_LEDGER_COLOUR_BEFORE, next.colourBefore)
+                .putString(K_LEDGER_COLOUR_LEFT, next.colourLeft)
                 .putString(K_LEDGER_BRIGHTNESS_BEFORE, next.brightnessBeforeDim)
                 .putBoolean(K_LEDGER_BRIGHTNESS_PICKED, next.brightnessPickedInGame)
                 .putBoolean(K_LEDGER_STICKS_OFF, next.sticksOffInGame)
@@ -202,6 +206,7 @@ class LightsStore(private val prefs: SharedPreferences) {
         brightnessPickedInGame = prefs.getBoolean(K_LEDGER_BRIGHTNESS_PICKED, false),
         sticksOffInGame = prefs.getBoolean(K_LEDGER_STICKS_OFF, false),
         sticksOnInGame = prefs.getBoolean(K_LEDGER_STICKS_ON, false),
+        colourLeft = prefs.getString(K_LEDGER_COLOUR_LEFT, null),
     )
 
     private fun readBrightnessBack() = prefs.getString(K_BRIGHTNESS_BACK, null)?.let { BrightnessBack(it, prefs.getString(K_BRIGHTNESS_OVER, null)) }
@@ -213,6 +218,9 @@ class LightsStore(private val prefs: SharedPreferences) {
         .putString("right", l.right.hex)
         .putString("speed", l.speed.name)
         .putString("while_charging", l.whileCharging.name)
+        .putBoolean("screen_custom", l.screenCustom)
+        .putString("left_spot", l.leftSpot.encoded)
+        .putString("right_spot", l.rightSpot.encoded)
 
     private fun readLook(): Look {
         val d = Look()
@@ -224,6 +232,9 @@ class LightsStore(private val prefs: SharedPreferences) {
             right = Rgb.parse(str("right")) ?: d.right,
             speed = str("speed")?.let { enumOrNull<Speed>(it) } ?: d.speed,
             whileCharging = str("while_charging")?.let { enumOrNull<ChargingRule>(it) } ?: d.whileCharging,
+            screenCustom = prefs.getBoolean("screen_custom", d.screenCustom),
+            leftSpot = ScreenSpot.parse(str("left_spot")) ?: d.leftSpot,
+            rightSpot = ScreenSpot.parse(str("right_spot")) ?: d.rightSpot,
         )
     }
 
@@ -233,6 +244,7 @@ class LightsStore(private val prefs: SharedPreferences) {
         private const val SCHEMA = 2
         private const val K_LEDGER_COLOUR = "ledger_colour"
         private const val K_LEDGER_COLOUR_BEFORE = "ledger_colour_before"
+        private const val K_LEDGER_COLOUR_LEFT = "ledger_colour_left"
         private const val K_LEDGER_BRIGHTNESS_BEFORE = "ledger_brightness_before"
         private const val K_LEDGER_BRIGHTNESS_PICKED = "ledger_brightness_picked"
         private const val K_LEDGER_STICKS_OFF = "ledger_sticks_off"
@@ -254,6 +266,9 @@ class LightsStore(private val prefs: SharedPreferences) {
                     put("right", p.look.right.hex)
                     put("speed", p.look.speed.name)
                     put("while_charging", p.look.whileCharging.name)
+                    put("screen_custom", p.look.screenCustom)
+                    put("left_spot", p.look.leftSpot.encoded)
+                    put("right_spot", p.look.rightSpot.encoded)
                 })
             }
         }.toString()
@@ -272,6 +287,9 @@ class LightsStore(private val prefs: SharedPreferences) {
                     right = Rgb.parse(o.optString("right")) ?: d.right,
                     speed = enumOrNull<Speed>(o.optString("speed")) ?: d.speed,
                     whileCharging = enumOrNull<ChargingRule>(o.optString("while_charging")) ?: d.whileCharging,
+                    screenCustom = o.optBoolean("screen_custom", d.screenCustom),
+                    leftSpot = ScreenSpot.parse(o.optString("left_spot")) ?: d.leftSpot,
+                    rightSpot = ScreenSpot.parse(o.optString("right_spot")) ?: d.rightSpot,
                 )
                 Preset(id, o.optString("name").ifEmpty { "Preset" }, look)
             }.take(Presets.MAX_OWN)

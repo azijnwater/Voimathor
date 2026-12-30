@@ -251,6 +251,35 @@ class ComboHoldsTest {
         assertEquals(HelperPush.Held(1), holds.tick())
     }
 
+    @Test fun eagerClickFiresImmediatelyOnUpWithoutWaitingForTwiceWhileTwiceStillFires() {
+        holds.watch(
+            listOf(
+                HoldCombo(5, setOf(158), 0, ButtonPress.CLICK, eager = true),
+                HoldCombo(6, setOf(158), 600, ButtonPress.HOLD),
+                HoldCombo(7, setOf(158), 300, ButtonPress.TWICE),
+            ),
+        )
+        // First press down + release after 120 ms: eager click fires immediately on release (0 ms wait).
+        assertEquals(emptyList<HelperPush>(), feed(key(158, 1), syn()))
+        clock.ms += 120
+        assertEquals(listOf(HelperPush.Held(5)), feed(key(158, 0), syn()))
+        assertFalse("no pending 300 ms wait for eager click", holds.pending)
+
+        // Second press within 300 ms: TWICE fires on down, and its release does not fire click again.
+        clock.ms += 100
+        assertEquals(listOf(HelperPush.Held(7)), feed(key(158, 1), syn()))
+        clock.ms += 100
+        assertEquals(emptyList<HelperPush>(), feed(key(158, 0), syn()))
+
+        // Hold for 600 ms: only HOLD fires, never eager click.
+        clock.ms += 500
+        assertEquals(emptyList<HelperPush>(), feed(key(158, 1), syn()))
+        clock.ms += 600
+        assertEquals(HelperPush.Held(6), holds.tick())
+        clock.ms += 50
+        assertEquals(emptyList<HelperPush>(), feed(key(158, 0), syn()))
+    }
+
     @Test fun aShortPressNeverFiresAndReleaseNeverFires() {
         holds.watch(listOf(HoldCombo(1, setOf(314), 800)))
         feed(key(314, 1))
@@ -406,5 +435,75 @@ class ComboHoldsTest {
         )
         holds.live(false)
         assertFalse(holds.active)
+    }
+
+    @Test fun nextToBackAButtonNoShortcutUsesDoesNotCount() {
+        holds.watch(listOf(HoldCombo(1, setOf(158, 544), 600), HoldCombo(2, setOf(310, 158), 0, ButtonPress.CLICK)))
+        feed(key(312, 1), key(158, 1), key(544, 1))
+        clock.ms += 300
+        feed(key(313, 1), key(312, 0))
+        clock.ms += 300
+        assertEquals(HelperPush.Held(1), holds.tick())
+        feed(key(544, 0), key(158, 0), key(313, 0))
+        assertEquals(listOf(HelperPush.Held(2)), feed(key(310, 1), key(158, 1)))
+    }
+
+    @Test fun aThumbThatRollsToASecondDirectionKeepsTheHoldWithBack() {
+        holds.watch(listOf(HoldCombo(1, setOf(158, 544), 600), HoldCombo(2, setOf(158, 547), 0, ButtonPress.CLICK)))
+        feed(key(158, 1), key(544, 1))
+        clock.ms += 300
+        assertEquals(emptyList<HelperPush>(), feed(key(547, 1), key(547, 0)))
+        clock.ms += 300
+        assertEquals(HelperPush.Held(1), holds.tick())
+        feed(key(544, 0))
+        assertEquals("on its own it counts", listOf(HelperPush.Held(2)), feed(key(547, 1)))
+        feed(key(547, 0), key(158, 0))
+
+        holds.watch(listOf(HoldCombo(1, setOf(158, 544), 0, ButtonPress.CLICK), HoldCombo(3, setOf(158, 544, 547), 0, ButtonPress.CLICK)))
+        assertEquals("both together are a shortcut too", listOf(HelperPush.Held(3)), feed(key(158, 1), key(544, 1), key(547, 1)))
+    }
+
+    @Test fun backWithATriggerSaysThatItBegan() {
+        holds.watch(listOf(HoldCombo(1, setOf(312, 158), 600), HoldCombo(2, setOf(310, 158), 600)))
+        assertEquals(listOf(HelperPush.Began(1)), feed(key(312, 1), key(158, 1)))
+        feed(key(158, 0), key(312, 0))
+        assertEquals("the app sees both buttons itself", emptyList<HelperPush>(), feed(key(310, 1), key(158, 1)))
+    }
+}
+
+class TwoWayPressesTest {
+    private val clock = FakeClock()
+    private val back = TwoWayPresses(clock.now)
+
+    /** Which of the reports count, in order. */
+    private fun counts(vararg steps: () -> Boolean) = steps.map { it().also { clock.ms += 5 } }
+
+    @Test fun aServiceThatDoesNotAskAboutBackLeavesTheGamepad() {
+        repeat(3) { assertEquals(listOf(true, true), counts({ back.fromPad(true) }, { back.fromPad(false) })) }
+    }
+
+    @Test fun aKeptPressCountsFromTheApp() {
+        repeat(3) { assertEquals(listOf(true, true), counts({ back.fromApp(true) }, { back.fromApp(false) })) }
+    }
+
+    @Test fun aPressThatWasLetThroughCountsOnceInAnyOrder() {
+        repeat(2) {
+            assertEquals(listOf(true, false, true, false), counts({ back.fromApp(true) }, { back.fromPad(true) }, { back.fromApp(false) }, { back.fromPad(false) }))
+            assertEquals(listOf(true, false, true, false), counts({ back.fromPad(true) }, { back.fromApp(true) }, { back.fromPad(false) }, { back.fromApp(false) }))
+            assertEquals("the app comes late", listOf(true, true, false, false), counts({ back.fromPad(true) }, { back.fromPad(false) }, { back.fromApp(true) }, { back.fromApp(false) }))
+        }
+    }
+
+    @Test fun whatTheHelperWritesIsNoPress() {
+        counts({ back.fromApp(true) }, { back.fromApp(false) })
+        clock.ms += 5_000
+        back.written()
+        assertEquals(listOf(false, false), counts({ back.fromPad(true) }, { back.fromPad(false) }))
+    }
+
+    @Test fun whenTheServiceStopsAskingTheGamepadCountsAgain() {
+        counts({ back.fromApp(true) }, { back.fromApp(false) })
+        clock.ms += 1_001
+        assertEquals(listOf(true, true), counts({ back.fromPad(true) }, { back.fromPad(false) }))
     }
 }

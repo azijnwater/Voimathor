@@ -9,6 +9,10 @@ object InputDeviceList {
     const val PATH = "/proc/bus/input/devices"
     const val BTN_SOUTH = 304
     const val KEY_HOME = 102
+    const val KEY_BACK = 158
+
+    /** Up, down, left and right as keys. On most gamepads they are two axes: see [HatKeys]. */
+    val DPAD = 544..547
 
     /** The AYN button, on the Thor's `gpio-keys` device next to Volume up. */
     const val KEY_F24 = 194
@@ -26,8 +30,15 @@ object InputDeviceList {
      * The gamepad AYN's mapping service makes. By its ID as well as its name, because a paired controller can have the same
      * name.
      */
-    fun ownPad(text: String): String? = text.split(Regex("\\n\\s*\\n"))
-        .filter { "Vendor=2020 Product=0112" in it }.firstNotNullOfOrNull { gamepads(it).firstOrNull() }
+    fun ownPad(text: String): String? = own(text).firstNotNullOfOrNull { gamepads(it).firstOrNull() }
+
+    /** The kernel drops a press of a key that a device doesn't have. */
+    fun ownPadHas(text: String, key: Int): Boolean = own(text).any { block -> nodes(block) { _, keys -> hasBit(keys, BTN_SOUTH) && hasBit(keys, key) }.isNotEmpty() }
+
+    /** Xbox layout creates `Product=0112`, Odin/Nintendo layout creates `Product=0111` (the virtual mouse shares `0111` but lacks `BTN_SOUTH`). */
+    private fun own(text: String) = text.split(Regex("\\n\\s*\\n")).filter {
+        "Vendor=2020 Product=0112" in it || "Vendor=2020 Product=0111" in it
+    }
 
     private fun nodes(text: String, wanted: (name: String, keys: String) -> Boolean) = text.split(Regex("\\n\\s*\\n")).mapNotNull { block ->
         val lines = block.lines().map { it.trim() }
@@ -80,7 +91,7 @@ data class InputRecord(val type: Int, val code: Int, val value: Int) {
 
         /**
          * Reads whole records until the stream ends; a trailing partial record is dropped. With [keysOnly],
-         * non-[EV_KEY] records (analog stick axes, EV_SYN) are skipped before allocating [InputRecord].
+         * everything but keys and the d-pad's two axes (the sticks, EV_SYN) is skipped before allocating [InputRecord].
          */
         fun readAll(stream: InputStream, keysOnly: Boolean = false, onRecord: (InputRecord) -> Unit) {
             val data = DataInputStream(stream)
@@ -93,11 +104,33 @@ data class InputRecord(val type: Int, val code: Int, val value: Int) {
                 }
                 if (keysOnly) {
                     val type = (frame[16].toInt() and 0xff) or ((frame[17].toInt() and 0xff) shl 8)
-                    if (type != EV_KEY) continue
+                    val code = (frame[18].toInt() and 0xff) or ((frame[19].toInt() and 0xff) shl 8)
+                    if (type != EV_KEY && (type != EV_ABS || code !in HatKeys.AXES)) continue
                 }
                 onRecord(parse(frame))
             }
         }
+    }
+}
+
+/** The d-pad of one gamepad as keys, where it is two axes: ABS_HAT0Y for up and down, ABS_HAT0X for left and right. */
+class HatKeys {
+    private val down = mutableMapOf<Int, Int>()
+
+    /** [r] itself, or for an axis of the d-pad the keys that went up and down with it. */
+    fun of(r: InputRecord): List<InputRecord> {
+        if (r.type != InputRecord.EV_ABS) return listOf(r)
+        val code = CODES.entries.firstOrNull { (_, axis) -> axis.first == r.code && r.value != 0 && axis.second == Integer.signum(r.value) }?.key
+        val before = down[r.code]
+        if (code == before) return emptyList()
+        if (code == null) down.remove(r.code) else down[r.code] = code
+        return listOfNotNull(before?.let { InputRecord.key(it, down = false) }, code?.let { InputRecord.key(it, down = true) })
+    }
+
+    companion object {
+        /** Each key's axis, and its value while the key is down. */
+        val CODES = mapOf(544 to (17 to -1), 545 to (17 to 1), 546 to (16 to -1), 547 to (16 to 1))
+        val AXES = 16..17
     }
 }
 
@@ -107,19 +140,22 @@ data class InputRecord(val type: Int, val code: Int, val value: Int) {
  */
 class PadWriter(private val devices: () -> String, private val write: (node: String, bytes: ByteArray) -> Boolean) {
     private var node: String? = null
+    private val pressed = mutableSetOf<Int>()
+
+    /** Whether the gamepad has the key [code], so a press of it arrives. */
+    fun has(code: Int): Boolean = InputDeviceList.ownPadHas(devices(), code)
+
+    /** Lets go of what was pressed here: whoever asked for it is gone. */
+    @Synchronized fun releaseAll() = pressed.toList().forEach { pass(it, false) }
 
     @Synchronized fun pass(code: Int, down: Boolean): Boolean {
-        val hat = HAT[code]
+        if (down) pressed += code else pressed -= code
+        val hat = HatKeys.CODES[code]
         val event = if (hat == null) InputRecord.key(code, down) else InputRecord(InputRecord.EV_ABS, hat.first, if (down) hat.second else 0)
         val bytes = event.bytes() + InputRecord(InputRecord.EV_SYN, 0, 0).bytes()
         if (node?.let { write(it, bytes) } == true) return true
         // The service makes a new gamepad after a restart, or when the button layout changes.
         node = InputDeviceList.ownPad(devices())
         return node?.let { write(it, bytes) } == true
-    }
-
-    private companion object {
-        /** The d-pad is two axes on that gamepad: ABS_HAT0Y for up and down, ABS_HAT0X for left and right. */
-        val HAT = mapOf(544 to (17 to -1), 545 to (17 to 1), 546 to (16 to -1), 547 to (16 to 1))
     }
 }

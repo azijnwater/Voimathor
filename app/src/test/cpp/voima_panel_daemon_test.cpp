@@ -985,7 +985,7 @@ void testSamplePowerSocketRoundTrip() {
     }
 }
 
-// A stock check that falls due while stock is thawed waits for the refreeze, so the loop sleeps until then.
+// A stock check that falls due while stock is thawed looks once, and the loop sleeps on.
 void testDueStockCheckDoesNotSpinWhileThawed() {
     DaemonContext ctx;
     int64_t now = nowMonotonicMs();
@@ -998,11 +998,9 @@ void testDueStockCheckDoesNotSpinWhileThawed() {
 
     ctx.broadcastThawed = true;
     ctx.broadcastRefreezeAtMs = now + 300;
-    CHECK(computePollTimeoutMs(ctx, now) == 300);
-
-    ctx.broadcastThawed = false;
-    ctx.broadcastRefreezeAtMs = 0;
     CHECK(computePollTimeoutMs(ctx, now) == 0);
+    tickTimers(ctx, now);
+    CHECK(computePollTimeoutMs(ctx, now) == 300);
     ctx.controlFd = -1;
 }
 
@@ -1136,33 +1134,99 @@ struct MaskCall {
     int fd = -1;
     unsigned long request = 0;
     unsigned char arg[16] = {};
-    uint64_t types = 0;
+    uint64_t codes[EV_CNT] = {};
     int fails = 0;
+    int failsFor = -1;  // Only for this type of event, or for all.
 } maskCall;
 
-void testKeyMaskLetsOnlyKeysThrough() {
+void testKeyMaskLetsOnlyKeysAndTheDpadThrough() {
     maskCall = {};
-    CHECK(passKeysOnly(7) == 0);
-    CHECK(maskCall.calls == 1);
+    CHECK(passButtonsOnly(7) == 0);
+    CHECK(maskCall.calls == 2);
     CHECK(maskCall.fd == 7);
     CHECK(maskCall.request == 0x40104593);
     // Little-endian: type EV_SYN, 8 bytes of codes, then their address.
     const unsigned char start[8] = {0, 0, 0, 0, 8, 0, 0, 0};
     CHECK(memcmp(maskCall.arg, start, sizeof(start)) == 0);
-    for (int type = 0; type < EV_CNT; ++type) CHECK(((maskCall.types >> type) & 1) == (type == EV_KEY ? 1u : 0u));
+    for (int type = 0; type < EV_CNT; ++type) CHECK(((maskCall.codes[EV_SYN] >> type) & 1) == (type == EV_KEY || type == EV_ABS ? 1u : 0u));
+    for (int axis = 0; axis < ABS_CNT; ++axis) CHECK(((maskCall.codes[EV_ABS] >> axis) & 1) == (axis == ABS_HAT0X || axis == ABS_HAT0Y ? 1u : 0u));
+
+    // Without the d-pad's own mask the sticks stay out all the same.
+    maskCall = {};
+    maskCall.failsFor = EV_ABS;
+    maskCall.fails = EINVAL;
+    CHECK(passButtonsOnly(7) == 0);
+    CHECK(maskCall.codes[EV_SYN] == uint64_t{1} << EV_KEY);
 }
 
 void testKeyMaskReportsWhyItFailed() {
     for (int error : {EINVAL, ENODEV, EACCES}) {
         maskCall = {};
         maskCall.fails = error;
-        CHECK(passKeysOnly(7) == error);
+        CHECK(passButtonsOnly(7) == error);
     }
     // The real ioctl on what is no event node.
     input_mask mask{};
     int fd = open("/dev/null", O_RDONLY);
     CHECK(ioctl(fd, EVIOCSMASK, &mask) == -1 && errno == ENOTTY);
     close(fd);
+}
+
+/** What the kernel says of a touchscreen. */
+struct TouchCall {
+    bool on = false;
+    int maxX = 0, maxY = 0, maxSlot = 0;
+    int32_t ids[32] = {}, xs[32] = {}, ys[32] = {};
+} touchCall;
+
+int fakeTouch(unsigned long request, void* arg) {
+    auto range = [&](int maximum) {
+        input_absinfo info{};
+        info.maximum = maximum;
+        memcpy(arg, &info, sizeof(info));
+        return 0;
+    };
+    if (request == EVIOCGABS(ABS_MT_POSITION_X)) return range(touchCall.maxX);
+    if (request == EVIOCGABS(ABS_MT_POSITION_Y)) return range(touchCall.maxY);
+    if (request == EVIOCGABS(ABS_MT_SLOT)) return range(touchCall.maxSlot);
+    if (_IOC_NR(request) != 0x0a) { errno = EINVAL; return -1; }
+    auto* values = static_cast<int32_t*>(arg);
+    const int32_t* from = values[0] == ABS_MT_TRACKING_ID ? touchCall.ids : values[0] == ABS_MT_POSITION_X ? touchCall.xs : touchCall.ys;
+    memcpy(values + 1, from, (touchCall.maxSlot + 1) * sizeof(int32_t));
+    return 0;
+}
+
+void testTheFingerOnTheTopScreen() {
+    touchCall = {};
+    touchCall.on = true;
+    touchCall.maxX = 1080;
+    touchCall.maxY = 1920;
+    touchCall.maxSlot = 21;
+    for (int32_t& id : touchCall.ids) id = -1;
+    CHECK(fingerOf(7) == kNoFinger);
+    touchCall.ids[3] = 41;
+    touchCall.xs[3] = 1070;
+    touchCall.ys[3] = 905;
+    CHECK(fingerOf(7) == ((int64_t{1070} << 32) | 905));
+    // The bottom screen's own.
+    touchCall.maxY = 1240;
+    CHECK(fingerOf(7) == kNotTheTopScreen);
+    touchCall = {};
+    // The real ioctl on what is no event node.
+    int fd = open("/dev/null", O_RDONLY);
+    input_absinfo info{};
+    CHECK(ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &info) == -1);
+    close(fd);
+}
+
+void testParseRecentsFocusLock() {
+    std::string mode, key;
+    CHECK(parseRecentsFocusLock("2,1", mode, key) && mode == "2" && key == "1");
+    CHECK(parseRecentsFocusLock("0,0", mode, key) && mode == "0" && key == "0");
+    CHECK(!parseRecentsFocusLock("0", mode, key));
+    CHECK(!parseRecentsFocusLock("", mode, key));
+    CHECK(!parseRecentsFocusLock("3,1", mode, key));
+    CHECK(!parseRecentsFocusLock("2,2", mode, key));
 }
 
 void installFakeProcSeams(DaemonContext& ctx) {
@@ -1451,6 +1515,298 @@ void testVerifiedCleanCacheNeverMasksTccServicesAfterThawOrExpiry() {
     }
 }
 
+// Ends the pause that a takeover left, so the next tick looks again. Returns the next pause, or the time to the next look.
+int64_t tickStockCheck(DaemonContext& ctx) {
+    {
+        std::lock_guard<std::mutex> lock(ctx.mu);
+        ctx.nextStockCheckAtMs = nowMonotonicMs() - 1;
+        ctx.takeoverPauseUntilMs = 0;
+    }
+    int64_t now = nowMonotonicMs();
+    tickTimers(ctx, now);
+    std::unique_lock<std::mutex> lock(ctx.mu);
+    ctx.cv.wait_for(lock, std::chrono::seconds(3), [&]() { return ctx.suppressDone >= ctx.suppressRequested; });
+    return std::max(ctx.nextStockCheckAtMs, ctx.takeoverPauseUntilMs) - now;
+}
+
+void takeOver(DaemonContext& ctx, const std::string& pkg, pid_t pid, char state) {
+    {
+        std::lock_guard<std::mutex> l(fakes.mu);
+        fakes.fakeProcs[pid] = {pkg, state};
+    }
+    std::lock_guard<std::mutex> lock(ctx.mu);
+    ctx.everRegistered = true;
+    ctx.controlFd = 1000;
+    ctx.interactive = true;
+    ctx.suppressionActive = true;
+    ctx.replaceStockPreferred = true;
+    ctx.cachedStockPid = pid;
+}
+
+// An app that starts AYN's panel over and over: Voimathor keeps at it, and counts for the bug report.
+void testAStockPanelThatKeepsComingBackIsNeverLeftAloneForLong() {
+    Harness h;
+    installFakeProcSeams(h.ctx);
+    const std::string pkg = h.ctx.stockPkg;
+    takeOver(h.ctx, pkg, 4242, 'T');
+    CHECK(tickStockCheck(h.ctx) == kStockMonitorIntervalMs);
+    CHECK(h.ctx.stockReturns == 0);
+
+    int64_t longest = 0;
+    {
+        std::lock_guard<std::mutex> l(fakes.mu);
+        fakes.fakeProcs.erase(4242);
+        fakes.fakeProcs[5151] = {pkg, 'S'};
+    }
+    for (int i = 0; i < 8; ++i) longest = std::max(longest, tickStockCheck(h.ctx));
+    CHECK(longest <= 30'000);
+    CHECK(h.ctx.stockReturns == 8);
+    CHECK(h.ctx.suppressRequested == 8);
+    CHECK(h.ctx.lastStockReturn == StockReturn::NewProcess);
+    {
+        std::lock_guard<std::mutex> l(fakes.mu);
+        fakes.fakeProcs.clear();
+    }
+    tickStockCheck(h.ctx);
+    CHECK(h.ctx.lastStockReturn == StockReturn::NoProcess);
+    std::lock_guard<std::mutex> lock(h.ctx.mu);
+    h.ctx.controlFd = -1;
+}
+
+// The app says it with every press of the AYN button, which is when two panels would open.
+void testAPressLooksAtOnceEvenDuringAPause() {
+    Harness h;
+    installFakeProcSeams(h.ctx);
+    takeOver(h.ctx, h.ctx.stockPkg, 4242, 'S');
+    {
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        h.ctx.nextStockCheckAtMs = nowMonotonicMs() + 5'000;
+        h.ctx.takeoverPauseUntilMs = nowMonotonicMs() + 30'000;
+        h.ctx.cachedStockPid = 4141;
+    }
+    setSuppressionActive(h.ctx, true);
+    CHECK(computePollTimeoutMs(h.ctx, nowMonotonicMs()) == 0);
+    tickTimers(h.ctx, nowMonotonicMs());
+    CHECK(h.ctx.stockReturns == 1);
+    CHECK(h.ctx.suppressRequested == 1);
+
+    // The first time it is said a suppression follows by itself.
+    {
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        h.ctx.suppressionActive = false;
+    }
+    setSuppressionActive(h.ctx, true);
+    CHECK(computePollTimeoutMs(h.ctx, nowMonotonicMs()) > 0);
+    std::lock_guard<std::mutex> lock(h.ctx.mu);
+    h.ctx.controlFd = -1;
+}
+
+// Killing it again would take away the process that the running suppression waits for.
+void testACheckDoesNotDisturbARunningSuppression() {
+    Harness h;
+    installFakeProcSeams(h.ctx);
+    takeOver(h.ctx, h.ctx.stockPkg, 4242, 'S');
+    h.ctx.cachedStockPid = 4141;
+    {
+        std::lock_guard<std::mutex> l(fakes.mu);
+        fakes.suppressBlocks = true;
+    }
+    requestStockSuppress(h.ctx);
+    {
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        h.ctx.nextStockCheckAtMs = nowMonotonicMs() - 1;
+    }
+    tickTimers(h.ctx, nowMonotonicMs());
+    {
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        CHECK(h.ctx.suppressRequested == 1);
+        CHECK(h.ctx.stockReturns == 0);
+        h.ctx.controlFd = -1;
+    }
+    std::lock_guard<std::mutex> l(fakes.mu);
+    fakes.releaseSuppress = true;
+    fakes.cv.notify_all();
+}
+
+char stateOf(pid_t pid) { return fakeReadProcState(pid); }
+
+void putProcess(const std::string& pkg, pid_t pid, char state) {
+    std::lock_guard<std::mutex> l(fakes.mu);
+    fakes.fakeProcs.clear();
+    if (pid > 0) fakes.fakeProcs[pid] = {pkg, state};
+}
+
+// Android starts a new process with its panel ready to open. That can happen during a wake as well, when stock runs for the broadcast.
+void testAProcessThatEndedDuringABroadcastIsReplacedAtOnce() {
+    Harness h;
+    installFakeProcSeams(h.ctx);
+    h.ctx.clockOp = nowMonotonicMs;
+    takeOver(h.ctx, h.ctx.stockPkg, 4242, 'T');
+    CHECK(setStockFrozenForBroadcast(h.ctx, false, true));
+    putProcess(h.ctx.stockPkg, 5151, 'S');
+    tickStockCheck(h.ctx);
+    CHECK(h.ctx.suppressRequested == 1);
+    CHECK(computePollTimeoutMs(h.ctx, nowMonotonicMs()) > 1'000);
+
+    // The one that only runs for the broadcast is left alone.
+    putProcess(h.ctx.stockPkg, 5151, 'S');
+    {
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        h.ctx.cachedStockPid = 5151;
+    }
+    tickStockCheck(h.ctx);
+    CHECK(h.ctx.suppressRequested == 1);
+    CHECK(stateOf(5151) == 'S');
+    std::lock_guard<std::mutex> lock(h.ctx.mu);
+    h.ctx.controlFd = -1;
+}
+
+// It has no panel to open: only a new process has. Killing it would give Android a reason to start one.
+void testAProcessThatWasWokenIsStoppedAgainAndNotKilled() {
+    Harness h;
+    installFakeProcSeams(h.ctx);
+    takeOver(h.ctx, h.ctx.stockPkg, 4242, 'S');
+    tickStockCheck(h.ctx);
+    CHECK(waitForVerifyDone(h.ctx, 1));
+    CHECK(stateOf(4242) == 'T');
+    CHECK(h.ctx.suppressRequested == 0);
+    CHECK(h.ctx.lastStockReturn == StockReturn::RunsAgain);
+    CHECK(countLog("suppress-start") == 0);
+
+    // Unless its service was started meanwhile.
+    putProcess(h.ctx.stockPkg, 4242, 'S');
+    {
+        std::lock_guard<std::mutex> l(fakes.mu);
+        fakes.tccRunning = true;
+    }
+    tickStockCheck(h.ctx);
+    CHECK(waitForVerifyDone(h.ctx, 2));
+    CHECK(countLog("suppress-start") == 1);
+    std::lock_guard<std::mutex> lock(h.ctx.mu);
+    h.ctx.controlFd = -1;
+}
+
+// Between two takeovers a new process must not answer the button for half a minute, or open on presses it slept through.
+void testDuringAPauseANewProcessIsStoppedAndNeverWoken() {
+    Harness h;
+    installFakeProcSeams(h.ctx);
+    h.ctx.clockOp = nowMonotonicMs;
+    takeOver(h.ctx, h.ctx.stockPkg, 4242, 'T');
+    pid_t pid = 5000;
+    for (int i = 0; i < 4; ++i) {
+        putProcess(h.ctx.stockPkg, ++pid, 'S');
+        tickStockCheck(h.ctx);
+    }
+    CHECK(h.ctx.suppressRequested == 4);
+    putProcess(h.ctx.stockPkg, ++pid, 'S');
+    int64_t now = nowMonotonicMs();
+    int64_t end = now + 10'000;
+    while (now < end && stateOf(pid) != 'T') {
+        now += std::max(1, computePollTimeoutMs(h.ctx, now));
+        tickTimers(h.ctx, now);
+    }
+    CHECK(now < end);
+    CHECK(h.ctx.suppressRequested == 4);
+
+    CHECK(setStockFrozenForBroadcast(h.ctx, false, true));
+    CHECK(stateOf(pid) == '\0');
+    std::unique_lock<std::mutex> lock(h.ctx.mu);
+    CHECK(h.ctx.cv.wait_for(lock, std::chrono::seconds(3), [&]() { return h.ctx.suppressDone == 5; }));
+    h.ctx.controlFd = -1;
+}
+
+// The takeover that a check after a broadcast starts is one too.
+void testACheckDoesNotDisturbATakeoverAfterABroadcast() {
+    Harness h;
+    installFakeProcSeams(h.ctx);
+    takeOver(h.ctx, h.ctx.stockPkg, 4242, 'T');
+    blockSuppress();
+    {
+        std::lock_guard<std::mutex> l(fakes.mu);
+        fakes.tccRunning = true;
+    }
+    requestStockVerify(h.ctx);
+    CHECK(waitForLog("suppress-start"));
+    putProcess(h.ctx.stockPkg, 5151, 'S');
+    {
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        h.ctx.nextStockCheckAtMs = nowMonotonicMs() - 1;
+    }
+    tickTimers(h.ctx, nowMonotonicMs());
+    {
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        CHECK(h.ctx.suppressRequested == 0);
+        h.ctx.controlFd = -1;
+    }
+    releaseSuppress();
+}
+
+// The player's own choice, or a setup that isn't finished: then AYN's panel is the only one, and must go on running.
+void testAStockPanelThatThePlayerWantsIsNeverStopped() {
+    for (bool preferred : {true, false}) {
+        Harness h;
+        installFakeProcSeams(h.ctx);
+        takeOver(h.ctx, h.ctx.stockPkg, 4242, 'S');
+        h.ctx.replaceStockPreferred = preferred;
+        h.ctx.suppressionActive = !preferred;
+        tickStockCheck(h.ctx);
+        CHECK(stateOf(4242) == 'S');
+        putProcess(h.ctx.stockPkg, 5151, 'S');
+        for (int i = 0; i < 3; ++i) tickStockCheck(h.ctx);
+        CHECK(stateOf(5151) == 'S');
+        CHECK(h.ctx.suppressRequested == 0);
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        h.ctx.controlFd = -1;
+    }
+}
+
+// With a real process: its end wakes the loop, which then looks at once instead of up to 5 s later.
+void testTheEndOfTheStoppedProcessWakesTheLoop() {
+    Harness h;
+    pid_t child = fork();
+    if (child == 0) {
+        pause();
+        _exit(0);
+    }
+    takeOver(h.ctx, h.ctx.stockPkg, child, 'T');
+    {
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        h.ctx.nextStockCheckAtMs = nowMonotonicMs() + 5'000;
+    }
+    int fd = watchStock(h.ctx);
+    CHECK(fd >= 0);
+    CHECK(watchStock(h.ctx) == fd);
+    struct pollfd p {fd, POLLIN, 0};
+    CHECK(poll(&p, 1, 0) == 0);
+    kill(child, SIGKILL);
+    CHECK(poll(&p, 1, 3'000) == 1);
+    onStockEnded(h.ctx, nowMonotonicMs());
+    waitpid(child, nullptr, 0);
+    CHECK(computePollTimeoutMs(h.ctx, nowMonotonicMs()) == 0);
+    CHECK(watchStock(h.ctx) == -1);  // Once, or the loop would spin on it.
+    tickTimers(h.ctx, nowMonotonicMs());
+    CHECK(h.ctx.suppressRequested == 1);
+
+    // With the screen off nobody is woken for it.
+    pid_t other = fork();
+    if (other == 0) {
+        pause();
+        _exit(0);
+    }
+    CHECK(waitForLog("suppress-end"));
+    for (int i = 0; i < 500 && h.ctx.takeoverRunning; ++i) sleepMs(2);
+    {
+        std::lock_guard<std::mutex> lock(h.ctx.mu);
+        h.ctx.cachedStockPid = other;
+        h.ctx.interactive = false;
+    }
+    CHECK(watchStock(h.ctx) == -1);
+    kill(other, SIGKILL);
+    waitpid(other, nullptr, 0);
+    std::lock_guard<std::mutex> lock(h.ctx.mu);
+    h.ctx.controlFd = -1;
+}
+
 void testAynButtonBit() {
     uint8_t bits[KEY_MAX / 8 + 1] = {};
     CHECK(!isKeyBitSet(bits, KEY_F24));
@@ -1460,23 +1816,125 @@ void testAynButtonBit() {
     CHECK(isKeyBitSet(bits, KEY_F24));
 }
 
+// Started with this, the test binary only waits: a process that stands in for the stock panel.
+constexpr char kStandStill[] = "stand-still";
+
+// A process with the command line of a stock panel, and a second one as soon as the first has ended, as Android does it.
+struct FakeStock {
+    const std::string pkg = "com.example.fake.stock";
+    std::atomic<pid_t> second{-1};
+    std::thread android;
+
+    FakeStock() {
+        pid_t first = start();
+        for (int i = 0; i < 1'000 && findPidsByCmdline(pkg).empty(); ++i) sleepMs(2);
+        android = std::thread([this, first]() {
+            if (first > 0) waitpid(first, nullptr, 0);
+            second = start();
+        });
+    }
+
+    pid_t start() const {
+        pid_t pid = fork();
+        if (pid == 0) {
+            execl("/proc/self/exe", pkg.c_str(), kStandStill, static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        CHECK(pid > 0);
+        return pid;
+    }
+
+    ~FakeStock() {
+        for (pid_t p : findPidsByCmdline(pkg)) kill(p, SIGKILL);
+        android.join();
+        if (second <= 0) return;
+        kill(second, SIGKILL);
+        waitpid(second, nullptr, 0);
+    }
+};
+
+// Android waits up to 10 s for a stopped receiver, so a takeover must not stop stock while a screen broadcast is on its way.
+void testATakeoverLeavesStockRunningDuringABroadcast(bool stoppedFirst) {
+    FakeStock stock;
+    DaemonContext ctx;
+    ctx.stockPkg = stock.pkg;
+    ctx.suppressionActive = true;
+    bool taken = false;
+    std::thread takeover([&]() { taken = suppressStockAssistant(ctx, ctx.stockEpoch.load()); });
+    auto ready = [&]() {
+        return stock.second > 0 && readProcCmdline(stock.second) == stock.pkg &&
+               (!stoppedFirst || readProcState(stock.second) == 'T');
+    };
+    for (int i = 0; i < 10'000 && !ready(); ++i) sleepMs(1);
+    CHECK(ready());
+    CHECK(setStockFrozenForBroadcast(ctx, false, true));
+    takeover.join();
+    CHECK(taken);
+    CHECK(ctx.cachedStockPid == stock.second);
+    CHECK(readProcCmdline(stock.second) == stock.pkg);
+    CHECK(readProcState(stock.second) != 'T');
+    CHECK(ctx.broadcastThawed);
+    CHECK(ctx.broadcastRefreezeAtMs > 0);
+
+    CHECK(setStockFrozenForBroadcast(ctx, true));
+    sleepMs(50);
+    CHECK(readProcState(stock.second) == 'T');
+    CHECK(ctx.verifyRequested);
+}
+
 }  // namespace
 
 static int fakeIoctl(int fd, unsigned long request, void* arg) {
+    if (touchCall.on) return fakeTouch(request, arg);
     ++maskCall.calls;
     maskCall.fd = fd;
     maskCall.request = request;
     memcpy(maskCall.arg, arg, sizeof(maskCall.arg));
     uint64_t codes = 0;
     memcpy(&codes, maskCall.arg + 8, sizeof(codes));
-    memcpy(&maskCall.types, reinterpret_cast<const void*>(codes), sizeof(maskCall.types));
-    errno = maskCall.fails;
-    return maskCall.fails ? -1 : 0;
+    const uint32_t type = maskCall.arg[0];
+    memcpy(&maskCall.codes[type], reinterpret_cast<const void*>(codes), sizeof(codes));
+    const bool fails = maskCall.fails && (maskCall.failsFor < 0 || maskCall.failsFor == static_cast<int>(type));
+    errno = fails ? maskCall.fails : 0;
+    return fails ? -1 : 0;
 }
 
-int main() {
-    testKeyMaskLetsOnlyKeysThrough();
+/** A process with the stock panel's name, so a kill or a stop by the real functions would show. */
+static void testARetroidsOwnPanelIsLeftAlone() {
+    pid_t child = fork();
+    if (child == 0) {
+        char* const argv[] = {const_cast<char*>("com.retroidpocket.dualscreen.assistant"), const_cast<char*>("30"), nullptr};
+        execv("/bin/sleep", argv);
+        _exit(1);
+    }
+    sleepMs(100);
+    DaemonContext ctx;
+    ctx.stockPkg = "com.retroidpocket.dualscreen.assistant";
+    ctx.leaveStockAlone = true;
+    ctx.suppressionActive = true;
+    ctx.cachedStockPid = child;
+    CHECK(!suppressStockAssistant(ctx, ctx.stockEpoch.load()));
+    CHECK(!setStockFrozenForBroadcast(ctx, true));
+    CHECK(!isStockAssistantActive(ctx));
+    CHECK(resumeStockAssistant(ctx));
+    performStockRestore(ctx, "test");
+    CHECK(!ctx.suppressionActive);
+    CHECK(kill(child, 0) == 0);
+    CHECK(waitpid(child, nullptr, WNOHANG | WUNTRACED) == 0);
+    kill(child, SIGKILL);
+    waitpid(child, nullptr, 0);
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == kStandStill) {
+        pause();
+        return 0;
+    }
+    testARetroidsOwnPanelIsLeftAlone();
+    testKeyMaskLetsOnlyKeysAndTheDpadThrough();
     testKeyMaskReportsWhyItFailed();
+    testTheFingerOnTheTopScreen();
+    testParseRecentsFocusLock();
     testStockActiveRunningSkipsDumpsysAndCachesPid();
     testWakeUnlockReusesVerifiedCleanCacheWithinTtl();
     testVerifiedCleanCacheNeverMasksTccServicesAfterThawOrExpiry();
@@ -1505,6 +1963,17 @@ int main() {
     testWorkerStopReleasesWaiters();
     testRequestAfterWorkerExitDoesNotHang();
     testDueStockCheckDoesNotSpinWhileThawed();
+    testAStockPanelThatKeepsComingBackIsNeverLeftAloneForLong();
+    testAPressLooksAtOnceEvenDuringAPause();
+    testACheckDoesNotDisturbARunningSuppression();
+    testAProcessThatEndedDuringABroadcastIsReplacedAtOnce();
+    testAProcessThatWasWokenIsStoppedAgainAndNotKilled();
+    testDuringAPauseANewProcessIsStoppedAndNeverWoken();
+    testACheckDoesNotDisturbATakeoverAfterABroadcast();
+    testTheEndOfTheStoppedProcessWakesTheLoop();
+    testAStockPanelThatThePlayerWantsIsNeverStopped();
+    testATakeoverLeavesStockRunningDuringABroadcast(false);
+    testATakeoverLeavesStockRunningDuringABroadcast(true);
     if (failures == 0) {
         printf("voima_panel_daemon_test: all passed\n");
         return 0;

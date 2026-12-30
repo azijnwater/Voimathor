@@ -1,31 +1,24 @@
 **Only for the AYN Thor Lite.** On a Thor Base, Pro or Max this version does nothing: get the [regular Voimathor](https://github.com/azijnwater/Voimathor/releases/latest) instead.
 
-This is very experimental: nothing here has been tested on a Thor Lite. It is for Lite owners who like to try things and can live with something not working.
+Nobody here owns a Thor Lite and nothing here has been tested on one. It is for Lite owners who want to try it and report back.
 
-**What is there to try**
-- The bottom screen panel, with its themes, tiles, media controls, keyboard and touchpad
-- Sleep: Wi-Fi, Bluetooth, Battery Saver, sync and paused apps while the screen is off
-- Screenshots, recording and Instant replay
-- Controller shortcuts
-- Stick lights, the charge limit and some tiles, but only if Voimathor finds the Lite's own switches for them
+**What is in this build**
+- The bottom screen panel, themes, tiles, media controls, keyboard and touchpad
+- Recent apps, Swap screens, Screenshots, recording and Instant Replay
+- Better Speakers, Equalizer and Color strength
+- Controller shortcuts and Gyro aiming
+- Sleep with the lid (starts off; turn it on in Sleep when ready)
+- Stick lights and maker tiles only when Voimathor finds the Lite's own switches for them
 
 **What stays with AYN**
-- Power modes and the fan. Voimathor doesn't touch them on a Lite, so the in-game overlay and the settings per game aren't there either. Keep using the Thor's own modes.
+- Power modes, fan control and charging writes are locked off until a real Lite is measured. Voimathor never reads or writes the Lite's fan files.
 
-**What can go wrong**
-- Setup may stop at the Permissions step. Voimathor needs a system service there that nobody has confirmed on a Lite.
-- The AYN button may do nothing, or open both Voimathor's panel and AYN's.
-- Uninstalling should bring back AYN's own panel and settings, as it does on the other Thors. That hasn't been proven on a Lite.
+**Getting back to AYN's panel**
+- Turn off "Use this panel for the AYN button" in Bottom screen, or uninstall Voimathor. AYN's own panel comes back.
+
+**How to send a problem report**
+- Tap **Report** on the bottom panel or **Report a problem** on Home. Pick what failed, optionally write one line on what you expected, and save or copy the report file (you can also run a 2-minute recording or the device self-check first). Attach it to a [new issue](https://github.com/azijnwater/Voimathor/issues/new/choose). Nothing is sent by itself and no personal data is included.
 
 **Install**
-1. Download `Voimathor-...-thor-lite.apk` below on your Thor Lite.
-2. Open it from Downloads and tap Install. If Android asks, allow installs from your browser or Files app, then tap Install again.
-3. Open Voimathor and follow the setup.
-
-This version doesn't update itself. Newer tests appear on the [releases page](https://github.com/azijnwater/Voimathor/releases), under names that start with "Thor Lite test". Install a newer one over the old one to keep your settings.
-
-**Please tell us how it went**
-
-Good or bad, your report is the only way to find out what works. In Voimathor, open System and choose **Copy report for a bug**, then paste it into a [new issue](https://github.com/azijnwater/Voimathor/issues/new/choose) and say what worked and what didn't. The report lists the Lite's hardware and holds no personal data. Where the form asks about the latest Nightly, pick "I can't update right now": Nightlies don't run on a Lite.
-
-If setup stops before you can get to System, open an issue anyway and say which step it stopped at.
+1. Download `Voimathor-...-thor-lite.apk` below on your Thor Lite and install it.
+2. Open Voimathor and finish setup. This test build does not update itself; newer tests appear on the [releases page](https://github.com/azijnwater/Voimathor/releases).

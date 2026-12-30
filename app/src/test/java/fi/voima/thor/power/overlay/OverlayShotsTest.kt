@@ -110,9 +110,38 @@ class OverlayShotsTest {
         }
     }
 
-    @Test fun quickMenu() = shoot("quick_menu") {
+    @Test fun quickMenu() = quickMenuShot("quick_menu", PowerSettings(perGame = true))
+
+    @Test fun quickMenuPerGameAfter() = quickMenuShot(
+        "quick_menu_per_game_after",
+        PowerSettings(
+            perGame = true,
+            games = mapOf(
+                GAME to fi.voima.thor.power.store.GameSettings(
+                    GAME,
+                    mode = fi.voima.thor.power.store.GameMode.Of(fi.voima.thor.power.device.PowerMode.AUTO),
+                    fan = fi.voima.thor.power.device.FanMode.PERFORMANCE,
+                    share = fi.voima.thor.power.store.FrameShare.HALF,
+                ),
+            ),
+        ),
+    )
+
+    @Test fun quickMenuOffBefore() = quickMenuShot("quick_menu_off_before", PowerSettings(perGame = false))
+
+    @Test fun quickMenuOffAfter() = quickMenuShot(
+        "quick_menu_off_after",
+        PowerSettings(
+            perGame = false,
+            mode = fi.voima.thor.power.device.PowerMode.AUTO,
+            fanMode = fi.voima.thor.power.device.FanMode.PERFORMANCE,
+            frameShare = fi.voima.thor.power.store.FrameShare.HALF,
+        ),
+    )
+
+    private fun quickMenuShot(name: String, settings: PowerSettings) = shoot(name) {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = WindowSpec.DIM))) {
-            QuickMenuPanel("Hades", QuickMenu.rows(PowerSettings(), GAME, 120), { _, _ -> }, {})
+            QuickMenuPanel("Hades", QuickMenu.rows(settings, GAME, 120), { _, _ -> }, {})
         }
     }
 }

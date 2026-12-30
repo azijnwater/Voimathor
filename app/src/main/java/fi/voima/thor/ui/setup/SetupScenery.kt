@@ -160,6 +160,14 @@ internal fun DrawScope.drawStill(scene: SetupScene) {
     inhabit(scene)
 }
 
+/** One piece of the scenery with its foot at the origin, [unit] pixels to each of the drawings' own units. */
+internal enum class SceneryPart { PINE, IGLOO, CLOUD, BALLOON }
+
+internal fun DrawScope.drawSceneryPart(part: SceneryPart, unit: Float) = Painter(this, dimmed = false, t = 0f, unit = unit).piece(part)
+
+/** The bay on which a player places the stick lights: every part of it has a strong colour of its own, at dusk and at [night]. */
+internal fun DrawScope.drawBay(night: Boolean) = Painter(this, dimmed = false, t = 0f).bay(night)
+
 /** How many of the scenes' own units the strip is high. */
 private const val STRIP = 135f
 /** Dimmed as far as a whole screen, the strips would all be the same navy. */
@@ -194,16 +202,25 @@ private val RAINBOW = listOf(Color(0xFFFF9DB5), Color(0xFFFFC58A), Color(0xFFFFE
 private class Painter(
     private val d: DrawScope, private val dimmed: Boolean, private val t: Float, private val strip: Boolean = false,
     private val light: SkyLight = SkyLight(SkyLight.STICKS), private val water: WaterTouch? = null, private val doings: Doings? = null,
+    unit: Float? = null,
 ) {
     private val w = d.size.width
     private val h = d.size.height
     /** One dp on the Thor's top screen, larger where the screen is. */
-    private val u = if (strip) h / STRIP else maxOf(w / 832f, h / 468f)
+    private val u = unit ?: if (strip) h / STRIP else maxOf(w / 832f, h / 468f)
 
     private val life by lazy { SetupLife(d, t, u, doings) { c(it) } }
 
-    private fun c(color: Color, share: Float = 0.76f) =
-        if (dimmed) lerp(color, NAVY.copy(alpha = color.alpha), if (strip) share - STRIP_DIM_LESS else share) else color
+    /** The light that falls on what is drawn next, and how strongly it colours it. */
+    private var cast = Color.Transparent
+    private var castShare = 0f
+
+    private fun c(color: Color, share: Float = 0.76f) = when {
+        dimmed -> lerp(color, NAVY.copy(alpha = color.alpha), if (strip) share - STRIP_DIM_LESS else share)
+        castShare > 0f -> lerp(color, cast.copy(alpha = color.alpha), castShare)
+        else -> color
+    }
+    private fun cast(color: Color, share: Float) { cast = color; castShare = share }
     private fun down(colors: List<Color>, from: Float, to: Float) = Brush.verticalGradient(colors.map { c(it) }, from, to)
     private fun wave(period: Float, shift: Float = 0f) = sin((t / period + shift) * 2 * PI).toFloat()
 
@@ -346,6 +363,69 @@ private class Painter(
                 hill(0.86f, 0.03f, 0.3f)
                 life.party { x -> h * (0.86f + 0.03f * sin((x * 1.35f + 0.3f) * 2 * PI).toFloat()) }
                 confetti()
+            }
+        }
+    }
+
+    fun piece(part: SceneryPart) = when (part) {
+        SceneryPart.PINE -> pine(0f, 0f, 1f)
+        SceneryPart.IGLOO -> igloo(0f, 0f)
+        SceneryPart.CLOUD -> cloud(0f, 0f, 1f, 1f, 1f)
+        SceneryPart.BALLOON -> life.balloon(0f, 0f, 1f)
+    }
+
+    fun bay(night: Boolean) {
+        val sky = if (night) listOf(Color(0xFF0D1F40), Color(0xFF14265E), Color(0xFF1E2F74)) else listOf(Color(0xFF2F3FB4), Color(0xFF9A4FC4), Color(0xFFFF6F91), Color(0xFFFFB04D))
+        d.drawRect(Brush.verticalGradient(sky, 0f, 0.60f * h))
+        if (night) {
+            stars(1f)
+            val light = SkyLight(Color(0xFF1CFF9C) to Color(0xFFFF4DB4))
+            d.curtain(light, 0f, 0.50f, 0.44f, 0.37f, 0.60f)
+            d.curtain(light, 0f, 0.64f, 0.56f, 0f, 1f)
+            at(0.55f, 0.08f, 0.70f) { translate2(-268f, -17f) { drawPath(MOON, Color(0xFFF9EEAE)) } }
+        } else {
+            sun(0.52f, 0.52f, 62f)
+            cloud(0.36f, 0.10f, 0.42f, 0.85f, 29f, Color(0xFFFF9EC0))
+            cloud(0.60f, 0.24f, 0.34f, 0.8f, 33f, Color(0xFFFFC09A))
+            cloud(0.06f, 0.27f, 0.46f, 0.8f, 27f, Color(0xFFFF9EC0))
+            birds(0.42f, 0.33f)
+        }
+        // The peaks lie furthest back, so they take most of the light.
+        cast(if (night) Color(0xFF26307E) else Color(0xFF6A2FA0), if (night) 0.62f else 0.58f)
+        peaks(0f, 0.61f, 0.86f)
+        peaks(1f, 0.61f, 0.94f, flip = true)
+        cast(Color.Transparent, 0f)
+        sea(0.60f, if (night) listOf(Color(0xFF1FB5B0), Color(0xFF1668B4), Color(0xFF123A8C)) else listOf(Color(0xFFFF9A78), Color(0xFF9A6FE0), Color(0xFF1E86E6), Color(0xFF0D55B8), Color(0xFF0D55B8)))
+        if (!night) {
+            mirrored(0.52f, 0.602f, 74f)
+            glitter(0.52f, 0.615f, 40f, 6, Color(0xFFFFF1BE))
+        }
+        cast(if (night) Color(0xFF2C6BC8) else Color(0xFFFF9EC0), if (night) 0.38f else 0.14f)
+        floe(0.27f, 0.63f, 0.34f, 0.2f)
+        floe(0.63f, 0.66f, 0.46f, 0.6f)
+        floe(0.38f, 0.72f, 0.40f, 0.9f)
+        cast(if (night) Color(0xFF3350B0) else Color(0xFFF7A8D0), if (night) 0.55f else 0.22f)
+        hill(0.815f, 0.030f, 0.30f)
+        cast(if (night) Color(0xFF123F62) else Color(0xFF0F8F5C), if (night) 0.35f else 0.62f)
+        listOf(0.845f to 1.25f, 0.985f to 1.9f, 0.90f to 1.65f, 0.945f to 1.3f).forEachIndexed { i, (x, s) -> pine(x, 0.86f + 0.025f * i, s) }
+        cast(if (night) Color(0xFF3F63C8) else Color(0xFFFFB9D0), if (night) 0.30f else 0.16f)
+        life.iglooLight(0.29f, 0.875f)
+        igloo(0.29f, 0.875f)
+        life.smoke(0.29f, 0.875f - 41f * u / h)
+        d.friend(Friend.PENGUIN, Offset(0.755f * w, 0.915f * h), 50f * u, lean = -4f) { c(it) }
+        d.friend(Friend.CHICK, Offset(0.800f * w, 0.945f * h), 34f * u, lean = -5f) { c(it) }
+        fireplace(0.665f, 0.925f)
+    }
+
+    /** A campfire without its flames, and the warmth around it. */
+    private fun fireplace(x: Float, y: Float) {
+        val centre = Offset(x * w, (y - 0.03f) * h)
+        d.drawCircle(Brush.radialGradient(listOf(Color(0xFFFF8A2B).copy(alpha = 0.85f), Color(0xFFFF7A3D).copy(alpha = 0f)), centre, 86f * u), 86f * u, centre)
+        at(x, y, 1f) {
+            drawOval(Color(0xFF7A4A5E).copy(alpha = 0.35f), Offset(-34f, -7f), Size(68f, 15f))
+            listOf(-1f, 1f).forEach { side ->
+                drawLine(Color(0xFF7A4B34), Offset(-22f * side, 2f), Offset(18f * side, -8f), 8.5f, StrokeCap.Round)
+                drawCircle(Color(0xFFE3B583), 3f, Offset(-22f * side, 2f))
             }
         }
     }

@@ -12,19 +12,24 @@ import java.io.File
 /**
  * Which of AYN's own `Settings.System` switches Voimathor may use on this device. They were read off a QCS8550 Thor.
  * On the Lite a switch counts only when its firmware already holds a value of the same shape, so a key it doesn't
- * know is never created, and the power and fan switches are never used.
+ * know is never created, and the power and fan switches are never used. On the Duo only the keys its profile names count.
  */
 class VendorFirmware(
     private val model: ThorModel?,
     private val exists: (String) -> Boolean = { File(it).exists() },
     private val read: (String) -> String?,
 ) {
+    private val profile = DeviceProfile.of(model)
+
     /** The display driver makes this file, so not every Thor's firmware has it. */
     private val hasUltraBlack by lazy { exists(ThorSystemControls.NODE_ULTRA_BLACK) }
 
     /** True for every key off the Lite, and for every key that isn't AYN's. */
     fun has(key: String): Boolean = when {
-        model != ThorModel.LITE || key !in KEYS -> true
+        key !in KEYS -> true
+        model != null && !HardwareGate.mayWrite(key, profile.hardware) -> false
+        profile.vendorKeys != null -> key in profile.vendorKeys && read(key)?.trim()?.let { sameShape(key, it) } == true
+        model != ThorModel.LITE -> true
         key in LEFT_TO_STOCK -> false
         else -> read(key)?.trim()?.let { sameShape(key, it) } == true
     }
@@ -32,13 +37,14 @@ class VendorFirmware(
     /** `sys.temp.disabled.touch` belongs to AYN's screen modes: used only where those exist. */
     fun hasTouchSwitch(): Boolean = has(ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE)
 
-    fun hasLights(): Boolean = LightSettings.SHARED.all(::has)
+    fun hasLights(): Boolean = profile.has(Feature.LIGHTS) && LightSettings.SHARED.all(::has)
 
     fun hasChargingSwitch(): Boolean = has(ThorSystemControls.KEY_IS_CHARGING_SEPARATION)
 
     /** Whether the panel can offer [tile] here. */
     fun offers(tile: PanelTile): Boolean =
-        if (tile == PanelTile.ULTRA_BLACK) hasUltraBlack else TILE_KEYS[tile]?.all(::has) ?: true
+        if (profile.tiles?.contains(tile) == false) false
+        else if (tile == PanelTile.ULTRA_BLACK) hasUltraBlack else TILE_KEYS[tile]?.all(::has) ?: true
 
     private fun sameShape(key: String, value: String): Boolean = when (key) {
         LightSettings.KEY_ENABLED -> STICKS.matches(value)

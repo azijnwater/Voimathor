@@ -316,6 +316,13 @@ enum class PanelTile(
         defaultOn = false,
         category = TileCategory.DISPLAY,
     ),
+    MINIMIZE(
+        key = "minimize",
+        defaultLabelRes = R.string.minimize,
+        defaultOn = false,
+        category = TileCategory.DISPLAY,
+        supportsLongPress = true,
+    ),
     EXTRA_DIM(
         key = "extra_dim",
         defaultLabelRes = R.string.extra_dim,

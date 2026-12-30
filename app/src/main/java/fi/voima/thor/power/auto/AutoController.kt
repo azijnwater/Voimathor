@@ -25,6 +25,8 @@ data class AutoSample(
     val realFps: Double? = null,
     /** All the Thor draws, in watts; null when that isn't known. */
     val drawW: Double? = null,
+    /** The screen's refresh rate, which says how many generated frames it can show. */
+    val screenHz: Int? = null,
 )
 
 /** The controller's output after a step. */
@@ -49,8 +51,8 @@ data class PriorityRule(val steadyTicks: Int, val busyUnder: Int, val lateAllowe
 }
 
 /**
- * Holds [targetFps] at the lowest GPU level that keeps frames on time, and parks the big core while the
- * game doesn't need it. Levels count from 0 (fastest) to [slowest]. Stepped once per second; ticks are seconds.
+ * Holds [targetFps], as [FrameGoal] reads it with frame generation, at the lowest GPU level that keeps frames on time,
+ * and parks the big core while the game doesn't need it. Levels count from 0 (fastest) to [slowest]. Stepped once per second; ticks are seconds.
  * [wattLimit] is the most the Thor may draw, 0 for no limit; it wins over the frame target.
  * [fromMemory] says [startLevel] came from a remembered level, which a miss in the first 10 ticks forgets.
  */
@@ -74,6 +76,20 @@ class AutoController(
     var memoryMissed = false
         private set
 
+    private val goal = FrameGoal(targetFps)
+
+    /** Frames on screen that go with what Auto holds: more than the target when that counts the game's own frames. */
+    val shownGoal: Int get() = goal.shown
+
+    /** The target counts the game's own frames now. */
+    val countsOwn: Boolean get() = goal.own
+
+    /** Whether [s] is under what Auto holds. */
+    fun isShort(s: AutoSample): Boolean = goal.rate(s) < goal.fps - MISS_FPS
+
+    /** The slowest level that showed the target while Auto went for the game's own frames, to go back to when it can't have those. */
+    private var shownHeldAt: Int? = null
+
     private var rule = PriorityRule.of(priority)
     private var parkOn = park
     private val limiter = WattLimiter()
@@ -86,6 +102,24 @@ class AutoController(
     private var watchLeft = 0
     private var idleTicks = 0
     private val bans = mutableMapOf<Int, Long>()
+    private val fails = mutableMapOf<Int, Int>()
+
+    /** Rates at this level, newest last, while the game is under its target without a busy GPU. */
+    private val rates = ArrayDeque<Double>()
+    private var trying: SpeedTry? = null
+    private var tryFails = 0
+    private var tryBanUntil = 0L
+    private var triedLoad = 0.0
+
+    /** A better rate that still misses the target: the level it came from, checked again now and then. */
+    private var keptFrom: Int? = null
+    private var keptChecks = 0
+    private var checkAt = 0L
+
+    /** The steady rate of a game that holds itself under the target. */
+    private var ownRate: Double? = null
+    private var watchOwnRate = false
+    private var unparkedAt = -UNPARK_TICKS
     private var parkedAt = 0L
     private var parkHurts = 0
     private var parkBanUntil = 0L
@@ -94,6 +128,14 @@ class AutoController(
 
     /** Per target fps, the slowest level that stayed on target for 60 ticks in a row this session. */
     val lowestHeld: Map<Int, Int> get() = learned
+
+    /** Per target fps, the fastest level at which the game fell far under the target this session. */
+    val tooSlow: Map<Int, Int> get() = failedAt
+    private val failedAt = mutableMapOf<Int, Int>()
+
+    /** How often a faster level was tried for a game whose GPU wasn't busy. */
+    var tries = 0
+        private set
 
     fun setPriority(p: Priority) {
         rule = PriorityRule.of(p)
@@ -111,8 +153,22 @@ class AutoController(
     /** A new frame target: steady time, bans and the late window start over. */
     fun retarget(fps: Int) {
         if (fps == targetFps) return
+        dropTry()
         targetFps = fps
+        goal.retarget(fps)
+        startOver()
+    }
+
+    private fun startOver() {
+        shownHeldAt = null
         bans.clear()
+        fails.clear()
+        rates.clear()
+        tryFails = 0
+        tryBanUntil = 0
+        triedLoad = 0.0
+        keptFrom = null
+        ownRate = null
         parkHurts = 0
         parkBanUntil = 0
         lateWindow.clear()
@@ -125,6 +181,7 @@ class AutoController(
 
     fun step(s: AutoSample): AutoStep {
         tick++
+        followGoal(s)
         lateWindow.addLast(if (s.rendering) countedLate(s) else 0)
         if (lateWindow.size > WINDOW) lateWindow.removeFirst()
         idleTicks = if (s.rendering) 0 else idleTicks + 1
@@ -147,7 +204,20 @@ class AutoController(
 
     val status: AutoStep get() = last
 
+    private fun followGoal(s: AutoSample) {
+        val changed = goal.step(s)
+        if (changed) {
+            val back = shownHeldAt.takeIf { goal.settled }
+            dropTry()
+            startOver()
+            if (back != null && back > level) setLevel(back)
+        }
+        if (goal.unsure && s.rendering && s.fps >= targetFps - ON_TARGET_FPS && level > (shownHeldAt ?: -1)) shownHeldAt = level
+    }
+
     private fun hold() {
+        dropTry()
+        rates.clear()
         unpark(hurt = false)
         steady = 0
         underRun = 0
@@ -158,17 +228,20 @@ class AutoController(
 
     /**
      * Late frames that count. With frame generation, a few frames a second shown one refresh late are its pacing
-     * jitter, which no GPU level fixes; more than [ISOLATED_REPEATS], or longer gaps, still count.
+     * jitter, which no GPU level fixes; more than [ISOLATED_REPEATS], or longer gaps, still count. When the game's own rate is
+     * what counts, no such frame does: enough of them to matter bring that rate down.
      */
     private fun countedLate(s: AutoSample): Long =
-        if (s.frameGen != null && s.repeats <= ISOLATED_REPEATS) (s.late - s.repeats).coerceAtLeast(0) else s.late
+        if (s.frameGen != null && (goal.own || s.repeats <= ISOLATED_REPEATS)) (s.late - s.repeats).coerceAtLeast(0) else s.late
 
     private fun rendering(s: AutoSample) {
         val lateOver = lateWindow.sum() > rule.lateAllowed
-        val realShort = s.frameGen != null && s.realFps != null && s.realFps * s.frameGen < targetFps - MISS_FPS
-        val under = s.fps < targetFps - MISS_FPS || realShort
+        val fps = goal.rate(s)
+        val target = goal.fps
+        val realShort = !goal.own && s.frameGen != null && s.realFps != null && s.realFps * s.frameGen < targetFps - MISS_FPS
+        val under = fps < target - MISS_FPS || realShort
         underRun = if (under) underRun + 1 else 0
-        val onTarget = s.fps >= targetFps - ON_TARGET_FPS && !realShort && !lateOver
+        val onTarget = fps >= target - ON_TARGET_FPS && !realShort && !lateOver
         val miss = underRun >= 2 || lateOver
 
         if (miss) {
@@ -176,25 +249,43 @@ class AutoController(
             unpark(hurt = tick - parkedAt <= PARK_HURT_TICKS)
         }
 
+        if (trying != null) {
+            tryOn(fps)
+            return
+        }
+
         val watching = watchLeft > 0
+        val own = ownRate.takeIf { watchOwnRate }
         var moved = false
         if (watching) {
-            if (under || lateOver) {
-                bans[level] = tick + BAN_TICKS
+            if (if (own != null) fps < own - MISS_FPS else under || lateOver) {
+                ban(level, farUnder = own == null && fps <= target * FAR_UNDER)
                 setLevel(level - 1)
                 moved = true
             } else {
                 watchLeft--
             }
         } else if (miss && s.gpuBusy >= RAISE_BUSY && level > limiter.fastest) {
+            if (goal.own && !goal.unsure && fps <= target * FAR_UNDER) tooSlow(level)
             setLevel(level - 1)
             moved = true
+        } else if (under && (s.frameGen == null || goal.own)) {
+            if (shortWithTimeLeft(s)) return
+        }
+        if (!under) {
+            rates.clear()
+            keptFrom = null
         }
 
         if (!moved) {
             steady = if (onTarget) steady + 1 else 0
             levelRun = if (onTarget) levelRun + 1 else 0
-            if (levelRun >= LEARN_TICKS) learned[targetFps] = maxOf(learned[targetFps] ?: -1, level)
+            if (levelRun >= LEARN_TICKS) {
+                fails.remove(level)
+                tryFails = 0
+                triedLoad = 0.0
+                if (level < (failedAt[targetFps] ?: Int.MAX_VALUE)) learned[targetFps] = maxOf(learned[targetFps] ?: -1, level)
+            }
         }
         onTargetRun = if (onTarget) onTargetRun + 1 else 0
 
@@ -209,6 +300,106 @@ class AutoController(
         }
     }
 
+    /** Under the target while the GPU has time left. Returns true when that changed the level. */
+    private fun shortWithTimeLeft(s: AutoSample): Boolean {
+        rates.addLast(goal.rate(s))
+        if (rates.size > OWN_RATE_TICKS) rates.removeFirst()
+        if (s.gpuBusy >= RAISE_BUSY || rates.size < TRY_AFTER || tick - unparkedAt < UNPARK_TICKS) return false
+        val rate = rates.takeLast(TRY_AFTER).average()
+        if (rate <= 0) return false
+        val load = s.gpuBusy * goal.fps / rate
+        val halved = rate <= goal.fps * HALVED
+
+        val from = keptFrom
+        if (from != null && tick >= checkAt) {
+            begin(SpeedTry(from, level, rate, goal.fps, checkingBack = true))
+            return true
+        }
+        val allowed = tick >= tryBanUntil || load >= triedLoad + NEW_LOAD
+        if (level > limiter.fastest && allowed && (halved || load >= TRY_LOAD)) {
+            triedLoad = maxOf(triedLoad, load)
+            tries++
+            val goal = ownRate?.takeIf { rate < it - MISS_FPS } ?: goal.fps
+            begin(SpeedTry(level, maxOf(level - SpeedTry.steps(load, halved), limiter.fastest), rate, goal))
+            return true
+        }
+
+        // A faster GPU doesn't help this game, so the slowest level that keeps its own rate will do. The load at the full
+        // target stays under the limit, so the game can still reach that target later.
+        val steadyRate = rates.size == OWN_RATE_TICKS && rates.max() - rates.min() <= OWN_RATE_SPREAD
+        if (!steadyRate) return false
+        val steadyAt = rates.average()
+        // Measured against the best rate, or each level could cost a little more of it.
+        val best = ownRate?.takeIf { steadyAt >= it - MISS_FPS } ?: steadyAt
+        ownRate = maxOf(best, steadyAt)
+        if (keptFrom != null || load >= rule.busyUnder || level >= slowest || banned(level + 1)) return false
+        setLevel(level + 1)
+        watchLeft = WATCH_TICKS
+        watchOwnRate = true
+        return true
+    }
+
+    private fun begin(t: SpeedTry) {
+        setLevel(t.level)
+        trying = t
+    }
+
+    private fun tryOn(fps: Double) {
+        val t = trying ?: return
+        if (level != t.level) {
+            // The power limit moved it.
+            trying = null
+            return
+        }
+        when (t.tick(fps)) {
+            SpeedTry.Result.RUNNING -> if (level != t.level) begin(t)
+            SpeedTry.Result.REACHED -> {
+                trying = null
+                keptFrom = null
+                tryFails = 0
+                triedLoad = 0.0
+                ban(t.from, farUnder = t.goal >= goal.fps)
+            }
+            SpeedTry.Result.BETTER -> {
+                trying = null
+                setLevel(t.to)
+                if (keptFrom != t.from) keptChecks = 0
+                keptFrom = t.from
+                checkAt = tick + SpeedTry.pause(++keptChecks)
+            }
+            SpeedTry.Result.NO_GAIN -> {
+                trying = null
+                setLevel(t.from)
+                keptFrom = null
+                tryBanUntil = tick + SpeedTry.pause(++tryFails, most = TRY_PAUSE_MINUTES)
+            }
+        }
+    }
+
+    /** Loading, heat or a new target end a try; without a result the old level stands. */
+    private fun dropTry() {
+        val t = trying ?: return
+        trying = null
+        setLevel(t.from)
+    }
+
+    /**
+     * Keeps Auto off a level that was too slow for 2 minutes. [farUnder] means the game fell far under its target there: a
+     * hitch the player sees, so each next time doubles the wait, and the level isn't remembered for the game.
+     */
+    private fun ban(l: Int, farUnder: Boolean) {
+        val times = if (farUnder) (fails[l] ?: 0) + 1 else 1
+        bans[l] = tick + SpeedTry.pause(times)
+        if (!farUnder) return
+        fails[l] = times
+        tooSlow(l)
+    }
+
+    private fun tooSlow(l: Int) {
+        failedAt[targetFps] = minOf(failedAt[targetFps] ?: l, l)
+        if ((learned[targetFps] ?: -1) >= l) learned.remove(targetFps)
+    }
+
     private fun banned(l: Int): Boolean = bans[l]?.let { tick < it } ?: false
 
     /** Never faster than the watt limit allows. */
@@ -218,6 +409,8 @@ class AutoController(
         underRun = 0
         levelRun = 0
         watchLeft = 0
+        watchOwnRate = false
+        rates.clear()
         lateWindow.clear()
     }
 
@@ -225,6 +418,7 @@ class AutoController(
     private fun unpark(hurt: Boolean) {
         if (!parked) return
         parked = false
+        unparkedAt = tick
         onTargetRun = 0
         if (hurt) {
             parkHurts++
@@ -236,7 +430,6 @@ class AutoController(
     companion object {
         const val WINDOW = 10
         const val WATCH_TICKS = 5
-        const val BAN_TICKS = 120L
         const val IDLE_TICKS = 10
         const val PARK_TICKS = 20
         const val PARK_HURT_TICKS = 30L
@@ -249,5 +442,18 @@ class AutoController(
         const val HOT_C = 90
         const val THERMAL_CRITICAL = 4
         const val ISOLATED_REPEATS = 2L
+
+        /** Seconds under the target before a faster level is tried, and after unparking, which may be all it needed. */
+        const val TRY_AFTER = 3
+        const val UNPARK_TICKS = 3L
+
+        /** GPU load at the full target from which a faster level may help, and how much more makes it worth a new try. */
+        const val TRY_LOAD = 80
+        const val NEW_LOAD = 20
+        const val TRY_PAUSE_MINUTES = 8
+        const val HALVED = 0.6
+        const val FAR_UNDER = 0.75
+        const val OWN_RATE_TICKS = 10
+        const val OWN_RATE_SPREAD = 2.0
     }
 }

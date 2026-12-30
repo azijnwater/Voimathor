@@ -56,7 +56,8 @@ class PowerStore(private val prefs: SharedPreferences) {
 
     /** The panel's slider: Custom with a flat curve at [percent]; the value is kept for the slider. A drag's steps don't [save]. */
     fun setFanSlider(percent: Int, save: Boolean = true) =
-        update(save) { it.copy(fanMode = FanMode.CUSTOM, fanSlider = percent, fanSliderOn = true) }
+        update(save) { it.copy(fanMode = FanMode.CUSTOM, fanSlider = percent, fanSliderOn = true, fanSliderUsed = true) }
+    fun setShowThorsOwnFan(on: Boolean) = update { it.copy(showThorsOwnFan = on) }
     fun setPerGame(on: Boolean) = update { it.copy(perGame = on) }
     fun setBanner(on: Boolean) = update { it.copy(banner = on) }
     fun setOverlay(on: Boolean) = update { it.copy(overlay = on) }
@@ -67,10 +68,14 @@ class PowerStore(private val prefs: SharedPreferences) {
     fun setOverlayPosition(position: OverlayPosition?) = update { it.copy(overlayPosition = position) }
     fun setQuickMenu(on: Boolean) = update { it.copy(quickMenu = on) }
     fun setShortcut(codes: List<Int>) = update { it.copy(shortcut = codes) }
-    fun setQuickMenuScope(scope: QuickMenuScope) = update { it.copy(quickMenuScope = scope) }
 
-    /** Saves [game] over its package's entry; an entry with every field at Default is removed. */
-    fun saveGame(game: GameSettings) = update { it.copy(games = it.games + (game.pkg to game)) }
+    /** Saves [game] over its package's entry; an entry with every field at Default is removed. A drag's steps don't [save]. */
+    fun saveGame(game: GameSettings, save: Boolean = true) = update(save) {
+        it.copy(
+            games = it.games + (game.pkg to game),
+            fanSliderUsed = it.fanSliderUsed || game.fanSpeed != null || game.fan == FanMode.CUSTOM,
+        )
+    }
     fun removeGame(pkg: String) = update { it.copy(games = it.games - pkg) }
 
     fun createSetup(name: String, limits: Limits): SavedSetup {
@@ -102,8 +107,10 @@ class PowerStore(private val prefs: SharedPreferences) {
     @Synchronized fun reset(clearLedger: Boolean = true) {
         val keepLedger = if (!clearLedger && !ledger.isEmpty) ledger else null
         val keepTile = tileAdded
+        val keepRate = rateHeld
         prefs.edit().clear().apply {
             if (keepTile) putBoolean(K_TILE_ADDED, true)
+            if (keepRate) putBoolean(K_RATE_HELD, true)
             if (keepLedger != null) putString(K_LEDGER, PowerJson.ledger(keepLedger))
         }.commit()
         if (clearLedger) ledger = Ledger()
@@ -164,6 +171,8 @@ class PowerStore(private val prefs: SharedPreferences) {
             .putBoolean("fan_battery_guard", s.fanBatteryGuard)
             .putInt("fan_slider", s.fanSlider)
             .putBoolean("fan_slider_on", s.fanSliderOn)
+            .putBoolean("fan_slider_used", s.fanSliderUsed)
+            .putBoolean("show_thors_own_fan", s.showThorsOwnFan)
             .putBoolean("per_game", s.perGame)
             .putBoolean("banner", s.banner)
             .putBoolean("overlay", s.overlay)
@@ -175,7 +184,6 @@ class PowerStore(private val prefs: SharedPreferences) {
             .putOrRemove("overlay_y", s.overlayPosition?.y)
             .putBoolean("quick_menu", s.quickMenu)
             .putString("shortcut", s.shortcut.joinToString(","))
-            .putString("quick_menu_scope", s.quickMenuScope.name)
             .putString("games", PowerJson.games(s.games.values))
             .putString("setups", PowerJson.setups(s.setups))
             .apply()
@@ -211,6 +219,13 @@ class PowerStore(private val prefs: SharedPreferences) {
             fanBatteryGuard = prefs.getBoolean("fan_battery_guard", d.fanBatteryGuard),
             fanSlider = int("fan_slider") ?: d.fanSlider,
             fanSliderOn = prefs.getBoolean("fan_slider_on", d.fanSliderOn),
+            fanSliderUsed = prefs.getBoolean(
+                "fan_slider_used",
+                prefs.getBoolean("fan_slider_on", d.fanSliderOn) ||
+                    int("fan_mode")?.let { FanMode.of(it) } == FanMode.CUSTOM ||
+                    (int("fan_slider") ?: d.fanSlider) != d.fanSlider,
+            ),
+            showThorsOwnFan = prefs.getBoolean("show_thors_own_fan", d.showThorsOwnFan),
             perGame = prefs.getBoolean("per_game", d.perGame),
             banner = prefs.getBoolean("banner", d.banner),
             overlay = prefs.getBoolean("overlay", d.overlay),
@@ -222,7 +237,6 @@ class PowerStore(private val prefs: SharedPreferences) {
             overlayPosition = int("overlay_x")?.let { x -> int("overlay_y")?.let { y -> OverlayPosition(x, y) } },
             quickMenu = prefs.getBoolean("quick_menu", d.quickMenu),
             shortcut = str("shortcut").orEmpty().split(',').mapNotNull { it.toIntOrNull() },
-            quickMenuScope = str("quick_menu_scope")?.let { enumOrNull<QuickMenuScope>(it) } ?: d.quickMenuScope,
             games = PowerJson.games(str("games")).associateBy { it.pkg },
             setups = PowerJson.setups(str("setups")),
         ).normalized()
@@ -233,6 +247,13 @@ class PowerStore(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(K_TILE_ADDED, false)
         set(value) {
             prefs.edit().putBoolean(K_TILE_ADDED, value).apply()
+        }
+
+    /** Left behind by an earlier build that was killed or updated while holding a per-game refresh rate. */
+    var rateHeld: Boolean
+        get() = prefs.getBoolean(K_RATE_HELD, false)
+        set(value) {
+            prefs.edit().putBoolean(K_RATE_HELD, value).commit()
         }
 
     /** f2fs `lifetime_write_kbytes` of /data when power first started after setup (the Device page's baseline). */
@@ -253,6 +274,7 @@ class PowerStore(private val prefs: SharedPreferences) {
         private const val K_SCHEMA = "schema"
         private const val K_LEDGER = "ledger"
         private const val K_TILE_ADDED = "tile_added"
+        private const val K_RATE_HELD = "rate_held"
         private const val K_WRITES_BASELINE = "writes_baseline_kb"
 
         fun open(context: Context): PowerStore =

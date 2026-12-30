@@ -24,6 +24,8 @@ class FakePort(val fs: FakeFs = FakeThor.fs()) : PowerPort {
     val ceiling = mutableMapOf<String, Int>()
     val batches = mutableListOf<List<Step>>()
     val shells = mutableListOf<String>()
+    /** What a shell command prints, for commands the fake Thor doesn't know. */
+    val answers = mutableMapOf<String, String?>()
     val fans = mutableListOf<Int?>()
     val pushes = mutableListOf<HandBackState>()
     var onApply: (List<Step>) -> Unit = {}
@@ -93,7 +95,7 @@ class FakePort(val fs: FakeFs = FakeThor.fs()) : PowerPort {
 
     override fun shell(command: String) = guard {
         shells += command
-        if (command in failing) null else run(command).second
+        if (command in failing) null else answers[command] ?: run(command).second
     }
 
     override fun fan(duty: Int?) = guard {
@@ -140,6 +142,9 @@ class FakeLoop : PowerLoop {
     }
 
     fun runReady() = advance(0)
+
+    /** Everything planned is gone, as with the process. */
+    fun clear() = tasks.clear()
 
     fun advance(ms: Long) {
         val end = now + ms

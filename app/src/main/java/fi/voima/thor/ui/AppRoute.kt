@@ -1,5 +1,7 @@
 package fi.voima.thor.ui
 
+import fi.voima.thor.core.Thor
+import fi.voima.thor.core.Feature
 import fi.voima.thor.core.str
 import androidx.annotation.StringRes
 import fi.voima.thor.R
@@ -41,20 +43,39 @@ enum class Dest(@StringRes private val labelRes: Int, val icon: ImageVector) {
     SYSTEM(R.string.system, Icons.Rounded.Settings);
 
     val label: String get() = str(labelRes)
+
+    /** Whether this device has the page. The Lite keeps Power, which says there why it is off. */
+    val offered: Boolean
+        get() = when (this) {
+            HOME, BOTTOM_SCREEN, SYSTEM -> true
+            POWER -> Thor.has(Feature.POWER) || Thor.isLite() || Thor.isDuo()
+            SHORTCUTS -> Thor.has(Feature.SHORTCUTS)
+            CAPTURE -> Thor.has(Feature.CAPTURE)
+            SLEEP -> Thor.has(Feature.SLEEP)
+            LIGHTS -> Thor.has(Feature.LIGHTS)
+        }
+
+    companion object {
+        val shown: List<Dest> get() = entries.filter { it.offered }
+    }
 }
 
-/** Where the shell is: a rail section, the child page open in it (a name the section defines) and an optional item. */
-data class AppRoute(val dest: Dest, val child: String? = null, val key: String? = null) {
+/**
+ * Where the shell is: a rail section, the child page open in it (a name the section defines) and an optional item.
+ * [editing] is what is open in the page's place, such as a game of the Games tab.
+ */
+data class AppRoute(val dest: Dest, val child: String? = null, val key: String? = null, val editing: String? = null) {
     /** Scroll positions are kept per route, so a child never opens scrolled and never moves its parent. */
-    val scrollKey get() = "${dest.name}/${child.orEmpty()}"
+    val scrollKey get() = "${dest.name}/${child.orEmpty()}" + if (editing != null) "/editing" else ""
 
-    private fun encode() = listOf(dest.name, child.orEmpty(), key.orEmpty()).joinToString("|")
+    private fun encode() = listOf(dest.name, child.orEmpty(), key.orEmpty(), editing.orEmpty()).joinToString("|")
 
     companion object {
         private fun decode(s: String): AppRoute? {
-            val (d, c, k) = s.split("|").takeIf { it.size == 3 } ?: return null
-            val dest = Dest.entries.find { it.name == d } ?: return null
-            return AppRoute(dest, c.ifEmpty { null }, k.ifEmpty { null })
+            val parts = s.split("|")
+            if (parts.size != 4 && parts.size != 3) return null
+            val dest = Dest.entries.find { it.name == parts[0] } ?: return null
+            return AppRoute(dest, parts[1].ifEmpty { null }, parts[2].ifEmpty { null }, parts.getOrNull(3)?.ifEmpty { null })
         }
         internal fun encodeAll(routes: List<AppRoute>) = ArrayList(routes.map { it.encode() })
         internal fun decodeAll(saved: List<String>) = saved.mapNotNull(::decode)
@@ -90,13 +111,13 @@ class AppNav(start: AppRoute, history: List<AppRoute> = emptyList()) {
     /** Holds every way out of the page while it has an unsaved draft. */
     val gate = DraftGate()
 
-    fun select(dest: Dest) = gate.leave {
+    fun select(dest: Dest) = if (!dest.offered) Unit else gate.leave {
         stack.clear()
         route = AppRoute(dest)
     }
 
     fun go(next: AppRoute) {
-        if (next == route) return
+        if (next == route || !next.dest.offered) return
         gate.leave {
             stack.add(route)
             route = next
@@ -105,12 +126,21 @@ class AppNav(start: AppRoute, history: List<AppRoute> = emptyList()) {
 
     /** Opens [child] of the current section; null goes back. */
     fun open(child: String?, key: String? = null) {
-        if (child == null) back() else go(route.copy(child = child, key = key))
+        if (child == null) back() else go(AppRoute(route.dest, child, key))
     }
 
     /** Switches the current section's child in place, as tabs do: no history entry. */
     fun show(child: String?) = gate.leave {
-        route = route.copy(child = child, key = null)
+        route = AppRoute(route.dest, child)
+    }
+
+    /**
+     * Opens [item] at its top in the page's place, or the page again where it was: no history entry. Asks nothing: an
+     * editor closes with this once its draft is settled.
+     */
+    fun edit(item: String?) {
+        route = route.copy(editing = item)
+        if (item != null) scrolls.remove(route.scrollKey)
     }
 
     fun back() = gate.leave {
@@ -156,7 +186,8 @@ class DraftGate {
 
     fun save() {
         val d = draft ?: return
-        if (!d.save()) return
+        // Back to the form, which shows what is missing.
+        if (!d.save()) return keep()
         proceed()
     }
 
@@ -195,6 +226,20 @@ fun GuardDraft(gate: DraftGate, name: String, dirty: Boolean, save: () -> Boolea
 
 @Composable
 fun rememberAppNav(start: Dest): AppNav = rememberSaveable(saver = AppNav.Saver) { AppNav(AppRoute(start)) }
+
+/** What a page shows an editor for in its own place ([AppRoute.editing]), else local state for a page shown on its own. */
+@Composable
+fun rememberEditing(): ChildSlot {
+    val nav = LocalNav.current
+    val local = rememberSaveable { mutableStateOf<String?>(null) }
+    return remember(nav) {
+        object : ChildSlot {
+            override var value: String?
+                get() = if (nav != null) nav.route.editing else local.value
+                set(v) { if (nav != null) nav.edit(v) else local.value = v }
+        }
+    }
+}
 
 /** A page's open child, as a delegated `var`. */
 interface ChildSlot { var value: String? }

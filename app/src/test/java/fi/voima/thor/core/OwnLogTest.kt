@@ -32,6 +32,12 @@ class OwnLogTest {
         )
     }
 
+    @Test fun anAppWhoseIconCannotBeReadIsNotNamed() {
+        val lines = OwnLog.Recent(10127)
+        lines.add("12-18 00:23:56.258 10127 1 1 W PackageManager: Failure retrieving icon 0x7f010001 in package com.example.secret")
+        assertEquals("12-18 00:23:56.258 1 1 W PackageManager: Failure retrieving icon 0x7f010001 in package <app>", lines.scrubbed().single())
+    }
+
     @Test fun anAddressAcrossTheLineLimitDoesNotLeakItsFirstHalf() {
         val lines = OwnLog.Recent(10127)
         val prefix = "12-18 00:23:56.258 12138 12138 W Mail: "

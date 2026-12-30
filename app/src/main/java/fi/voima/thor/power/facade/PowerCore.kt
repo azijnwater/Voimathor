@@ -6,6 +6,8 @@ import fi.voima.thor.core.str
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.ProblemLog
 import fi.voima.thor.core.Problem
+import fi.voima.thor.panel.controls.ControllerStyle
+import fi.voima.thor.power.auto.AutoLog
 import fi.voima.thor.power.auto.AutoStatus
 import fi.voima.thor.power.auto.FrameGen
 import fi.voima.thor.power.auto.FrameTarget
@@ -14,6 +16,7 @@ import fi.voima.thor.power.device.CustomGovernor
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.engine.GpuTaker
 import fi.voima.thor.power.engine.AutoTier
 import fi.voima.thor.power.engine.Desired
 import fi.voima.thor.power.engine.PowerEngine
@@ -29,7 +32,6 @@ import fi.voima.thor.power.store.OverlayLayout
 import fi.voima.thor.power.store.OverlayPosition
 import fi.voima.thor.power.store.PowerStore
 import fi.voima.thor.power.store.Priority
-import fi.voima.thor.power.store.QuickMenuScope
 import fi.voima.thor.power.store.SavedSetup
 import fi.voima.thor.power.store.SetupFile
 import fi.voima.thor.power.store.SetupFileRead
@@ -52,15 +54,21 @@ interface EngineControl {
     val problem: StateFlow<String?>
     val problemDetail: StateFlow<String?> get() = NO_DETAIL
     val autoFan: StateFlow<AutoTier?> get() = NO_AUTO_FAN
+    val gpuTaker: StateFlow<GpuTaker?> get() = NO_TAKER
     fun start(run: Boolean, screenOn: Boolean)
     fun setRun(run: Boolean)
     fun settingsChanged()
     fun onSleepStarted()
     fun onRealWake()
     fun previewFan(percent: Int?) {}
+
+    /** The player's own controller layout while the app in front has another, else null. */
+    val ownButtons: StateFlow<ControllerStyle?> get() = NO_BUTTONS
 }
 
 private val NO_AUTO_FAN: StateFlow<AutoTier?> = MutableStateFlow(null)
+private val NO_BUTTONS: StateFlow<ControllerStyle?> = MutableStateFlow(null)
+private val NO_TAKER: StateFlow<GpuTaker?> = MutableStateFlow(null)
 private val NO_DETAIL: StateFlow<String?> = MutableStateFlow(null)
 
 class EngineControlOf(private val engine: PowerEngine) : EngineControl {
@@ -68,6 +76,8 @@ class EngineControlOf(private val engine: PowerEngine) : EngineControl {
     override val problem get() = engine.problem
     override val problemDetail get() = engine.problemDetail
     override val autoFan get() = engine.autoFan
+    override val gpuTaker get() = engine.gpuTaker
+    override val ownButtons get() = engine.ownButtons
     override fun start(run: Boolean, screenOn: Boolean) {
         engine.start(run, screenOn)
     }
@@ -126,6 +136,7 @@ class PowerCore(
     scope: CoroutineScope,
     private val onFirstStart: () -> Unit = {},
     private val reads: DiagnosticsReads? = null,
+    private val autoLog: AutoLog? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val problems = ProblemLog()
@@ -145,7 +156,7 @@ class PowerCore(
 
     // The controls show whole frames per second. Auto still uses the precise rates.
     private val parts: List<Flow<Any?>> = listOf(
-        store.state, engine.desired, engine.problem, engine.autoFan, helper,
+        store.state, engine.desired, engine.problem, engine.autoFan, engine.gpuTaker, helper,
         auto.distinctUntilChanged(::sameAutoForState), game, tables,
         live.map { it.fanPercent }.distinctUntilChanged(), blocked, grants, screenChanges,
     )
@@ -174,6 +185,7 @@ class PowerCore(
             a.overlay == b.overlay &&
             a.droppedPercent == b.droppedPercent &&
             roundFps(a.realFps) == roundFps(b.realFps) &&
+            roundFps(a.realFpsShown) == roundFps(b.realFpsShown) &&
             roundFps(a.outputFps) == roundFps(b.outputFps)
     }
 
@@ -202,6 +214,7 @@ class PowerCore(
             grants = grants.value,
             problem = engine.problem.value,
             autoFan = engine.autoFan.value,
+            gpuTaker = engine.gpuTaker.value,
         )
     }
 
@@ -222,8 +235,8 @@ class PowerCore(
         if (b != null) {
             if (started) {
                 engine.setRun(false)
-            } else if (store.ledger.fanDriven && (b == Blocked.STANDALONE || b == Blocked.SETUP)) {
-                // The last process ended before it could give AYN the fan back.
+            } else if (leftBehind && (b == Blocked.STANDALONE || b == Blocked.SETUP)) {
+                // The last process ended before it could give this back.
                 engine.start(run = false, env.screenOn())
             }
             return false
@@ -237,6 +250,12 @@ class PowerCore(
         }
         return true
     }
+
+    /** Only power can give these back: AYN's fan, and the player's controller layout. */
+    private val leftBehind: Boolean get() = store.ledger.fanDriven || store.ledger.layout != null
+
+    /** The player's own controller layout while the app in front has another, else null. */
+    val ownButtons: StateFlow<ControllerStyle?> get() = engine.ownButtons
 
     private val running: Boolean get() = started && blocked.value == null
 
@@ -328,7 +347,7 @@ class PowerCore(
     /** Resets power settings to clean defaults and stops active engine management. */
     @Synchronized fun reset() {
         clearPending()
-        store.reset(clearLedger = !started && !store.ledger.fanDriven)
+        store.reset(clearLedger = !started && !leftBehind)
         blocked.value = env.blocked()
         if (started) {
             engine.previewFan(null)
@@ -377,6 +396,7 @@ class PowerCore(
 
     /** The panel's slider: Custom with a flat curve at [percent]. The fan follows a drag's steps too, which don't [save]. */
     fun setFanSlider(percent: Int, save: Boolean = true) = store.setFanSlider(percent, save).also { changed() }
+    fun setShowThorsOwnFan(on: Boolean) = store.setShowThorsOwnFan(on).also { changed() }
 
     /** Returns the grant to ask for first, or null when it was set. */
     fun setPerGame(on: Boolean): Grant? = turnOnWithGrants(PendingSetting.PER_GAME, on, store::setPerGame)
@@ -391,12 +411,11 @@ class PowerCore(
     fun setOverlayPosition(position: OverlayPosition?) = store.setOverlayPosition(position).also { changed() }
     fun setQuickMenu(on: Boolean) = store.setQuickMenu(on).also { changed() }
     fun setShortcut(codes: List<Int>) = store.setShortcut(codes).also { changed() }
-    fun setQuickMenuScope(scope: QuickMenuScope) = store.setQuickMenuScope(scope).also { changed() }
 
     // ---- Per-game -------------------------------------------------------------------------------------------------
 
     /** An entry with every field at Default is removed. */
-    fun saveGame(game: GameSettings) = store.saveGame(game).also { changed() }
+    fun saveGame(game: GameSettings, save: Boolean = true) = store.saveGame(game, save).also { changed() }
     fun removeGame(pkg: String) = store.removeGame(pkg).also { changed() }
 
     // ---- Saved setups ---------------------------------------------------------------------------------------------
@@ -472,6 +491,7 @@ class PowerCore(
                 problems = problems.all(),
                 problemDetail = engine.problemDetail.value,
                 nameOnlySavedGames = nameOnlySavedGames,
+                autoLog = autoLog,
             ),
         )
     }

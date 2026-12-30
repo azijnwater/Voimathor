@@ -51,18 +51,18 @@ internal val Arrival.ride: SetupSound.Effect
 
 /** The music under setup, the sounds of its places, its buttons and Voima, at the media volume. Only used from the main thread. */
 internal class SetupSound(context: Context, sounds: Boolean = true) {
-    enum class Effect(@RawRes val file: Int, val level: Float = 0.3f) {
+    enum class Effect(@RawRes val file: Int, val level: Float = 0.6f) {
         BACK(R.raw.setup_back),
         SELECT(R.raw.setup_select),
-        MOVE(R.raw.setup_move, 0.2f),
+        MOVE(R.raw.setup_move, 0.4f),
         ON(R.raw.setup_on),
         OFF(R.raw.setup_off),
         ROLL(R.raw.setup_roll),
         SPLASH(R.raw.setup_splash),
         LIGHT(R.raw.setup_light),
-        LAND(R.raw.setup_land, 0.4f),
-        HELLO(R.raw.setup_seal_1, 0.35f),
-        CALL(R.raw.setup_seal_2, 0.35f),
+        LAND(R.raw.setup_land, 0.8f),
+        HELLO(R.raw.setup_seal_1, 0.7f),
+        CALL(R.raw.setup_seal_2, 0.7f),
     }
 
     /** What the button in setup's header shows. Off from the start when the player already has something playing. */
@@ -81,7 +81,7 @@ internal class SetupSound(context: Context, sounds: Boolean = true) {
         .setOnAudioFocusChangeListener(::onFocus, main)
         .build()
 
-    private val effects = ShortSounds(ctx, attributes, atOnce = 6, files = Effect.entries.map { it.file })
+    private val effects = ShortSounds(ctx, attributes, files = Effect.entries.map { it.file })
     private val music = Loop(Recording.MUSIC, 0.6f)
     private var place: Loop? = null
 
@@ -91,30 +91,63 @@ internal class SetupSound(context: Context, sounds: Boolean = true) {
     private var movedAt = 0L
     private val closeUnclaimed = Runnable { close() }
 
+    /** Counts the questions about other music: an answer to anything but the last one no longer matters. */
+    private var question = 0
+    private var asking = false
+
+    /** The last sound that was asked for before the answer, and when. */
+    private var early: Pair<Effect, Long>? = null
+
     /** Asked again after a moment: the press that opened setup has a sound too, and that counts as music. */
-    private val otherMusic = Runnable { if (audio.isMusicActive) on = false else start() }
+    private val otherMusic = Runnable { startUnless { on = false } }
 
     fun show() {
         visible = true
         if (playing || !on) return
+        stopAsking()
         // Setup's own music, still fading from a moment ago, isn't the player's.
-        if (audio.isMusicActive && fading.isEmpty()) main.postDelayed(otherMusic, OTHER_MUSIC_MS) else start()
+        if (fading.isNotEmpty()) start() else startUnless { main.postDelayed(otherMusic, OTHER_MUSIC_MS) }
     }
 
     fun hide() {
         visible = false
-        main.removeCallbacks(otherMusic)
+        stopAsking()
         stop()
     }
 
     /** Turning it on is the player's own choice, so it also takes over from other music. */
     fun toggle() {
-        main.removeCallbacks(otherMusic)
+        stopAsking()
         on = !on
         if (on && visible) start() else stop()
     }
 
+    /** Starts, or does [otherwise] when something else plays. Android's sound service knows, and the main thread doesn't wait for it. */
+    private fun startUnless(otherwise: () -> Unit) {
+        val asked = ++question
+        asking = true
+        SoundThread.run {
+            val active = audio.isMusicActive
+            main.post {
+                if (asked != question) return@post
+                val waited = early
+                stopAsking()
+                if (active) return@post otherwise()
+                start()
+                if (waited != null && SystemClock.uptimeMillis() - waited.second < EARLY_MS) play(waited.first)
+            }
+        }
+    }
+
+    private fun stopAsking() {
+        main.removeCallbacks(otherMusic)
+        question++
+        asking = false
+        early = null
+    }
+
     fun play(effect: Effect) {
+        if (asking) early = effect to SystemClock.uptimeMillis()
         if (playing && !interrupted) effects.play(effect.file, effect.level)
     }
 
@@ -136,7 +169,7 @@ internal class SetupSound(context: Context, sounds: Boolean = true) {
     /** The music fades out over the screen that follows setup. Already hidden or turned off, it keeps to its short fade. */
     fun close() {
         main.removeCallbacks(closeUnclaimed)
-        main.removeCallbacks(otherMusic)
+        stopAsking()
         if (kept === this) kept = null
         val out = if (playing) CLOSE_MS else FADE_OUT_MS
         if (playing) audio.abandonAudioFocusRequest(focus)
@@ -268,6 +301,7 @@ internal class SetupSound(context: Context, sounds: Boolean = true) {
         private const val MOVE_EVERY_MS = 70L
         private const val RELEASE_MS = 900L
         private const val OTHER_MUSIC_MS = 900L
+        private const val EARLY_MS = 400L
         private const val CLAIM_MS = 3000L
         private var kept: SetupSound? = null
 

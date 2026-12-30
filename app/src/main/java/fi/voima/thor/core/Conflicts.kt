@@ -13,7 +13,12 @@ enum class Conflict(val pkgs: Set<String>, @StringRes private val labelRes: Int)
     POWER(setOf("com.kei.pulse", "com.aure.clustertune", "dev.claude.thortuner"), R.string.another_power_app),
     SLEEP(setOf("com.med.sleepmanager", "io.github.acrylicus.bettersuspend", "dev.claude.thortuner"), R.string.another_sleep_app),
     PANEL(
-        setOf("com.stormpanda.betterdualscreenassistant", "app.wayfinder", "com.thorwayfinder.app"),
+        setOf(
+            "com.stormpanda.betterdualscreenassistant",
+            "app.wayfinder",
+            "com.thorwayfinder.app",
+            "jr.brian.commandpannel",
+        ),
         R.string.another_bottom_screen_app,
     ),
     /** JamesDSP with root and without. Both have an effect of their own, so Android can't tell that they are at work. */
@@ -42,9 +47,11 @@ enum class Conflict(val pkgs: Set<String>, @StringRes private val labelRes: Int)
  */
 object ReportedApps {
     private const val KEY_MAPPER = "remaps buttons"
+    private const val THOR_GUARD = "memory, clocks, sound"
 
     val packages: Map<String, String> = Conflict.entries.flatMap { c -> c.pkgs.map { it to c.label } }
         .groupBy({ it.first }, { it.second }).mapValues { (_, why) -> why.joinToString(", ") } + mapOf(
+        "com.thorguard.app" to THOR_GUARD,
         "io.github.sds100.keymapper" to KEY_MAPPER,
         "io.github.sds100.keymapper.debug" to KEY_MAPPER,
         "io.github.sds100.keymapper.ci" to KEY_MAPPER,

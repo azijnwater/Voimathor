@@ -32,7 +32,7 @@ import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.shown
 import fi.voima.thor.ui.components.FocusMarkPreview
-import fi.voima.thor.ui.screens.ScreensSection
+import fi.voima.thor.ui.screens.UltraBlackRow
 import fi.voima.thor.ui.screens.SystemScreen
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaTheme
@@ -59,7 +59,8 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w832dp-h900dp-land-xxhdpi")
 class UltraBlackRowTest {
-    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule(order = 0) val onAThor = fi.voima.thor.core.OnAThor()
+    @get:Rule(order = 1) val rule = createAndroidComposeRule<ComponentActivity>()
     private val ctx = ApplicationProvider.getApplicationContext<Context>()
 
     /** The driver's file. */
@@ -96,7 +97,7 @@ class UltraBlackRowTest {
     }
 
     private fun open() {
-        rule.setContent { VoimaTheme { Column { ScreensSection(runtime) } } }
+        rule.setContent { VoimaTheme { Column { UltraBlackRow(runtime) } } }
         settle()
     }
 
@@ -168,7 +169,7 @@ class UltraBlackRowTest {
         rule.setContent { VoimaTheme { Column(Modifier.verticalScroll(rememberScrollState())) { SystemScreen({}) } } }
         rule.waitForIdle()
         rule.onNodeWithText("Ultra Black").assertDoesNotExist()
-        rule.onNodeWithText("Screens").assertDoesNotExist()
+        rule.onNodeWithText("Color strength").assertExists()
         rule.onNodeWithText("This Thor").assertExists()
     }
 }
@@ -178,7 +179,8 @@ class UltraBlackRowTest {
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-369dpi")
 open class UltraBlackShotTest {
-    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule(order = 0) val onAThor = fi.voima.thor.core.OnAThor()
+    @get:Rule(order = 1) val rule = createAndroidComposeRule<ComponentActivity>()
     protected open val suffix = ""
 
     @Before fun theme() = ShotTheme.apply()

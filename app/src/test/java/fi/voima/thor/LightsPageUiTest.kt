@@ -17,6 +17,8 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
@@ -130,6 +132,71 @@ class LightsPageUiTest {
         key(Key.DirectionCenter)
         assertEquals(Rgb.parse("#FF5A00"), left())
         field().assertDoesNotExist()
+    }
+
+    private fun hex() = rule.onNodeWithContentDescription("Hex color")
+    private fun type(text: String) {
+        hex().performTextReplacement(text)
+        rule.waitForIdle()
+    }
+
+    @Test fun aTypedHexColourShowsOnTheStickAndStays() {
+        open("Left")
+        hex().requestFocus()
+        rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+        key(Key.DirectionCenter)
+        type("ff5a00")
+        assertEquals("six digits show at once", Rgb.parse("#FF5A00"), left())
+        key(Key.Enter)
+        hex().assertIsFocused()
+        rule.onNodeWithContentDescription("Now #FF5A00").assertExists()
+
+        key(Key.DirectionCenter)
+        type("#0F8")
+        assertEquals("three are also the start of six", Rgb.parse("#FF5A00"), left())
+        hex().performImeAction()
+        rule.waitForIdle()
+        assertEquals(Rgb.parse("#00FF88"), left())
+
+        rule.onNodeWithText("Keep").requestFocus()
+        key(Key.DirectionCenter)
+        assertEquals(Rgb.parse("#00FF88"), left())
+    }
+
+    @Test fun somethingThatIsNoColourNeverChangesTheLight() {
+        open("Left")
+        listOf("", "#12", "12345", "blue", "FFFF5A00").forEach {
+            hex().performClick()
+            rule.waitForIdle()
+            type(it)
+            assertEquals(it, LightsUiFakes.MINE.left, left())
+            key(Key.Enter)
+            assertEquals(it, LightsUiFakes.MINE.left, left())
+            rule.onNodeWithContentDescription("Now #00E6FF").assertExists()
+        }
+    }
+
+    @Test fun bEndsTheTypingFirstAndThenThePicker() {
+        open("Left")
+        hex().performClick()
+        rule.waitForIdle()
+        type("#FF5A00")
+        key(Key.ButtonB)
+        assertEquals(LightsUiFakes.MINE.left, left())
+        field().assertExists()
+        hex().assertIsFocused()
+        key(Key.ButtonB)
+        field().assertDoesNotExist()
+    }
+
+    @Test fun leavingTheTypingWithTheDpadKeepsTheColour() {
+        open("Left")
+        hex().performClick()
+        rule.waitForIdle()
+        type("F50")
+        key(Key.DirectionDown)
+        assertEquals(Rgb.parse("#FF5500"), left())
+        rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
     }
 
     @Test fun theBrightnessSliderStepsByFiveAndTheSticksFollow() {

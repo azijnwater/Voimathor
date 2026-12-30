@@ -3,7 +3,7 @@ package fi.voima.thor.panel.keyboard
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.app.KeyguardManager
-import android.app.LocaleManager
+import android.content.ClipboardManager
 import android.content.Context
 import android.database.ContentObserver
 import android.hardware.display.DisplayManager
@@ -41,10 +41,13 @@ import fi.voima.thor.ui.onFirstPicture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -54,18 +57,26 @@ import kotlinx.coroutines.launch
  * Closed, it holds no window, thread, virtual device or connection. The player's own input method is the selected one,
  * unless they chose ours for every text field and it can open right now.
  */
-class KeyboardHost(
+class KeyboardHost internal constructor(
     private val context: Context,
     private val runtime: PanelRuntime,
     private val isTouchLocked: () -> Boolean,
     private val panelShowing: () -> Boolean,
     /** The keyboard covers the bottom screen now, so a panel under it can go. */
     private val onOpened: () -> Unit,
+    private val inputMethods: InputMethodSwitch = InputMethodSwitch(context),
 ) {
+    constructor(
+        context: Context,
+        runtime: PanelRuntime,
+        isTouchLocked: () -> Boolean,
+        panelShowing: () -> Boolean,
+        onOpened: () -> Unit,
+    ) : this(context, runtime, isTouchLocked, panelShowing, onOpened, InputMethodSwitch(context))
+
     private val main = Handler(Looper.getMainLooper())
     private val io = ThreadPoolExecutor(1, 1, IDLE_THREAD_S, TimeUnit.SECONDS, LinkedBlockingQueue(), { Thread(it, "voima-keyboard") }, ThreadPoolExecutor.DiscardPolicy())
         .apply { allowCoreThreadTimeOut(true) }
-    private val inputMethods = InputMethodSwitch(context)
     private val startedAt = SystemClock.elapsedRealtime()
 
     private var view: KeyboardView? = null
@@ -118,6 +129,20 @@ class KeyboardHost(
 
     /** What [apply] last asked for. Another input method while this is true was picked by someone else. */
     @Volatile private var expectOurs = false
+
+    /**
+     * Bumped whenever anything may touch the input method selection, so an idle [apply] only caches the clean state if
+     * nothing newer started while it ran.
+     */
+    private val imeEpoch = AtomicInteger(0)
+
+    /** True only after an idle [apply] confirmed ours is neither selected nor enabled and nothing touched it since. */
+    @Volatile private var imeCleanlyInactive = false
+
+    private fun invalidateImeIdle() {
+        imeEpoch.incrementAndGet()
+        imeCleanlyInactive = false
+    }
 
     private var cursor = 0
     private var selecting = false
@@ -192,11 +217,13 @@ class KeyboardHost(
 
     private val typist: Typist = Typist(
         sink,
-        initialLayout = preferredTypingLayout(),
-        onLayoutChange = { runtime.prefs.typingLayout = it },
+        initialLayout = runtime.keyboardLayout.resolve(context),
+        onLayoutChange = { runtime.keyboardLayout = it },
     ) {
         shownKeys?.refresh()
         askForWords()
+    }.apply {
+        onEmojiUsed = { glyph -> shownKeys?.recordEmoji(glyph) }
     }
 
     private val touches = KeyTouches(
@@ -213,6 +240,9 @@ class KeyboardHost(
             override fun button(button: Int, down: Boolean) = send(KeyboardRecord.BUTTON, button, if (down) 1 else 0)
             override fun cursor(step: Int) {
                 KeyboardIme.current?.sendDownUpKeyEvents(if (step < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
+            }
+            override fun emojiGroup(group: EmojiGroup) {
+                shownKeys?.showEmojiGroup(group)
             }
         },
         object : KeyTimer {
@@ -236,8 +266,14 @@ class KeyboardHost(
 
     private val selectionObserver = object : ContentObserver(main) {
         override fun onChange(selfChange: Boolean) {
+            invalidateImeIdle()
             if (expectOurs) io.execute(::checkSelection)
         }
+    }
+
+    private var listeningClip = false
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (shownKeys != null) offerClipboard(fresh = true)
     }
 
     init {
@@ -266,13 +302,15 @@ class KeyboardHost(
     }
 
     private fun open(mode: KeyboardMode, player: Boolean): Boolean {
+        invalidateImeIdle()
         val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Thor.BOTTOM_DISPLAY) ?: return false
         lowKeys?.let(::onKeysGone)
         refreshTypingLayout()
         Words.recheck()
         val on = context.applicationContext.createDisplayContext(display)
         val wm = on.getSystemService(WindowManager::class.java) ?: return false
-        val v = KeyboardView(on, lookOf(on, runtime.uiState.value), typist, { touches }, pad)
+        val v = KeyboardView(on, lookOf(on, runtime.uiState.value), typist, { touches }, pad).apply {
+        }
         runtime.bridge.installWindowSessionProxy()
         liftTouchLock()
         val size = realSize(display, THOR_SIZE)
@@ -294,6 +332,7 @@ class KeyboardHost(
         returnTo = null
         if (choosing) main.postDelayed(chosen, CHOOSE_MS)
         onFieldChanged(KeyboardIme.current)
+        startClipboard()
         show(mode, animate = false)
         slideIn(v)
         PanelEvents.record("Keyboard", "opened ${if (player) "from the panel" else "for a text field"} as ${mode.name.lowercase()}")
@@ -305,20 +344,27 @@ class KeyboardHost(
 
     private fun lookOf(on: Context, state: ThorPanelUiState) = KeyboardLook(on, state.palette, state.style, state.font)
 
-    /** A new theme, style, font or language shows at once; the keys that are down stay down. */
+    /** A new theme, style, font, layout or language shows at once; the keys that are down stay down. */
     private fun followTheme(v: KeyboardView, onLook: (KeyboardLook) -> Unit = {}) {
         themeJob?.cancel()
         themeJob = runtime.scope.launch {
-            combine(runtime.uiState.distinctUntilChangedBy { Triple(it.palette, it.style, it.font) }, Words.language) { state, _ -> state }
+            combine(
+                runtime.uiState.distinctUntilChangedBy { Triple(it.palette, it.style, it.font) },
+                Words.language,
+            ) { state, _ -> state }
                 .drop(1)
-                .collect { v.look = lookOf(v.context, it).also(onLook) }
+                .collect { state ->
+                    v.look = lookOf(v.context, state).also(onLook)
+                }
         }
     }
 
     private fun connect(number: Int, giveFocus: Boolean) {
+        invalidateImeIdle()
         val conditions = conditions()
         val forFields = runtime.keyboardForTextFields
         io.execute {
+            invalidateImeIdle()
             // A tap on an app on the bottom screen took the keyboard focus from the game; keys would go there.
             if (giveFocus) runtime.bridge.focusTopScreen()
             val players = inputMethods.players()
@@ -339,7 +385,11 @@ class KeyboardHost(
                     }
                 }
             }
-            if (made != null) apply(KeyboardSelection.wantsOurs(true, forFields, conditions, false), keepOurs = true)
+            if (made != null) {
+                apply(KeyboardSelection.wantsOurs(true, forFields, conditions, false), keepOurs = true)
+                // Ours may only have become the selected IME just now, which is when Android allows reading the clipboard.
+                main.post { if (number == opening && isOpen) offerClipboard(fresh = false) }
+            }
         }
     }
 
@@ -360,6 +410,7 @@ class KeyboardHost(
         returnTo = null
         choosing = false
         main.removeCallbacks(chosen)
+        stopClipboard()
         typist.forget()
         suggester?.close()
         suggester = null
@@ -371,9 +422,11 @@ class KeyboardHost(
         ended?.send(KeyboardRecord.RELEASE_ALL)
         val forFields = runtime.keyboardForTextFields
         val wanted = wantsOurs()
+        invalidateImeIdle()
+        val epoch = if (!wanted && !forFields) imeEpoch.get() else -1
         io.execute {
             // Also without a link: it may still have been in the making, and then ours is selected already.
-            val restored = apply(wanted, keepOurs = forFields) || wanted
+            val restored = apply(wanted, keepOurs = forFields, idleEpoch = epoch) || wanted
             ended?.close(restored)
         }
         restoreTouchLock(panelOpens)
@@ -402,8 +455,14 @@ class KeyboardHost(
 
     // ---- What Android tells the input method ----
 
+    /** Android started our input method service, so idle reconciliation must verify selection state again. */
+    internal fun onImeStarted() {
+        invalidateImeIdle()
+    }
+
     /** Android wants a keyboard for a text field. False when ours can't take it, so the player's own must. */
     internal fun onKeyboardAsked(ime: KeyboardIme): Boolean {
+        invalidateImeIdle()
         main.removeCallbacks(closeSoon)
         if (ime.screen == Thor.BOTTOM_DISPLAY) {
             // The window over the whole screen would cover the very field it types into.
@@ -427,6 +486,7 @@ class KeyboardHost(
 
     /** Whether the keys can show for a field on the bottom screen. The window over the whole screen makes room for them. */
     internal fun takesBottomField(): Boolean {
+        invalidateImeIdle()
         if (!runtime.keyboardForTextFields || !conditions().ready) return false
         main.removeCallbacks(closeSoon)
         if (isOpen) close("closed: the text field is on the bottom screen", hideField = false)
@@ -437,14 +497,16 @@ class KeyboardHost(
         KeyboardView(ime, lookOf(ime, runtime.uiState.value), typist, { touches }, pad, low = true)
 
     internal fun onKeysShown(ime: KeyboardIme, v: KeyboardView) {
+        invalidateImeIdle()
         if (isOpen || lowKeys === v) return
         lowKeys = v
         Words.recheck()
         v.look = lookOf(ime, runtime.uiState.value).also(ime::colorRowBelow)
         followTheme(v, ime::colorRowBelow)
         onFieldChanged(ime)
+        startClipboard()
         v.refresh()
-        PanelEvents.record("Keyboard", "opened for a text field on the bottom screen")
+        PanelEvents.record("Keyboard", "opened for a text field on the bottom screen" + if (ime.isFullscreenMode) ", in full screen" else "")
     }
 
     internal fun onKeysGone(v: KeyboardView) {
@@ -454,6 +516,7 @@ class KeyboardHost(
         main.removeCallbacks(fieldGone)
         themeJob?.cancel()
         themeJob = null
+        stopClipboard()
         typist.forget()
         suggester?.close()
         suggester = null
@@ -461,6 +524,7 @@ class KeyboardHost(
 
     /** The player's own input method takes this field, and ours comes back when it is done. */
     private fun lend() {
+        invalidateImeIdle()
         expectOurs = false
         handedOver = true
         lentAt = SystemClock.uptimeMillis()
@@ -485,7 +549,8 @@ class KeyboardHost(
         }
     }
 
-    internal fun onFieldChanged(ime: KeyboardIme?) {
+    /** With [restarting] it is the same field, and the app set its text: some do that after each letter. */
+    internal fun onFieldChanged(ime: KeyboardIme?, restarting: Boolean = false) {
         if (shownKeys == null) return
         main.removeCallbacks(fieldGone)
         val info = ime?.currentInputEditorInfo?.takeIf { ime.currentInputStarted }
@@ -501,8 +566,29 @@ class KeyboardHost(
         expectedCursors.clear()
         textRequest++
         val before = if (field.secret) "" else info.getInitialTextBeforeCursor(TEXT_BEFORE, 0)?.toString().orEmpty()
-        if (field == typist.field && field.takesText && touches.active) typist.textBefore(before) else typist.start(field, before)
+        val after = if (field.secret) "" else info.getInitialTextAfterCursor(1, 0)?.toString().orEmpty()
+        if (field == typist.field && field.takesText && (restarting || touches.active)) typist.textBefore(before, after) else typist.start(field, before, after)
+        if (!restarting && field.takesText) offerClipboard(fresh = false)
         if (choosing && byPlayer) show(KeyboardLayouts.startMode(field.takesText, false, isGame(info.packageName)), animate = false)
+    }
+
+    private fun startClipboard() {
+        if (listeningClip) return
+        runCatching {
+            context.getSystemService(ClipboardManager::class.java)?.addPrimaryClipChangedListener(clipListener)
+            listeningClip = true
+        }
+    }
+
+    private fun stopClipboard() {
+        if (!listeningClip) return
+        listeningClip = false
+        runCatching { context.getSystemService(ClipboardManager::class.java)?.removePrimaryClipChangedListener(clipListener) }
+    }
+
+    private fun offerClipboard(fresh: Boolean) {
+        if (shownKeys == null || !typist.field.takesText) return
+        typist.offerPaste(ClipboardClip.read(KeyboardIme.current ?: context), fresh)
     }
 
     private val fieldGone = Runnable { typist.start(TextFieldInfo(), "") }
@@ -526,7 +612,8 @@ class KeyboardHost(
         // The app answers this one, and it may take its time.
         io.execute {
             val text = runCatching { connection.getTextBeforeCursor(TEXT_BEFORE, 0)?.toString() }.getOrNull() ?: return@execute
-            main.post { if (number == textRequest && shownKeys != null) typist.textBefore(text) }
+            val after = runCatching { connection.getTextAfterCursor(1, 0)?.toString() }.getOrNull().orEmpty()
+            main.post { if (number == textRequest && shownKeys != null) typist.textBefore(text, after) }
         }
     }
 
@@ -539,13 +626,7 @@ class KeyboardHost(
         if (expectedCursors.size > EXPECTED_LIMIT) expectedCursors.removeFirst()
     }
 
-    private fun preferredTypingLayout(): TypingLayout {
-        runtime.prefs.typingLayout?.let { return it }
-        val locales = context.getSystemService(LocaleManager::class.java)?.systemLocales ?: return TypingLayout.ENGLISH
-        return TypingLayout.fromSystemLocales(List(locales.size()) { locales[it] })
-    }
-
-    internal fun refreshTypingLayout() = typist.useLayout(preferredTypingLayout())
+    internal fun refreshTypingLayout() = typist.useLayout(runtime.keyboardLayout.resolve(context))
 
     private fun askForWords() {
         if (shownKeys?.mode != KeyboardMode.TYPE || !typist.field.suggest) return
@@ -554,7 +635,7 @@ class KeyboardHost(
             it.close()
             suggester = null
         }
-        val word = typist.word
+        val word = if (typist.insideWord) "" else typist.word
         if (word.isEmpty() && suggester == null) return
         val s = suggester ?: Suggester(context, layout) { w, words ->
             if (shownKeys != null && typist.typingLayout == layout) typist.suggest(w, words)
@@ -579,16 +660,23 @@ class KeyboardHost(
         )
     }
 
-    private fun wantsOurs() = KeyboardSelection.wantsOurs(isOpen, runtime.keyboardForTextFields, conditions(), handedOver)
+    private fun wantsOurs(): Boolean =
+        isOpen || (runtime.keyboardForTextFields && !handedOver && KeyboardSelection.wantsOurs(false, true, conditions(), false))
 
     /** Call after anything in [conditions] or the setting changed. */
     fun reconcile() {
-        val wanted = wantsOurs()
         val keep = runtime.keyboardForTextFields
         val open = isOpen
+        if (!open && !keep && !expectOurs && imeCleanlyInactive) return
+        val wanted = if (open) true else if (!keep || handedOver) false else KeyboardSelection.wantsOurs(false, true, conditions(), false)
+        val epoch = if (!wanted && !keep && !open) imeEpoch.get() else {
+            invalidateImeIdle()
+            -1
+        }
         io.execute {
+            if (!wanted && !keep && !expectOurs && imeCleanlyInactive && imeEpoch.get() == epoch) return@execute
             // The player is typing with their own. Taking the field from it now would close it under their fingers.
-            if (wanted && !open && inputMethods.selected() != inputMethods.ours && keyboardShowing()) main.post(::lend) else apply(wanted, keep)
+            if (wanted && !open && inputMethods.selected() != inputMethods.ours && keyboardShowing()) main.post(::lend) else apply(wanted, keep, idleEpoch = epoch)
         }
     }
 
@@ -597,9 +685,17 @@ class KeyboardHost(
         runtime.bridge.runShellCommand("dumpsys input_method | grep -c mInputShown=true").getOrNull()?.trim().let { it != null && it != "0" }
 
     /** True when the player's own input method is the selected one afterwards. */
-    private fun apply(ours: Boolean, keepOurs: Boolean): Boolean {
+    private fun apply(ours: Boolean, keepOurs: Boolean, idleEpoch: Int = -1): Boolean {
         expectOurs = false
-        if (!ours) return inputMethods.usePlayers(keepOurs)
+        if (!ours) {
+            if (keepOurs || idleEpoch < 0) invalidateImeIdle()
+            val restored = inputMethods.usePlayers(keepOurs)
+            if (!keepOurs && idleEpoch >= 0 && inputMethods.cleanlyInactive && imeEpoch.get() == idleEpoch && !expectOurs) {
+                imeCleanlyInactive = true
+            }
+            return restored
+        }
+        invalidateImeIdle()
         expectOurs = inputMethods.useOurs()
         return !expectOurs
     }
@@ -607,6 +703,7 @@ class KeyboardHost(
     /** The screen goes dark or the Thor shuts down with ours selected: the next text field may be the lock screen's. */
     fun beforeShutdown() {
         close("closed: shutting down", animate = false)
+        invalidateImeIdle()
         expectOurs = false
         inputMethods.usePlayers(keepOurs = true)
     }
@@ -743,10 +840,12 @@ class KeyboardHost(
     fun destroy() {
         close("closed: the panel service stopped", animate = false)
         lowKeys?.let(::onKeysGone)
+        stopClipboard()
         finishLeaving()
         main.removeCallbacks(checkLentField)
         context.contentResolver.unregisterContentObserver(selectionObserver)
         if (current === this) current = null
+        invalidateImeIdle()
         // Without this service ours can't open.
         io.execute { apply(ours = false, keepOurs = false) }
         io.shutdown()
@@ -766,7 +865,7 @@ class KeyboardHost(
         private const val LONG_FIELD_MS = 60_000L
         private const val LONG_FIELD_CHECK_MS = 5_000L
         private const val SETTLE_MS = 10_000L
-        private const val TEXT_BEFORE = 80
+        private const val TEXT_BEFORE = Typist.KEEP
         private const val EXPECTED_LIMIT = 64
 
         /** The panel service's own; null while it doesn't run. */

@@ -335,6 +335,10 @@ class SetupWizardUiTest {
         key(Key.ButtonStart) // Language -> Welcome
         rule.onAllNodesWithText("Let's go").onFirst().assertIsFocused()
         key(Key.DirectionUp)
+        // Entering the App theme choices lands on the picked option; Right walks to Dark.
+        rule.onAllNodesWithText("Follow system").onFirst().assertIsFocused()
+        key(Key.DirectionRight)
+        key(Key.DirectionRight)
         rule.onAllNodesWithText("Dark").onFirst().assertIsFocused()
         key(Key.DirectionCenter)
         assertEquals(AppTheme.DARK, VoimaCore.get(ctx).settings.value.appTheme)
@@ -381,13 +385,15 @@ class SetupWizardUiTest {
     @Test fun controllerCanOptOutOfDeepDozeAndOptIntoPausing() {
         show(initialStep = Step.SLEEP)
         downToTheFooter()
+        // Coming back up from the footer returns to the left column where focus left; Right enters the right column.
         key(Key.DirectionUp)
-        rule.onAllNodesWithText("Pause the game").onFirst().assertIsFocused()
-        key(Key.DirectionCenter)
-        key(Key.DirectionUp)
-        rule.onAllNodesWithText("Keep apps from waking it").onFirst().assertIsFocused()
+        rule.onAllNodesWithText("Turn off location").onFirst().assertIsFocused()
+        key(Key.DirectionRight)
+        downTo("Keep apps from waking it")
         key(Key.DirectionCenter)
         key(Key.DirectionDown)
+        rule.onAllNodesWithText("Pause the game").onFirst().assertIsFocused()
+        key(Key.DirectionCenter)
         key(Key.DirectionDown)
         rule.onAllNodesWithText("Turn on sleep").onFirst().assertIsFocused()
         key(Key.DirectionCenter)
@@ -765,12 +771,14 @@ class SetupWizardUiTest {
     @Test fun controllerReachesBothPermissionColumnsAndTheTileEditor() {
         show(dualScreenOverride = true, initialStep = Step.ACCESS)
         key(Key.DirectionUp)
-        rule.onAllNodesWithText("Modify system settings").onFirst().assertIsFocused()
-        repeat(3) { key(Key.DirectionUp) }
-        rule.onAllNodesWithText("Notifications").onFirst().assertIsFocused()
-        key(Key.DirectionLeft)
         rule.onAllNodesWithText("Root access").onFirst().assertIsFocused()
         key(Key.DirectionDown)
+        rule.onAllNodesWithText("Display over other apps").onFirst().assertIsFocused()
+        key(Key.DirectionRight)
+        rule.onAllNodesWithText("Notifications").onFirst().assertIsFocused()
+        downTo("Modify system settings")
+        key(Key.DirectionLeft)
+        // Returning to the left column restores the row that was focused there.
         rule.onAllNodesWithText("Display over other apps").onFirst().assertIsFocused()
         key(Key.ButtonB)
         repeat(order.indexOf("Your panel") - order.indexOf("Welcome to Voimathor")) { key(Key.ButtonStart) }
@@ -1152,7 +1160,7 @@ class SetupWizardUiTest {
         // What the panel's menus do.
         power.setMode(PowerMode.MAX)
         power.setFanSlider(65)
-        rule.waitUntil(5_000) { settle(); shows("Max") && shows("Your own speed") }
+        rule.waitUntil(5_000) { settle(); shows("Max") && shows("Custom") }
         key(Key.ButtonY)
         rule.waitUntil(5_000) { power.state.value.settings.let { it.mode == PowerMode.AUTO && it.fanMode == null && it.fanSlider == slider } }
         assertEquals(emptySet<String>(), runtime.setupCompanion.value.pointAt)

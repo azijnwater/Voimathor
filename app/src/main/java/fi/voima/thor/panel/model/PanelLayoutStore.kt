@@ -1,5 +1,6 @@
 package fi.voima.thor.panel.model
 
+import fi.voima.thor.core.Thor
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.UserManager
@@ -33,8 +34,9 @@ class PanelLayoutStore(
 
     /** Replaces the persisted layout and emits the new value. */
     fun set(next: PanelLayout) {
-        writeTo(prefs, next)
-        _layout.value = next
+        val shown = next.without(Thor.profile.missingParts)
+        writeTo(prefs, shown)
+        _layout.value = shown
     }
 
     /** Atomically transforms the current layout, persists it, and emits the updated value. */
@@ -51,7 +53,7 @@ class PanelLayoutStore(
         runCatching {
             app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         }
-        val defaults = PanelLayout()
+        val defaults = PanelLayout().without(Thor.profile.missingParts)
         _layout.value = defaults
         return defaults
     }
@@ -127,7 +129,7 @@ class PanelLayoutStore(
                 startPage = StartPage.fromName(prefs.getString(KEY_START_PAGE, defaults.startPage.name)),
                 pages = PanelGrid.decode(prefs.getString(KEY_PAGES, null)),
                 hidden = TileOrder.parseCsv(prefs.getString(KEY_HIDDEN, null)).toSet(),
-            )
+            ).without(Thor.profile.missingParts)
         }
 
         fun writeTo(prefs: SharedPreferences, layout: PanelLayout) {

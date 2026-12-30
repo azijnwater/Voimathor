@@ -14,7 +14,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /** The shared hardware values as read now; null is absent or unreadable. */
-data class Hardware(val sticks: String? = null, val colour: String? = null, val brightness: String? = null) {
+data class Hardware(val sticks: String? = null, val colour: String? = null, val brightness: String? = null,
+    /** Only the bottom screen is in use. */
+    val bottomOnly: Boolean = false,
+) {
     /** The sticks are off only when the switch key reads `0,0`. */
     val sticksOn: Boolean get() = sticks?.filterNot { it.isWhitespace() } != STICKS_OFF
 
@@ -50,10 +53,11 @@ interface LightsHelper {
     /** A helper is connected, whichever owner holds it. It takes writes from lights only between [start] and [stop]. */
     fun connected(): Boolean
     fun look(look: Look, startMs: Long, beat: Boolean): Result<Unit>
-    fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?): Result<Unit>
+    fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?, bottomOnly: Boolean): Result<Unit>
     fun stopPlaying(): Result<Unit>
     fun put(key: String, value: String?): Result<Unit>
     fun ledger(ledger: LightsLedger): Result<Unit>
+    fun preview(pair: StickPair?): Result<Unit> = Result.success(Unit)
 }
 
 /** A `Settings.System` write through `RootClient`, for when no helper runs. A null value deletes the key. */
@@ -165,7 +169,7 @@ class LightsCore(
      * helper reads the temperature, and it stops when the picture does. Null: none seen yet.
      */
     private var heatShown: StickPair? = null
-    private data class SentInputs(val battery: Int, val charging: Boolean, val brightness: String?, val sticks: String?)
+    private data class SentInputs(val battery: Int, val charging: Boolean, val brightness: String?, val sticks: String?, val bottomOnly: Boolean)
     private var sentInputs: SentInputs? = null
     private var sentLedger: LightsLedger? = null
     private var watchingColour = false
@@ -219,6 +223,18 @@ class LightsCore(
     fun setRight(rgb: Rgb) = stored { store.setRight(rgb) }
     fun setSpeed(speed: Speed) = stored { store.setSpeed(speed) }
     fun setWhileCharging(rule: ChargingRule) = stored { store.setWhileCharging(rule) }
+    fun setScreenCustom(custom: Boolean) = stored { store.setScreenCustom(custom) }
+    fun setScreenSpots(left: ScreenSpot, right: ScreenSpot) = stored { store.setScreenSpots(left, right) }
+
+    /** Live preview colours for the Custom spot picker; ignored when Manage lights or Sticks is off. */
+    fun setScreenPreview(pair: StickPair?) = loop.post {
+        val active = pair != null && supported && runnable && store.value.manage && hardware.sticksOn && screenOn && helperStatus is HelperStatus.Up
+        if (active) {
+            helper.preview(pair)
+        } else if (helper.connected()) {
+            helper.preview(null)
+        }
+    }
     fun setInGame(rule: InGameLights) {
         store.setInGame(rule)
         loop.post {
@@ -400,6 +416,7 @@ class LightsCore(
         cancelFlash?.invoke()
         flashing = true
         play(force = true)
+        publish()
         cancelFlash = loop.schedule(REPLAY_FLASH_MS) {
             cancelFlash = null
             flashing = false
@@ -533,9 +550,9 @@ class LightsCore(
             StickPair.parse(hardware.colour)?.let { heatShown = it }
         }
         sendLedger()
-        val inputs = SentInputs(battery, charging, hardware.brightness, hardware.sticks)
+        val inputs = SentInputs(battery, charging, hardware.brightness, hardware.sticks, hardware.bottomOnly)
         if (sentInputs != inputs) {
-            if (helper.inputs(battery, charging, hardware.brightness, hardware.sticks).isSuccess) sentInputs = inputs
+            if (helper.inputs(battery, charging, hardware.brightness, hardware.sticks, hardware.bottomOnly).isSuccess) sentInputs = inputs
         }
         val e = inEffect
         // Screen off: a moving look stops on its frame, so nothing ticks; a still one stays as written.
@@ -568,6 +585,8 @@ class LightsCore(
                     // Its colour at full: the breathing starts at its darkest.
                     Effect.BATTERY -> StickPair.both(Scales.battery(battery))
                     Effect.TEMPERATURE -> heatShown ?: StickPair.both(Scales.BLUE)
+                    // It is there for games, so pausing it means a light that stands still.
+                    Effect.SCREEN -> ScreenColours.PROTECTED
                     Effect.CYCLE -> Effects.frame(e.look, Inputs(battery, charging, Heat.steady(0.0)), 0L)
                 }
                 targetLook = Look.staticOf(frozenPair)
@@ -583,7 +602,7 @@ class LightsCore(
         val next = Sent(targetLook, targetBeat, startMs)
         if (force || next != before) {
             helper.look(next.look, next.startMs, next.beat)
-                .onSuccess { sent = next; problem = null }
+                .onSuccess { sent = next; solved(null) }
                 .onFailure { problem(str(R.string.could_not_send_the_look, it.message)) }
         }
         watchColour(!flashing && fixedColour() != null)
@@ -598,7 +617,7 @@ class LightsCore(
             Effect.STATIC -> e.look.colours.keyValue
             Effect.BATTERY -> if (Effects.animated(e.look, inputs, 0)) null else Effects.frame(e.look, inputs, 0).keyValue
             // Breathe and Cycle move; Temperature's colour is read in the helper, which writes it again itself.
-            Effect.BREATHE, Effect.CYCLE, Effect.TEMPERATURE -> null
+            Effect.BREATHE, Effect.CYCLE, Effect.TEMPERATURE, Effect.SCREEN -> null
         }
     }
 
@@ -611,7 +630,10 @@ class LightsCore(
         cancelRewrite?.invoke()
         cancelRewrite = loop.schedule(REWRITE_MS) {
             cancelRewrite = null
-            if (fixedColour() != null && helperStatus is HelperStatus.Up) play(force = true)
+            if (fixedColour() != null && helperStatus is HelperStatus.Up) {
+                play(force = true)
+                publish()
+            }
         }
     }
 
@@ -641,6 +663,8 @@ class LightsCore(
         val key = hardware.colour
         when {
             sameColour(key, l.colourBefore) -> store.editLedger { it.clearColour() }
+            // After a reset the chosen look isn't the one that was on the sticks.
+            l.colourLeft != null && sameColour(key, l.colourLeft) -> handBack()
             !mayHaveLeft(store.value.look, key) -> store.editLedger { it.clearColour() }
             else -> handBack()
         }
@@ -657,7 +681,7 @@ class LightsCore(
         return when (look.effect) {
             Effect.STATIC -> shown == look.colours || look.whileCharging == ChargingRule.BEAT && battery
             Effect.BATTERY -> battery
-            Effect.BREATHE, Effect.CYCLE, Effect.TEMPERATURE -> true
+            Effect.BREATHE, Effect.CYCLE, Effect.TEMPERATURE, Effect.SCREEN -> true
         }
     }
 
@@ -682,6 +706,7 @@ class LightsCore(
     private fun screen(on: Boolean) {
         if (on == screenOn) return
         screenOn = on
+        if (!on && helper.connected()) helper.preview(null)
         if (!on && flashing) {
             cancelFlash?.invoke()
             cancelFlash = null
@@ -699,6 +724,8 @@ class LightsCore(
         cancelFlash = null
         flashing = false
         if (helper.connected()) helper.stopPlaying()
+        // After a reset the chosen look isn't the one that played.
+        val played = sent?.look ?: store.value.look
         sent = null
         watchColour(false)
         val l = store.ledger
@@ -707,6 +734,9 @@ class LightsCore(
             store.editLedger { it.clearColour() }
             sendLedger()
         } else {
+            val left = device.read().colour
+            // A colour the look never has was picked meanwhile and isn't ours. A note from an earlier try stays.
+            if (mayHaveLeft(played, left)) store.editLedger { it.copy(colourLeft = left) }
             problem(str(R.string.could_not_put_back_the_thors_colours), LightSettings.KEY_COLOR)
         }
         if (holding) {

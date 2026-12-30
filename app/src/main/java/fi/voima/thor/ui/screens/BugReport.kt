@@ -2,6 +2,7 @@ package fi.voima.thor.ui.screens
 
 import android.app.ActivityManager
 import android.app.NotificationManager
+import android.app.usage.StorageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -12,9 +13,12 @@ import android.os.Build
 import android.os.Debug
 import android.os.Environment
 import android.os.PowerManager
+import android.os.Process
 import android.os.StatFs
 import android.os.SystemClock
+import android.os.storage.StorageManager
 import android.provider.Settings
+import java.io.File
 import fi.voima.thor.BuildConfig
 import fi.voima.thor.core.ShortcutAction
 import fi.voima.thor.core.Crash
@@ -25,6 +29,7 @@ import fi.voima.thor.core.ReportScrub
 import fi.voima.thor.core.ReportedApps
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.priv.Privileges
+import fi.voima.thor.core.settings.VoimaSettings
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.controls.AndroidThorPlatformGateway
 import fi.voima.thor.panel.controls.DisplayBrightnessInfo
@@ -33,10 +38,14 @@ import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.recents.RecentsLog
 import fi.voima.thor.replay.Replay
 import fi.voima.thor.replay.ReplayPrefs
 import fi.voima.thor.replay.ReplayState
 import fi.voima.thor.sleep.VoimaSleep
+import fi.voima.thor.sound.VoimaEqualizer
+import fi.voima.thor.sound.VoimaSpeakers
+import fi.voima.thor.sound.equalizerCurve
 import fi.voima.thor.ui.assistant.PanelStatus
 import fi.voima.thor.ui.assistant.opensOn
 import fi.voima.thor.update.UpdateState
@@ -60,7 +69,7 @@ internal object BugReport {
         return text(
             about = listOf(
                 "App version" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                "Build type" to BuildConfig.BUILD_TYPE,
+                "Build type" to if (BuildConfig.DEBUG) "debug" else "release",
                 "Model" to "${Build.MANUFACTURER} ${Build.MODEL}",
                 "SoC" to "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}",
                 "Android" to "${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
@@ -73,13 +82,15 @@ internal object BugReport {
                 "Setup" to section { setupText(readSetup(context)) },
                 "Health" to section { healthText(readHealth(context)) },
                 "Panel connection" to section { panelText(PanelStatus.read(runtime.getOrThrow())) },
+                "Recent apps" to section { RecentsLog.text() },
                 "Panel settings" to section { panelSettingsText(readPanelSettings(runtime.getOrThrow())) },
                 "Display" to section { displayText(readDisplay(runtime.getOrThrow(), gateway.getOrThrow())) },
                 "Sound" to section { soundText(readSound(context, runtime.getOrThrow(), gateway.getOrThrow())) },
+                "Speakers and equalizer" to section { effectsText(context, gateway.getOrThrow()) },
                 "Replay" to section { replayText(readReplay(context)) },
                 "Power" to section { VoimaPower.diagnosticsText(context, nameOnlySavedGames = true) },
                 "Sleep" to section { VoimaSleep.diagnostics(context, logLimit = SLEEP_LOG_GROUPS, nameOnlyPickedApps = true) },
-                "Lights" to section { VoimaLights.diagnosticsText(context) },
+                "Lights" to section { VoimaLights.diagnosticsText(context, hidePresetNames = true) },
                 LOG_TITLE to section { logText(OwnLog.read()) },
             ),
         )
@@ -195,6 +206,14 @@ internal object BugReport {
         is UpdateState.Failed -> "failed: ${state.problem.title}" + (state.detail?.let { " (${ReportScrub.scrub(it).take(200)})" } ?: "")
     }
 
+    data class AppStorageReport(
+        val androidAppBytes: Long?,
+        val androidDataBytes: Long?,
+        val androidCacheBytes: Long?,
+        /** Fixed Voimathor folder labels to total bytes; never includes user or file names. */
+        val folders: List<Pair<String, Long>>,
+    )
+
     data class HealthReport(
         val ramAvailBytes: Long,
         val ramTotalBytes: Long,
@@ -203,32 +222,57 @@ internal object BugReport {
         val appPssKb: Int?,
         val storageFreeBytes: Long,
         val storageTotalBytes: Long,
+        val appStorage: AppStorageReport? = null,
         /** `PowerManager.currentThermalStatus`. */
         val thermalStatus: Int?,
         val batteryPercent: Int?,
         val batteryTenthsC: Int?,
     )
 
-    fun healthText(h: HealthReport): String = rows(
-        "RAM" to "${size(h.ramAvailBytes)} free of ${size(h.ramTotalBytes)}${if (h.lowMemory) ", low" else ""}",
-        "Voimathor memory" to (h.appPssKb?.let { "${it / 1024} MB (app process; helpers not included)" } ?: "unknown"),
-        "Storage" to "${size(h.storageFreeBytes)} free of ${size(h.storageTotalBytes)}",
-        "Thermal status" to when (h.thermalStatus) {
-            null -> "unknown"
-            PowerManager.THERMAL_STATUS_NONE -> "none (0)"
-            PowerManager.THERMAL_STATUS_LIGHT -> "light (1)"
-            PowerManager.THERMAL_STATUS_MODERATE -> "moderate (2)"
-            PowerManager.THERMAL_STATUS_SEVERE -> "severe (3)"
-            PowerManager.THERMAL_STATUS_CRITICAL -> "critical (4)"
-            PowerManager.THERMAL_STATUS_EMERGENCY -> "emergency (5)"
-            PowerManager.THERMAL_STATUS_SHUTDOWN -> "shutdown (6)"
-            else -> "unknown (${h.thermalStatus})"
-        },
-        "Battery" to listOfNotNull(
-            h.batteryPercent?.let { "$it %" },
-            h.batteryTenthsC?.let { "%.1f °C".format(Locale.US, it / 10f) },
-        ).joinToString(", ").ifEmpty { "unknown" },
-    )
+    fun healthText(h: HealthReport): String = buildString {
+        append(
+            rows(
+                "RAM" to "${size(h.ramAvailBytes)} free of ${size(h.ramTotalBytes)}${if (h.lowMemory) ", low" else ""}",
+                "Voimathor memory" to (h.appPssKb?.let { "${it / 1024} MB (app process; helpers not included)" } ?: "unknown"),
+                "Storage" to "${size(h.storageFreeBytes)} free of ${size(h.storageTotalBytes)}",
+            ),
+        )
+        h.appStorage?.let { s ->
+            val androidCounts = if (s.androidDataBytes != null) {
+                "app ${sizeCompact(s.androidAppBytes ?: 0)}, data ${sizeCompact(s.androidDataBytes)}, cache ${sizeCompact(s.androidCacheBytes ?: 0)}"
+            } else {
+                "unavailable"
+            }
+            val total = s.folders.sumOf { it.second }
+            val parts = s.folders.filter { it.second > 0 }.joinToString(", ") { (name, bytes) -> "$name ${sizeCompact(bytes)}" }
+            val ownFolders = if (parts.isEmpty()) sizeCompact(total) else "${sizeCompact(total)} ($parts)"
+            append(
+                rows(
+                    "App storage (Android)" to androidCounts,
+                    "App folders" to ownFolders,
+                ),
+            )
+        }
+        append(
+            rows(
+                "Thermal status" to when (h.thermalStatus) {
+                    null -> "unknown"
+                    PowerManager.THERMAL_STATUS_NONE -> "none (0)"
+                    PowerManager.THERMAL_STATUS_LIGHT -> "light (1)"
+                    PowerManager.THERMAL_STATUS_MODERATE -> "moderate (2)"
+                    PowerManager.THERMAL_STATUS_SEVERE -> "severe (3)"
+                    PowerManager.THERMAL_STATUS_CRITICAL -> "critical (4)"
+                    PowerManager.THERMAL_STATUS_EMERGENCY -> "emergency (5)"
+                    PowerManager.THERMAL_STATUS_SHUTDOWN -> "shutdown (6)"
+                    else -> "unknown (${h.thermalStatus})"
+                },
+                "Battery" to listOfNotNull(
+                    h.batteryPercent?.let { "$it %" },
+                    h.batteryTenthsC?.let { "%.1f °C".format(Locale.US, it / 10f) },
+                ).joinToString(", ").ifEmpty { "unknown" },
+            ),
+        )
+    }
 
     fun panelText(s: PanelStatus): String = buildString {
         append("Panel helper: ").append(if (s.helperConnected) "connected" else "disconnected").append('\n')
@@ -239,6 +283,11 @@ internal object BugReport {
             else -> "active"
         }
         append("Stock assistant: ").append(stock).append('\n')
+        s.stockReturns?.let { r ->
+            append("Stock assistant came back: ")
+            if (r.count == 0) append("never") else append("${r.count} times, last ${r.secondsAgo / 60} min ago, ${r.last?.text ?: "unknown how"}")
+            append(" (since the panel helper started)\n")
+        }
     }
 
     data class PanelSettingsReport(
@@ -416,6 +465,18 @@ internal object BugReport {
         )
     }
 
+    /** With AYN's own choice, and what the engine had each time it was read back. */
+    private fun effectsText(context: Context, gateway: AndroidThorPlatformGateway): String {
+        val settings = VoimaSettings.get(context).value
+        fun ayn(key: String) = gateway.intSettingOrNull(SettingsNamespace.SYSTEM, key)?.toString() ?: "not set"
+        return rows(
+            "Better speakers" to "${onOff(settings.betterSpeakers)} (${VoimaSpeakers.state.value})",
+            "Equalizer" to "${settings.equalizer ?: "off"} (${VoimaEqualizer.state.value})",
+            "Curve" to (settings.equalizerCurve?.joinToString(" ") ?: "none"),
+            "AYN's equalizer" to "enable ${ayn("my_equalizer_enable")}, preset ${ayn("my_equalizer_presets")}",
+        ) + VoimaEqualizer.report() + "\n"
+    }
+
     private fun readSetup(context: Context): SetupReport {
         val pm = context.packageManager
         val updater = runCatching { Updater.get(context) }.getOrNull()
@@ -458,6 +519,7 @@ internal object BugReport {
             appPssKb = runCatching { Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }.totalPss }.getOrNull(),
             storageFreeBytes = stat.availableBytes,
             storageTotalBytes = stat.totalBytes,
+            appStorage = readAppStorage(context),
             thermalStatus = runCatching { context.getSystemService(PowerManager::class.java)?.currentThermalStatus }.getOrNull(),
             batteryPercent = if (level >= 0 && scale > 0) level * 100 / scale else null,
             batteryTenthsC = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)?.takeIf { it != Int.MIN_VALUE },
@@ -481,7 +543,56 @@ internal object BugReport {
             .joinToString(" ")
     }
 
+    internal fun readAppStorage(context: Context): AppStorageReport {
+        val stats = runCatching {
+            context.getSystemService(StorageStatsManager::class.java)
+                ?.queryStatsForPackage(StorageManager.UUID_DEFAULT, context.packageName, Process.myUserHandle())
+        }.getOrNull()
+        val deCtx = runCatching { context.createDeviceProtectedStorageContext() }.getOrNull()
+        val folders = listOf(
+            "files" to folderBytes(context.filesDir),
+            "no_backup" to folderBytes(context.noBackupFilesDir),
+            "shared_prefs" to folderBytes(context.dataDir?.let { File(it, "shared_prefs") }),
+            "databases" to folderBytes(context.dataDir?.let { File(it, "databases") }),
+            "cache" to folderBytes(context.cacheDir),
+            "code_cache" to folderBytes(context.codeCacheDir),
+            "de_files" to folderBytes(deCtx?.filesDir),
+            "de_shared_prefs" to folderBytes(deCtx?.dataDir?.let { File(it, "shared_prefs") }),
+            "external_files" to folderBytes(runCatching { context.getExternalFilesDir(null) }.getOrNull()),
+            "external_cache" to folderBytes(runCatching { context.externalCacheDir }.getOrNull()),
+        )
+        return AppStorageReport(
+            androidAppBytes = stats?.appBytes,
+            androidDataBytes = stats?.dataBytes,
+            androidCacheBytes = stats?.cacheBytes,
+            folders = folders,
+        )
+    }
+
+    internal fun folderBytes(root: File?): Long {
+        if (root == null || !root.exists()) return 0L
+        var total = 0L
+        val stack = ArrayDeque<File>()
+        stack.addLast(root)
+        while (stack.isNotEmpty()) {
+            val f = stack.removeLast()
+            if (f.isFile) {
+                total += f.length()
+            } else if (f.isDirectory) {
+                f.listFiles()?.forEach { child -> stack.addLast(child) }
+            }
+        }
+        return total
+    }
+
     private fun size(bytes: Long): String = "%.1f GB".format(Locale.US, bytes / 1_073_741_824.0)
+
+    internal fun sizeCompact(bytes: Long): String = when {
+        bytes >= 1_073_741_824L -> "%.2f GB".format(Locale.US, bytes / 1_073_741_824.0)
+        bytes >= 1_048_576L -> "%.2f MB".format(Locale.US, bytes / 1_048_576.0)
+        bytes >= 1_024L -> "%.1f KB".format(Locale.US, bytes / 1_024.0)
+        else -> "$bytes B"
+    }
 
     private fun readReplay(context: Context): ReplayReport {
         val replay = Replay.get(context)

@@ -59,6 +59,10 @@ class PanelRuntimeLongPressTest {
             resolveLongPressAction(PanelTile.TRIGGER_MODE),
         )
         assertEquals(
+            LongPressAction.Dialog(PanelDialog.Minimize),
+            resolveLongPressAction(PanelTile.MINIMIZE),
+        )
+        assertEquals(
             LongPressAction.Dialog(PanelDialog.Screenshot),
             resolveLongPressAction(PanelTile.SCREENSHOT),
         )

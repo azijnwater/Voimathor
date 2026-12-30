@@ -2,8 +2,8 @@
 
 ## Voimathor
 
-Voimathor's own code is free software under the GNU General Public License, version 3. The full text is in
-[LICENSE](LICENSE).
+Voimathor's own code is free software under the GNU General Public License, version 2. The full text is in
+[LICENSE](LICENSE). Earlier versions up to 1.5.2 stay under the GNU General Public License, version 3.
 
 The bottom panel uses code from Better Dual Screen Assistant with [stormpanda](https://github.com/stormpanda)'s permission.
 It is shared here under the GPL with stormpanda's permission too, so please keep the credit when you reuse it.
@@ -44,8 +44,14 @@ The games and their artwork belong to their respective owners and are outside th
 Voimathor started as a personal app that combined the code of
 [Better Dual Screen Assistant](https://github.com/stormpanda/better-dual-screen-assistant) by [stormpanda](https://github.com/stormpanda),
 [PULSE](https://github.com/keiretrogaming/pulse) by [keiretrogaming](https://github.com/keiretrogaming) and
-[SleepManager](https://github.com/Baggio94/SleepManager) by [Baggio94](https://github.com/Baggio94), and it uses code from all three.
-PULSE is a fork of [ClusterTune](https://github.com/AurelioB/ClusterTune) by [AurelioB](https://github.com/AurelioB), so Voimathor builds on their work too.
-Much of it has been rewritten since, but the rewrite was based on their code. stormpanda has given permission to use the
-code from Better Dual Screen Assistant. An earlier version of this file said Voimathor contained none of their code. That
-was wrong.
+[SleepManager](https://github.com/Baggio94/SleepManager) by [Baggio94](https://github.com/Baggio94).
+PULSE is a fork of [ClusterTune](https://github.com/AurelioB/ClusterTune) by [AurelioB](https://github.com/AurelioB),
+whose `PServer` root-command approach comes from [O2P Tweaks](https://github.com/FeralAI/o2ptweaks.app) by
+[FeralAI](https://github.com/FeralAI) (originally from [jdsp4rp5](https://github.com/kokoko3k/jdsp4rp5.app) by
+[kokoko3k](https://github.com/kokoko3k)), so Voimathor builds on their work too.
+
+Voimathor still uses code from Better Dual Screen Assistant and PULSE. Much of it has been rewritten since, but the
+rewrite was based on their code. stormpanda has given permission to use the code from Better Dual Screen Assistant.
+Sleep was rewritten without SleepManager's code; SleepManager by Baggio94 was the origin of sleep in earlier versions
+up to 1.5.2, which stay under GPL 3.0. An earlier version of this file said Voimathor contained none of their code.
+That was wrong.

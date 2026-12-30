@@ -28,6 +28,8 @@ val THORS_OWN: String get() = str(R.string.thors_own)
  */
 interface PowerPanelDelegate {
     val performanceOptions: List<PerformanceOption>
+    /** Live updates of [performanceOptions] when custom limits or saved profiles change. */
+    val performanceOptionsFlow: StateFlow<List<PerformanceOption>> get() = MutableStateFlow(performanceOptions)
     val performanceMode: StateFlow<Int>
     val fanMode: StateFlow<Int>
     val fanSpeed: StateFlow<Int>
@@ -35,12 +37,16 @@ interface PowerPanelDelegate {
     /** The fan modes the panel offers, in order, by the ids [fanMode] and [setFanMode] use; empty for the vendor's. */
     val fanOptions: List<PerformanceOption> get() = emptyList()
 
-    /** Optional scope caption shown in Performance Mode dialog ("This game" / "All games"). */
-    val performanceScopeNote: StateFlow<String?> get() = MutableStateFlow(null)
+    /** Live updates of [fanOptions] when settings such as Show Thor's own change. */
+    val fanOptionsFlow: StateFlow<List<PerformanceOption>> get() = MutableStateFlow(fanOptions)
+
+    /** Set while a game is in front: a pick in the mode and fan menus is then for that game. */
+    val gameScope: StateFlow<PanelGameScope?> get() = MutableStateFlow(null)
 
     /** True when Custom fan mode is running a curve rather than the fixed-speed slider. */
     val fanCurveActive: StateFlow<Boolean> get() = MutableStateFlow(false)
 
+    /** [PanelGameScope.GENERAL] here and in [setFanMode] takes the game's own choice away. */
     fun setPerformanceMode(mode: Int)
     fun setFanMode(mode: Int)
 
@@ -49,6 +55,21 @@ interface PowerPanelDelegate {
 
     /** Swap Screens moved the apps: another game may be in front now. */
     fun onScreensSwapped() {}
+}
+
+/**
+ * What the general settings say while Per-game settings are on and a game is in front. Each is the menu's first option,
+ * picked as [GENERAL], and selected while the game follows the general setting.
+ */
+data class PanelGameScope(
+    val generalMode: PerformanceOption? = null,
+    val generalFan: PerformanceOption? = null,
+    val modeUsesGlobal: Boolean = false,
+    val fanUsesGlobal: Boolean = false,
+) {
+    companion object {
+        const val GENERAL = -2
+    }
 }
 
 /**

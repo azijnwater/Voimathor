@@ -7,6 +7,7 @@ import fi.voima.thor.power.device.GpuTable
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.device.ProcStat
 import fi.voima.thor.power.device.RefreshRates
+import fi.voima.thor.power.engine.OtherGpuApp
 import fi.voima.thor.power.engine.AutoOutput
 import fi.voima.thor.power.engine.PowerEngine
 import fi.voima.thor.power.engine.Readings
@@ -18,9 +19,13 @@ import fi.voima.thor.power.store.Priority
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.roundToInt
 
 /** The engine as the runner uses it. Every call happens on the power loop. */
 interface AutoHost {
+    /** Another app controls the GPU now. */
+    fun gpuTaken(): Boolean = false
+
     fun setAuto(output: AutoOutput?)
     fun game(): String?
     fun gpu(): GpuTable?
@@ -29,6 +34,7 @@ interface AutoHost {
 }
 
 class EngineHost(private val engine: PowerEngine) : AutoHost {
+    override fun gpuTaken() = engine.gpuTaker.value != null
     override fun setAuto(output: AutoOutput?) {
         engine.setAuto(output)
     }
@@ -102,6 +108,8 @@ data class AutoStatus(
     val capLifted: Boolean = false,
     /** The power limit keeps the GPU from going faster. */
     val powerLimited: Boolean = false,
+    /** With frame generation: the target counts the frames the game renders itself, not the shown ones. */
+    val countsOwn: Boolean = false,
 ) {
     /** The cap is off because frame generation is on and hands over more frames than the target. */
     val frameGenPaces: Boolean get() = frameGen != null && capLifted
@@ -120,6 +128,7 @@ class AutoRunner(
     private val memory: AutoMemory,
     private val now: () -> Long,
     private val frameGenOn: Boolean = FrameGenTracker.SHIPS,
+    private val screenHzReader: (() -> Int?)? = null,
 ) {
     private class Session(
         val pkg: String,
@@ -131,6 +140,8 @@ class AutoRunner(
         var refreshAt: Long,
         var identityAt: Long,
         frameGenOn: Boolean,
+        /** Another app has the GPU: Auto parks and caps frames, moves no GPU level and remembers none. */
+        val gpuTaken: Boolean,
     ) {
         val startFps = target.fps
         var forgot = false
@@ -143,6 +154,9 @@ class AutoRunner(
 
     private val _status = MutableStateFlow<AutoStatus?>(null)
 
+    /** How the last game went, for the bug report. */
+    val log = AutoLog(now)
+
     /** Null while no session runs. */
     val status: StateFlow<AutoStatus?> = _status.asStateFlow()
 
@@ -153,13 +167,15 @@ class AutoRunner(
     }
 
     /** The current screen rate, or null when it can't be read. */
-    fun screenHz(): Int? = FrameTarget.screenHz(refresh.read(), display.modesHz(), display.currentHz())
+    fun screenHz(): Int? =
+        if (screenHzReader != null) screenHzReader.invoke()
+        else FrameTarget.screenHz(refresh.read(), display.modesHz(), display.currentHz())
 
     internal fun tick(r: Readings) {
         val pkg = host.game()
         val plan = pkg?.let { AutoPlan.of(settings(), it) }
         var s = session
-        if (s != null && (plan == null || s.pkg != pkg)) {
+        if (s != null && (plan == null || s.pkg != pkg || s.gpuTaken != host.gpuTaken())) {
             end()
             s = null
         }
@@ -184,14 +200,17 @@ class AutoRunner(
     private fun begin(pkg: String, plan: AutoPlan, key: String, t: Long): Session {
         val hz = screenHz()
         val target = FrameTarget.resolve(plan.share, hz)
-        val remembered = memory.level(key, target.fps)
-        val slowest = host.gpu()?.floor ?: 0
+        host.gpu()?.let { memory.dropTaughtByOther(OtherGpuApp::isIts, it.floor) }
+        val taken = host.gpuTaken()
+        val remembered = memory.level(key, target.fps).takeIf { !taken }
+        // With only the top level there is nothing to move.
+        val slowest = if (taken) 0 else host.gpu()?.floor ?: 0
         val controller = AutoController(
             slowest, target.fps, plan.priority, plan.park,
             startLevel = memory.startLevel(key, target.fps), fromMemory = remembered != null, wattLimit = plan.wattLimit,
         )
         lastStat = null
-        return Session(pkg, key, plan, hz, target, controller, t, t, frameGenOn).also { session = it }
+        return Session(pkg, key, plan, hz, target, controller, t, t, frameGenOn, taken).also { session = it }
     }
 
     private fun follow(s: Session, plan: AutoPlan, t: Long) {
@@ -199,7 +218,9 @@ class AutoRunner(
         if (plan.park != s.plan.park) s.controller.setPark(plan.park)
         if (plan.wattLimit != s.plan.wattLimit) s.controller.setWattLimit(plan.wattLimit)
         var hz = s.hz
-        if (t - s.refreshAt >= REFRESH_MS) {
+        // With an observer-backed reader, checking every tick hits the in-memory cache while steady
+        // and lets a 60 <-> 120 Hz switch retarget on the next tick instead of up to 3 s later.
+        if ((screenHzReader != null && s.hz != null) || t - s.refreshAt >= REFRESH_MS) {
             s.refreshAt = t
             hz = screenHz()
         }
@@ -216,8 +237,7 @@ class AutoRunner(
         val t = now()
         val g0 = s.frameGen.gen
         val overlay = g0?.overlay
-        // Under an overlay the game layer presents only the real frames, so they're late against target / multiplier.
-        val lateFps = if (g0?.source == FrameGenSource.OVERLAY) (s.target.fps / g0.multiplier).coerceAtLeast(1) else s.target.fps
+        val lateFps = lateFps(s.controller.shownGoal, s.target.fps, g0)
         val probe = s.frameGen.probeDue(t)
         val read = io.frames(s.pkg, lateFps, s.target.screenHz, probe, overlay, gpuSweep = probe && s.frameGen.gpuSweepDue())
         s.frameGen.onRead(read, s.target.screenHz, s.cap, t)
@@ -230,31 +250,37 @@ class AutoRunner(
         } else {
             load(gpu)
         }
-        val out = s.controller.step(
-            AutoSample(
-                fps = shown ?: 0.0,
-                late = window?.late ?: 0,
-                rendering = (window?.frames ?: 0) > 0,
-                gpuBusy = busy ?: UNKNOWN_BUSY,
-                busiestCore = core ?: UNKNOWN_BUSY,
-                cpuC = r.cpuC,
-                gpuC = r.gpuC,
-                thermalStatus = r.thermalStatus,
-                repeats = window?.repeats ?: 0,
-                frameGen = gen?.multiplier,
-                realFps = gen?.realFps,
-                drawW = r.wholeDrawW,
-            ),
+        val sample = AutoSample(
+            fps = shown ?: 0.0,
+            late = window?.late ?: 0,
+            rendering = (window?.frames ?: 0) > 0,
+            gpuBusy = busy ?: UNKNOWN_BUSY,
+            busiestCore = core ?: UNKNOWN_BUSY,
+            cpuC = r.cpuC,
+            gpuC = r.gpuC,
+            thermalStatus = r.thermalStatus,
+            repeats = window?.repeats ?: 0,
+            frameGen = gen?.multiplier,
+            realFps = gen?.realFps,
+            drawW = r.wholeDrawW,
+            screenHz = s.target.screenHz,
         )
-        if (s.controller.memoryMissed && !s.forgot) {
+        val ranAt = s.controller.level
+        val tries = s.controller.tries
+        val out = s.controller.step(sample)
+        log.add(s.pkg, s.key, s.target.fps, ranAt, sample, tried = s.controller.tries > tries, short = s.controller.isShort(sample))
+        if (s.controller.memoryMissed && !s.forgot && !s.gpuTaken) {
             memory.forget(s.key, s.startFps)
             s.forgot = true
         }
-        s.cap = cap(s.target.fps, s.frameGen)
+        val tooSlow = s.controller.tooSlow[s.target.fps]
+        if (tooSlow != null && !s.gpuTaken && (memory.level(s.key, s.target.fps) ?: -1) >= tooSlow) memory.forget(s.key, s.target.fps)
+        s.cap = cap(s.target.fps, s.frameGen, s.controller.shownGoal)
         host.setAuto(AutoOutput(s.pkg, out.gpuLevel, out.park, s.cap))
         _status.value = AutoStatus(
-            s.pkg, s.key, s.target, out.gpuLevel, gpu?.let { it.khz(out.gpuLevel.coerceIn(0, it.slowest)) / 1000 },
+            s.pkg, s.key, s.target, out.gpuLevel, gpu?.takeIf { !s.gpuTaken }?.let { it.khz(out.gpuLevel.coerceIn(0, it.slowest)) / 1000 },
             out.park, out.cooling, out.notRendering, gen, capLifted = s.cap == null, powerLimited = out.limited,
+            countsOwn = s.controller.countsOwn,
         )
     }
 
@@ -278,7 +304,7 @@ class AutoRunner(
     fun end() {
         val s = session ?: return
         session = null
-        s.controller.lowestHeld.forEach { (fps, level) -> memory.remember(s.key, fps, level) }
+        if (!s.gpuTaken) s.controller.lowestHeld.forEach { (fps, level) -> memory.remember(s.key, fps, level) }
         host.setAuto(null)
         io.framesStop()
         _status.value = null
@@ -292,17 +318,31 @@ class AutoRunner(
 
         /**
          * The frame cap for [targetFps]: none while [frameGen] tests without one, and none while frame generation in
-         * the game's layer hands over more than the target, since the cap would drop generated frames. An overlay's
-         * frames come from another app, which the cap doesn't touch.
+         * the game's layer hands over more than the target, since the cap would drop generated frames. Nor when [shownGoal] is
+         * more: a cap put back in a slow moment would keep the game slow. An overlay's frames come from another app, which
+         * the cap doesn't touch.
          */
-        fun cap(targetFps: Int, frameGen: FrameGenTracker): Int? {
+        fun cap(targetFps: Int, frameGen: FrameGenTracker, shownGoal: Int = targetFps): Int? {
             val g = frameGen.gen
             return when {
                 frameGen.testing -> null
-                g != null && g.source == FrameGenSource.GAME_LAYER && targetFps < g.outputFps - CAP_MARGIN_FPS -> null
+                g != null && g.source == FrameGenSource.GAME_LAYER &&
+                    (shownGoal > targetFps || targetFps < g.outputFps - CAP_MARGIN_FPS) -> null
                 else -> targetFps
             }
         }
+
+        /**
+         * The rate the game layer's frames are late against. Under an overlay it presents only the real ones. Frame generation
+         * that hands over more than the screen takes can't show all of [shownGoal].
+         */
+        internal fun lateFps(shownGoal: Int, targetFps: Int, gen: FrameGen?): Int = when {
+            gen == null -> targetFps
+            gen.source == FrameGenSource.OVERLAY -> shownGoal / gen.multiplier
+            shownGoal <= targetFps || gen.shownFps <= 0 -> shownGoal
+            else -> (shownGoal * (gen.shownFps / gen.outputFps).coerceIn(0.0, 1.0)).roundToInt()
+        }.coerceAtLeast(1)
+
         const val IDENTITY_MS = 30_000L
         private const val UNKNOWN_BUSY = 100
     }

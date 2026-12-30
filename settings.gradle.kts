@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Voimathor"
 include(":app")
+include(":hidden-stubs")

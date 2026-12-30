@@ -12,9 +12,9 @@ class LowKeysTest {
     private val pages = TypePage.entries.flatMap { page -> FieldKind.entries.map { page to it } }
 
     @Test fun everyKeyFitsAndIsFoundWhereItIsDrawn() {
-        for ((page, kind) in pages) for (layout in TypingLayout.entries) {
-            val low = KeyboardLayouts.low(page, kind, suggest = false, typingLayout = layout)
-            assertEquals(KeyboardLayouts.type(page, kind, false, layout).keys.map { it.act }, low.keys.map { it.act })
+        for ((page, kind) in pages) for (layout in TypeLayout.entries) {
+            val low = KeyboardLayouts.low(page, kind, suggest = false, keyLayout = layout)
+            assertEquals(KeyboardLayouts.type(page, kind, false, keyLayout = layout).keys.map { it.act }, low.keys.map { it.act })
             for (k in low.keys) {
                 assertTrue("$page $k", k.y >= 0f && k.bottom <= KeyboardLayouts.LOW_HEIGHT)
                 assertEquals(k, low.keyAt(k.centerX, k.y + k.h / 2))
@@ -24,19 +24,19 @@ class LowKeysTest {
     }
 
     @Test fun russianLayoutHasEveryLetterAndTheVirtualKeyboardCanSendIt() {
-        val russian = KeyboardLayouts.low(TypePage.LETTERS, FieldKind.TEXT, false, TypingLayout.RUSSIAN)
+        val russian = KeyboardLayouts.low(TypePage.LETTERS, FieldKind.TEXT, false, keyLayout = TypeLayout.RUSSIAN)
         val letters = russian.keys.filter { it.isLetter }.map { it.label.single() }.sorted()
         assertEquals((('а'..'я').toList() + 'ё').sorted(), letters)
         assertEquals("RU", russian.keys.single { it.act == KeyAct.SwitchLayout }.label)
 
-        val virtual = KeyboardLayouts.type(TypePage.LETTERS, FieldKind.NONE, false, TypingLayout.RUSSIAN)
+        val virtual = KeyboardLayouts.type(TypePage.LETTERS, FieldKind.NONE, false, keyLayout = TypeLayout.RUSSIAN)
         assertEquals("RU", virtual.keys.single { it.act == KeyAct.SwitchLayout }.label)
         assertTrue(virtual.keys.any { it.act == KeyAct.Text("й") })
         assertTrue(virtual.keys.none { it.act == KeyAct.Text("q") })
 
-        val numbersRu = KeyboardLayouts.type(TypePage.NUMBERS, FieldKind.NUMBER, false, TypingLayout.RUSSIAN)
+        val numbersRu = KeyboardLayouts.type(TypePage.NUMBERS, FieldKind.NUMBER, false, keyLayout = TypeLayout.RUSSIAN)
         assertEquals("абв", numbersRu.keys.single { it.act == KeyAct.Page(TypePage.LETTERS) }.label)
-        val numbersEn = KeyboardLayouts.type(TypePage.NUMBERS, FieldKind.NUMBER, false, TypingLayout.ENGLISH)
+        val numbersEn = KeyboardLayouts.type(TypePage.NUMBERS, FieldKind.NUMBER, false, keyLayout = TypeLayout.QWERTY)
         assertEquals("abc", numbersEn.keys.single { it.act == KeyAct.Page(TypePage.LETTERS) }.label)
     }
 

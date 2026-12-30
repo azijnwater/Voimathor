@@ -27,9 +27,9 @@ import fi.voima.thor.power.facade.PowerState
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.power.store.OverlayElement
 import fi.voima.thor.power.store.OverlayLayout
-import fi.voima.thor.power.store.QuickMenuScope
 import fi.voima.thor.ui.components.CheckChip
 import fi.voima.thor.ui.components.ChoiceRow
+import fi.voima.thor.ui.components.FocusFlowRow
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
 import fi.voima.thor.ui.components.SmallButton
@@ -100,7 +100,7 @@ internal fun OverlayPage(core: PowerCore, st: PowerState) {
     Section(str(R.string.shown)) {
         overlayGroups.forEach { (title, items) ->
             Txt(title, style = VoimaType.Label)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FocusFlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items.forEach { (element, label) ->
                     val on = element in s.overlayElements
                     CheckChip(label, on) { core.setOverlayElements(if (on) s.overlayElements - element else s.overlayElements + element) }
@@ -115,15 +115,5 @@ internal fun QuickMenuSection(core: PowerCore, st: PowerState) {
     val s = st.settings
     Section(str(R.string.quick_menu)) {
         ToggleRow(str(R.string.in_game_quick_menu), s.quickMenu, icon = Icons.Rounded.Menu) { core.setQuickMenu(it) }
-        if (s.quickMenu) {
-            ChoiceRow(
-                str(R.string.changes_apply_to),
-                null,
-                QuickMenuScope.entries,
-                s.quickMenuScope,
-                { if (it == QuickMenuScope.THIS_GAME) str(R.string.this_game) else str(R.string.all_games) },
-                icon = Icons.Rounded.SportsEsports,
-            ) { core.setQuickMenuScope(it) }
-        }
     }
 }

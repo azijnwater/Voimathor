@@ -22,27 +22,33 @@ enum class ShortcutGroup(@StringRes private val labelRes: Int) {
     CONNECTIONS(R.string.connections);
 
     val label: String get() = str(labelRes)
-    val actions: List<ShortcutAction> get() = ShortcutAction.entries.filter { it.group == this }
+    /** Without the two the picker shows apart, which run nothing. */
+    val actions: List<ShortcutAction> get() = ShortcutAction.entries.filter { it.group == this && it.runs }
 }
 
 /** What a button can do. Stored by name, shown in this order. */
 enum class ShortcutAction(@StringRes private val labelRes: Int, val group: ShortcutGroup) {
     HOME(R.string.go_home, ShortcutGroup.APPS),
-    /** These three open what the player picked as the Home app of each screen. */
-    HOME_TOP(R.string.home_on_the_top_screen, ShortcutGroup.APPS),
-    HOME_BOTTOM(R.string.home_on_the_bottom_screen, ShortcutGroup.APPS),
-    HOME_BOTH(R.string.home_on_both_screens, ShortcutGroup.APPS),
+    /** These three leave the app open in the background, behind the Home app the player picked for that screen. */
+    HOME_TOP(R.string.minimize_top_app, ShortcutGroup.APPS),
+    HOME_BOTTOM(R.string.minimize_bottom_app, ShortcutGroup.APPS),
+    HOME_BOTH(R.string.minimize_both_apps, ShortcutGroup.APPS),
     BACK(R.string.go_back, ShortcutGroup.APPS),
     RECENT_APPS(R.string.recent_apps, ShortcutGroup.APPS),
     /** On the screen used last. */
     CLOSE_APP(R.string.close_active_app, ShortcutGroup.APPS),
     CLOSE_TOP_APP(R.string.close_top_app, ShortcutGroup.APPS),
     CLOSE_BOTTOM_APP(R.string.close_bottom_app, ShortcutGroup.APPS),
+    CLEAR_ALL_TASKS(R.string.clear_all_tasks, ShortcutGroup.APPS),
     /** Which app is in [ShortcutPick.app]. */
     OPEN_APP(R.string.open_an_app, ShortcutGroup.APPS),
     SETTINGS(R.string.android_settings, ShortcutGroup.APPS),
+    /** Android's status bar quick settings shade (Display 0 / top screen only). */
+    QUICK_SETTINGS(R.string.quick_settings, ShortcutGroup.APPS),
     /** So a button stops doing what it does by itself. */
     NOTHING(R.string.nothing, ShortcutGroup.APPS),
+    /** So the button does what it would without Voimathor, and any app that listens for it hears it. */
+    LEAVE(R.string.leave_to_other_apps, ShortcutGroup.APPS),
 
     /** Closes it when it is open. */
     PANEL(R.string.open_the_panel, ShortcutGroup.SCREENS),
@@ -85,6 +91,7 @@ enum class ShortcutAction(@StringRes private val labelRes: Int, val group: Short
     TAILSCALE(R.string.tailscale, ShortcutGroup.CONNECTIONS);
 
     val label: String get() = str(labelRes)
+    val runs: Boolean get() = this != NOTHING && this != LEAVE
 
     companion object {
         fun of(name: String?): ShortcutAction? = entries.firstOrNull { it.name == name }

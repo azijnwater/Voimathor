@@ -25,6 +25,8 @@ data class PowerInputs(
     val auto: AutoOutput? = null,
     /** The sleep hook fired with "Lower clocks while asleep" on, and no real wake since. */
     val asleep: Boolean = false,
+    /** False once Home or Voimathor itself is in front, while [game] stays a little longer. */
+    val gameShown: Boolean = true,
 )
 
 sealed interface Tuning {
@@ -61,7 +63,7 @@ sealed interface FanWant {
         override val skinGuard: List<FanPoint> = emptyList(),
     ) : Driven
 
-    /** Auto: the driver picks Quiet, Balanced or Performance from the workload ([AutoTierPicker]). */
+    /** Auto: the driver picks Quiet, Balanced or Performance from the workload ([AutoTierChoice]). */
     data class Auto(
         val gaming: Boolean,
         override val batteryGuard: List<FanPoint> = FanProfiles.BATTERY_GUARD,
@@ -77,6 +79,8 @@ data class Desired(
     val frameCaps: Map<String, Int>,
     val fan: FanWant,
     val source: Source,
+    /** The controller layout of the app in front; null when it has none of its own. */
+    val buttons: ButtonsWant? = null,
 )
 
 /** The state power should hold for [inputs]. Null when power shouldn't run at all. */
@@ -99,7 +103,8 @@ fun desire(inputs: PowerInputs, tables: Tables): Desired? {
         else -> tuned(tables, (mode as GameMode.Of).mode, s, globalLimits(s)) to own
     }
     val frameCaps = if (auto?.frameFps != null && !inputs.asleep) mapOf(auto.pkg to auto.frameFps) else emptyMap()
-    return Desired(tuning, frameCaps, fan(game?.fan ?: s.fanMode, s, gaming = inputs.game != null), source)
+    val buttons = game?.takeIf { inputs.gameShown }?.let { g -> g.buttons?.let { ButtonsWant(g.pkg, it) } }
+    return Desired(tuning, frameCaps, fan(game?.fan ?: s.fanMode, game?.fanSpeed ?: s.fanSlider.takeIf { s.fanSliderOn }, s, gaming = inputs.game != null), source, buttons)
 }
 
 private fun setupLimits(s: PowerSettings, id: String): Limits = s.setups.firstOrNull { it.id == id }?.limits ?: s.customLimits
@@ -111,7 +116,8 @@ private fun tuned(tables: Tables, mode: PowerMode, s: PowerSettings, limits: Lim
     return Tuning.Tuned(caps.cpuKhz, PowerPlans.governors(mode, tables.policies, s.customGovernor), caps.gpuLevel)
 }
 
-private fun fan(mode: FanMode?, s: PowerSettings, gaming: Boolean): FanWant = when (mode) {
+/** [speed]: the one steady speed Custom runs at, or null for its curve. */
+private fun fan(mode: FanMode?, speed: Int?, s: PowerSettings, gaming: Boolean): FanWant = when (mode) {
     null -> FanWant.Unmanaged
     FanMode.STOCK -> FanWant.Stock
     FanMode.OFF -> preset(FanProfiles.OFF_CURVE)
@@ -123,7 +129,7 @@ private fun fan(mode: FanMode?, s: PowerSettings, gaming: Boolean): FanWant = wh
         val guard = FanProfiles.batteryGuardFor(FanMode.CUSTOM, s.fanBatteryGuard)
         val skin = FanProfiles.skinGuardFor(FanMode.CUSTOM)
         when {
-            s.fanSliderOn -> FanWant.Custom(listOf(FanPoint(30, s.fanSlider), FanPoint(95, s.fanSlider)), 0, null, guard, skin)
+            speed != null -> FanWant.Custom(listOf(FanPoint(30, speed), FanPoint(95, speed)), 0, null, guard, skin)
             s.fanStyle == FanStyle.HOLD -> FanWant.Custom(s.fanCurve, 0, s.holdTempC, guard, skin)
             else -> FanWant.Custom(s.fanCurve, s.fanShift, null, guard, skin)
         }

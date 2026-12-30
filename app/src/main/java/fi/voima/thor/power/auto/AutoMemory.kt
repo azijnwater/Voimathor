@@ -45,7 +45,23 @@ class PrefsMemoryStorage(private val prefs: SharedPreferences) : MemoryStorage {
  * Keeps the [limit] most recently used keys.
  */
 class AutoMemory(private val storage: MemoryStorage, private val limit: Int = LIMIT) {
+    private var otherDropped = false
     private val entries: LinkedHashMap<String, MutableMap<Int, Int>> = load()
+
+    /**
+     * Once per memory: forgets [slowest] for games of an app that controls the GPU itself ([its], asked with the package).
+     * While that app held the clock up every level looked fast enough, so Auto went down to the slowest and kept that. Other
+     * levels stay: on the way down none is held long enough to be remembered.
+     */
+    @Synchronized fun dropTaughtByOther(its: (String) -> Boolean, slowest: Int) {
+        if (otherDropped) return
+        otherDropped = true
+        entries.filterKeys { its(it.substringBefore('#')) }.forEach { (key, levels) ->
+            levels.values.removeAll { it >= slowest }
+            if (levels.isEmpty()) entries.remove(key)
+        }
+        save()
+    }
 
     @Synchronized fun level(key: String, fps: Int): Int? = entries[key]?.get(fps)
 
@@ -83,12 +99,13 @@ class AutoMemory(private val storage: MemoryStorage, private val limit: Int = LI
             order.put(key)
             root.put(key, JSONObject().apply { levels.forEach { (fps, level) -> put(fps.toString(), level) } })
         }
-        storage.save(JSONObject().put(ORDER, order).put(LEVELS, root).toString())
+        storage.save(JSONObject().put(ORDER, order).put(LEVELS, root).apply { if (otherDropped) put(OTHER_DROPPED, true) }.toString())
     }
 
     private fun load(): LinkedHashMap<String, MutableMap<Int, Int>> {
         val out = LinkedHashMap<String, MutableMap<Int, Int>>()
         val json = storage.load()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return out
+        otherDropped = json.optBoolean(OTHER_DROPPED)
         val order = json.optJSONArray(ORDER) ?: return out
         val levels = json.optJSONObject(LEVELS) ?: return out
         for (i in 0 until order.length()) {
@@ -105,5 +122,6 @@ class AutoMemory(private val storage: MemoryStorage, private val limit: Int = LI
         const val LIMIT = 100
         private const val ORDER = "order"
         private const val LEVELS = "levels"
+        private const val OTHER_DROPPED = "otherDropped"
     }
 }

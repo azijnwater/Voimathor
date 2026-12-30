@@ -43,7 +43,6 @@ class PowerSettingsTest {
         assertNull(d.overlayPosition)
         assertFalse(d.quickMenu)
         assertEquals(emptyList<Int>(), d.shortcut)
-        assertEquals(QuickMenuScope.THIS_GAME, d.quickMenuScope)
         assertEquals(d, d.normalized())
     }
 
@@ -110,7 +109,7 @@ class PowerSettingsTest {
         val games = mapOf(
             "a.b" to GameSettings("a.b"),
             "c.d" to GameSettings("c.d", fan = FanMode.PERFORMANCE),
-            "g.h" to GameSettings("g.h", fan = FanMode.OFF),
+            "g.h" to GameSettings("g.h", fanSpeed = 40),
         )
         assertEquals(mapOf("c.d" to GameSettings("c.d", fan = FanMode.PERFORMANCE)), PowerSettings(games = games).normalized().games)
     }

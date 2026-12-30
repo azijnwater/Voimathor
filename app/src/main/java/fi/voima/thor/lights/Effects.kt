@@ -19,14 +19,15 @@ data class Heat(val fromC: Double, val toC: Double, val atMs: Long) {
     }
 }
 
-/** What Battery, Temperature and the charging beat follow. */
-data class Inputs(val batteryPercent: Int, val charging: Boolean, val heat: Heat)
+/** What Battery, Temperature, Screen and the charging beat follow. */
+data class Inputs(val batteryPercent: Int, val charging: Boolean, val heat: Heat, /** Null where nobody reads the screen, as in the preview. */ val glow: Glow? = null)
 
 /** The stick light effects: one pure function, shared by the page's preview and the helper's player. */
 object Effects {
     const val BEAT_MS = 4_000L
     const val LOW_BATTERY = 15
     const val HEAT_FADE_MS = 2_000L
+    private const val EXAMPLE_MS = 9_000L
 
     /** Both sticks' colours for [look] at [elapsedMs] since it started; [beat] is the charging beat. */
     fun frame(look: Look, inputs: Inputs, elapsedMs: Long, beat: Boolean = false): StickPair {
@@ -44,6 +45,7 @@ object Effects {
             Effect.TEMPERATURE -> inputs.heat.let { h ->
                 StickPair.both(Rgb.blend(Scales.temperature(h.fromC), Scales.temperature(h.toC), fade(elapsedMs - h.atMs)))
             }
+            Effect.SCREEN -> inputs.glow?.at(elapsedMs) ?: example(elapsedMs)
         }
     }
 
@@ -53,6 +55,13 @@ object Effects {
         Effect.BREATHE, Effect.CYCLE -> true
         Effect.BATTERY -> lowBattery(inputs)
         Effect.TEMPERATURE -> inputs.heat.fromC != inputs.heat.toC && elapsedMs - inputs.heat.atMs < HEAT_FADE_MS
+        Effect.SCREEN -> inputs.glow?.moving(elapsedMs) ?: true
+    }
+
+    /** For the preview: sky on the left and sun on the right, drifting as in a game that moves on. */
+    private fun example(elapsedMs: Long): StickPair {
+        val turn = 2 * PI * (elapsedMs % EXAMPLE_MS) / EXAMPLE_MS
+        return StickPair(Rgb.hsv(225 - 45 * cos(turn), 0.85, 1.0), Rgb.hsv(35 - 25 * cos(turn), 0.95, 1.0))
     }
 
     fun breathePeriod(speed: Speed): Long = when (speed) {

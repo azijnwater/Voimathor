@@ -8,7 +8,7 @@ import android.os.IBinder
  */
 object WorkerProtocol {
     const val DESCRIPTOR: String = "fi.voima.thor.panel.root.IPanelWorker"
-    const val PROTOCOL_VERSION: Int = 9
+    const val PROTOCOL_VERSION: Int = 10
 
     const val TX_PING: Int = IBinder.FIRST_CALL_TRANSACTION + 0
     const val TX_REGISTER_CLIENT: Int = IBinder.FIRST_CALL_TRANSACTION + 1
@@ -69,6 +69,9 @@ object WorkerProtocol {
      * whether something records or casts the screen ([RECORDING_YES], [RECORDING_NO] or [RECORDING_UNKNOWN]).
      */
     const val TX_SAVE_SCREENSHOT: Int = IBinder.FIRST_CALL_TRANSACTION + 40
+
+    /** One request of the recent apps screen: which one, a task and a screen, as [RecentTasks.serve] reads them. */
+    const val TX_RECENT_TASKS: Int = IBinder.FIRST_CALL_TRANSACTION + 41
 
     /** 0, because that is what reading an answer that isn't there gives. */
     const val RECORDING_UNKNOWN: Int = 0

@@ -2,7 +2,9 @@ package fi.voima.thor.power.engine
 
 import fi.voima.thor.power.store.FanPoint
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 class AutoTierPickerTest {
     private fun sig(
@@ -114,6 +116,64 @@ class AutoTierPickerTest {
     }
 }
 
+class AutoTierChoiceTest {
+    private val weakGame = AutoSignals(gaming = true, drawW = 3.2, gpuBusy = 30, socC = 55.0, docked = false, drawIsPart = true)
+
+    @Test fun aGameOnAWeakChargerCountsAsBalanced() {
+        assertEquals(AutoTier.BALANCED, AutoTierChoice().update(weakGame))
+        assertEquals("the whole draw is known to be light", AutoTier.QUIET, AutoTierChoice().update(weakGame.copy(drawIsPart = false)))
+        assertEquals("no game", AutoTier.QUIET, AutoTierChoice().update(weakGame.copy(gaming = false)))
+    }
+
+    @Test fun theBatterysPartStillRaisesTheTier() {
+        assertEquals(AutoTier.BALANCED, AutoTierChoice().update(weakGame.copy(gaming = false, drawW = 6.0)))
+        assertEquals(AutoTier.PERFORMANCE, AutoTierChoice().update(weakGame.copy(drawW = 13.0)))
+    }
+
+    /** Random loads that change every few seconds, in and out of a weak charger. */
+    @Test fun neverUnderThePickThatIgnoresTheWeakCharger() {
+        val random = Random(1)
+        repeat(300) {
+            val choice = AutoTierChoice()
+            val before = AutoTierPicker()
+            repeat(40) {
+                val s = AutoSignals(
+                    gaming = random.nextBoolean(),
+                    drawW = if (random.nextInt(5) == 0) null else random.nextDouble(0.0, 16.0),
+                    gpuBusy = random.nextInt(0, 100),
+                    socC = random.nextDouble(40.0, 100.0),
+                    docked = random.nextInt(20) == 0,
+                    drawIsPart = random.nextBoolean(),
+                )
+                repeat(random.nextInt(1, 40)) {
+                    val was = before.update(s)
+                    val now = choice.update(s)
+                    assertTrue("$now under $was at $s", now >= was)
+                }
+            }
+        }
+    }
+
+    @Test fun aHigherTierIsNeverASlowerFan() {
+        for (t in 0..1100) {
+            val duties = AutoTier.entries.map { FanSpeed.curve(FanProfiles.curveFor(it), t / 10.0, 0) }
+            assertEquals("at ${t / 10.0}", duties.sorted(), duties)
+        }
+    }
+
+    @Test fun withoutAWeakChargerNothingChanges() {
+        val random = Random(2)
+        val choice = AutoTierChoice()
+        val before = AutoTierPicker()
+        repeat(2_000) {
+            val s = AutoSignals(random.nextBoolean(), random.nextDouble(0.0, 16.0), random.nextInt(0, 100), random.nextDouble(40.0, 100.0), false)
+            repeat(random.nextInt(1, 40)) { assertEquals(before.update(s), choice.update(s)) }
+        }
+        choice.reset()
+        assertEquals(null, choice.current)
+    }
+}
+
 class ZeroRpmGateTest {
     private val quiet = listOf(FanPoint(52, 0), FanPoint(58, 20), FanPoint(88, 38))
 
@@ -159,6 +219,31 @@ class ZeroRpmGateTest {
         assertEquals(30, at(60.0))
         assertEquals(20, at(56.0)) // 55..60 band while spinning: the floor.
         assertEquals(0, at(55.0))
+    }
+
+    @Test fun aSpinningPointBelowOneAtOffSpinsTheFan() {
+        val g = ZeroRpmGate()
+        val custom = listOf(FanPoint(40, 30), FanPoint(60, 0), FanPoint(70, 40), FanPoint(90, 100))
+        fun at(t: Double) = g.apply(custom, t, FanSpeed.curve(custom, t, 0))
+        assertEquals(30, at(35.0))
+        assertEquals(20, at(50.0))
+        assertEquals(20, at(59.9))
+        assertEquals(0, at(60.0))
+        // Between a point at Off and one that spins, on either side, it keeps doing what it did.
+        assertEquals(0, at(59.0))
+        assertEquals(0, at(65.0))
+        assertEquals(0, at(41.0))
+        assertEquals(30, at(40.0))
+        assertEquals(20, at(50.0))
+        assertEquals(40, at(70.0))
+        assertEquals(20, at(61.0))
+        assertEquals(0, at(60.0))
+    }
+
+    @Test fun aCurveThatIsAllOffNeverSpins() {
+        val g = ZeroRpmGate()
+        assertEquals(0, g.apply(FanProfiles.OFF_CURVE, 80.0, 0))
+        assertEquals(0, g.apply(FanProfiles.OFF_CURVE, Double.NaN, FanSpeed.curve(FanProfiles.OFF_CURVE, Double.NaN, 0)))
     }
 
     @Test fun curveIsZeroAtOrBelowAZeroPointIgnoringShift() {

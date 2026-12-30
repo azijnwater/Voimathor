@@ -24,6 +24,8 @@ internal enum class Recording(@RawRes val file: Int, val intro: Int, val length:
     BIRDS(R.raw.setup_place_birds, 24_000, 1_152_000),
     UNDERWATER(R.raw.setup_place_underwater, 24_000, 1_152_000),
     NIGHT(R.raw.setup_place_night, 24_000, 1_152_000),
+    /** 14 bars of "Do It" by underscores. */
+    SPEAKER_SONG(R.raw.speaker_song, 2_400, 1_300_645),
 }
 
 /** Plays one [Recording]. Every call can wait for Android's sound service. */
@@ -32,7 +34,16 @@ internal interface LoopPlayer {
     fun start()
     fun pause()
     fun release()
+
+    /** Goes on from [part] of a round, from 0 to 1. Never waits. */
+    fun seek(part: Float) = Unit
+
+    /** What is heard now, or null while that isn't known, as right after a start or a [seek]. Never waits. */
+    fun heard(): Heard? = null
 }
+
+/** [part] of a round was heard at [nanos] on the clock of [System.nanoTime]. */
+internal class Heard(val part: Float, val nanos: Long)
 
 /** MediaPlayer stops for a moment every time it starts a file again. This one keeps the sound in memory and writes it on without a break. */
 internal class GaplessLoop(context: Context, private val recording: Recording, attributes: AudioAttributes, private val ready: () -> Unit) : LoopPlayer {
@@ -51,6 +62,13 @@ internal class GaplessLoop(context: Context, private val recording: Recording, a
     // Both only used on the thread below.
     private val sound = ShortArray((recording.intro + recording.length) * CHANNELS)
     private var at = 0
+    /** The frame of [sound] that the track counts from. */
+    private var origin = 0
+
+    private class Jump(val frame: Int)
+    @Volatile private var asked: Jump? = null
+    @Volatile private var jumped: Jump? = null
+    @Volatile private var heard: Heard? = null
 
     init {
         thread(name = "voima-loop", isDaemon = true) {
@@ -64,7 +82,9 @@ internal class GaplessLoop(context: Context, private val recording: Recording, a
                 if (!released) joinEnds(sound, recording.intro, recording.length)
                 while (!released) {
                     // Half a second is ready, so a late thread isn't heard.
-                    if (!write(sound.size)) synchronized(lock) { if (!released) lock.wait(if (playing) REFILL_MS else 0) }
+                    val round = write(sound.size)
+                    listen()
+                    if (!round) synchronized(lock) { if (!released) lock.wait(if (playing) REFILL_MS else 0) }
                 }
             }.onFailure { Log.w("GaplessLoop", "${recording.name} does not play", it) }
             track.release()
@@ -81,6 +101,7 @@ internal class GaplessLoop(context: Context, private val recording: Recording, a
 
     override fun pause() = synchronized(lock) {
         playing = false
+        heard = null
         track.pause()
     }
 
@@ -89,9 +110,39 @@ internal class GaplessLoop(context: Context, private val recording: Recording, a
         lock.notifyAll()
     }
 
+    override fun seek(part: Float) {
+        asked = Jump(recording.intro + (part.coerceIn(0f, 1f) * (recording.length - 1)).toInt())
+    }
+
+    override fun heard(): Heard? = heard.takeIf { asked === jumped }
+
+    private fun jump() {
+        val to = asked
+        if (to === jumped) return
+        synchronized(lock) {
+            if (released) return
+            // Only a track that doesn't play forgets what it still had to play.
+            track.pause()
+            track.flush()
+            at = to!!.frame * CHANNELS
+            origin = to.frame
+            heard = null
+            jumped = to
+            if (playing) track.play()
+        }
+    }
+
+    private fun listen() = synchronized(lock) {
+        if (!playing || released) return
+        val frame = origin + (track.playbackHeadPosition.toLong() and 0xFFFFFFFFL)
+        heard = Heard(partAt(frame, recording.intro, recording.length), System.nanoTime())
+    }
+
     /** Hands over what fits of the sound up to [end]. True when it went all the way round and there may be room for more. */
     private fun write(end: Int): Boolean {
-        if (synchronized(lock) { !playing || released }) return false
+        jump()
+        // A jump can be ahead of what is decoded.
+        if (at >= end || synchronized(lock) { !playing || released }) return false
         val written = track.write(sound, at, end - at, AudioTrack.WRITE_NON_BLOCKING)
         if (written > 0) at += written
         if (at < sound.size) return false
@@ -144,6 +195,9 @@ internal class GaplessLoop(context: Context, private val recording: Recording, a
         private const val REFILL_MS = 100L
         private const val WAIT_US = 5_000L
         private const val JOIN = RATE / 50
+
+        /** Which part of a round [frame] is in, counted on from the start of the sound through every round. */
+        fun partAt(frame: Long, intro: Int, length: Int): Float = if (frame < intro) 0f else ((frame - intro) % length).toFloat() / length
 
         /** The last 20 ms of a round turn into what comes before the next one, because an encoder never gives the same sound twice. */
         fun joinEnds(sound: ShortArray, intro: Int, length: Int) {

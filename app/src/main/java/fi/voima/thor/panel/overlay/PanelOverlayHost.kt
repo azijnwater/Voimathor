@@ -496,6 +496,7 @@ class PanelOverlayHost(
         const val EXTRA_OPEN_OVERLAY: String = "fi.voima.thor.extra.OPEN_OVERLAY"
         const val EXTRA_OPEN_SLEEP: String = "fi.voima.thor.extra.OPEN_SLEEP"
         const val EXTRA_OPEN_SWAP_SCREENS: String = "fi.voima.thor.extra.OPEN_SWAP_SCREENS"
+        const val EXTRA_OPEN_PROBLEM_REPORT: String = "fi.voima.thor.extra.OPEN_PROBLEM_REPORT"
 
         @Suppress("DEPRECATION")
         const val BASE_OVERLAY_FLAGS: Int =

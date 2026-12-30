@@ -17,6 +17,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -28,6 +29,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -174,14 +177,20 @@ private fun ThemeColours(panel: PanelSettings, s: PanelSettingsSnapshot, custom:
 
     @Composable
     fun row(@StringRes title: Int, argb: Int, set: (Int) -> Unit) {
-        SettingRow(str(title), onClick = { open = if (open == title) null else title }) {
-            ColorSwatch(Color(argb), selected = open == title, size = 30.dp)
+        val focus = remember { FocusRequester() }
+        Box(Modifier.focusRequester(focus)) {
+            SettingRow(str(title), onClick = { open = if (open == title) null else title }) {
+                ColorSwatch(Color(argb), selected = open == title, size = 30.dp)
+            }
         }
         if (open == title) {
             ColourPicker(
                 Rgb.of(argb), emptyList(), forScreen = true,
                 onPick = { set(0xFF000000.toInt() or (it.r shl 16) or (it.g shl 8) or it.b) },
-            ) { open = null }
+            ) {
+                runCatching { focus.requestFocus() }
+                open = null
+            }
         }
     }
 

@@ -9,6 +9,7 @@ import fi.voima.thor.power.device.FrameWindow
 import fi.voima.thor.power.device.GpuPeriodicity
 import fi.voima.thor.power.device.OverlayLayer
 import fi.voima.thor.power.device.Periodicity
+import fi.voima.thor.power.device.TimeStats
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -49,6 +50,17 @@ class FrameGenTrackerTest {
         assertEquals("four probes without keep it on", 2, tracker.gen?.multiplier)
         feed(4, 60.0, plain)
         assertNull(tracker.gen)
+    }
+
+    /** 60 frames of 16.67 ms, each counted as 16: Auto reads 62.5 a second and half of that as rendered. */
+    @Test fun theRenderedRateShownIsTheRealOne() {
+        val window = TimeStats.window(mapOf(16 to 60L), TimeStats.lateLimitMs(60, 60), 60)
+        repeat(5) {
+            tracker.onRead(FrameRead(window, pairsShown.takeIf { tracker.probeDue(clock) }), 60, null, clock)
+            clock += 1_000
+        }
+        assertEquals("30 rendered · FG 2x", FrameGenText.detail(tracker.gen!!))
+        assertEquals("what Auto reads", 31.25, tracker.gen!!.realFps, 0.0)
     }
 
     @Test fun offInThisBuildItNeverProbesOrTurnsOn() {

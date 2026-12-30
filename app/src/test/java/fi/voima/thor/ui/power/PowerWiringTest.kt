@@ -1,5 +1,6 @@
 package fi.voima.thor.ui.power
 
+import fi.voima.thor.panel.controls.ControllerStyle
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -44,12 +45,13 @@ class PowerPagesLogicTest {
         assertEquals(FanPoint(89, 80), FanCurveEdit.move(c, 2, 95, 80)[2])
     }
 
-    /** The ready-made curves end above what a custom curve may have, so their last points have no room to move in. */
+    /** Ready-made curves end above the custom curve cap; moving their last point clamps to the cap or stays past its neighbour. */
     @Test fun aPointPastTheHottestAllowedCanStillBeMoved() {
         listOf(FanProfiles.PERFORMANCE_CURVE, FanProfiles.BALANCED_CURVE, FanProfiles.QUIET_CURVE).forEach { curve ->
             val moved = FanCurveEdit.move(curve, curve.lastIndex, curve.last().tempC + 1, 95)
             assertEquals(curve.dropLast(1), moved.dropLast(1))
-            assertEquals(FanPoint(curve[curve.lastIndex - 1].tempC + 1, 95), moved.last())
+            val expectedTemp = maxOf(curve[curve.lastIndex - 1].tempC + 1, PowerSettings.CURVE_TEMPS.last)
+            assertEquals(FanPoint(expectedTemp, 95), moved.last())
         }
     }
 
@@ -82,6 +84,7 @@ class PowerPagesLogicTest {
         assertEquals(
             "Auto favours Smooth · Rest the fastest core Off", gameSummary(GameSettings("p", priority = Priority.SMOOTH, park = false), s, 120),
         )
+        assertEquals("Xbox buttons", gameSummary(GameSettings("p", buttons = ControllerStyle.XBOX), s, 120))
         assertEquals("Power limit 8 W", gameSummary(GameSettings("p", wattLimit = 8), s, 120))
         assertEquals("Power limit Off", gameSummary(GameSettings("p", wattLimit = 0), s, 120))
         assertEquals("Default", gameModeName(null, s))

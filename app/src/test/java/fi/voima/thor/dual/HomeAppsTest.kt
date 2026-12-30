@@ -35,9 +35,12 @@ import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.ShortcutAction
 import fi.voima.thor.core.ShortcutPick
 import fi.voima.thor.core.Thor
+import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.model.DisplayMode
 import fi.voima.thor.panel.model.GateRules
+import fi.voima.thor.panel.model.MinimizeTarget
+import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.ui.assistant.BottomScreenPage
 import fi.voima.thor.ui.theme.Voima
@@ -86,6 +89,7 @@ class HomeAppsTest {
     @After fun forget() {
         runtime.prefs.remove(TOP)
         runtime.prefs.remove(BOTTOM)
+        runtime.prefs.remove(PanelPrefs.KEY_MINIMIZE_TARGET)
         runtime.onRequestDismissOverlay = null
         screens(DisplayMode.DUAL)
     }
@@ -138,6 +142,23 @@ class HomeAppsTest {
         assertEquals("the panel would cover it", 1, closed)
         run("HOME_BOTH")
         assertEquals("the top screen last, so the buttons go there", listOf(androidBottom, androidTop), opened())
+    }
+
+    @Test fun theMinimizeTileDoesWhatThePlayerPicked() {
+        ShortcutActions.install(app)
+        val tap = { rule.runOnUiThread { runtime.callbacks.onQuickTileClick(PanelTile.MINIMIZE) } }
+        tap()
+        assertEquals("the top app until the player picks", listOf(androidTop), opened())
+        assertEquals("the panel stays", 0, closed)
+        runtime.callbacks.onSelectMinimizeTarget(MinimizeTarget.BOTTOM)
+        assertEquals("picking doesn't minimize yet", emptyList<Any>(), opened())
+        tap()
+        assertEquals(listOf(androidBottom), opened())
+        assertEquals("the panel would cover it", 1, closed)
+        runtime.callbacks.onSelectMinimizeTarget(MinimizeTarget.BOTH)
+        tap()
+        assertEquals(listOf(androidBottom, androidTop), opened())
+        assertEquals(2, closed)
     }
 
     @Test fun aPickedAppOpensOnItsOwnScreen() {

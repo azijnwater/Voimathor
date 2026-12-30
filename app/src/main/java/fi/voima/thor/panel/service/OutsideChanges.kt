@@ -82,7 +82,7 @@ internal class OutsideChanges(private val context: Context, private val heard: H
             when (intent.action) {
                 WIFI_DISPLAY_CHANGED -> heard.screenCast()
                 AudioManager.ACTION_MICROPHONE_MUTE_CHANGED -> heard.microphone()
-                VOLUME_CHANGED -> {
+                VOLUME_CHANGED, OUTPUT_CHANGED -> {
                     val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM, -1)
                     if (stream == -1 || stream == AudioManager.STREAM_MUSIC) heard.volume()
                 }
@@ -132,6 +132,14 @@ internal class OutsideChanges(private val context: Context, private val heard: H
         /** `DisplayManager.ACTION_WIFI_DISPLAY_STATUS_CHANGED`, which the SDK leaves out. It also tells about connecting. */
         private const val WIFI_DISPLAY_CHANGED = "android.hardware.display.action.WIFI_DISPLAY_STATUS_CHANGED"
         private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+
+        /**
+         * `AudioManager.STREAM_DEVICES_CHANGED_ACTION`, which the SDK leaves out. Each output has a volume of its own, and
+         * Android doesn't announce a volume change when another one comes into use.
+         */
+        private const val OUTPUT_CHANGED = "android.media.STREAM_DEVICES_CHANGED_ACTION"
+
+        /** In both of them. */
         private const val EXTRA_VOLUME_STREAM = "android.media.EXTRA_VOLUME_STREAM_TYPE"
 
         private val ANY_VPN: NetworkRequest = NetworkRequest.Builder()
@@ -140,7 +148,7 @@ internal class OutsideChanges(private val context: Context, private val heard: H
             .build()
 
         private val ACTIONS = listOf(
-            WIFI_DISPLAY_CHANGED, VOLUME_CHANGED, AudioManager.ACTION_MICROPHONE_MUTE_CHANGED, WifiManager.WIFI_STATE_CHANGED_ACTION,
+            WIFI_DISPLAY_CHANGED, VOLUME_CHANGED, OUTPUT_CHANGED, AudioManager.ACTION_MICROPHONE_MUTE_CHANGED, WifiManager.WIFI_STATE_CHANGED_ACTION,
             BluetoothAdapter.ACTION_STATE_CHANGED, NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED, Intent.ACTION_AIRPLANE_MODE_CHANGED,
         )
     }

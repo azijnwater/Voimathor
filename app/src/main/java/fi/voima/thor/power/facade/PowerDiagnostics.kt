@@ -7,6 +7,7 @@ import fi.voima.thor.ui.celsius
 import fi.voima.thor.core.ProblemLog
 import fi.voima.thor.core.About
 import fi.voima.thor.core.Problem
+import fi.voima.thor.power.auto.AutoLog
 import fi.voima.thor.power.auto.AutoStatus
 import fi.voima.thor.power.auto.FrameGenText
 import fi.voima.thor.power.auto.FrameTarget
@@ -47,15 +48,29 @@ data class DeviceNow(
     companion object {
         fun read(fs: SysFs, tables: Tables, fanMode: String?): DeviceNow {
             val gpuDir = tables.gpu?.dir ?: ThorLayout.GPU
+            val gpuMaxPath = "$gpuDir/max_pwrlevel"
+            val gpuMinPath = "$gpuDir/min_pwrlevel"
+            val paths = buildList(tables.policies.size * 2 + 5) {
+                for (p in tables.policies) {
+                    add("${p.dir}/scaling_max_freq")
+                    add("${p.dir}/scaling_governor")
+                }
+                add(gpuMaxPath)
+                add(gpuMinPath)
+                add(ThorLayout.CPU_ONLINE)
+                add(FanNodes.DUTY)
+                add(FanNodes.STATE)
+            }
+            val values = fs.readAll(paths)
             return DeviceNow(
-                capsKhz = tables.policies.associate { it.id to fs.read("${it.dir}/scaling_max_freq") },
-                governors = tables.policies.associate { it.id to fs.read("${it.dir}/scaling_governor") },
-                gpuMaxLevel = fs.read("$gpuDir/max_pwrlevel"),
-                gpuMinLevel = fs.read("$gpuDir/min_pwrlevel"),
-                online = fs.read(ThorLayout.CPU_ONLINE),
+                capsKhz = tables.policies.associate { it.id to values["${it.dir}/scaling_max_freq"] },
+                governors = tables.policies.associate { it.id to values["${it.dir}/scaling_governor"] },
+                gpuMaxLevel = values[gpuMaxPath],
+                gpuMinLevel = values[gpuMinPath],
+                online = values[ThorLayout.CPU_ONLINE],
                 fanMode = fanMode?.trim(),
-                duty = fs.read(FanNodes.DUTY),
-                fanState = fs.read(FanNodes.STATE),
+                duty = values[FanNodes.DUTY],
+                fanState = values[FanNodes.STATE],
             )
         }
     }
@@ -70,8 +85,13 @@ data class DiagnosticsData(
     val problems: List<Problem>,
     /** What lies behind the problem now, one line per value that didn't take. */
     val problemDetail: String? = null,
-    /** For the bug report: name a game in front only when it has its own settings; any other is "a game". */
+    /**
+     * For the bug report: name a game in front only when it has its own settings; any other is "a game". A saved setup shows
+     * its id, since the player typed its name.
+     */
     val nameOnlySavedGames: Boolean = false,
+    /** How Auto's last game went, also after it closed. */
+    val autoLog: AutoLog? = null,
 )
 
 /** The text Copy power diagnostics puts on the clipboard. */
@@ -96,6 +116,7 @@ object PowerDiagnostics {
         line("PServer", d.rootUp?.let { if (it) "up" else "down" })
         line("Mode in effect", modeName(st.modeInEffect))
         line("Why", st.source?.name?.lowercase() ?: "not running")
+        line("GPU controlled by", st.gpuTaker?.let { "DroidDeck (${it.name.lowercase()}), left alone" } ?: "Voimathor, or nobody while power is off")
         line("Problem now", st.problem ?: "none")
         if (st.problem != null) d.problemDetail?.lines()?.forEach { append("  ").append(it).append('\n') }
 
@@ -108,7 +129,7 @@ object PowerDiagnostics {
         line("Power limit", wattLimit(s.wattLimit))
         line("Custom limits", limits(s.customLimits))
         line("Custom governor", s.customGovernor.name)
-        line("Selected setup", s.selectedSetup?.let { id -> s.setups.firstOrNull { it.id == id }?.name ?: id } ?: "none")
+        line("Selected setup", s.selectedSetup?.let { id -> if (onlySaved) id else s.setups.firstOrNull { it.id == id }?.name ?: id } ?: "none")
         line("Lower clocks while asleep", onOff(s.lowerClocksAsleep))
         line("Fan mode", s.fanMode?.name ?: "not managed")
         line("Fan style", s.fanStyle.name)
@@ -126,13 +147,12 @@ object PowerDiagnostics {
         line("Overlay position", s.overlayPosition?.let { "${it.x}, ${it.y}" } ?: "default")
         line("Quick menu", onOff(s.quickMenu))
         line("Button shortcut", s.shortcut.joinToString("+").ifEmpty { "none" })
-        line("Quick menu scope", s.quickMenuScope.name)
         line("Usage access", yesNo(st.grants.usageAccess))
         line("Overlay permission", yesNo(st.grants.overlay))
 
         section("Saved setups")
         if (s.setups.isEmpty()) append("None\n")
-        s.setups.forEach { line(it.name, "${limits(it.limits)} (${it.id})") }
+        s.setups.forEach { line(if (onlySaved) "Setup" else it.name, "${limits(it.limits)} (${it.id})") }
 
         section("Tables")
         val t = st.tables
@@ -163,6 +183,7 @@ object PowerDiagnostics {
             line("Frame caps on", l.framePackages.sorted().map(::gameName).joinToString(", ").ifEmpty { "none" })
             line("Fan driven", if (l.fanDriven) "yes, fan_mode before ${l.fanBefore ?: "unreadable"}" else "no")
             line("AYN performance mode to put back", l.perfModeBefore?.let { "performance_mode $it" } ?: "none")
+            line("Controller layout to put back", l.layout?.before?.name ?: "none")
             line("Cores offline", l.offlineCores.sorted().joinToString(",").ifEmpty { "none" })
         }
 
@@ -180,6 +201,11 @@ object PowerDiagnostics {
             line("Frame cap", if (a.capLifted) "off for frame generation" else "${a.target.fps} fps")
         }
         line("Holding", st.desired?.let { w -> w.copy(frameCaps = w.frameCaps.mapKeys { gameName(it.key) }) } ?: "nothing")
+
+        section("Auto's last game")
+        val played = d.autoLog?.lines { pkg, key -> if (onlySaved) gameName(pkg) else key }.orEmpty()
+        if (played.isEmpty()) append("None since Voimathor started\n")
+        played.forEach { (name, value) -> line(name, value) }
 
         section("Frame target")
         val own = st.game?.takeIf { s.perGame }?.let { s.games[it] }?.share
@@ -208,7 +234,7 @@ object PowerDiagnostics {
             FrameGenSource.OVERLAY -> if (hideOverlay) "from another app's overlay" else "from overlay ${g.overlay}"
         }
         val drop = if (g.droppedPercent >= FrameGenText.DROP_NOTE_PERCENT) " (${g.droppedPercent}% dropped)" else ""
-        return "${g.multiplier}x, ${g.realFps.roundToInt()} rendered, ${g.outputFps.roundToInt()} handed over$drop, $where"
+        return "${g.multiplier}x, ${g.realFps.roundToInt()} rendered, ${g.outputFps.roundToInt()} handed over$drop, $where" + if (a.countsOwn) ", target counts the game's own frames" else ""
     }
 
     private fun helper(h: HelperStatus) = when (h) {
@@ -235,6 +261,7 @@ object PowerDiagnostics {
         g.priority?.let { "priority ${it.name}" },
         g.overlay?.let { "overlay ${if (it) "show" else "hide"}" },
         g.wattLimit?.let { "power limit ${wattLimit(it)}" },
+        g.buttons?.let { "buttons ${it.name}" },
     ).joinToString(", ")
 
     private fun wattLimit(watts: Int) = if (watts == 0) "off" else "$watts W"

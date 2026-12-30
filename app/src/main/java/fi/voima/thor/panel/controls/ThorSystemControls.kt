@@ -13,12 +13,16 @@ import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.media.MediaRouter
 import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.VendorFirmware
+import fi.voima.thor.panel.media.outputsInUse
+import fi.voima.thor.panel.root.WatchdogPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,6 +72,14 @@ data class ClearMemoryResult(
 
 /** Which volume a step of [ThorSystemControls.stepVolume] is for. */
 enum class VolumeStep { TOP, BOTTOM, BOTH }
+
+data class FocusLock(val mode: Int, val keyFlag: Int) {
+    val label: String get() = "${ThorSystemControls.focusLockName(mode)} (key=$keyFlag)"
+}
+
+data class FocusLockHold(val before: FocusLock, val during: FocusLock, val overridden: Boolean)
+
+data class FocusLockOutcome(val after: FocusLock, val reason: String)
 
 data class ThorControlState(
     val displayMode: Int = ThorSystemControls.DISPLAY_MODE_DUAL,
@@ -137,8 +149,14 @@ interface ThorPlatformGateway {
     fun getMusicVolume(): Int
     fun setMusicVolume(step: Int)
 
-    /** Ends Android's own mute, which kept the volume. False when it wasn't on. */
+    /** Ends Android's own mute, which kept the volume unless another app set one meanwhile. False when it wasn't on. */
     fun unmuteMusic(): Boolean = false
+
+    /** Android's own mute. */
+    fun muteMusic() = Unit
+
+    /** The outputs that media plays on now. Android keeps a volume for each. */
+    fun getMusicOutputs(): Set<Int> = emptySet()
 
     fun sendTargetedBroadcast(action: String, targetPackage: String, extraKey: String, extraValue: Boolean)
 
@@ -297,6 +315,12 @@ class AndroidThorPlatformGateway(
         true
     }.getOrDefault(false)
 
+    override fun muteMusic() {
+        runCatching { audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0) }
+    }
+
+    override fun getMusicOutputs(): Set<Int> = runCatching { audioManager?.outputsInUse() }.getOrNull().orEmpty()
+
     override fun sendTargetedBroadcast(
         action: String,
         targetPackage: String,
@@ -452,6 +476,11 @@ class ThorSystemControls(
     private var lastSecondaryVolumeStep: Int = Int.MIN_VALUE
     private var castDisconnectUntilMs = Long.MIN_VALUE / 2
 
+    private data class TempFocusLock(val before: FocusLock, val temporary: FocusLock)
+
+    private val focusLockGuard = Any()
+    @Volatile private var recentsFocusLock: TempFocusLock? = null
+
     init {
         // Seed only display mode and touch lock synchronously on the calling (main) thread so
         // ScreenBlankingHost has the right state before ThorPanelService's background writer runs
@@ -460,10 +489,103 @@ class ThorSystemControls(
         seedDisplayAndTouch(platform.getSystemPropertyReflection(PROP_TEMP_DISABLED_TOUCH))
     }
 
+    /**
+     * Ensures the controller reaches the top screen while recent apps is open. Leaves the setting alone unless it is
+     * locked to the bottom screen, and hides the temporary value from the panel's Focus tile and saved dual-screen lock.
+     */
+    fun acquireRecentsFocusLock(): FocusLockHold = synchronized(focusLockGuard) {
+        val liveMode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
+        val liveKey = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
+        val before = effectiveFocusLock(liveMode, liveKey)
+        if (before.mode != FOCUS_LOCK_BOTTOM || _state.value.displayMode != DISPLAY_MODE_DUAL) {
+            return FocusLockHold(before = before, during = before, overridden = false)
+        }
+        val temp = FocusLock(FOCUS_LOCK_TOP, before.keyFlag)
+        prefs.saveRecentsFocusLockOverride(before.mode, before.keyFlag)
+        recentsFocusLock = TempFocusLock(before, temp)
+        backend.setSystemProperty(WatchdogPolicy.RECENTS_FOCUS_LOCK_PROP, "${before.mode},${before.keyFlag}")
+        val ok = writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, temp.mode)
+        if (!ok) {
+            writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, before.mode)
+            recentsFocusLock = null
+            prefs.clearRecentsFocusLockOverride()
+            backend.setSystemProperty(WatchdogPolicy.RECENTS_FOCUS_LOCK_PROP, "0")
+            return FocusLockHold(before = before, during = before, overridden = false)
+        }
+        FocusLockHold(before = before, during = temp, overridden = true)
+    }
+
+    /**
+     * Ends a recent-apps focus-lock hold, restoring [hold.before].
+     * If the player changed the lock meanwhile, their change stays.
+     */
+    fun releaseRecentsFocusLock(hold: FocusLockHold): FocusLockOutcome = synchronized(focusLockGuard) {
+        val liveMode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
+        val liveKey = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
+        val live = FocusLock(liveMode, liveKey)
+        val changedByPlayer = if (hold.overridden) {
+            recentsFocusLock == null || live != hold.during
+        } else {
+            live != hold.before
+        }
+        recentsFocusLock = null
+        prefs.clearRecentsFocusLockOverride()
+        if (hold.overridden) backend.setSystemProperty(WatchdogPolicy.RECENTS_FOCUS_LOCK_PROP, "0")
+        if (changedByPlayer) {
+            return FocusLockOutcome(live, "player changed it")
+        }
+        val target = hold.before
+        if (target == live) {
+            return FocusLockOutcome(target, "unchanged")
+        }
+        val ok = writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, target.mode) &&
+            (target.keyFlag == live.keyFlag || writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, target.keyFlag))
+        if (ok) {
+            _state.update { it.copy(focusLock = target.mode, systemKeyFocusLock = target.keyFlag) }
+            FocusLockOutcome(target, "restored")
+        } else {
+            FocusLockOutcome(live, "couldn't restore")
+        }
+    }
+
+    /** Restores a focus lock left behind if Voimathor died or the Thor restarted while recent apps was open. */
+    fun restorePendingRecentsFocusLock() {
+        synchronized(focusLockGuard) {
+            if (!prefs.recentsFocusLockOverrideActive || recentsFocusLock != null) return
+            val mode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
+            val liveMode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
+            val liveKey = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
+            val savedMode = prefs.savedRecentsFocusLock
+            val savedKey = prefs.savedRecentsEnableSystemKeyFocusLock
+            if (mode == DISPLAY_MODE_DUAL && liveMode == FOCUS_LOCK_TOP && (liveKey == savedKey || liveKey == 1)) {
+                val ok = writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, savedMode) &&
+                    (liveKey == savedKey || writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, savedKey))
+                if (ok) {
+                    _state.update { it.copy(focusLock = savedMode, systemKeyFocusLock = savedKey) }
+                }
+            }
+            prefs.clearRecentsFocusLockOverride()
+            backend.setSystemProperty(WatchdogPolicy.RECENTS_FOCUS_LOCK_PROP, "0")
+        }
+    }
+
+    private fun effectiveFocusLock(liveMode: Int, liveKey: Int): FocusLock = synchronized(focusLockGuard) {
+        val temp = recentsFocusLock ?: return FocusLock(liveMode, liveKey)
+        if (liveMode == temp.temporary.mode && liveKey == temp.temporary.keyFlag) {
+            temp.before
+        } else {
+            // The player or another app changed the lock while recent apps was open: their change wins.
+            recentsFocusLock = null
+            prefs.clearRecentsFocusLockOverride()
+            FocusLock(liveMode, liveKey)
+        }
+    }
+
     private fun seedDisplayAndTouch(touchProp: String?) {
         val mode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
-        val focusLock = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
-        val keyFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
+        val rawFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
+        val rawKeyFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
+        val effective = effectiveFocusLock(rawFocus, rawKeyFocus)
         val touchLock = if (touchLockBypassActive) {
             mode == DISPLAY_MODE_DUAL && _state.value.touchLock
         } else {
@@ -472,8 +594,8 @@ class ThorSystemControls(
         _state.update {
             it.copy(
                 displayMode = mode,
-                focusLock = focusLock,
-                systemKeyFocusLock = keyFocus,
+                focusLock = effective.mode,
+                systemKeyFocusLock = effective.keyFlag,
                 touchLock = touchLock,
             )
         }
@@ -579,6 +701,7 @@ class ThorSystemControls(
         includePrivilegedMic: Boolean = includePrivilegedCast,
         mayStartHelper: Boolean = true,
     ) {
+        restorePendingRecentsFocusLock()
         val before = _state.value
         val mode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
         val touchProp = readSystemProperty(PROP_TEMP_DISABLED_TOUCH)
@@ -664,9 +787,10 @@ class ThorSystemControls(
     /** This state with every tile value that lives in a `Settings.System` key ([WATCHED_KEYS]) as it is now. */
     private fun ThorControlState.withThorSettings(): ThorControlState {
         fun int(key: String, default: Int) = platform.getIntSetting(SettingsNamespace.SYSTEM, key, default)
+        val effective = effectiveFocusLock(int(KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO), int(KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0))
         return copy(
-            focusLock = int(KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO),
-            systemKeyFocusLock = int(KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0),
+            focusLock = effective.mode,
+            systemKeyFocusLock = effective.keyFlag,
             controllerStyle = readControllerStyle(),
             chargingSeparation = int(KEY_IS_CHARGING_SEPARATION, 0) == 1,
             vibrationEnabled = int(KEY_VIBRATE_ON, 1) == 1,
@@ -738,8 +862,15 @@ class ThorSystemControls(
 
         if (prevMode == DISPLAY_MODE_DUAL && clamped != DISPLAY_MODE_DUAL) {
             // Leaving Dual mode -> save focus lock, key-focus flag, and vendor IME pin mode.
-            val curFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, _state.value.focusLock)
-            val curKeyFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, _state.value.systemKeyFocusLock)
+            val rawFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, _state.value.focusLock)
+            val rawKeyFocus = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, _state.value.systemKeyFocusLock)
+            val effective = effectiveFocusLock(rawFocus, rawKeyFocus)
+            val curFocus = effective.mode
+            val curKeyFocus = effective.keyFlag
+            synchronized(focusLockGuard) {
+                recentsFocusLock = null
+                prefs.clearRecentsFocusLockOverride()
+            }
             prefs.savedDualScreenFocusLock = curFocus
             prefs.savedEnableSystemKeyFocusLock = curKeyFocus
             prefs.singleScreenFocusOverrideActive = true
@@ -854,22 +985,34 @@ class ThorSystemControls(
         }
     }
 
-    fun setFocusLock(lockMode: Int, systemKeyFocusLock: Int = if (lockMode == FOCUS_LOCK_AUTO) 0 else 1): Boolean {
+    fun setFocusLock(lockMode: Int, systemKeyFocusLock: Int? = null): Boolean {
         if (_state.value.displayMode != DISPLAY_MODE_DUAL) return false
+        synchronized(focusLockGuard) {
+            recentsFocusLock = null
+            prefs.clearRecentsFocusLockOverride()
+        }
         val clamped = lockMode.coerceIn(FOCUS_LOCK_AUTO, FOCUS_LOCK_BOTTOM)
-        val keyFlag = if (systemKeyFocusLock != 0) 1 else 0
         val prevFocus = _state.value.focusLock
         val prevKeyFlag = _state.value.systemKeyFocusLock
         val focusOk = writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, clamped)
-        val keyOk = if (focusOk) writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, keyFlag) else false
-        if (!focusOk || !keyOk) {
-            writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, prevFocus)
-            writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, prevKeyFlag)
-            return false
+        if (systemKeyFocusLock != null) {
+            val keyFlag = if (systemKeyFocusLock != 0) 1 else 0
+            val keyOk = if (focusOk) writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, keyFlag) else false
+            if (!focusOk || !keyOk) {
+                writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, prevFocus)
+                writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, prevKeyFlag)
+                return false
+            }
+            prefs.savedDualScreenFocusLock = clamped
+            prefs.savedEnableSystemKeyFocusLock = keyFlag
+            _state.update { it.copy(focusLock = clamped, systemKeyFocusLock = keyFlag) }
+            return true
         }
+        if (!focusOk) return false
+        // Leave the player's Home/Back focus lock setting untouched; only refresh our cached copy.
+        val liveKey = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, prevKeyFlag)
         prefs.savedDualScreenFocusLock = clamped
-        prefs.savedEnableSystemKeyFocusLock = keyFlag
-        _state.update { it.copy(focusLock = clamped, systemKeyFocusLock = keyFlag) }
+        _state.update { it.copy(focusLock = clamped, systemKeyFocusLock = liveKey) }
         return true
     }
 
@@ -879,7 +1022,9 @@ class ThorSystemControls(
      */
     fun switchFocus(inUse: () -> Int): Int? {
         // Read, because AYN's own panel or another app can have changed it with ours closed.
-        val before = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
+        val rawMode = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, FOCUS_LOCK_AUTO)
+        val rawKey = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
+        val before = effectiveFocusLock(rawMode, rawKey).mode
         val onBottom = if (before == FOCUS_LOCK_AUTO) inUse() == Thor.BOTTOM_DISPLAY else before == FOCUS_LOCK_BOTTOM
         val next = if (onBottom) FOCUS_LOCK_TOP else FOCUS_LOCK_BOTTOM
         return next.takeIf { setFocusLock(it) }
@@ -1289,6 +1434,7 @@ class ThorSystemControls(
 
     fun setPrimaryVolume(percent: Int, temporary: Boolean = false) {
         val clamped = percent.coerceIn(0, 100)
+        held = null
         isDraggingVolume = temporary
         if (clamped > 0) forgetMute(VolumeStep.TOP)
         _state.update { it.copy(primaryVolume = clamped, isDualVolumeActive = false) }
@@ -1305,8 +1451,12 @@ class ThorSystemControls(
 
     fun setDualVolume(percent: Int, temporary: Boolean = false) {
         val clamped = percent.coerceIn(0, 100)
+        held = null
         isDraggingVolume = temporary
-        if (clamped > 0) beforeMute.clear()
+        if (clamped > 0) {
+            forgetMute(VolumeStep.TOP)
+            forgetMute(VolumeStep.BOTTOM)
+        }
         _state.update {
             it.copy(
                 primaryVolume = clamped,
@@ -1320,7 +1470,8 @@ class ThorSystemControls(
         submitVolumeWrite(VOLUME_OUTPUT_SECONDARY, req)
     }
 
-    private class Volumes(val top: Int, val bottom: Int, val both: Int, val together: Boolean)
+    /** [top] is the volume of [outputs], and could be far too loud on another one. */
+    private class Volumes(val top: Int, val bottom: Int, val both: Int, val together: Boolean, val outputs: Set<Int>)
 
     /** What a tap on a muted slider's speaker brings back. Only for as long as the app runs. */
     private val beforeMute = ConcurrentHashMap<VolumeStep, Volumes>()
@@ -1329,6 +1480,122 @@ class ThorSystemControls(
     private fun forgetMute(screen: VolumeStep) {
         beforeMute.remove(screen)
         beforeMute.remove(VolumeStep.BOTH)
+        if (screen == VolumeStep.TOP) topSounds()
+        if (screen == VolumeStep.BOTTOM && prefs.mutedBottomVolume >= 0) prefs.mutedBottomVolume = -1
+    }
+
+    /** The top screen makes sound, so a mute of it is over. */
+    fun topSounds() {
+        if (prefs.mutedTopStep >= 0) prefs.mutedTopStep = -1
+    }
+
+    /**
+     * Android's own mute, for the top screen. AYN's settings app answers it by setting the volume to 0, and then Android has
+     * nothing left to give back. So [PanelPrefs.mutedTopStep] keeps it.
+     */
+    fun muteTop() {
+        held = null
+        // 0 when it is muted already, and then the volume kept is still the right one.
+        val step = platform.getMusicVolume()
+        platform.muteMusic()
+        if (step > 0) prefs.mutedTopStep = step
+    }
+
+    /** Ends a mute of the top screen, also one from elsewhere. False when that leaves it silent. */
+    fun unmuteTop(): Boolean {
+        val step = prefs.mutedTopStep
+        // Setting a volume ends Android's mute too, without a moment at 0 for AYN's app to answer.
+        if (step > 0) platform.setMusicVolume(step) else platform.unmuteMusic()
+        val top = readPrimaryVolumePercent(0)
+        if (top == 0) return false
+        topSounds()
+        _state.update { it.copy(primaryVolume = top) }
+        holdTop()
+        return true
+    }
+
+    /** What the top screen was given back a moment ago. */
+    private class Held(val percent: Int, val together: Boolean)
+
+    @Volatile private var held: Held? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val checkHeld = Runnable {
+        brightnessExecutor.execute {
+            val given = held ?: return@execute
+            held = null
+            if (platform.getMusicVolume() > 0) return@execute
+            if (given.together) setDualVolume(given.percent) else setPrimaryVolume(given.percent)
+        }
+    }
+
+    /** AYN's answer to a mute can come after the mute has ended. It would win, so this looks once more. */
+    private fun holdTop() {
+        val now = _state.value
+        if (now.primaryVolume == 0) return
+        held = Held(now.primaryVolume, now.isDualVolumeActive)
+        main.removeCallbacks(checkHeld)
+        main.postDelayed(checkHeld, HOLD_MS)
+    }
+
+    /**
+     * For a shortcut, with the panel closed: silences both screens, or gives both their own volume back when neither makes
+     * sound. [PanelPrefs.mutedTopStep] and [PanelPrefs.mutedBottomVolume] keep them. A screen that was at 0 stays there. True
+     * when it muted. Not on the main thread.
+     */
+    @Synchronized fun toggleMuteAll(): Boolean {
+        readVolumes()
+        if (isSilent()) {
+            unmuteAll()
+            return false
+        }
+        val now = _state.value
+        if (percentToStep(now.secondaryVolume, 0, SECONDARY_VOLUME_MAX) > 0) {
+            // First, because a volume that is heard while this write waits is no change from outside.
+            setSecondaryVolume(0)
+            beforeMute[VolumeStep.BOTTOM] = Volumes(now.primaryVolume, now.secondaryVolume, now.dualVolume, now.isDualVolumeActive, platform.getMusicOutputs())
+            prefs.mutedBottomVolume = now.secondaryVolume
+            prefs.mutedTogether = now.isDualVolumeActive
+        } else if (prefs.mutedBottomVolume < 0) {
+            prefs.mutedBottomVolume = 0
+            prefs.mutedTogether = false
+        }
+        muteTop()
+        _state.update { it.copy(primaryVolume = 0, isDualVolumeActive = false) }
+        return true
+    }
+
+    /** Gives both screens their volume back when [toggleMuteAll] silenced them, else does nothing and is false. */
+    @Synchronized fun endMuteAll(): Boolean {
+        readVolumes()
+        if (prefs.mutedBottomVolume < 0 || !isSilent()) return false
+        unmuteAll()
+        return true
+    }
+
+    private fun isSilent(): Boolean {
+        val (min, max) = platform.getMusicVolumeRange()
+        val now = _state.value
+        return percentToStep(now.primaryVolume, min, max) == 0 && percentToStep(now.secondaryVolume, 0, SECONDARY_VOLUME_MAX) == 0
+    }
+
+    private fun unmuteAll() {
+        val bottom = prefs.mutedBottomVolume.takeIf { it >= 0 } ?: beforeMute[VolumeStep.BOTTOM]?.bottom
+        val together = prefs.mutedBottomVolume > 0 && prefs.mutedTogether
+        // A slider's own mute left the top one at 0, and only the sliders know what it was.
+        val topBySlider = beforeMute[VolumeStep.TOP]?.top
+        val top = topBySlider ?: if (unmuteTop()) _state.value.primaryVolume else 0
+        if (top == 0 && (bottom ?: 0) == 0) return toggleMute(VolumeStep.BOTH)
+        val both = prefs.dualVolumePercent.coerceIn(0, 100)
+        val (min, max) = platform.getMusicVolumeRange()
+        if (together && percentToStep(both, min, max) == percentToStep(top, min, max)) {
+            setDualVolume(both)
+            return holdTop()
+        }
+        if (topBySlider != null) setPrimaryVolume(top) else _state.update { it.copy(primaryVolume = top) }
+        setSecondaryVolume(bottom ?: 0)
+        forgetMute(VolumeStep.TOP)
+        forgetMute(VolumeStep.BOTTOM)
+        holdTop()
     }
 
     /**
@@ -1336,13 +1603,16 @@ class ThorSystemControls(
      * to 0 has nothing to go back to and gets the quietest step.
      */
     fun toggleMute(slider: VolumeStep) {
+        // What the slider shows can be the volume of the output before.
+        onExternalVolumeChanged()
         val now = _state.value
         val silent = when (slider) {
             VolumeStep.TOP -> now.primaryVolume == 0
             VolumeStep.BOTTOM -> now.secondaryVolume == 0
             VolumeStep.BOTH -> now.primaryVolume == 0 && now.secondaryVolume == 0
         }
-        if (silent) unmute(slider, now) else mute(slider, Volumes(now.primaryVolume, now.secondaryVolume, now.dualVolume, now.isDualVolumeActive))
+        if (silent && slider == VolumeStep.BOTH && prefs.mutedBottomVolume > 0) brightnessExecutor.execute { endMuteAll() }
+        else if (silent) unmute(slider, now) else mute(slider, Volumes(now.primaryVolume, now.secondaryVolume, now.dualVolume, now.isDualVolumeActive, platform.getMusicOutputs()))
     }
 
     private fun mute(slider: VolumeStep, before: Volumes) {
@@ -1363,32 +1633,46 @@ class ThorSystemControls(
         val before = beforeMute[slider]
         val top = beforeMute[VolumeStep.TOP]?.top
         val bottom = beforeMute[VolumeStep.BOTTOM]?.bottom
+        val otherOutput = (before ?: beforeMute[VolumeStep.TOP])?.let { it.outputs != platform.getMusicOutputs() } == true
         when (slider) {
             VolumeStep.TOP -> when {
                 before == null -> brightnessExecutor.execute {
-                    // Android also counts a volume of 0 as muted, and then ending the mute leaves it at 0.
-                    if (platform.unmuteMusic() && platform.getMusicVolume() > 0) onExternalVolumeChanged() else setPrimaryVolume(QUIETEST_VOLUME)
+                    if (unmuteTop()) onExternalVolumeChanged() else setPrimaryVolume(QUIETEST_VOLUME)
                 }
+                otherOutput -> endAndroidMute(atMost = before.top)
                 before.together && now.secondaryVolume == before.bottom -> setDualVolume(before.both)
                 else -> setPrimaryVolume(before.top)
             }
             VolumeStep.BOTTOM -> when {
                 before == null -> setSecondaryVolume(QUIETEST_VOLUME)
-                before.together && now.primaryVolume == before.top -> setDualVolume(before.both)
+                before.together && !otherOutput && now.primaryVolume == before.top -> setDualVolume(before.both)
                 else -> setSecondaryVolume(before.bottom)
             }
             VolumeStep.BOTH -> when {
-                before?.together == true -> setDualVolume(before.both)
+                before?.together == true && !otherOutput -> setDualVolume(before.both)
                 before == null && top == null && bottom == null -> setDualVolume(QUIETEST_VOLUME)
                 else -> {
-                    setPrimaryVolume(before?.top ?: top ?: 0)
                     setSecondaryVolume(before?.bottom ?: bottom ?: 0)
+                    val topBefore = before?.top ?: top ?: 0
+                    if (otherOutput && topBefore > 0) endAndroidMute(atMost = topBefore) else setPrimaryVolume(topBefore)
                     if (before != null) {
                         prefs.dualVolumePercent = before.both
                         _state.update { it.copy(dualVolume = before.both) }
                     }
                 }
             }
+        }
+        if (slider != VolumeStep.BOTTOM) holdTop()
+    }
+
+    /** Gives the top screen the volume Android kept for the output in use, or the quietest step when there is none. */
+    private fun endAndroidMute(atMost: Int = 100) = brightnessExecutor.execute {
+        // Android also counts a volume of 0 as muted, and then ending the mute leaves it at 0.
+        val kept = if (platform.unmuteMusic()) readPrimaryVolumePercent(0) else 0
+        when {
+            kept == 0 -> setPrimaryVolume(QUIETEST_VOLUME)
+            kept > atMost -> setPrimaryVolume(atMost)
+            else -> onExternalVolumeChanged()
         }
     }
 
@@ -1398,12 +1682,7 @@ class ThorSystemControls(
      * [VolumeStep.TOP] changes nothing: that volume is Android's own.
      */
     fun stepVolume(by: Int, done: (VolumeStep, Int) -> Unit) = brightnessExecutor.execute {
-        // While a write waits, the state is ahead of what can be read, and quick steps add up in it.
-        if (volumePending.isEmpty()) {
-            // The setting can be older than this process, and a volume key can have moved one screen away since.
-            _state.update { it.copy(dualVolume = prefs.dualVolumePercent.coerceIn(0, 100), isDualVolumeActive = prefs.dualVolumeActive) }
-            onExternalVolumeChanged()
-        }
+        readVolumes()
         val now = _state.value
         fun next(percent: Int) = stepToPercent(percentToStep(percent, 0, SECONDARY_VOLUME_MAX) + by, 0, SECONDARY_VOLUME_MAX)
         when {
@@ -1411,6 +1690,14 @@ class ThorSystemControls(
             now.isDualVolumeActive -> next(now.dualVolume).let { setDualVolume(it); done(VolumeStep.BOTH, it) }
             else -> done(VolumeStep.TOP, now.primaryVolume)
         }
+    }
+
+    /** While a write waits, the state is ahead of what can be read, and quick steps add up in it. */
+    private fun readVolumes() {
+        if (volumePending.isNotEmpty()) return
+        // The setting can be older than this process, and a volume key can have moved one screen away since.
+        _state.update { it.copy(dualVolume = prefs.dualVolumePercent.coerceIn(0, 100), isDualVolumeActive = prefs.dualVolumeActive) }
+        onExternalVolumeChanged()
     }
 
     /**
@@ -1809,12 +2096,22 @@ class ThorSystemControls(
         const val FOCUS_LOCK_TOP = 1
         const val FOCUS_LOCK_BOTTOM = 2
 
+        fun focusLockName(mode: Int): String = when (mode) {
+            FOCUS_LOCK_AUTO -> "auto"
+            FOCUS_LOCK_TOP -> "top"
+            FOCUS_LOCK_BOTTOM -> "bottom"
+            else -> "mode $mode"
+        }
+
         const val DEFAULT_DUAL_BRIGHTNESS = 55
         const val DEFAULT_SECONDARY_VOLUME = 7
         const val SECONDARY_VOLUME_MAX = 15
 
         /** One of the bottom screen's 15 steps. */
         private const val QUIETEST_VOLUME = 7
+
+        /** AYN's settings app answers a change of the volume within 20 to 70 ms. */
+        private const val HOLD_MS = 300L
         private const val VOLUME_OUTPUT_PRIMARY = 0
         private const val VOLUME_OUTPUT_SECONDARY = 1
 

@@ -1,5 +1,6 @@
 package fi.voima.thor
 
+import fi.voima.thor.core.Feature
 import fi.voima.thor.core.Words
 import android.app.Application
 import android.os.UserManager
@@ -33,8 +34,15 @@ class VoimaApp : Application() {
         VoimaSleep.onSleepStarted = { VoimaPower.onSleepStarted(it) }
         VoimaSleep.onRealWake = { VoimaPower.onRealWake(it) }
         // Smart stick lights and Games-only Instant Replay: follow foreground app state and clip saves.
-        VoimaPower.onForegroundGameChanged = { ctx, game -> VoimaLights.setGame(ctx, game) }
-        VoimaPower.onForegroundAppChanged = { ctx, pkg -> Replay.onForegroundAppChanged(ctx, pkg) }
+        VoimaPower.onForegroundGameChanged = { ctx, game ->
+            VoimaLights.setGame(ctx, game)
+            fi.voima.thor.panel.service.PanelRuntime.onForegroundGameChanged(ctx, game != null)
+        }
+        VoimaPower.onForegroundAppChanged = { ctx, pkg ->
+            Replay.onForegroundAppChanged(ctx, pkg)
+            fi.voima.thor.panel.service.PanelRuntime.onForegroundAppChanged(ctx, pkg)
+            fi.voima.thor.power.gyro.GyroController.onForegroundAppChanged(ctx, pkg)
+        }
         Replay.onClipSaved = { ctx -> VoimaLights.onReplaySaved(ctx) }
         // One foreground service for the whole app: once ThorPanelService is up, sleep and power run under it.
         ThorPanelService.onForegroundStarted = { ctx -> VoimaService.start(ctx) }
@@ -53,7 +61,7 @@ class VoimaApp : Application() {
         }
 
         // The panel's Instant Replay tile needs the recorder before the panel first draws.
-        ReplayPanel.install(this)
+        if (Thor.has(Feature.REPLAY)) ReplayPanel.install(this)
         val core = VoimaCore.get(this)
         val onboardingDone = core.settings.value.onboardingDone
         DirectBootOnboarding.setDone(this, onboardingDone)

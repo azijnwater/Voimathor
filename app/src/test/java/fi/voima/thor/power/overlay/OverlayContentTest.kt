@@ -1,11 +1,20 @@
 package fi.voima.thor.power.overlay
 
 import fi.voima.thor.power.device.CpuPolicy
+import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.device.GpuTable
 import fi.voima.thor.power.device.MemInfo
 import fi.voima.thor.power.engine.Tables
+import fi.voima.thor.power.facade.BatteryNow
 import fi.voima.thor.power.facade.PowerSample
+import fi.voima.thor.power.facade.SamplePaths
+import fi.voima.thor.power.facade.Sampler
+import fi.voima.thor.power.facade.UsbInput
 import fi.voima.thor.power.store.OverlayElement
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -140,6 +149,13 @@ class OverlayContentTest {
         assertEquals(130_000L, input.sinceMs)
     }
 
+    @Test fun onAWeakChargerTheAverageIsWhatTheBatteryGives() {
+        val t = OverlayTracker()
+        t.onSample(PowerSample(watts = 9.2, plugged = true, batteryPartW = 3.2), 1000)
+        t.onSample(PowerSample(watts = null, plugged = true, batteryPartW = 3.4), 2000)
+        assertEquals(3.3, t.input(PowerSample(), null, null, 2000).averageDrawW!!, 1e-9)
+    }
+
     @Test fun trackerResetsOnANewGameAndForgetsDrawWhileCharging() {
         val t = OverlayTracker()
         t.onGame(GAME, 0)
@@ -177,5 +193,37 @@ class OverlayContentTest {
         assertEquals("--", cells.getValue(OverlayElement.FPS).value)
         assertEquals("--", cells.getValue(OverlayElement.POWER).value)
         assertEquals("2:00", cells.getValue(OverlayElement.TIME_LEFT).value)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun timeLeftIsLeftOutOnlyWhileTheBatteryIsNotUsed() = runTest {
+        val fs = FakeThor.fs()
+        val paths = SamplePaths.resolve(fs)
+        fs.files[UsbInput.CURRENT] = "1600000"
+        fs.files[UsbInput.VOLTAGE] = "5000000"
+        var battery = BatteryNow(80, 0, 4_000, plugged = true, chargeUah = 4_000_000)
+        val sampler = Sampler(
+            paths = { paths },
+            helper = { p -> p.map { fs.read(it).orEmpty() } },
+            direct = { p -> p.map { "" } },
+            battery = { battery },
+            thermal = { 0 },
+            fps = { null },
+            now = { 0L },
+            freshMs = 0,
+            needChargeUah = { true },
+        )
+        val overlay = launch(UnconfinedTestDispatcher(testScheduler)) { sampler.sample.collect {} }
+        fun left(): String? {
+            val input = OverlayInput(sampler.take(), null, null, emptyList(), averageDrawW = 8.0, sinceMs = null)
+            return OverlayContent.cells(setOf(OverlayElement.TIME_LEFT), input).singleOrNull()?.value
+        }
+        battery = battery.copy(currentUa = -2_000_000)
+        assertEquals("a charger too weak for the load", "2:00", left())
+        battery = battery.copy(currentUa = 0, plugged = false)
+        assertEquals("unplugged, whatever the current reads", "2:00", left())
+        battery = battery.copy(plugged = true)
+        assertNull("direct power", left())
+        overlay.cancel()
     }
 }

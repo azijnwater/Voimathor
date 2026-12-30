@@ -79,8 +79,6 @@ object PanelWorkerMain {
     private const val SETTINGS_EXTRA_VALUE = "value"
     private const val SETTINGS_EXTRA_USER = "_user"
     private const val SETTINGS_CALLER_TAG = "voima-panel-worker"
-    private const val PORT_TOP_DISPLAY = 131
-    private const val PORT_BOTTOM_DISPLAY = 132
     /** DisplayManager.EVENT_FLAG_DISPLAY_BRIGHTNESS, hidden on Android 13. */
     private const val EVENT_FLAG_DISPLAY_BRIGHTNESS = 8L
 
@@ -634,6 +632,10 @@ object PanelWorkerMain {
                     reply?.writeInt(result)
                     return true
                 }
+                WorkerProtocol.TX_RECENT_TASKS -> {
+                    RecentTasks.android.serve(data, reply)
+                    return true
+                }
                 WorkerProtocol.TX_CLEAR_ALL_RECENT_TASKS -> {
                     val cleared = clearAllRecentTasks()
                     reply?.writeNoException()
@@ -1034,7 +1036,8 @@ object PanelWorkerMain {
                     WindowManager.LayoutParams.FLAG_FULLSCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.OPAQUE,
             ).apply {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -1081,7 +1084,8 @@ object PanelWorkerMain {
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_FULLSCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.OPAQUE,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
@@ -1550,7 +1554,7 @@ object PanelWorkerMain {
                 uniqueId.removePrefix("local:").toLongOrNull()?.let { return it }
             }
         }
-        val port = if (displayId == Thor.BOTTOM_DISPLAY) PORT_BOTTOM_DISPLAY else PORT_TOP_DISPLAY
+        val port = Thor.profile.run { if (displayId == bottomDisplay) bottomPort else topPort }
         return runCatching {
             val text = ProcessBuilder("/system/bin/dumpsys", "SurfaceFlinger", "--display-id").start()
                 .outputWithin(3_000L)?.decodeToString() ?: return null

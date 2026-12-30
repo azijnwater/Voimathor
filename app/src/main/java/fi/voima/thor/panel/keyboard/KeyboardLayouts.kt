@@ -1,5 +1,10 @@
 package fi.voima.thor.panel.keyboard
 
+import android.app.LocaleManager
+import android.content.Context
+import android.content.res.Resources
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -8,21 +13,54 @@ import kotlin.math.max
 enum class KeyboardMode { TYPE, GAME, TOUCHPAD }
 
 /** A page of the Type layout. */
-enum class TypePage { LETTERS, SYMBOLS, MORE, NUMBERS }
+enum class TypePage { LETTERS, SYMBOLS, MORE, NUMBERS, EMOJI }
 
-enum class TypingLayout(val lettersLabel: String, val languageName: String, val locale: Locale) {
-    ENGLISH("abc", "English", Locale.ENGLISH),
-    RUSSIAN("абв", "Русский", Locale.forLanguageTag("ru"));
+/** Which letter order Type uses. [AUTO] follows the Thor's system language. */
+enum class TypeLayout(val id: String) {
+    AUTO("auto"),
+    QWERTY("qwerty"),
+    QWERTZ("qwertz"),
+    AZERTY("azerty"),
+    RUSSIAN("ru"),
+    ;
 
-    val id: String get() = locale.language
-    val label: String get() = id.uppercase()
+    val label: String get() = when (this) {
+        AUTO -> str(R.string.follow_system)
+        QWERTY -> "QWERTY"
+        QWERTZ -> "QWERTZ"
+        AZERTY -> "AZERTY"
+        RUSSIAN -> "Русский"
+    }
+
+    val lettersLabel: String get() = if (this == RUSSIAN) "абв" else "abc"
+    val switchLabel: String get() = if (this == RUSSIAN) "RU" else "EN"
+
+    /** Resolves [AUTO] against [locale] to one of the concrete letter orders. */
+    fun resolve(locale: Locale = Locale.getDefault()): TypeLayout =
+        if (this != AUTO) this else forLocale(locale)
+
+    /** Resolves [AUTO] against the Thor's system language, independent of Voimathor's app language. */
+    fun resolve(context: Context): TypeLayout {
+        if (this != AUTO) return this
+        val sys = runCatching {
+            context.getSystemService(LocaleManager::class.java)?.systemLocales?.takeIf { !it.isEmpty }?.get(0)
+        }.getOrNull()
+            ?: runCatching { Resources.getSystem().configuration.locales.takeIf { !it.isEmpty }?.get(0) }.getOrNull()
+            ?: Locale.getDefault()
+        return forLocale(sys)
+    }
 
     companion object {
-        fun fromId(id: String?): TypingLayout? = entries.firstOrNull { it.id.equals(id, ignoreCase = true) }
+        fun fromId(id: String?): TypeLayout = entries.firstOrNull { it.id == id } ?: AUTO
 
-        fun fromSystemLocales(locales: List<Locale>): TypingLayout = locales.firstNotNullOfOrNull { preferred ->
-            fromId(preferred.language)
-        } ?: ENGLISH
+        /** Picks the layout a language uses on phones; other languages stay on QWERTY. */
+        fun forLocale(locale: Locale): TypeLayout = when (locale.language.lowercase(Locale.ROOT)) {
+            "fr" -> AZERTY
+            "ru" -> RUSSIAN
+            "de", "cs", "sk", "hu", "hr", "sl", "bs", "sq", "lb" -> QWERTZ
+            "nl" -> if (locale.country.equals("BE", ignoreCase = true)) AZERTY else QWERTY
+            else -> QWERTY
+        }
     }
 }
 
@@ -101,6 +139,12 @@ sealed interface KeyAct {
     /** Types [text]; Shift applies to letters. */
     data class Text(val text: String) : KeyAct
 
+    /** Inserts an emoji into a text field; Shift never applies. */
+    data class Emoji(val glyph: String) : KeyAct
+
+    /** Switches the active group on the emoji page. */
+    data class EmojiGroupTab(val group: EmojiGroup) : KeyAct
+
     /** A key of the virtual keyboard, down for as long as it is held. */
     data class Code(val scan: Int) : KeyAct
 
@@ -109,6 +153,8 @@ sealed interface KeyAct {
     data class Page(val page: TypePage) : KeyAct
     data class Mode(val mode: KeyboardMode) : KeyAct
     data class Suggestion(val index: Int) : KeyAct
+    data object Paste : KeyAct
+    data object DismissPaste : KeyAct
     data object Shift : KeyAct
     data object Backspace : KeyAct
     data object Enter : KeyAct
@@ -126,7 +172,10 @@ sealed interface KeyAct {
 enum class KeyRole { KEY, FUNCTION, ENTER, BAR }
 
 /** Drawn on a key instead of [Key.label]. */
-enum class KeyIcon { KEYBOARD, GAME, TOUCHPAD, CLOSE, SHIFT, BACKSPACE, ENTER, BACK, HOME, RECENTS, LEFT, RIGHT, UP, DOWN, LEFT_CLICK, RIGHT_CLICK }
+enum class KeyIcon {
+    KEYBOARD, GAME, TOUCHPAD, CLOSE, SHIFT, BACKSPACE, ENTER, BACK, HOME, RECENTS, LEFT, RIGHT, UP, DOWN, LEFT_CLICK, RIGHT_CLICK, PASTE, DISMISS,
+    EMOJI, EMOJI_RECENT, EMOJI_SMILEYS, EMOJI_PEOPLE, EMOJI_NATURE, EMOJI_FOOD, EMOJI_ACTIVITY, EMOJI_OBJECTS,
+}
 
 /** One key at its drawn place, in the 1240 x 1080 units of the Thor's bottom screen. */
 data class Key(
@@ -234,12 +283,32 @@ object KeyboardLayouts {
         Key(KeyAct.Close, "", WIDTH - EDGE - 150f, 14f, 150f, 92f, KeyRole.BAR, KeyIcon.CLOSE),
     )
 
+    private data class LetterSpec(
+        val top: String,
+        val mid: String,
+        val midOffset: Float,
+        val bot: String,
+        val botSideWidth: Float,
+        val accentOverrides: Map<String, String> = emptyMap(),
+    )
+
     /** A letter's accents. Digits come first on the top row, where a hold is the quick way to a number. */
-    private val accents = mapOf(
-        "e" to "éèêëēę", "u" to "üúùûūů", "i" to "íìîïī", "o" to "öóòôøõœ", "y" to "ýÿ", "t" to "þť", "r" to "ř",
+    private val baseAccents = mapOf(
+        "e" to "éèêëěēę", "u" to "üúùûūů", "i" to "íìîïī", "o" to "öóòôøõœ", "y" to "ýÿ", "t" to "þť", "r" to "ř",
         "a" to "äåáàâãæą", "s" to "ßšś", "d" to "ðď", "g" to "ğ", "l" to "ł", "z" to "žźż", "c" to "çćč", "n" to "ñńň",
     )
-    private const val TOP = "qwertyuiop"
+    private val qwertzAccents = mapOf(
+        "a" to "äáàâåãæą", "e" to "éěèêëēę", "o" to "öóôòøõœ", "u" to "üúůùûū",
+        "s" to "ßšś", "c" to "čçć", "t" to "ťþ", "d" to "ďð", "n" to "ňñń",
+    )
+    private val azertyAccents = mapOf(
+        "a" to "àâæäáåãą", "e" to "éèêëěēę", "u" to "ùûüúūů", "i" to "îïíìī", "o" to "ôœöóòøõ", "c" to "çčć",
+    )
+    private val letterSpecs = mapOf(
+        TypeLayout.QWERTY to LetterSpec("qwertyuiop", "asdfghjkl", 0.5f, "zxcvbnm", 1.5f),
+        TypeLayout.QWERTZ to LetterSpec("qwertzuiop", "asdfghjkl", 0.5f, "yxcvbnm", 1.5f, qwertzAccents),
+        TypeLayout.AZERTY to LetterSpec("azertyuiop", "qsdfghjklm", 0f, "wxcvbn", 2f, azertyAccents),
+    )
 
     private fun text(s: String, col: Float, row: Int, width: Float = 1f, alternates: List<String> = emptyList()) =
         at(KeyAct.Text(s), s, col, row, width, alternates = alternates)
@@ -253,8 +322,15 @@ object KeyboardLayouts {
         letters.mapIndexed { index, char ->
             val label = char.toString()
             val digit = if (row == 0 && index < 10) listOf(((index + 1) % 10).toString()) else emptyList()
-            text(label, from + index * width, row, width, digit + accents[label].orEmpty().map { it.toString() })
+            text(label, from + index * width, row, width, digit + baseAccents[label].orEmpty().map { it.toString() })
         }
+
+    private fun letter(c: Char, col: Float, row: Int, spec: LetterSpec): Key {
+        val s = c.toString()
+        val digit = if (row == 0) listOf(((spec.top.indexOf(c) + 1) % 10).toString()) else emptyList()
+        val extra = spec.accentOverrides[s] ?: baseAccents[s].orEmpty()
+        return text(s, col, row, alternates = digit + extra.map { it.toString() })
+    }
 
     /** Equal keys side by side over the letters. */
     private fun strip(items: List<Key>): List<Key> {
@@ -277,63 +353,102 @@ object KeyboardLayouts {
     /** Three suggestions. Their labels come from the spell checker; the view draws them. */
     private val suggestions = strip(List(3) { plain(KeyAct.Suggestion(it), role = KeyRole.BAR) })
 
-    private fun shiftKey(col: Float) = at(KeyAct.Shift, "", col, 2, 1.5f, KeyRole.FUNCTION, KeyIcon.SHIFT)
+    /** Bounds of the scrollable emoji grid inside Type (x, y, right, bottom). */
+    fun emojiGrid(low: Boolean): FloatArray {
+        val top = ROWS_TOP
+        val height = 3 * ROW_PITCH - GAP
+        return if (!low) floatArrayOf(EDGE, top, WIDTH - EDGE, top + height)
+        else {
+            val y = LOW_TOP + (top - STRIP_TOP) * LOW_SCALE
+            floatArrayOf(EDGE, y, WIDTH - EDGE, y + height * LOW_SCALE)
+        }
+    }
+
+    private val emojiTabs: List<Key> = strip(EmojiGroup.entries.map { plain(KeyAct.EmojiGroupTab(it), icon = it.icon) })
+    /** Centered paste pill with a dismiss button beside it. */
+    private val pasteStrip: List<Key> = run {
+        val pillW = 680f
+        val dismissW = STRIP_HEIGHT
+        val left = (WIDTH - (pillW + GAP + dismissW)) / 2f
+        listOf(
+            Key(KeyAct.Paste, "", left, STRIP_TOP, pillW, STRIP_HEIGHT, KeyRole.FUNCTION, KeyIcon.PASTE),
+            Key(KeyAct.DismissPaste, "", left + pillW + GAP, STRIP_TOP, dismissW, STRIP_HEIGHT, KeyRole.FUNCTION, KeyIcon.DISMISS),
+        )
+    }
+
+    private fun shiftKey(col: Float, w: Float = 1.5f) = at(KeyAct.Shift, "", col, 2, w, KeyRole.FUNCTION, KeyIcon.SHIFT)
     private fun backspace(col: Float, row: Int, w: Float) = at(KeyAct.Backspace, "", col, row, w, KeyRole.FUNCTION, KeyIcon.BACKSPACE)
     private fun enter(col: Float, w: Float) = at(KeyAct.Enter, "", col, 3, w, KeyRole.ENTER, KeyIcon.ENTER)
 
-    private fun bottomRow(page: KeyAct.Page, label: String, kind: FieldKind, layout: TypingLayout): List<Key> {
+    private fun bottomRow(page: KeyAct.Page, label: String, kind: FieldKind, layout: TypeLayout): List<Key> {
         val first = at(page, label, 0f, 3, 1.5f, KeyRole.FUNCTION)
-        val language = at(KeyAct.SwitchLayout, layout.label, 2.5f, 3, 1f, KeyRole.FUNCTION)
+        val language = at(KeyAct.SwitchLayout, layout.switchLabel, 2.5f, 3, 1f, KeyRole.FUNCTION)
         val dot = listOf("?", "!", ",", ":", ";", "-", "'", "\"")
         val web = when (kind) {
             FieldKind.EMAIL -> "@"
             FieldKind.URL -> "/"
             else -> null
         }
-        return if (web != null) {
-            listOf(first, text(web, 1.5f, 3), language) + listOf(
-                at(KeyAct.Space, "", 3.5f, 3, 2f), text(".", 5.5f, 3, alternates = dot),
-                at(KeyAct.Text(".com"), ".com", 6.5f, 3, 1.5f, KeyRole.FUNCTION, alternates = listOf(".net", ".org", ".eu", ".nl", ".de")),
+        return when {
+            web != null -> listOf(
+                first, text(web, 1.5f, 3), language, at(KeyAct.Space, "", 3.5f, 3, 2f), text(".", 5.5f, 3, alternates = dot),
+                at(KeyAct.Text(".com"), ".com", 6.5f, 3, 1.5f, KeyRole.FUNCTION, alternates = listOf(".net", ".org", ".eu", ".nl", ".de", ".fr")),
                 enter(8f, 2f),
             )
-        } else {
-            listOf(first, text(",", 1.5f, 3, alternates = listOf("'", "\"", ";", ":", "(", ")")), language) + listOf(
-                at(KeyAct.Space, "", 3.5f, 3, 3.5f),
+            kind == FieldKind.TEXT -> listOf(
+                first,
+                at(KeyAct.Page(TypePage.EMOJI), "", 1.5f, 3, 1f, KeyRole.FUNCTION, KeyIcon.EMOJI),
+                text(",", 2.5f, 3, alternates = listOf("'", "\"", ";", ":", "(", ")")),
+                language.copy(x = EDGE + 3.5f * UNIT),
+                at(KeyAct.Space, "", 4.5f, 3, 2.5f),
+                text(".", 7f, 3, alternates = dot),
+                enter(8f, 2f),
+            )
+            else -> listOf(
+                first, text(",", 1.5f, 3, alternates = listOf("'", "\"", ";", ":", "(", ")")), language, at(KeyAct.Space, "", 3.5f, 3, 3.5f),
                 text(".", 7f, 3, alternates = dot), enter(8f, 2f),
             )
         }
     }
 
-    private fun letters(kind: FieldKind, suggest: Boolean, layout: TypingLayout): List<Key> {
-        val rows = when (layout) {
-            TypingLayout.ENGLISH -> letterRow(TOP, 0) + letterRow("asdfghjkl", 1, 0.5f) + letterRow("zxcvbnm", 2, 1.5f)
-            TypingLayout.RUSSIAN -> letterRow("йцукенгшщзхъ", 0, width = 10f / 12) +
-                letterRow("ёфывапролджэ", 1, width = 10f / 12) + letterRow("ячсмитьбю", 2, 1.5f, 7f / 9)
+    private fun letters(kind: FieldKind, suggest: Boolean, paste: Boolean, keyLayout: TypeLayout): List<Key> {
+        val strip = if (paste) pasteStrip else if (suggest) suggestions else digits
+        if (keyLayout == TypeLayout.RUSSIAN) {
+            return strip + letterRow("йцукенгшщзхъ", 0, width = 10f / 12) +
+                letterRow("ёфывапролджэ", 1, width = 10f / 12) + shiftKey(0f) +
+                letterRow("ячсмитьбю", 2, 1.5f, 7f / 9) + backspace(8.5f, 2, 1.5f) +
+                bottomRow(KeyAct.Page(TypePage.SYMBOLS), "?123", kind, keyLayout)
         }
-        return (if (suggest) suggestions else digits) + rows + shiftKey(0f) + backspace(8.5f, 2, 1.5f) +
-            bottomRow(KeyAct.Page(TypePage.SYMBOLS), "?123", kind, layout)
+        val spec = letterSpecs.getValue(keyLayout)
+        return strip +
+            spec.top.mapIndexed { i, c -> letter(c, i.toFloat(), 0, spec) } +
+            spec.mid.mapIndexed { i, c -> letter(c, i + spec.midOffset, 1, spec) } +
+            shiftKey(0f, spec.botSideWidth) +
+            spec.bot.mapIndexed { i, c -> letter(c, i + spec.botSideWidth, 2, spec) } +
+            backspace(10f - spec.botSideWidth, 2, spec.botSideWidth) +
+            bottomRow(KeyAct.Page(TypePage.SYMBOLS), "?123", kind, keyLayout)
     }
 
     private fun row(chars: String, row: Int, from: Float = 0f) = chars.mapIndexed { i, c -> text(c.toString(), from + i, row) }
 
-    private fun symbols(kind: FieldKind, layout: TypingLayout): List<Key> = control +
+    private fun symbols(kind: FieldKind, layout: TypeLayout): List<Key> = control +
         row("1234567890", 0) + row("@#€&_-+()/", 1) +
         at(KeyAct.Page(TypePage.MORE), "=\\<", 0f, 2, 1.5f, KeyRole.FUNCTION) + row("*\"':;!?", 2, 1.5f) + backspace(8.5f, 2, 1.5f) +
         bottomRow(KeyAct.Page(TypePage.LETTERS), layout.lettersLabel, kind, layout)
 
-    private fun more(kind: FieldKind, layout: TypingLayout): List<Key> = control +
+    private fun more(kind: FieldKind, layout: TypeLayout): List<Key> = control +
         row("~`|•√÷×§¶°", 0) + row("$£¥^={}\\%±", 1) +
         at(KeyAct.Page(TypePage.SYMBOLS), "?123", 0f, 2, 1.5f, KeyRole.FUNCTION) + row("[]<>©®™", 2, 1.5f) + backspace(8.5f, 2, 1.5f) +
         bottomRow(KeyAct.Page(TypePage.LETTERS), layout.lettersLabel, kind, layout)
 
-    private fun numbers(kind: FieldKind, layout: TypingLayout): List<Key> {
+    private fun numbers(kind: FieldKind, paste: Boolean, layout: TypeLayout): List<Key> {
         val w = 2.5f
         fun key(s: String, col: Int, row: Int) = text(s, col * w, row, w)
         val phone = kind == FieldKind.PHONE
         // A date or a time needs more signs than the column has rows, so there they are half as wide.
         fun signs(s: String, row: Int) = s.mapIndexed { i, c -> text(c.toString(), 3 * w + i * w / s.length, row, w / s.length) }
         val date = kind == FieldKind.DATE
-        return control +
+        return (if (paste) pasteStrip else control) +
             key("1", 0, 0) + key("2", 1, 0) + key("3", 2, 0) + backspace(3 * w, 0, w) +
             key("4", 0, 1) + key("5", 1, 1) + key("6", 2, 1) + signs(if (phone) "+" else if (date) "-/" else "-", 1) +
             key("7", 0, 2) + key("8", 1, 2) + key("9", 2, 2) + signs(if (phone) "*" else if (date) ":," else ",", 2) +
@@ -395,30 +510,46 @@ object KeyboardLayouts {
         )
     }
 
-    fun type(page: TypePage, kind: FieldKind, suggest: Boolean, typingLayout: TypingLayout = TypingLayout.ENGLISH): KeyboardLayout =
-        KeyboardLayout(
+    private fun emoji(keyLayout: TypeLayout): List<Key> = emojiTabs + listOf(
+        at(KeyAct.Page(TypePage.LETTERS), keyLayout.lettersLabel, 0f, 3, 1.5f, KeyRole.FUNCTION),
+        at(KeyAct.Page(TypePage.SYMBOLS), "?123", 1.5f, 3, 1.5f, KeyRole.FUNCTION),
+        at(KeyAct.Space, "", 3f, 3, 3.5f),
+        backspace(6.5f, 3, 1.5f),
+        enter(8f, 2f),
+    )
+
+    fun type(page: TypePage, kind: FieldKind, suggest: Boolean, paste: Boolean = false, keyLayout: TypeLayout = TypeLayout.QWERTY): KeyboardLayout {
+        val layout = keyLayout.resolve()
+        return KeyboardLayout(
             bar,
             when (page) {
-                TypePage.LETTERS -> letters(kind, suggest, typingLayout)
-                TypePage.SYMBOLS -> symbols(kind, typingLayout)
-                TypePage.MORE -> more(kind, typingLayout)
-                TypePage.NUMBERS -> numbers(kind, typingLayout)
+                TypePage.LETTERS -> letters(kind, suggest, paste, layout)
+                TypePage.SYMBOLS -> symbols(kind, layout)
+                TypePage.MORE -> more(kind, layout)
+                TypePage.NUMBERS -> numbers(kind, paste, layout)
+                TypePage.EMOJI -> emoji(layout)
             },
             inRows = true,
         )
+    }
 
     /** [type] along the lower edge, [LOW_HEIGHT] high. */
-    fun low(page: TypePage, kind: FieldKind, suggest: Boolean, typingLayout: TypingLayout = TypingLayout.ENGLISH): KeyboardLayout = KeyboardLayout(
+    fun low(page: TypePage, kind: FieldKind, suggest: Boolean, paste: Boolean = false, keyLayout: TypeLayout = TypeLayout.QWERTY): KeyboardLayout = KeyboardLayout(
         emptyList(),
-        type(page, kind, suggest, typingLayout).keys.map { it.copy(y = LOW_TOP + (it.y - STRIP_TOP) * LOW_SCALE, h = it.h * LOW_SCALE) },
+        type(page, kind, suggest, paste, keyLayout).keys.map { it.copy(y = LOW_TOP + (it.y - STRIP_TOP) * LOW_SCALE, h = it.h * LOW_SCALE) },
         inRows = true,
     )
 
     fun of(
-        mode: KeyboardMode, page: TypePage, kind: FieldKind, suggest: Boolean,
-        fn: Boolean = false, typingLayout: TypingLayout = TypingLayout.ENGLISH,
+        mode: KeyboardMode,
+        page: TypePage,
+        kind: FieldKind,
+        suggest: Boolean,
+        fn: Boolean = false,
+        paste: Boolean = false,
+        keyLayout: TypeLayout = TypeLayout.QWERTY,
     ): KeyboardLayout = when (mode) {
-        KeyboardMode.TYPE -> type(page, kind, suggest, typingLayout)
+        KeyboardMode.TYPE -> type(page, kind, suggest, paste, keyLayout)
         KeyboardMode.GAME -> if (fn) gameWithF else game
         KeyboardMode.TOUCHPAD -> touchpad
     }

@@ -11,12 +11,20 @@ import fi.voima.thor.core.root.RootClient
  * Selects our input method and gives the player's back. Which one is theirs is kept in storage that is readable before
  * the first unlock, so it survives a crash, a reboot and an update.
  */
-internal class InputMethodSwitch(context: Context) {
+internal class InputMethodSwitch(
+    context: Context,
+    private val readSetting: ((String) -> String?)? = null,
+    private val writeSetting: ((String, String) -> Boolean)? = null,
+) {
     private val app = context.applicationContext
     private val resolver = app.contentResolver
     private val prefs = app.createDeviceProtectedStorageContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     val ours: String = ComponentName(app, KeyboardIme::class.java).flattenToShortString()
+
+    /** True after [usePlayers] with `keepOurs = false` confirmed another input method is selected and ours isn't enabled. */
+    @Volatile var cleanlyInactive: Boolean = false
+        private set
 
     fun selected(): String? = read(Settings.Secure.DEFAULT_INPUT_METHOD)
 
@@ -29,6 +37,7 @@ internal class InputMethodSwitch(context: Context) {
 
     /** False when ours isn't the selected one afterwards. The player's own is remembered first. */
     @Synchronized fun useOurs(): Boolean {
+        cleanlyInactive = false
         val now = selected()
         if (now == ours) return true
         // Without something to go back to, ours must not be selected.
@@ -45,21 +54,27 @@ internal class InputMethodSwitch(context: Context) {
      * it comes back by itself. False when ours is still selected.
      */
     @Synchronized fun usePlayers(keepOurs: Boolean): Boolean {
+        cleanlyInactive = false
         val now = selected()
-        if (now == ours || now.isNullOrBlank()) {
+        val switched = now == ours || now.isNullOrBlank()
+        if (switched) {
             val target = players() ?: return false
             write(Settings.Secure.ENABLED_INPUT_METHODS, KeyboardSelection.withEnabled(read(Settings.Secure.ENABLED_INPUT_METHODS), target))
             prefs.getString(KEY_SUBTYPE, null)?.let { write(SUBTYPE, it) }
             write(Settings.Secure.DEFAULT_INPUT_METHOD, target)
             if (selected() != target) RootClient.shared.exec("ime enable $target; ime set $target")
         }
+        var oursRemoved = !keepOurs
         if (!keepOurs) {
             val enabled = read(Settings.Secure.ENABLED_INPUT_METHODS)
             if (ours in KeyboardSelection.ids(enabled)) {
-                write(Settings.Secure.ENABLED_INPUT_METHODS, KeyboardSelection.withoutEnabled(enabled, ours))
+                oursRemoved = write(Settings.Secure.ENABLED_INPUT_METHODS, KeyboardSelection.withoutEnabled(enabled, ours))
             }
         }
-        return selected() != ours
+        val after = if (switched) selected() else now
+        val playersSelected = after != ours
+        cleanlyInactive = !after.isNullOrBlank() && playersSelected && oursRemoved
+        return playersSelected
     }
 
     private fun installed(): List<InputMethodEntry> = runCatching {
@@ -70,11 +85,11 @@ internal class InputMethodSwitch(context: Context) {
         }
     }.getOrDefault(emptyList())
 
-    private fun read(key: String): String? = runCatching { Settings.Secure.getString(resolver, key) }.getOrNull()
+    private fun read(key: String): String? =
+        readSetting?.invoke(key) ?: runCatching { Settings.Secure.getString(resolver, key) }.getOrNull()
 
-    private fun write(key: String, value: String) {
-        runCatching { Settings.Secure.putString(resolver, key, value) }
-    }
+    private fun write(key: String, value: String): Boolean =
+        writeSetting?.invoke(key, value) ?: runCatching { Settings.Secure.putString(resolver, key, value) }.getOrDefault(false)
 
     companion object {
         private const val PREFS = "voima_keyboard"

@@ -4,6 +4,9 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoNotDisturbOn
@@ -75,6 +78,8 @@ object PanelIcons {
     val navTasks: PanelIcon = PanelIcon.Drawable(R.drawable.panel_ic_task_manage)
     val navSettings: PanelIcon = PanelIcon.Drawable(R.drawable.panel_ic_system_set)
     val navEdit: PanelIcon = PanelIcon.Drawable(R.drawable.panel_ic_nav_edit)
+    val navClose: PanelIcon = PanelIcon.Vector(Icons.Filled.Close)
+    val navReport: PanelIcon = PanelIcon.Vector(Icons.Filled.BugReport)
 
     // Mode page & display targets
     val displayDual: PanelIcon = PanelIcon.Drawable(R.drawable.panel_ic_dual_screen_display)
@@ -209,6 +214,7 @@ object PanelIcons {
         PanelTile.KEYBOARD -> PanelIcon.Vector(Icons.Filled.Keyboard)
         PanelTile.TAILSCALE -> PanelIcon.Vector(Icons.Filled.VpnKey)
         PanelTile.ULTRA_BLACK -> PanelIcon.Vector(Icons.Filled.Contrast)
+        PanelTile.MINIMIZE -> PanelIcon.Vector(Icons.Filled.CloseFullscreen)
         PanelTile.EXTRA_DIM -> PanelIcon.Vector(Icons.Filled.DarkMode)
     }
 }

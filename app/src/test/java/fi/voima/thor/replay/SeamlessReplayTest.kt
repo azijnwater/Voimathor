@@ -742,4 +742,26 @@ class SeamlessReplayTest {
         assertTrue("expected multiple concurrent saves to complete (got ${savesCompleted.get()})", savesCompleted.get() >= 5)
         assertFalse("disk ring directory must be completely removed after close and release", dir.exists())
     }
+
+    @Test
+    fun `disk ring hard byte cap prevents unbounded growth when keyframes stop arriving`() {
+        val dir = java.io.File(tmp.root, "capped-disk-ring")
+        val cap = 16_384L
+        val ring = SegmentRing(dir = dir, windowUs = 60 * sec, segmentUs = 10 * sec, deleteDirOnClose = true, maxBytes = cap)
+        ring.setFormat(Track.VIDEO, fmt1080)
+        val payload = ByteArray(2048) { 7 }
+
+        // Initial keyframe followed by many P-frames with no further keyframes.
+        for (i in 0 until 50) {
+            ring.append(Record.Sample(Track.VIDEO, i * 100_000L, key = (i == 0), payload))
+            assertTrue("bytesBuffered=${ring.bytesBuffered} exceeded cap=$cap at frame $i", ring.bytesBuffered <= cap)
+        }
+        // Once a fresh keyframe arrives after the cap reset, recording resumes cleanly.
+        ring.append(Record.Sample(Track.VIDEO, 60 * 100_000L, key = true, payload))
+        assertTrue(ring.bytesBuffered in 1..cap)
+        val diskBytes = dir.listFiles()?.sumOf { it.length() } ?: 0L
+        assertTrue("disk files=$diskBytes exceeded cap=$cap", diskBytes <= cap)
+        ring.close()
+        assertFalse(dir.exists())
+    }
 }

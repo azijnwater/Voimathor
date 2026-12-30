@@ -1,7 +1,22 @@
 package fi.voima.thor.ui.screens
 
+import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import fi.voima.thor.core.settings.VoimaSettings
+import fi.voima.thor.power.gyro.GyroConfig
+import fi.voima.thor.power.gyro.GyroMode
+import fi.voima.thor.ui.power.GyroPreviewDialog
+import kotlinx.coroutines.flow.map
+import fi.voima.thor.dual.Assistant
+import fi.voima.thor.core.Thor
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Thermostat
@@ -99,11 +114,31 @@ fun HomeScreen(@Suppress("UNUSED_PARAMETER") core: VoimaCore, go: (AppRoute) -> 
     val sleepSummary = remember(ctx, sleepSettings, resumeCount, LocalLanguage.current) { VoimaSleep.summary(ctx) }
 
     HomeLiveStats(onOpenDeviceHealth = { go(AppRoute(Dest.SYSTEM, SystemPage.HEALTH.name)) })
+    if (!Dest.POWER.offered) {
+        Section(str(R.string.bottom_screen)) {
+            NavRow(str(R.string.open_the_panel), icon = Icons.Rounded.ViewAgenda) { Assistant.show(ctx) }
+            NavRow(str(R.string.report_a_problem), str(R.string.save_or_copy_a_problem_report_and_self_check), icon = Icons.Rounded.BugReport) {
+                go(AppRoute(Dest.SYSTEM, SystemPage.PROBLEM_REPORT.name))
+            }
+        }
+        HomeArcheryRow()
+        return
+    }
     if (st.blocked == Blocked.LITE) {
-        Section(str(R.string.power_and_fan)) { Txt(LITE_POWER, Modifier.padding(vertical = 12.dp)) }
+        if (Thor.isDuo()) {
+            Section(str(R.string.bottom_screen)) {
+                NavRow(str(R.string.open_the_panel), icon = Icons.Rounded.ViewAgenda) { Assistant.show(ctx) }
+            }
+        } else {
+            Section(str(R.string.power_and_fan)) { Txt(LITE_POWER, Modifier.padding(vertical = 12.dp)) }
+        }
         Section(str(R.string.sleep)) {
             NavRow(str(R.string.sleep), icon = Icons.Rounded.Bedtime, value = sleepSummary) { go(AppRoute(Dest.SLEEP)) }
+            NavRow(str(R.string.report_a_problem), str(R.string.save_or_copy_a_problem_report_and_self_check), icon = Icons.Rounded.BugReport) {
+                go(AppRoute(Dest.SYSTEM, SystemPage.PROBLEM_REPORT.name))
+            }
         }
+        HomeArcheryRow()
         return
     }
     val stockFan = if (st.settings.manage) null else rememberThorsFan(resumeCount)
@@ -118,6 +153,38 @@ fun HomeScreen(@Suppress("UNUSED_PARAMETER") core: VoimaCore, go: (AppRoute) -> 
     Section(str(R.string.fan_and_sleep)) {
         HomeFanRow(fan = fanName) { go(AppRoute(Dest.POWER, PowerTab.FAN.name)) }
         NavRow(str(R.string.sleep), icon = Icons.Rounded.Bedtime, value = sleepSummary) { go(AppRoute(Dest.SLEEP)) }
+    }
+    HomeArcheryRow()
+}
+
+/** One-tap entry to the archery game with default gyro settings that never touch any game's saved config. */
+@Composable
+private fun HomeArcheryRow() {
+    val ctx = LocalContext.current
+    val settings = remember(ctx) { VoimaSettings.get(ctx) }
+    val best by settings.state.map { it.archeryRecord }.collectAsState(settings.value.archeryRecord)
+    var showArchery by remember { mutableStateOf(false) }
+    var openedOnce by remember { mutableStateOf(false) }
+    var archeryConfig by remember { mutableStateOf(GyroConfig(mode = GyroMode.ALWAYS)) }
+    val archeryFocus = remember { FocusRequester() }
+    LaunchedEffect(showArchery) {
+        if (showArchery) openedOnce = true
+        else if (openedOnce) runCatching { archeryFocus.requestFocus() }
+    }
+    Section("") {
+        NavRow(
+            str(R.string.archery),
+            icon = Icons.Rounded.GpsFixed,
+            value = if (best > 0) str(R.string.best_score, best) else null,
+            modifier = Modifier.focusRequester(archeryFocus),
+        ) { showArchery = true }
+    }
+    if (showArchery) {
+        GyroPreviewDialog(
+            config = archeryConfig,
+            onChange = { archeryConfig = it },
+            onClose = { showArchery = false },
+        )
     }
 }
 
@@ -179,14 +246,18 @@ internal fun homeFanSummary(sample: PowerSample, fan: String?): String? =
     listOfNotNull(fan, sample.fanPercent?.let(::percent)).joinToString().ifEmpty { null }
 
 /** The four readings Home shows; Device health has the full set. */
-internal fun homeStats(sample: PowerSample): List<Pair<String, String>> = listOf(
-    str(R.string.cpu_temp) to (sample.cpuC?.let(::celsius) ?: NO_DATA),
+internal fun homeStats(sample: PowerSample): List<Pair<String, String>> = listOfNotNull(
+    str(R.string.cpu_temp) to (sample.shownCpuC?.let(::celsius) ?: NO_DATA),
     drawTile(sample).let { (label, value) -> label to (if (sample.watts == null) NO_DATA else value) },
-    str(R.string.fan) to (sample.fanPercent?.let(::percent) ?: NO_DATA),
+    (str(R.string.fan) to (sample.fanPercent?.let(::percent) ?: NO_DATA)).takeIf { showsFan() },
     str(R.string.battery_2) to (sample.batteryPercent?.let(::percent) ?: NO_DATA),
 )
 
-private val HomeStatIcons = listOf(Icons.Rounded.Thermostat, Icons.Rounded.Bolt, Icons.Rounded.Air, Icons.Rounded.BatteryStd)
+/** The Duo's fan is never read. */
+private fun showsFan() = !Thor.isDuo()
+
+private fun homeStatIcons() =
+    listOfNotNull(Icons.Rounded.Thermostat, Icons.Rounded.Bolt, Icons.Rounded.Air.takeIf { showsFan() }, Icons.Rounded.BatteryStd)
 
 @Composable
 internal fun HomeLiveStatsSection(sample: PowerSample, onOpenDeviceHealth: () -> Unit) {
@@ -194,7 +265,7 @@ internal fun HomeLiveStatsSection(sample: PowerSample, onOpenDeviceHealth: () ->
         // Four in a row on the top screen; two by two on the narrow bottom screen.
         val perRow = if (compactWidth()) 2 else 4
         Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            homeStats(sample).zip(HomeStatIcons).chunked(perRow).forEach { row ->
+            homeStats(sample).zip(homeStatIcons()).chunked(perRow).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { (stat, icon) -> Metric(stat.first, stat.second, icon, Modifier.weight(1f)) }
                 }

@@ -1,5 +1,6 @@
 package fi.voima.thor.core.helper
 
+import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.core.ButtonPress
 import fi.voima.thor.power.helper.NoopGpuProbe
 import fi.voima.thor.power.helper.HoldCombo
@@ -70,8 +71,13 @@ class WireTest {
             Request.HomeLock(null),
             Request.Pass(314, true),
             Request.Pass(314, false),
+            Request.CanPass(158),
             Request.Frames("com.example.game", 60, 120),
+            Request.ReleaseScreenHz,
             Request.FramesStop,
+            Request.Gyro(true, 312),
+            Request.Gyro(false, null),
+            Request.GyroTurn(-1000, 250),
             Request.GameIdentity,
         )
         for (r in requests) {
@@ -277,6 +283,8 @@ class FrameReaderTest {
         assertEquals(probed, trip(probed))
         val empty = FrameRead(w, FrameProbe(null, null, null))
         assertEquals(empty, trip(empty))
+        val shown = FrameRead(FrameWindow(60, 62.5, 0, 0, 60.0), null, FrameWindow(120, 125.0, 0, shownFps = 120.0))
+        assertEquals(shown, trip(shown))
     }
 
     @Test fun readsTheWindowOfAnOlderHelper() {
@@ -284,6 +292,14 @@ class FrameReaderTest {
         // 13-field legacy reply (before periodicity/gpuPeriodicity fields).
         val legacy = listOf("60", "59.5", "2", "1", "1", "64", "0", "120", "62", null, null, null, null)
         assertEquals(FrameRead(FrameWindow(60, 59.5, 2, 1), FrameProbe(BufferFates(64, 0), Bursts(120, 62), null)), FrameCodec.parse(legacy))
+    }
+
+    /** 19 fields, before the rates to show. */
+    @Test fun aHelperWithoutTheRatesToShowGivesTheOnesItHas() {
+        val read = FrameRead(
+            FrameWindow(60, 62.5, 2, 1), FrameProbe(null, null, null, Periodicity(2, 0.85, 9.5)), FrameWindow(61, 60.5, 0),
+        )
+        assertEquals(read, FrameCodec.parse(FrameCodec.fields(read).dropLast(2)))
     }
 
     @Test fun framesRequestRoundTripsAndOlderRequestsStillDecode() {
@@ -480,6 +496,31 @@ class ConnectionTest {
         pad.write(records(key(314, 1), key(314, 0), key(314, 1), key(314, 0), key(312, 1), syn()))
         pad.flush()
         assertEquals(HelperPush.Held(5).encode(), replies.readLine())
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        pad.close()
+    }
+
+    /** Let through or given back, Back is on the gamepad after the app told of it. A service that never asks leaves the gamepad's. */
+    @Test fun aPressOfBackCountsOnceByWhicheverWayItComes() {
+        val serving = startServing()
+        send(Request.Holds(listOf(HoldCombo(4, setOf(158), 300, ButtonPress.TWICE), HoldCombo(5, setOf(312), 0, ButtonPress.CLICK))))
+        assertEquals(Wire.ok(), replies.readLine())
+        send(Request.Heard(setOf(158)))
+        assertEquals(Wire.ok(), replies.readLine())
+        send(Request.CanPass(158))
+        assertEquals("this gamepad has no Back", Wire.ok("0"), replies.readLine())
+        for (down in listOf(true, false)) {
+            send(Request.Press(158, down))
+            assertEquals(Wire.ok(), replies.readLine())
+        }
+        pad.write(records(key(158, 1), key(158, 0), key(312, 1), key(312, 0), syn()))
+        pad.flush()
+        assertEquals("one press, not two", HelperPush.Held(5).encode(), replies.readLine())
+
+        pad.write(records(key(158, 1), key(158, 0), key(158, 1), key(158, 0), syn()))
+        pad.flush()
+        assertEquals("only the gamepad", HelperPush.Held(4).encode(), replies.readLine())
         toHelper.close()
         serving.get(5, TimeUnit.SECONDS)
         pad.close()
@@ -688,8 +729,20 @@ class ConnectionTest {
         assertTrue(device.commands().contains("settings put system performance_mode 2"))
     }
 
+    @Test fun handBackPutsThePlayersControllerLayoutBack() {
+        val serving = startServing()
+        send(Request.Ledger(HandBackState(layoutBefore = ControllerStyle.ODIN)))
+        assertEquals(Wire.ok(), replies.readLine())
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        assertEquals(
+            listOf("temp_abxy_layout_mode 1", "flip_button_layout 0", "no_create_gamepad_button_layout 0"),
+            device.commands().filter { "layout" in it }.map { it.removePrefix("settings put system ") },
+        )
+    }
+
     @Test fun ledgerFieldsRoundTripThePerformanceMode() {
-        val state = HandBackState(governors = mapOf(0 to "walt"), fanDriven = true, fanBefore = 5, perfModeBefore = 2)
+        val state = HandBackState(governors = mapOf(0 to "walt"), fanDriven = true, fanBefore = 5, perfModeBefore = 2, layoutBefore = ControllerStyle.XBOX)
         assertEquals(state, LedgerCodec.parse(LedgerCodec.fields(state)))
     }
 

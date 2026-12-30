@@ -9,6 +9,7 @@ import fi.voima.thor.R
 import fi.voima.thor.ui.components.StuckSoundPool
 import fi.voima.thor.ui.components.settleSounds
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.abs
@@ -24,6 +25,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowAudioManager
 import org.robolectric.util.ReflectionHelpers
 
 private class FakeLoop(val recording: Recording) : LoopPlayer {
@@ -58,6 +62,7 @@ class SetupSoundTest {
 
     @After fun tearDown() {
         StuckSoundPool.comeBack()
+        StuckAudio.comeBack()
         sound.close()
         pass(5000)
         SetupSound.players = ::GaplessLoop
@@ -193,6 +198,25 @@ class SetupSoundTest {
         assertEquals(listOf(R.raw.setup_roll), StuckSoundPool.played)
     }
 
+    @Config(shadows = [StuckAudio::class])
+    @Test fun setupOpensWhileTheSoundServiceIsAway() {
+        StuckAudio.goAway()
+        sound.show()
+        assertTrue("nobody asked for other music", StuckAudio.asked.await(5, TimeUnit.SECONDS))
+        assertFalse("setup waited for the sound service", StuckAudio.askedByMain)
+        // Hidden before the answer, which then no longer counts.
+        sound.hide()
+        StuckAudio.comeBack(); pass(2000)
+        assertFalse(player.isPlaying)
+
+        StuckAudio.playing = true
+        sound.show(); pass(300)
+        StuckAudio.playing = false
+        pass(1000)
+        assertFalse("setup asked itself the second time", StuckAudio.askedByMain)
+        assertTrue(player.isPlaying)
+    }
+
     @Test fun homeAndStraightBackHasMusic() {
         sound.show(); pass(2000)
         val old = player
@@ -261,5 +285,36 @@ class SetupSoundTest {
         val steps = (intro + 1 until intro + length).maxOf { abs(file[it * 2] - file[it * 2 - 2]) }
         assertTrue("$steps", steps < 120)
         assertEquals(before[(intro + 100) * 2], file[(intro + 100) * 2])
+    }
+}
+
+/** Android's sound service, asked whether something plays: while it is away, the answer waits. */
+@Implements(AudioManager::class)
+class StuckAudio : ShadowAudioManager() {
+    @Implementation override fun isMusicActive(): Boolean {
+        val main = Looper.getMainLooper().isCurrentThread
+        if (main) askedByMain = true
+        asked.countDown()
+        if (!main) away?.await(10, TimeUnit.SECONDS)
+        return playing
+    }
+
+    companion object {
+        @Volatile private var away: CountDownLatch? = null
+        @Volatile var asked = CountDownLatch(1)
+        @Volatile var askedByMain = false
+        @Volatile var playing = false
+
+        fun goAway() {
+            asked = CountDownLatch(1)
+            askedByMain = false
+            playing = false
+            away = CountDownLatch(1)
+        }
+
+        fun comeBack() {
+            away?.countDown()
+            away = null
+        }
     }
 }

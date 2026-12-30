@@ -26,7 +26,6 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SensorsOff
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.SwapVert
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WbSunny
@@ -81,12 +80,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.power.facade.VoimaPower
-import fi.voima.thor.sleep.AppStatus
 import fi.voima.thor.sleep.BatteryView
 import fi.voima.thor.sleep.LidChange
 import fi.voima.thor.sleep.LogGroup
 import fi.voima.thor.sleep.LogKind
-import fi.voima.thor.sleep.SleepApps
 import fi.voima.thor.sleep.SleepSession
 import fi.voima.thor.sleep.SleepSettings
 import fi.voima.thor.sleep.SleepStatus
@@ -113,6 +110,8 @@ import fi.voima.thor.ui.getValue
 import fi.voima.thor.ui.setValue
 import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.DangerButton
+import fi.voima.thor.ui.components.FocusArea
+import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.RowShape
@@ -125,6 +124,7 @@ import fi.voima.thor.ui.components.Stepper
 import fi.voima.thor.ui.components.SubPageHeader
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.WithFocusNavigation
 import fi.voima.thor.ui.setup.EmptySpot
 import fi.voima.thor.ui.setup.SealMood
 import fi.voima.thor.ui.setup.SealWear
@@ -223,7 +223,12 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
         }
     }
     Section("") {
-        ToggleRow(str(R.string.manage_sleep), s.enabled, null, icon = Icons.Rounded.Bedtime) { v -> VoimaSleep.setEnabled(ctx, v) }
+        ToggleRow(
+            str(R.string.manage_sleep),
+            s.enabled,
+            if (Thor.isDuo() || Thor.isLite()) str(R.string.untested_on_this_device) else null,
+            icon = Icons.Rounded.Bedtime,
+        ) { v -> VoimaSleep.setEnabled(ctx, v) }
         status?.pendingRestore?.let { pending ->
             SettingRow(str(R.string.some_settings_were_not_restored_after_wake), pending, icon = Icons.Rounded.Warning) { StatusDot(Status.WARN) }
             SettingRow(str(R.string.forget_pending_changes), onClick = {
@@ -237,28 +242,34 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
             onDismissRequest = { confirmForget = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            Column(
-                Modifier
-                    .holdsFocus { cancelFocus.requestFocus() }
-                    .padding(horizontal = 24.dp)
-                    .background(fi.voima.thor.ui.theme.Voima.Raised, RowShape)
-                    .padding(24.dp)
-                    .widthIn(max = 480.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Txt(str(R.string.forget_pending_changes_2), style = fi.voima.thor.ui.theme.VoimaType.Heading)
-                Txt(
-                    str(R.string.voimathor_will_stop_trying_to_restore_these),
-                    style = fi.voima.thor.ui.theme.VoimaType.Body,
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                    SecondaryButton(str(R.string.cancel), Modifier.focusRequester(cancelFocus)) {
-                        confirmForget = false
-                    }
-                    DangerButton(str(R.string.forget)) {
-                        confirmForget = false
-                        VoimaSleep.forgetPendingRestore(ctx)
-                        dismissed()
+            WithFocusNavigation {
+                FocusArea {
+                    Column(
+                        Modifier
+                            .holdsFocus { cancelFocus.requestFocus() }
+                            .padding(horizontal = 24.dp)
+                            .background(fi.voima.thor.ui.theme.Voima.Raised, RowShape)
+                            .padding(24.dp)
+                            .widthIn(max = 480.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Txt(str(R.string.forget_pending_changes_2), style = fi.voima.thor.ui.theme.VoimaType.Heading)
+                        Txt(
+                            str(R.string.voimathor_will_stop_trying_to_restore_these),
+                            style = fi.voima.thor.ui.theme.VoimaType.Body,
+                        )
+                        FocusStrip {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                                SecondaryButton(str(R.string.cancel), Modifier.focusRequester(cancelFocus)) {
+                                    confirmForget = false
+                                }
+                                DangerButton(str(R.string.forget)) {
+                                    confirmForget = false
+                                    VoimaSleep.forgetPendingRestore(ctx)
+                                    dismissed()
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -287,6 +298,12 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
         val root = status?.capabilities?.root != false
         val needsRoot = if (root) null else str(R.string.needs_system_access_see_system_permissions)
         ToggleRow(str(R.string.turn_off_wi_fi), s.wifiOff, needsRoot, enabled = root, icon = Icons.Rounded.WifiOff) { v -> VoimaSleep.setWifiOff(ctx, v) }
+        // With Wi-Fi off in sleep, Tailscale is always disconnected automatically.
+        if (status?.tailscaleInstalled == true && !s.wifiOff) {
+            ToggleRow(str(R.string.tailscale), s.tailscale, str(R.string.paused_while_asleep), icon = Icons.Rounded.Pause) { v ->
+                VoimaSleep.setTailscale(ctx, v)?.let { toast(ctx, it) }
+            }
+        }
         ToggleRow(str(R.string.turn_off_bluetooth), s.bluetoothOff, needsRoot, enabled = root, icon = Icons.Rounded.BluetoothDisabled) { v -> VoimaSleep.setBluetoothOff(ctx, v) }
         ToggleRow(str(R.string.turn_off_location), s.locationOff, needsRoot, enabled = root, icon = Icons.Rounded.LocationOff) { v -> VoimaSleep.setLocationOff(ctx, v) }
         if (status?.capabilities?.batterySaverControl == true) {
@@ -307,7 +324,7 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
             icon = Icons.Rounded.PauseCircle,
         ) { v -> VoimaSleep.setPauseGame(ctx, v) }
         PauseApps(s.pausedApps, needsRoot)
-        if (!Thor.isLite()) ToggleRow(
+        if (Thor.has(fi.voima.thor.core.Feature.POWER)) ToggleRow(
             str(R.string.slow_down_the_processor),
             saveOn,
             if (otherPowerApp) str(R.string.not_available_while_another_power_app_is) else null,
@@ -325,8 +342,6 @@ private fun TopLevel(s: SleepSettings, status: SleepStatus?, standalone: Boolean
     }
 
     LidSection(s, status)
-
-    AppsAndSync(s, status)
 
     Section(str(R.string.sleep_history)) {
         status?.battery?.last?.let { last ->
@@ -448,94 +463,6 @@ private fun Conditions(s: SleepSettings) {
     }
 }
 
-// ---- Apps and sync -----------------------------------------------------------------------------------------------
-
-private enum class SleepAppRow(val title: String) {
-    SYNCTHING("Syncthing-Fork"), BASICSYNC("BasicSync"), TAILSCALE("Tailscale"), KEYMAPPER("Key Mapper"),
-}
-
-/**
- * The apps Voimathor pauses and wakes around sleep. Shown only once one of them is installed (or sync around sleep is
- * still on), since it offers nothing otherwise.
- */
-@Composable
-private fun AppsAndSync(s: SleepSettings, status: SleepStatus?) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val apps = status?.apps ?: return
-    val rows = listOf(
-        Triple(SleepAppRow.SYNCTHING, apps.syncthing, s.syncthing),
-        Triple(SleepAppRow.BASICSYNC, apps.basicSync, s.basicSync),
-        Triple(SleepAppRow.TAILSCALE, apps.tailscale, s.tailscale),
-        Triple(SleepAppRow.KEYMAPPER, apps.keyMapper, s.keyMapper),
-    )
-    // With Wi-Fi off in sleep, Tailscale is always paused: there is nothing to choose.
-    val installed = rows.filter { (row, app) -> app.installed && !(row == SleepAppRow.TAILSCALE && s.wifiOff) }
-    if (installed.isEmpty() && !s.syncAroundSleep) return
-    Section(str(R.string.apps_and_sync)) {
-        installed.forEach { (row, a, on) ->
-            AppToggle(row.title, a, on) { v ->
-                scope.launch {
-                    val error = withContext(Dispatchers.IO) {
-                        when (row) {
-                            SleepAppRow.SYNCTHING -> VoimaSleep.setSyncthing(ctx, v)
-                            SleepAppRow.BASICSYNC -> VoimaSleep.setBasicSync(ctx, v)
-                            SleepAppRow.TAILSCALE -> VoimaSleep.setTailscale(ctx, v)
-                            SleepAppRow.KEYMAPPER -> VoimaSleep.setKeyMapper(ctx, v)
-                        }
-                    }
-                    when {
-                        error != null -> toast(ctx, error)
-                        v && row == SleepAppRow.SYNCTHING -> toast(ctx, SleepApps.SYNCTHING_TOAST)
-                    }
-                }
-            }
-            val choices = apps.syncthingChoices
-            if (row == SleepAppRow.SYNCTHING && choices.size > 1) {
-                ChoiceRow(
-                    str(R.string.which_syncthing_fork),
-                    null,
-                    choices,
-                    choices.firstOrNull { it.packageName == apps.syncthingPick },
-                    { it.label },
-                    icon = Icons.Rounded.Sync,
-                ) { c -> VoimaSleep.setSyncthingPackage(ctx, c.packageName) }
-            }
-        }
-        // Only a sync app makes the sync row mean anything. It can always be turned off; turning it on needs BasicSync
-        // 3.19 or newer, on.
-        if (apps.syncthing.installed || apps.basicSync.installed || s.syncAroundSleep) {
-            val syncReady = apps.syncReady
-            ToggleRow(str(R.string.sync_before_sleep_and_after_wake), s.syncAroundSleep, null, enabled = syncReady || s.syncAroundSleep, icon = Icons.Rounded.Sync) { v ->
-                scope.launch {
-                    withContext(Dispatchers.IO) { VoimaSleep.setSyncAroundSleep(ctx, v) }?.let { toast(ctx, it) }
-                }
-            }
-            if (!syncReady) Txt(syncNeeds(apps.basicSync, s.basicSync), style = VoimaType.Muted)
-        }
-    }
-}
-
-/** Why sync around sleep can't be turned on yet, naming what is missing: the app, its version, or its switch. */
-internal fun syncNeeds(basicSync: AppStatus, on: Boolean): String = when {
-    !basicSync.installed -> str(R.string.needs_basicsync_3_19_or_newer_which_is_not)
-    !on -> str(R.string.turn_on_basicsync_above_first)
-    else -> str(R.string.needs_basicsync_3_19_or_newer_x_is_installed, basicSync.version?.let { str(R.string.version_x, it) } ?: str(R.string.an_older_version))
-}
-
-/** An app the owner has switched on can always be switched off, even while it isn't answering. */
-@Composable
-private fun AppToggle(title: String, a: AppStatus, on: Boolean, onChange: (Boolean) -> Unit) {
-    ToggleRow(
-        title,
-        on,
-        listOfNotNull(str(R.string.paused_while_asleep), a.state).joinToString(" · "),
-        enabled = a.usable || on,
-        onChange = onChange,
-        icon = Icons.Rounded.Pause,
-    )
-}
-
 // ---- Battery -----------------------------------------------------------------------------------------------------
 
 @Composable
@@ -588,17 +515,19 @@ private fun Battery(b: BatteryView?, back: () -> Unit) {
     }
     b.last?.let { last -> LastSleep(last) }
     Section("") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (cleared) {
-                Txt(str(R.string.battery_history_cleared), style = VoimaType.Muted)
-            } else if (confirmClear) {
-                SecondaryButton(str(R.string.keep_it)) { confirmClear = false }
-                PrimaryButton(str(R.string.clear_it)) {
-                    VoimaSleep.clearBatteryHistory(ctx)
-                    cleared = true
+        FocusStrip {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (cleared) {
+                    Txt(str(R.string.battery_history_cleared), style = VoimaType.Muted)
+                } else if (confirmClear) {
+                    SecondaryButton(str(R.string.keep_it)) { confirmClear = false }
+                    PrimaryButton(str(R.string.clear_it)) {
+                        VoimaSleep.clearBatteryHistory(ctx)
+                        cleared = true
+                    }
+                } else {
+                    SecondaryButton(str(R.string.clear_battery_history)) { confirmClear = true }
                 }
-            } else {
-                SecondaryButton(str(R.string.clear_battery_history)) { confirmClear = true }
             }
         }
     }

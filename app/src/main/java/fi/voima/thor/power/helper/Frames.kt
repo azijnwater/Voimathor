@@ -134,7 +134,7 @@ class FrameReader(
         return FrameRead(
             window = window,
             probe = if (probe) probe(pkg, targetFps, refreshHz, window, dump, latency, gpuSweep) else null,
-            overlay = overlay?.let { name -> dump?.let { TimeStats.layer(it, name) } }?.let { TimeStats.window(it.presents, Double.MAX_VALUE) },
+            overlay = overlay?.let { name -> dump?.let { TimeStats.layer(it, name) } }?.let { TimeStats.window(it.presents, Double.MAX_VALUE, refreshHz) },
         )
     }
 

@@ -34,15 +34,17 @@ fun CaptureScreen() {
     // The editor opens on the tile, or holds it ready to place when it is not on the panel yet.
     val locate: (String) -> Unit = { key -> nav?.go(AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.EDIT_PANEL.name, key)) }
 
-    ReplaySettingsRows(
-        prefs,
-        status.state,
-        openAccess = nav?.let { n -> { n.go(AppRoute(Dest.SYSTEM, SystemPage.ACCESS.name)) } },
-        yourGamesCount = power.settings.games.size,
-        openYourGames = nav?.let { n -> { n.go(AppRoute(Dest.POWER, PowerTab.GAMES.name)) } },
-        tile = { TileLocatorRow(PanelTile.INSTANT_REPLAY.key, snap, layout, locate) },
-        update = replay.settings::update,
-    )
+    if (fi.voima.thor.core.Thor.has(fi.voima.thor.core.Feature.REPLAY)) {
+        ReplaySettingsRows(
+            prefs,
+            status.state,
+            openAccess = nav?.let { n -> { n.go(AppRoute(Dest.SYSTEM, SystemPage.ACCESS.name)) } },
+            yourGamesCount = power.settings.games.size,
+            openYourGames = nav?.let { n -> { n.go(AppRoute(Dest.POWER, PowerTab.GAMES.name)) } },
+            tile = { TileLocatorRow(PanelTile.INSTANT_REPLAY.key, snap, layout, locate) },
+            update = replay.settings::update,
+        )
+    }
     ScreenshotSection(panel, snap, layout, locate)
     SaveFolderRows(prefs, replay.settings::update)
 }

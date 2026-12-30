@@ -24,6 +24,8 @@ import fi.voima.thor.panel.host.HostTilesContract
 import fi.voima.thor.panel.host.LightsPanelContract
 import fi.voima.thor.panel.model.DisplayMode
 import fi.voima.thor.panel.model.PanelTile
+import fi.voima.thor.panel.root.OpenTask
+import fi.voima.thor.panel.root.RecentTasks
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.replay.Replay
@@ -63,12 +65,14 @@ object ShortcutActions {
             ShortcutAction.CLOSE_APP -> worker.execute { closeApp(app, TopScreen.activeApp(app)) }
             ShortcutAction.CLOSE_TOP_APP -> worker.execute { closeApp(app, TopScreen.app(app, Thor.TOP_DISPLAY)) }
             ShortcutAction.CLOSE_BOTTOM_APP -> worker.execute { closeApp(app, TopScreen.app(app, Thor.BOTTOM_DISPLAY)) }
+            ShortcutAction.CLEAR_ALL_TASKS -> panel.runClearAllTasks()
             ShortcutAction.OPEN_APP -> pick.app?.let { pkg ->
                 val start = app.packageManager.getLaunchIntentForPackage(pkg)
                 if (start == null) panel.emitToast(str(R.string.couldnt_open_x, appName(app, pkg))) else open(app, start, display, appName(app, pkg))
             }
             ShortcutAction.SETTINGS -> panel.openAndroidSettings()
-            ShortcutAction.NOTHING -> Unit
+            ShortcutAction.QUICK_SETTINGS -> openQuickSettings(panel)
+            ShortcutAction.NOTHING, ShortcutAction.LEAVE -> Unit
 
             ShortcutAction.PANEL -> panel.onRequestTogglePanel?.invoke()
             ShortcutAction.SWAP_SCREENS -> panel.swapScreens()
@@ -99,7 +103,10 @@ object ShortcutActions {
 
             ShortcutAction.VOLUME_UP -> stepVolume(app, panel, 1)
             ShortcutAction.VOLUME_DOWN -> stepVolume(app, panel, -1)
-            ShortcutAction.MUTE -> volume(app, AudioManager.ADJUST_TOGGLE_MUTE)
+            ShortcutAction.MUTE -> worker.execute {
+                // Android's volume bar knows only the top screen, so a message tells it for both.
+                panel.emitToast(str(if (panel.controls.toggleMuteAll()) R.string.sound_off else R.string.sound_on))
+            }
             ShortcutAction.MIC_MUTE -> flip(panel, PanelTile.MIC_MUTE, ShortcutAction.MIC_MUTE) { micMuted }
             ShortcutAction.PLAY_PAUSE -> media(app, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
             ShortcutAction.NEXT_TRACK -> media(app, KeyEvent.KEYCODE_MEDIA_NEXT)
@@ -177,6 +184,22 @@ object ShortcutActions {
     private fun say(panel: PanelRuntime, tile: PanelTile, on: Boolean) =
         panel.emitToast(str(if (on) R.string.x_is_on else R.string.x_is_off, tile.defaultLabel))
 
+    private fun openQuickSettings(panel: PanelRuntime) {
+        if (panel.controls.state.value.displayMode == DisplayMode.BOTTOM_ONLY) {
+            panel.emitToast(str(R.string.x_is_off, str(R.string.top_screen)))
+            return
+        }
+        worker.execute {
+            if (!openQuickSettingsShade { RootClient.shared.exec(it).isSuccess }) {
+                panel.emitToast(str(R.string.couldnt_open_x, str(R.string.quick_settings)))
+            }
+        }
+    }
+
+    /** Android 13's StatusBarManagerService.expandSettingsPanel has no display parameter and always opens on Display 0 (top screen). */
+    internal fun openQuickSettingsShade(exec: (String) -> Boolean): Boolean =
+        exec("cmd statusbar expand-settings")
+
     private fun open(app: Context, intent: Intent, display: Int, name: String) {
         startOn(app, intent, display).onFailure { PanelRuntime.get(app).emitToast(str(R.string.couldnt_open_x, name)) }
     }
@@ -199,6 +222,7 @@ object ShortcutActions {
             val screen = if (Thor.TOP_DISPLAY in wanted) R.string.top_screen else R.string.bottom_screen
             return panel.emitToast(str(R.string.x_is_off, str(screen)))
         }
+        panel.recentApps.dismiss(top = Thor.TOP_DISPLAY in screens)
         // The panel would cover it, and the Home button closes the panel too.
         if (Thor.BOTTOM_DISPLAY in screens) panel.onRequestDismissOverlay?.invoke(false)
         screens.forEach { display ->
@@ -220,8 +244,32 @@ object ShortcutActions {
             panel.emitToast(str(R.string.no_app_is_open))
             return
         }
-        val closed = RootClient.shared.exec("am force-stop ${RootClient.quote(pkg)}").isSuccess
+        val closed = closePackage(app, pkg)
         panel.emitToast(str(if (closed) R.string.closed_x else R.string.could_not_close_x_root_is_not_answering, appName(app, pkg)))
+    }
+
+    /** Removes every Recent apps task of [pkg] and force-stops it so it leaves both the screen and Recents. */
+    internal fun closePackage(app: Context, pkg: String): Boolean {
+        val root = PanelRuntime.get(app).recentsRoot
+        return closePackage(
+            pkg = pkg,
+            listTasks = root::list,
+            removeTask = { id -> root.act(RecentTasks.CLOSE, id)?.result == RecentTasks.DONE },
+            forceStop = { p -> RootClient.shared.exec("am force-stop ${RootClient.quote(p)}").isSuccess },
+        )
+    }
+
+    internal fun closePackage(
+        pkg: String,
+        listTasks: () -> List<OpenTask>?,
+        removeTask: (Int) -> Boolean,
+        forceStop: (String) -> Boolean,
+    ): Boolean {
+        val removed = listTasks().orEmpty()
+            .filter { it.app == pkg }
+            .fold(false) { any, task -> removeTask(task.id) || any }
+        val stopped = forceStop(pkg)
+        return removed || stopped
     }
 
     fun appName(app: Context, pkg: String): String = runCatching {
@@ -236,8 +284,8 @@ object ShortcutActions {
     private fun stepVolume(app: Context, panel: PanelRuntime, by: Int) = worker.execute {
         val audio = app.getSystemService(AudioManager::class.java)
         // Android's step up would unmute and raise in one go, and take the top screen away from the bottom one.
-        if (by > 0 && audio.isStreamMute(AudioManager.STREAM_MUSIC)) {
-            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+        if (by > 0 && !panel.controls.endMuteAll() && audio.isStreamMute(AudioManager.STREAM_MUSIC)) {
+            panel.controls.unmuteTop()
         }
         val step = if (by > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
         // Muted and turned down: a new level for both would switch the sound on.

@@ -8,6 +8,9 @@ import android.util.Log
 import android.view.SurfaceControl
 import android.view.WindowManager
 import fi.voima.thor.R
+import fi.voima.thor.core.Feature
+import fi.voima.thor.core.HardwareGate
+import fi.voima.thor.core.Thor
 import fi.voima.thor.core.VendorFirmware
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.str
@@ -67,24 +70,28 @@ class PanelPrivilegedBridge(
         daemon.updateWatchdogState(replaceStockPreferred)
     }
 
+    /** Off, the maker's own panel is never stopped, frozen, killed or started from here. */
+    private val takesOverStock: Boolean get() = Thor.has(Feature.STOCK_TAKEOVER)
+
     fun setStockSuppressionActive(active: Boolean): Boolean =
-        daemon.setStockSuppressionActive(active)
+        takesOverStock && daemon.setStockSuppressionActive(active)
 
     fun isStockAssistantActive(): Boolean =
-        daemon.isStockAssistantActive() ?: false
+        takesOverStock && daemon.isStockAssistantActive() ?: false
 
     fun isAynButtonDown(): Boolean =
         daemon.isAynButtonDown() ?: false
 
     fun suppressStockAssistant(): Boolean =
-        daemon.suppressStockAssistant()
+        takesOverStock && daemon.suppressStockAssistant()
 
+    /** True when the maker's panel is back, or was never taken over. */
     fun resumeStockAssistant(): Boolean =
-        daemon.resumeStockAssistant()
+        !takesOverStock || daemon.resumeStockAssistant()
 
-    fun thawStock(ordered: Boolean): Boolean = daemon.thawStock(ordered)
+    fun thawStock(ordered: Boolean): Boolean = takesOverStock && daemon.thawStock(ordered)
 
-    fun refreezeStock(): Boolean = daemon.refreezeStock()
+    fun refreezeStock(): Boolean = takesOverStock && daemon.refreezeStock()
 
     fun setTopScreenBlanked(blank: Boolean, showCoverWindow: Boolean = true): Boolean =
         worker.setTopScreenBlanked(blank, showCoverWindow)
@@ -163,6 +170,7 @@ class PanelPrivilegedBridge(
     }
 
     override fun readSysfsOrProc(path: String): String? {
+        if (!HardwareGate.mayRead(path)) return null
         if (WatchdogPolicy.isAllowedReadPath(path)) {
             daemon.readFile(path)?.let { return it }
         }
@@ -171,7 +179,7 @@ class PanelPrivilegedBridge(
 
     override fun readSysfsOrProcBatch(paths: List<String>): List<String?> {
         if (paths.isEmpty()) return emptyList()
-        if (daemon.isConnected && paths.all(WatchdogPolicy::isAllowedReadPath)) {
+        if (daemon.isConnected && paths.all { WatchdogPolicy.isAllowedReadPath(it) && HardwareGate.mayRead(it) }) {
             val batch = daemon.readFilesBatch(paths)
             if (batch != null && batch.size == paths.size) {
                 return batch

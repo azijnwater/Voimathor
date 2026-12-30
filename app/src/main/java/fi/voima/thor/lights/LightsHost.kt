@@ -1,5 +1,6 @@
 package fi.voima.thor.lights
 
+import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.VendorFirmware
 import android.content.BroadcastReceiver
@@ -66,7 +67,7 @@ class LightsHost(context: Context) {
     }
 
     /** The lights diagnostics text. Reads the device and asks the helper; call it off the main thread. */
-    fun diagnosticsText(): String = LightsDiagnostics.text(
+    fun diagnosticsText(hidePresetNames: Boolean = false): String = LightsDiagnostics.text(
         LightsDiagnosticsData(
             about = About(
                 appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
@@ -80,6 +81,7 @@ class LightsHost(context: Context) {
             elapsedNow = SystemClock.elapsedRealtime(),
             ledger = core.store.ledger,
             problems = core.problems.all(),
+            hidePresetNames = hidePresetNames,
         ),
     )
 
@@ -99,7 +101,7 @@ class LightsHost(context: Context) {
         core.setScreen(pm.isInteractive)
         // The sticky broadcast comes back at once with the current level.
         app.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::battery)
-        for (key in listOf(LightSettings.KEY_ENABLED, LightSettings.KEY_BRIGHTNESS)) {
+        for (key in listOf(LightSettings.KEY_ENABLED, LightSettings.KEY_BRIGHTNESS, ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE)) {
             app.contentResolver.registerContentObserver(Settings.System.getUriFor(key), false, observer(key))
         }
     }
@@ -130,6 +132,7 @@ class LightsHost(context: Context) {
             sticks = system(LightSettings.KEY_ENABLED),
             colour = system(LightSettings.KEY_COLOR),
             brightness = system(LightSettings.KEY_BRIGHTNESS),
+            bottomOnly = system(ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE)?.trim() == "${ThorSystemControls.DISPLAY_MODE_BOTTOM_ONLY}",
         )
 
         override fun watchColour(on: Boolean, begun: () -> Unit) {
@@ -165,9 +168,10 @@ class ClientLightsHelper(private val client: HelperClient) : LightsHelper {
     }
     override fun connected() = client.connected()
     override fun look(look: Look, startMs: Long, beat: Boolean) = client.lightsLook(look, startMs, beat)
-    override fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?) =
-        client.lightsInputs(batteryPercent, charging, brightness, sticks)
+    override fun inputs(batteryPercent: Int, charging: Boolean, brightness: String?, sticks: String?, bottomOnly: Boolean) =
+        client.lightsInputs(batteryPercent, charging, brightness, sticks, bottomOnly)
     override fun stopPlaying() = client.lightsStop()
     override fun put(key: String, value: String?) = client.lightsPut(key, value)
     override fun ledger(ledger: LightsLedger) = client.lightsLedger(ledger)
+    override fun preview(pair: StickPair?) = client.lightsPreview(pair)
 }

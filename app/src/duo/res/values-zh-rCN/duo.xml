@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duo_app_name">Voimathor Duo 测试</string>
+    <string name="duo_open_panel">打开下屏面板</string>
+    <string name="duo_close_panel">关闭下屏面板</string>
+    <string name="duo_style_label">面板风格</string>
+    <string name="duo_style_voima">Voima</string>
+    <string name="duo_style_ayn">AYN</string>
+    <string name="duo_font_cycle">字体：%1$s</string>
+    <string name="duo_past_reports">历史报告（%1$d）</string>
+    <string name="duo_share_past">分享 %1$s</string>
+    <string name="duo_guide_step1">下一步（1/5）：打开下屏面板</string>
+    <string name="duo_guide_step2">下一步（2/5）：监听设置变化（60 秒）</string>
+    <string name="duo_guide_step3">下一步（3/5）：开始游戏记录</string>
+    <string name="duo_guide_step4">下一步（4/5）：检查 Root 服务</string>
+    <string name="duo_guide_step5">完成（5/5）：分享报告</string>
+    <string name="duo_guide_all_set">所有步骤已完成，可以分享报告。</string>
+    <string name="duo_guide_missing">还差：%1$s</string>
+    <string name="duo_miss_panel">下屏面板</string>
+    <string name="duo_miss_questions">是/否问题</string>
+    <string name="duo_miss_watch">设置监听</string>
+    <string name="duo_miss_log">游戏记录</string>
+    <string name="duo_miss_root">Root 检查</string>
+    <string name="duo_brightness_question">亮度滑块是否只改变了下屏亮度？</string>
+    <string name="duo_game_running_question">点按面板时，上屏游戏是否继续运行？</string>
+    <string name="duo_game_controller_question">点按面板后，手柄控制是否仍留在游戏里？</string>
+    <string name="duo_yes">是</string>
+    <string name="duo_no">否</string>
+    <string name="duo_watch_start">监听设置变化（60 秒）</string>
+    <string name="duo_watch_stop">停止监听，%1$s</string>
+    <string name="duo_watch_note">运行期间请切换原厂风扇、性能和手柄风格模式。</string>
+    <string name="duo_start_log">开始游戏记录</string>
+    <string name="duo_stop_log">停止游戏记录，%1$s</string>
+    <string name="duo_log_note">玩游戏时记录频率、温度和刷新率，最长 10 分钟。</string>
+    <string name="duo_log_tile">游戏记录</string>
+    <string name="duo_log_tile_stop">停止记录</string>
+    <string name="duo_root_check">检查 Root 服务</string>
+    <string name="duo_root_checking">正在检查 Root 服务…</string>
+    <string name="duo_root_note">查看 Duo 具备哪些按键、屏幕、音效和系统组件。不做任何修改，也不会包含你自己的设备和应用名称。</string>
+    <string name="duo_share">分享报告</string>
+    <string name="duo_save">将报告保存为文件</string>
+    <string name="duo_reading">正在读取设备信息…</string>
+    <string name="duo_no_second_screen">未找到第二块屏幕</string>
+    <string name="duo_panel_refused">Android 未能打开面板</string>
+    <string name="duo_saved">报告已保存</string>
+    <string name="duo_not_saved">保存失败</string>
+
+    <!-- Read-only Duo status strip labels -->
+    <string name="duo_mode_fan">风扇</string>
+    <string name="duo_mode_power">性能</string>
+    <string name="duo_mode_charge">充电</string>
+    <string name="duo_mode_layout">手柄风格</string>
+    <string name="duo_fan_off">关闭</string>
+    <string name="duo_fan_quiet">安静</string>
+    <string name="duo_fan_smart">智能</string>
+    <string name="duo_fan_sport">狂暴</string>
+    <string name="duo_fan_custom">自定义</string>
+    <string name="duo_power_standard">标准</string>
+    <string name="duo_power_perf">性能</string>
+    <string name="duo_power_high">高性能</string>
+    <string name="duo_charge_direct">充电分离</string>
+    <string name="duo_charge_limit">80% 限制</string>
+    <string name="duo_charge_normal">正常</string>
+    <string name="duo_layout_retro">Retro</string>
+    <string name="duo_layout_xbox">Xbox</string>
+</resources>

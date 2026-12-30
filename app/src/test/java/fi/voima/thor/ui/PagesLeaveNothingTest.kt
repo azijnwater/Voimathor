@@ -11,8 +11,11 @@ import fi.voima.thor.ui.assistant.AssistantTab
 import fi.voima.thor.ui.power.PowerTab
 import fi.voima.thor.ui.screens.SystemPage
 import fi.voima.thor.ui.theme.VoimaTheme
+import fi.voima.thor.waitUntil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -71,16 +74,30 @@ class PagesLeaveNothingTest {
             repeat(6) { rule.mainClock.advanceTimeByFrame() }
             rule.waitForIdle()
         }
+        fun settle() {
+            val flushed = CountDownLatch(1)
+            PanelRuntime.get(app).prefs.writeAsync { flushed.countDown() }
+            flushed.await(10, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
         fun tour() {
             routes.forEach(::visit)
             visit(AppRoute(Dest.HOME))
-            Thread.sleep(200) // The collectors of the page just left end on threads of their own.
-            shadowOf(Looper.getMainLooper()).idle()
+            settle()
         }
-        // The first visit starts what the app starts once.
+        // The first visit starts what the app starts once. Wait for any left-page collector to settle.
         tour()
-        val before = held()
+        var before = held()
+        waitUntil("baseline jobs to settle", seconds = 5, pollMs = 20, between = ::settle) {
+            val now = held()
+            val steady = now == before
+            before = now
+            steady
+        }
         repeat(2) { tour() }
+        waitUntil("left pages to release jobs and receivers", seconds = 5, pollMs = 20, between = ::settle) {
+            held() == before
+        }
         assertEquals(before, held())
     }
 }

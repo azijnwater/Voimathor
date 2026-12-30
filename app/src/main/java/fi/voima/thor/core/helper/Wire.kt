@@ -6,7 +6,9 @@ import fi.voima.thor.lights.LightsLedger
 import fi.voima.thor.lights.PlayerStats
 import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.ScreenSpot
 import fi.voima.thor.lights.Speed
+import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.power.device.BufferFates
 import fi.voima.thor.power.device.Bursts
 import fi.voima.thor.power.device.FrameProbe
@@ -139,13 +141,31 @@ object Wire {
     fun err(message: String) = line(ERR, message)
 }
 
+/**
+ * A request that doesn't wait for the ones before it, such as a look at the frames of a game that takes up to a second. Its
+ * reply has the same number, because it can come before theirs.
+ */
+internal object Quick {
+    private const val TAG = "quick"
+
+    fun wrap(id: Long, line: String) = "$TAG $id $line"
+
+    /** The number and the line in it, or null for a line that waits its turn. */
+    fun unwrap(line: String): Pair<Long, String>? {
+        if (!line.startsWith("$TAG ")) return null
+        val end = line.indexOf(' ', TAG.length + 1)
+        val id = if (end < 0) null else line.substring(TAG.length + 1, end).toLongOrNull()
+        return id?.let { it to line.substring(end + 1) }
+    }
+}
+
 class ProtocolException(message: String) : Exception(message)
 
 /**
  * Who holds the helper. The helper hands back each owner that has sent it a request. Input is the controller shortcuts:
  * they hold the helper for its button reader alone, so they work without power.
  */
-enum class HelperOwner(val wire: String) { POWER("power"), LIGHTS("lights"), INPUT("input") }
+enum class HelperOwner(val wire: String) { POWER("power"), LIGHTS("lights"), INPUT("input"), GYRO("gyro") }
 
 /** What the app asks the helper. Each has one reply line. */
 sealed interface Request {
@@ -153,8 +173,9 @@ sealed interface Request {
     val owner: HelperOwner?
         get() = when (this) {
             Ping, is Read, is Shell, is Release, LightsStats, GameIdentity -> null
-            is LightsLook, is LightsInputs, LightsStop, is LightsPut, is LightsLedger -> HelperOwner.LIGHTS
+            is LightsLook, is LightsInputs, LightsStop, is LightsPut, is LightsLedger, is LightsPreview -> HelperOwner.LIGHTS
             is Holds, is Heard, is Live, is Key, is Press, is Pass, is HomeLock, FocusedDisplay -> HelperOwner.INPUT
+            is Gyro, is GyroTurn -> HelperOwner.GYRO
             else -> HelperOwner.POWER
         }
 
@@ -166,7 +187,7 @@ sealed interface Request {
     /** Play [look] from [startMs] (`elapsedRealtime`), with the charging beat when [beat]. Replaces what plays. */
     data class LightsLook(val look: Look, val startMs: Long, val beat: Boolean) : Request
 
-    data class LightsInputs(val batteryPercent: Int, val charging: Boolean, val brightness: String?, val sticks: String?) : Request
+    data class LightsInputs(val batteryPercent: Int, val charging: Boolean, val brightness: String?, val sticks: String?, val bottomOnly: Boolean = false) : Request
 
     /** Stop playing and write nothing more. No restore. */
     data object LightsStop : Request
@@ -179,6 +200,9 @@ sealed interface Request {
 
     /** The lights ledger the helper's own hand-back restores. */
     data class LightsLedger(val ledger: fi.voima.thor.lights.LightsLedger) : Request
+
+    /** Live preview colours for the Screen Custom spot picker; null returns to reading the real screen. */
+    data class LightsPreview(val pair: fi.voima.thor.lights.StickPair?) : Request
 
     /** Reply: each file's trimmed text, empty when unreadable. */
     data class Read(val paths: List<String>) : Request
@@ -210,11 +234,20 @@ sealed interface Request {
     /** The buttons the app hears of before the system does. They come as [Press], and not from the gamepad's own node. */
     data class Heard(val codes: Set<Int>) : Request
 
-    /** A button of [Heard] went down or up, to time with the ones the helper reads. */
-    data class Press(val code: Int, val down: Boolean) : Request
+    /** A button of [Heard] went down or up, to time with the ones the helper reads. [atMs] is when, in `System.nanoTime` milliseconds. */
+    data class Press(val code: Int, val down: Boolean, val atMs: Long? = null) : Request
 
     /** Give the game a press or release after all that the app kept from it, on the gamepad's own node. */
     data class Pass(val code: Int, val down: Boolean) : Request
+
+    /** Add the gyroscope to the right stick from now on, only while the button [hold] is down when there is one, or stop. */
+    data class Gyro(val on: Boolean, val hold: Int?) : Request
+
+    /** How far the gyroscope moves the right stick now, in thousandths. */
+    data class GyroTurn(val x: Int, val y: Int) : Request
+
+    /** Reply: 1 when a [Pass] of this button would arrive, else 0. */
+    data class CanPass(val code: Int) : Request
 
     /**
      * Switch AYN's own Home lock off while shortcuts use Home, or back on. AYN's app says "press again" on every press while its
@@ -239,6 +272,9 @@ sealed interface Request {
         val gpuSweep: Boolean = false,
     ) : Request
 
+    /** Release a leftover SurfaceFlinger refresh-rate override from an earlier build. */
+    data object ReleaseScreenHz : Request
+
     /** Turn TimeStats off and clear it. */
     data object FramesStop : Request
 
@@ -247,10 +283,11 @@ sealed interface Request {
             Ping -> listOf("ping")
             is Release -> listOf("release", who.wire)
             is LightsLook -> listOf("lights-look") + LightsCodec.look(look) + listOf("$startMs", flag(beat))
-            is LightsInputs -> listOf("lights-inputs", "$batteryPercent", flag(charging), brightness, sticks)
+            is LightsInputs -> listOf("lights-inputs", "$batteryPercent", flag(charging), brightness, sticks, flag(bottomOnly))
             LightsStop -> listOf("lights-stop")
             is LightsPut -> listOf("lights-put", key, value)
             is LightsLedger -> listOf("lights-ledger") + LightsCodec.ledger(ledger)
+            is LightsPreview -> if (pair == null) listOf("lights-preview") else listOf("lights-preview", pair.left.hex, pair.right.hex)
             LightsStats -> listOf("lights-stats")
             is Read -> listOf("read") + paths
             is Apply -> listOf("apply") + steps.flatMap { StepCodec.fields(it) }
@@ -261,12 +298,18 @@ sealed interface Request {
             is Key -> listOf("key", keyCode.toString())
             FocusedDisplay -> listOf("focused-display")
             is Heard -> listOf("heard") + codes.sorted().map { it.toString() }
-            is Press -> listOf("press", code.toString(), flag(down))
+            is Press -> listOfNotNull("press", code.toString(), flag(down), atMs?.toString())
             is Pass -> listOf("pass", code.toString(), flag(down))
-            is Holds -> listOf("holds") + combos.map { c -> "${c.id}:${c.press.name}:${c.ms}:" + c.codes.sorted().joinToString(",") }
+            is Gyro -> listOf("gyro", flag(on), hold?.toString())
+            is GyroTurn -> listOf("gyro-turn", "$x", "$y")
+            is CanPass -> listOf("can-pass", code.toString())
+            is Holds -> listOf("holds") + combos.map { c ->
+                "${c.id}:${c.press.name}:${c.ms}:${c.codes.sorted().joinToString(",")}${if (c.eager) ":1" else ""}"
+            }
             is Live -> listOf("live", flag(on))
             is HomeLock -> listOf("home-lock", on?.let(::flag))
             is Frames -> listOf("frames", pkg, "$targetFps", "$refreshHz", flag(probe), overlay, flag(gpuSweep))
+            ReleaseScreenHz -> listOf("screen-hz", null)
             FramesStop -> listOf("frames-stop")
         },
     )
@@ -276,15 +319,16 @@ sealed interface Request {
 
         internal fun flag(on: Boolean) = if (on) "1" else "0"
 
-        /** `id:press:ms:code,code`. */
+        /** `id:press:ms:code,code[:1]`. */
         private fun combo(field: String?): HoldCombo {
-            val parts = field?.split(':')?.takeIf { it.size == 4 } ?: throw ProtocolException("bad combo $field")
+            val parts = field?.split(':')?.takeIf { it.size == 4 || it.size == 5 } ?: throw ProtocolException("bad combo $field")
             val codes = parts[3].split(',').map { it.toIntOrNull() ?: throw ProtocolException("bad combo $field") }.toSet()
             val id = parts[0].toIntOrNull()
             val press = ButtonPress.entries.firstOrNull { it.name == parts[1] }
             val ms = parts[2].toLongOrNull()
+            val eager = parts.getOrNull(4) == "1"
             if (id == null || press == null || ms == null || codes.isEmpty()) throw ProtocolException("bad combo $field")
-            return HoldCombo(id, codes, ms, press)
+            return HoldCombo(id, codes, ms, press, eager)
         }
 
         fun decode(line: String): Request {
@@ -303,12 +347,18 @@ sealed interface Request {
                 "release" -> Release(HelperOwner.entries.firstOrNull { it.wire == arg(0) } ?: throw ProtocolException("unknown owner ${arg(0)}"))
                 "lights-look" -> LightsLook(LightsCodec.look(args), long(LightsCodec.LOOK_FIELDS), flag(LightsCodec.LOOK_FIELDS + 1))
                 "lights-inputs" -> {
-                    if (args.size != 4) throw ProtocolException("bad lights inputs")
-                    LightsInputs(int(0), flag(1), args[2], args[3])
+                    if (args.size != 5) throw ProtocolException("bad lights inputs")
+                    LightsInputs(int(0), flag(1), args[2], args[3], flag(4))
                 }
                 "lights-stop" -> LightsStop
                 "lights-put" -> LightsPut(arg(0), args.getOrElse(1) { throw ProtocolException("missing argument 2") })
                 "lights-ledger" -> LightsLedger(LightsCodec.ledger(args))
+                "lights-preview" -> LightsPreview(
+                    if (args.isEmpty()) null else fi.voima.thor.lights.StickPair(
+                        Rgb.parse(args.getOrNull(0)) ?: throw ProtocolException("bad preview left"),
+                        Rgb.parse(args.getOrNull(1)) ?: throw ProtocolException("bad preview right"),
+                    ),
+                )
                 "lights-stats" -> LightsStats
                 "read" -> Read(args.map { it ?: throw ProtocolException("null path") })
                 "apply" -> Apply(StepCodec.parse(args))
@@ -319,11 +369,15 @@ sealed interface Request {
                 "holds" -> Holds(args.map { combo(it) })
                 "key" -> Key(int(0))
                 "focused-display" -> FocusedDisplay
-                "press" -> Press(int(0), flag(1))
+                "press" -> Press(int(0), flag(1), args.getOrNull(2)?.let { long(2) })
                 "pass" -> Pass(int(0), flag(1))
+                "gyro" -> Gyro(flag(0), args.getOrNull(1)?.let { int(1) })
+                "gyro-turn" -> GyroTurn(int(0), int(1))
+                "can-pass" -> CanPass(int(0))
                 "live" -> Live(flag(0))
                 "home-lock" -> HomeLock(if (args.getOrNull(0) == null) null else flag(0))
                 "frames" -> Frames(arg(0), int(1), int(2), args.getOrNull(3) == "1", args.getOrNull(4), args.getOrNull(5) == "1")
+                "screen-hz" -> ReleaseScreenHz
                 "frames-stop" -> FramesStop
                 "identity" -> GameIdentity
                 else -> throw ProtocolException("unknown request ${f.firstOrNull()}")
@@ -412,8 +466,10 @@ internal object StepCodec {
 internal object LedgerCodec {
     fun fields(s: HandBackState): List<String> = buildList {
         if (s.fanDriven) add("fan")
+        if (s.gpuLeft) add("gpu-left")
         s.fanBefore?.let { add("fan-before=$it") }
         s.perfModeBefore?.let { add("perf=$it") }
+        s.layoutBefore?.let { add("layout=${it.modeValue}") }
         s.framePackages.sorted().forEach { add("frame=$it") }
         s.governors.toSortedMap().forEach { (id, g) -> add("gov=$id:$g") }
     }
@@ -424,6 +480,7 @@ internal object LedgerCodec {
         val governors = mutableMapOf<Int, String>()
         var perf: Int? = null
         var fanBefore: Int? = null
+        var layout: ControllerStyle? = null
         for (f in fields) {
             val field = f ?: throw ProtocolException("null ledger field")
             val key = field.substringBefore('=')
@@ -433,6 +490,7 @@ internal object LedgerCodec {
                 key == "frame" -> frames += value
                 key == "fan-before" -> fanBefore = value.toIntOrNull() ?: throw ProtocolException("bad fan $value")
                 key == "perf" -> perf = value.toIntOrNull() ?: throw ProtocolException("bad perf $value")
+                key == "layout" -> layout = ControllerStyle.entries.firstOrNull { it.modeValue.toString() == value } ?: throw ProtocolException("bad layout $value")
                 key == "gov" -> governors[value.substringBefore(':').toIntOrNull() ?: throw ProtocolException("bad gov $value")] =
                     value.substringAfter(':')
             }
@@ -443,20 +501,32 @@ internal object LedgerCodec {
             fanDriven = "fan" in flags,
             fanBefore = fanBefore,
             perfModeBefore = perf,
+            layoutBefore = layout,
+            gpuLeft = "gpu-left" in flags,
         )
     }
 }
 
-/** A [Look] as six fields, and the lights ledger as two. */
+/** A [Look] as nine fields, and the lights ledger as two. */
 internal object LightsCodec {
-    const val LOOK_FIELDS = 6
+    const val LOOK_FIELDS = 9
 
-    fun look(l: Look): List<String> =
-        listOf(l.effect.name, Request.flag(l.same), l.left.hex, l.right.hex, l.speed.name, l.whileCharging.name)
+    fun look(l: Look): List<String> = listOf(
+        l.effect.name,
+        Request.flag(l.same),
+        l.left.hex,
+        l.right.hex,
+        l.speed.name,
+        l.whileCharging.name,
+        Request.flag(l.screenCustom),
+        l.leftSpot.encoded,
+        l.rightSpot.encoded,
+    )
 
     fun look(f: List<String?>): Look {
         if (f.size < LOOK_FIELDS) throw ProtocolException("truncated look")
         fun colour(i: Int) = Rgb.parse(f[i]) ?: throw ProtocolException("bad colour ${f[i]}")
+        fun spot(i: Int) = ScreenSpot.parse(f[i]) ?: throw ProtocolException("bad spot ${f[i]}")
         return Look(
             effect = enum<Effect>(f[0]),
             same = flag(f[1]),
@@ -464,6 +534,9 @@ internal object LightsCodec {
             right = colour(3),
             speed = enum<Speed>(f[4]),
             whileCharging = enum<ChargingRule>(f[5]),
+            screenCustom = flag(f[6]),
+            leftSpot = spot(7),
+            rightSpot = spot(8),
         )
     }
 
@@ -498,9 +571,13 @@ internal object LightsCodec {
 internal object FrameCodec {
     private const val WINDOW = 4
     private const val LEGACY_FIELDS = WINDOW + 9
-    private const val FIELDS = WINDOW + 15
+    private const val UNSHOWN_FIELDS = WINDOW + 15
+    private const val FIELDS = UNSHOWN_FIELDS + 2
 
-    /** The window, then the probe (a flag and twelve fields) and the overlay's frames and fps; nothing for no read. */
+    /**
+     * The window, then the probe (a flag and twelve fields) and the overlay's frames and fps, then the rates to show of
+     * the window and the overlay; nothing for no read.
+     */
     fun fields(r: FrameRead?): List<String?> {
         if (r == null) return emptyList()
         val w = r.window
@@ -516,30 +593,34 @@ internal object FrameCodec {
             listOf(
                 p?.periodicity?.multiplier?.toString(), p?.periodicity?.lagCorr?.toString(), p?.periodicity?.splitMs?.toString(),
                 p?.gpuPeriodicity?.multiplier?.toString(), p?.gpuPeriodicity?.lagCorr?.toString(), p?.gpuPeriodicity?.ratio?.toString(),
-            )
+            ) +
+            listOf("${w.shownFps}", r.overlay?.shownFps?.toString())
     }
 
-    /** Also reads the three-field and legacy 13-field replies of a helper started by an older build. */
+    /** Also reads the 3, 13 and 19 fields of a helper started by an older build. */
     fun parse(fields: List<String?>): FrameRead? {
         if (fields.isEmpty()) return null
-        if (fields.size != 3 && fields.size != LEGACY_FIELDS && fields.size != FIELDS) throw ProtocolException("bad frames reply")
+        if (fields.size !in setOf(3, LEGACY_FIELDS, UNSHOWN_FIELDS, FIELDS)) throw ProtocolException("bad frames reply")
         fun long(i: Int) = fields[i]?.toLongOrNull() ?: throw ProtocolException("bad frames")
+        fun shown(i: Int, fps: Double) = fields.getOrNull(i)?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: fps
+        val fps = fields[1]?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: throw ProtocolException("bad fps")
         val window = FrameWindow(
             long(0),
-            fields[1]?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: throw ProtocolException("bad fps"),
+            fps,
             long(2),
             if (fields.size > 3) long(3) else 0,
+            shown(UNSHOWN_FIELDS, fps),
         )
         if (fields.size == 3) return FrameRead(window)
         fun int(i: Int) = fields[i]?.toIntOrNull()
         fun dbl(i: Int) = fields[i]?.toDoubleOrNull()?.takeIf { it.isFinite() }
         val probe = if (fields[4] == "1") {
-            val periodicity = if (fields.size == FIELDS) {
+            val periodicity = if (fields.size >= UNSHOWN_FIELDS) {
                 int(13)?.let { m -> dbl(14)?.let { c -> dbl(15)?.let { s -> Periodicity(m, c, s) } } }
             } else {
                 null
             }
-            val gpuPeriodicity = if (fields.size == FIELDS) {
+            val gpuPeriodicity = if (fields.size >= UNSHOWN_FIELDS) {
                 int(16)?.let { m -> dbl(17)?.let { c -> dbl(18)?.let { r -> GpuPeriodicity(m, c, r) } } }
             } else {
                 null
@@ -554,7 +635,7 @@ internal object FrameCodec {
         } else {
             null
         }
-        val overlay = fields[11]?.toLongOrNull()?.let { f -> dbl(12)?.let { FrameWindow(f, it, 0) } }
+        val overlay = fields[11]?.toLongOrNull()?.let { f -> dbl(12)?.let { FrameWindow(f, it, 0, shownFps = shown(UNSHOWN_FIELDS + 1, it)) } }
         return FrameRead(window, probe, overlay)
     }
 }

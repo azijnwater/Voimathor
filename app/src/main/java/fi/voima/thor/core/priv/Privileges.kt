@@ -1,5 +1,6 @@
 package fi.voima.thor.core.priv
 
+import fi.voima.thor.core.Thor
 import fi.voima.thor.core.str
 import androidx.annotation.StringRes
 import fi.voima.thor.R
@@ -31,7 +32,7 @@ enum class Grant(@StringRes private val titleRes: Int, @StringRes private val wh
     BLUETOOTH(R.string.nearby_devices, R.string.bluetooth_toggle);
 
     val title: String get() = str(titleRes)
-    val why: String get() = str(whyRes)
+    val why: String get() = str(if (this == PSERVER && Thor.isDuo()) R.string.built_in_readings_and_the_panels_buttons else whyRes)
 }
 
 object Privileges {
@@ -79,6 +80,14 @@ object Privileges {
         RootClient.shared.runAll(statements)
         return status(context).filterValues { !it }.keys
     }
+
+    /**
+     * Android greys out some access switches for an app installed from a downloaded APK, until the player finds "Allow
+     * restricted settings" on the app's own page. This does what that menu does. Only after the player asked for an
+     * access. True when root did it; the app may not read the state itself. Run off the main thread.
+     */
+    fun liftRestrictedSettings(context: Context): Boolean =
+        RootClient.shared.run("appops set ${context.packageName} ACCESS_RESTRICTED_SETTINGS allow && echo ok")?.trim() == "ok"
 
     fun manualIntent(context: Context, g: Grant): Intent? {
         val pkgUri = Uri.parse("package:${context.packageName}")

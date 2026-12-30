@@ -4,7 +4,7 @@ import { springs } from './springs.js';
 import { say } from './words.js';
 
 const modes = [say('Auto'),say('Battery saver'),say('Balanced'),say('Max'),say('Custom')];
-const fan = [say('Auto'),say('Quiet'),say('Balanced'),say('Performance'),say('Your own speed')];
+const fan = [say('Auto'),say('Quiet'),say('Balanced'),say('Performance'),say('Custom')];
 const modeIcons = ['qs_performance','normal_mode','performance_mode','height_performance_mode','memory'];
 const fanIcons = ['fan_smart_mode','fan_quiet_mode','fan_normal','fan_sport_mode','fan_custom_mode'];
 const captureIcons = ['just_screen_above','just_screen_below','dual_screen_display'];

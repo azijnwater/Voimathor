@@ -46,16 +46,18 @@ class RootClientTest {
 
     @Test fun aHungCallTimesOutAndLaterCallsFailFastUntilItReturns() {
         val release = CountDownLatch(1)
+        val transportCalls = AtomicInteger()
         val root = RootClient(RootTransport { cmd ->
+            transportCalls.incrementAndGet()
             if (cmd == "hang") release.await()
             "ok".toByteArray()
         }, timeoutMs = 200)
         assertTrue(root.exec("hang").isFailure)
 
-        val start = System.nanoTime()
         val second = root.exec("echo ok")
         assertTrue(second.isFailure)
-        assertTrue("fails at once", System.nanoTime() - start < TimeUnit.MILLISECONDS.toNanos(100))
+        assertEquals("the second call never reached the transport", 1, transportCalls.get())
+        assertEquals("an earlier root call is still hung", second.exceptionOrNull()?.message)
 
         release.countDown()
         waitUntil("calls to go through again") { root.exec("echo ok").getOrNull() == "ok" }

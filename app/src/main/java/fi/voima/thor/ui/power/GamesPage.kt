@@ -12,7 +12,11 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -21,6 +25,7 @@ import androidx.compose.ui.platform.LocalDensity
 import fi.voima.thor.core.LocalLanguage
 import fi.voima.thor.R
 import fi.voima.thor.core.str
+import fi.voima.thor.ui.percent
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
@@ -37,31 +42,42 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.power.auto.FrameTarget
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.facade.PowerCore
 import fi.voima.thor.power.facade.PowerState
 import fi.voima.thor.power.games.Banner
+import fi.voima.thor.power.gyro.GyroConfig
+import fi.voima.thor.power.gyro.GyroHoldButton
+import fi.voima.thor.power.gyro.GyroMode
 import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.GameSettings
 import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.Priority
 import fi.voima.thor.ui.components.AppIcons
 import fi.voima.thor.ui.components.ChoiceRow
+import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.GuardDraft
+import fi.voima.thor.ui.LocalNav
 import fi.voima.thor.ui.components.rowsToBuild
 import fi.voima.thor.ui.components.showWithBelow
+import fi.voima.thor.ui.getValue
 import fi.voima.thor.ui.rememberDraftGate
+import fi.voima.thor.ui.rememberEditing
+import fi.voima.thor.ui.setValue
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.SecondaryButton
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.SettingRow
+import fi.voima.thor.ui.components.SliderRow
 import fi.voima.thor.ui.components.TextInputRow
 import fi.voima.thor.ui.components.ToggleRow
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.advanced
+import fi.voima.thor.ui.components.faceButtons
 import fi.voima.thor.ui.setup.EmptySpot
 import fi.voima.thor.ui.setup.SealMood
 import fi.voima.thor.ui.setup.SealWear
@@ -101,7 +117,8 @@ internal fun GamesPage(core: PowerCore, st: PowerState) {
     val s = st.settings
     val apps = rememberInstalledApps()
     var query by rememberSaveable { mutableStateOf("") }
-    var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    var editing by rememberEditing()
+    val scrolled = (LocalNav.current?.let { it.scrolls[it.route.scrollKey]?.value } ?: 0) > 0
 
     val editApp = editing?.let { pkg -> apps?.let { all -> all.firstOrNull { it.packageName == pkg } ?: InstalledApp(pkg, pkg) } }
     if (editApp != null) {
@@ -144,17 +161,18 @@ internal fun GamesPage(core: PowerCore, st: PowerState) {
             typed = true
             query = it
         }
-        AppRows(shown) { editing = it.packageName }
+        AppRows(shown, allAtOnce = scrolled && !typed) { editing = it.packageName }
         if (shown.isEmpty()) {
             if (q.isNotEmpty()) EmptySpot(SealMood.PEEKING, str(R.string.no_app_called_x, q)) else EmptySpot(SealMood.PROUD, str(R.string.every_app_already_has_its_own_settings))
         }
     }
 }
 
-/** A row per app, built over several frames: opening the tab and each letter typed in Search changes the whole list. */
+/** A row per app, built over several frames unless [allAtOnce] is set so a scrolled list returns to its place. */
 @Composable
-internal fun AppRows(apps: List<InstalledApp>, onPick: (InstalledApp) -> Unit) {
-    apps.take(rowsToBuild(apps.size, apps)).forEach { app ->
+internal fun AppRows(apps: List<InstalledApp>, allAtOnce: Boolean = false, onPick: (InstalledApp) -> Unit) {
+    val shown = if (allAtOnce) apps else apps.take(rowsToBuild(apps.size, apps))
+    shown.forEach { app ->
         key(app.packageName) { SettingRow(app.label, onClick = { onPick(app) }, app = app.packageName) }
     }
 }
@@ -185,11 +203,13 @@ internal fun gameSummary(g: GameSettings, s: PowerSettings, screenHz: Int?): Str
     val mode = g.mode
     if (mode != null) add(Banner.modeText(mode, g.share ?: s.frameShare, s, screenHz))
     else g.share?.let { add(FrameTarget.resolve(it, screenHz).label) }
-    g.fan?.let { add(str(R.string.fan_x, Banner.fanName(it))) }
+    g.fan?.let { add(str(R.string.fan_x, g.fanSpeed?.let { p -> percent(p) } ?: Banner.fanName(it))) }
     g.priority?.let { add(str(R.string.auto_favours_x, priorityName(it))) }
     g.park?.let { add(str(R.string.rest_the_fastest_core_x, onOff(it))) }
     g.wattLimit?.let { add(str(R.string.power_limit_x, wattLimitName(it))) }
     g.overlay?.let { add(if (it) str(R.string.overlay_shown) else str(R.string.overlay_hidden)) }
+    g.buttons?.let { add(str(R.string.x_buttons, Banner.buttonsName(it))) }
+    if (g.gyro?.active == true) add(str(R.string.gyro_aiming))
 }.joinToString(" · ").ifEmpty { str(R.string.t_default) }
 
 /** An inherited choice, named with the value it inherits now: "Use global (Auto)". */
@@ -205,16 +225,33 @@ internal fun onOff(on: Boolean) = if (on) str(R.string.on) else str(R.string.off
 internal fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, existing: GameSettings?, onDone: () -> Unit) {
     val ctx = LocalContext.current
     val s = st.settings
-    val start = existing ?: GameSettings(app.packageName)
+    // No global choice for the target: pre-filled from the global one and always saved as the game's own share.
+    val stored = (existing ?: GameSettings(app.packageName)).let { it.copy(share = it.share ?: s.frameShare) }
+    var start by rememberSaveable(app.packageName) { mutableStateOf(stored) }
     var mode by rememberSaveable(app.packageName) { mutableStateOf(start.mode) }
     var fan by rememberSaveable(app.packageName) { mutableStateOf(start.fan) }
-    // No global choice for the target: pre-filled from the global one and always saved as the game's own share.
-    var share by rememberSaveable(app.packageName) { mutableStateOf(start.share ?: s.frameShare) }
+    var share by rememberSaveable(app.packageName) { mutableStateOf(start.share) }
     var park by rememberSaveable(app.packageName) { mutableStateOf(start.park) }
     var priority by rememberSaveable(app.packageName) { mutableStateOf(start.priority) }
     var wattLimit by rememberSaveable(app.packageName) { mutableStateOf(start.wattLimit) }
     var overlay by rememberSaveable(app.packageName) { mutableStateOf(start.overlay) }
+    var buttons by rememberSaveable(app.packageName) { mutableStateOf(start.buttons) }
+    var gyro by rememberSaveable(app.packageName) { mutableStateOf(start.gyro ?: GyroConfig()) }
+    var showGyroPreview by remember(app.packageName) { mutableStateOf(false) }
     var confirmRemove by remember(app.packageName) { mutableStateOf(false) }
+    // The quick menu can write the same entry while this is open: the rows the player hasn't changed here follow it.
+    if (stored != start) {
+        if (mode == start.mode) mode = stored.mode
+        if (fan == start.fan) fan = stored.fan
+        if (share == start.share) share = stored.share
+        if (park == start.park) park = stored.park
+        if (priority == start.priority) priority = stored.priority
+        if (wattLimit == start.wattLimit) wattLimit = stored.wattLimit
+        if (overlay == start.overlay) overlay = stored.overlay
+        if (buttons == start.buttons) buttons = stored.buttons
+        if (gyro == (start.gyro ?: GyroConfig())) gyro = stored.gyro ?: GyroConfig()
+        start = stored
+    }
 
     val modes: List<GameMode?> = buildList {
         add(null)
@@ -223,22 +260,8 @@ internal fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, exis
         add(GameMode.Stock)
     }
     val auto = (mode ?: GameMode.Of(s.mode)) == GameMode.Of(PowerMode.AUTO)
-    // A game that follows the global mode keeps its own values while that mode hides them: it can be Auto again at any time.
-    val keep = mode == null || auto
-    fun draft() = GameSettings(
-        pkg = app.packageName,
-        mode = mode,
-        fan = fan,
-        share = share.takeIf { keep },
-        park = park.takeIf { keep },
-        priority = priority.takeIf { keep },
-        overlay = overlay,
-        wattLimit = wattLimit.takeIf { keep },
-    )
-    // What Save would write on entry; any difference from it is unsaved. Saved like the draft, so a window rebuilt for a new
-    // text size or language still asks before the draft is lost.
-    val initial = rememberSaveable(app.packageName) { draft() }
-    val dirty = draft() != initial
+    fun draft() = toSave(GameSettings(app.packageName, mode, fan, share, park, priority, overlay, wattLimit, buttons, stored.fanSpeed.takeIf { fan == stored.fan }, gyro.takeIf { it.active }?.normalized()))
+    val dirty = draft() != toSave(start)
     val gate = rememberDraftGate()
     // The first game turns Per-game settings on: saving it would do nothing otherwise.
     val save = {
@@ -250,69 +273,140 @@ internal fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, exis
 
     val advanced = advanced()
     Section(app.label) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-            SecondaryButton(str(R.string.cancel), onClick = onDone)
-            PrimaryButton(str(R.string.save)) {
-                save()
-                onDone()
-            }
-        }
-        ChoiceRow(str(R.string.mode), null, modes, mode, { it?.let { m -> gameModeName(m, s) } ?: inherited(Banner.modeName(s.mode)) }, icon = Icons.Rounded.Bolt) { mode = it }
-        ChoiceRow(
-            str(R.string.fan),
-            null,
-            listOf<FanMode?>(null) + FanMode.PROFILES,
-            fan,
-            { it?.let(Banner::fanName) ?: inherited(s.fanMode?.let(Banner::fanName) ?: str(R.string.thors_own)) },
-            icon = Icons.Rounded.Air,
-        ) { fan = it }
-        if (auto) {
-            val offers = st.screenHz?.let { FrameTarget.offered(it) }.orEmpty()
-            FrameTargetRow(offers, FrameTarget.resolve(share, st.screenHz).running, frameGenNote(st).takeIf { st.auto?.pkg == app.packageName }) { share = it }
-            // Tuning rows show with Advanced settings, or while this game has its own value for them.
-            if (advanced || park != null) {
-                ChoiceRow(str(R.string.park_big_cores), PARK_DETAIL, listOf(null, false, true), park, { it?.let(::onOff) ?: inherited(onOff(s.park)) }, icon = Icons.Rounded.Memory) { park = it }
-            }
-            if (advanced || priority != null) {
-                ChoiceRow(str(R.string.priority), null, listOf<Priority?>(null) + Priority.entries, priority, { it?.let(::priorityName) ?: inherited(priorityName(s.priority)) }, icon = Icons.Rounded.Balance) {
-                    priority = it
+        FocusStrip {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                SecondaryButton(str(R.string.cancel), onClick = onDone)
+                PrimaryButton(str(R.string.save)) {
+                    save()
+                    onDone()
                 }
             }
-            if (advanced || wattLimit != null) {
-                ChoiceRow(
-                    str(R.string.power_limit),
-                    wattLimitDetail(wattLimit ?: s.wattLimit),
-                    listOf(null, 0) + PowerSettings.WATT_LIMITS.reversed(),
-                    wattLimit,
-                    { it?.let(::wattLimitName) ?: inherited(wattLimitName(s.wattLimit)) },
-                    icon = Icons.Rounded.VerticalAlignTop,
-                ) { wattLimit = it }
+        }
+        val hasPower = fi.voima.thor.core.Thor.has(fi.voima.thor.core.Feature.POWER)
+        if (hasPower) {
+            ChoiceRow(str(R.string.mode), null, modes, mode, { it?.let { m -> gameModeName(m, s) } ?: inherited(Banner.modeName(s.mode)) }, icon = Icons.Rounded.Bolt) { mode = it }
+            ChoiceRow(
+                str(R.string.fan),
+                null,
+                listOf<FanMode?>(null) + FanMode.PROFILES + listOfNotNull(fan?.takeIf { it !in FanMode.PROFILES }),
+                fan,
+                { it?.let(Banner::fanName) ?: inherited(s.fanMode?.let(Banner::fanName) ?: str(R.string.thors_own)) },
+                icon = Icons.Rounded.Air,
+            ) { fan = it }
+            if (auto) {
+                val offers = st.screenHz?.let { FrameTarget.offered(it) }.orEmpty()
+                FrameTargetRow(offers, FrameTarget.resolve(share ?: s.frameShare, st.screenHz).running, frameGenNote(st).takeIf { st.auto?.pkg == app.packageName }) { share = it }
+                // Tuning rows show with Advanced settings, or while this game has its own value for them.
+                if (advanced || park != null) {
+                    ChoiceRow(str(R.string.park_big_cores), PARK_DETAIL, listOf(null, false, true), park, { it?.let(::onOff) ?: inherited(onOff(s.park)) }, icon = Icons.Rounded.Memory) { park = it }
+                }
+                if (advanced || priority != null) {
+                    ChoiceRow(str(R.string.priority), null, listOf<Priority?>(null) + Priority.entries, priority, { it?.let(::priorityName) ?: inherited(priorityName(s.priority)) }, icon = Icons.Rounded.Balance) {
+                        priority = it
+                    }
+                }
+                if (advanced || wattLimit != null) {
+                    ChoiceRow(
+                        str(R.string.power_limit),
+                        wattLimitDetail(wattLimit ?: s.wattLimit),
+                        listOf(null, 0) + PowerSettings.WATT_LIMITS.reversed(),
+                        wattLimit,
+                        { it?.let(::wattLimitName) ?: inherited(wattLimitName(s.wattLimit)) },
+                        icon = Icons.Rounded.VerticalAlignTop,
+                    ) { wattLimit = it }
+                }
             }
+            ChoiceRow(
+                str(R.string.overlay),
+                null,
+                listOf(null, false, true),
+                overlay,
+                { when (it) { null -> inherited(if (s.overlay) str(R.string.show) else str(R.string.hide)); true -> str(R.string.show); false -> str(R.string.hide) } },
+                icon = Icons.Rounded.Layers,
+            ) { overlay = it }
+        }
+        if (hasPower || remember(ctx) { fi.voima.thor.core.VendorFirmware.of(ctx).offers(fi.voima.thor.panel.model.PanelTile.CONTROLLER_STYLE) }) {
+            val usual = faceButtons().style
+            ChoiceRow(
+                str(R.string.buttons_work_like),
+                null,
+                listOf(null, ControllerStyle.ODIN, ControllerStyle.XBOX),
+                buttons,
+                { it?.let(Banner::buttonsName) ?: inherited(Banner.buttonsName(usual)) },
+                icon = Icons.Rounded.SportsEsports,
+            ) { buttons = it }
         }
         ChoiceRow(
-            str(R.string.overlay),
-            null,
-            listOf(null, false, true),
-            overlay,
-            { when (it) { null -> inherited(if (s.overlay) str(R.string.show) else str(R.string.hide)); true -> str(R.string.show); false -> str(R.string.hide) } },
-            icon = Icons.Rounded.Layers,
-        ) { overlay = it }
+            str(R.string.gyro_aiming),
+            if (fi.voima.thor.core.Thor.isDuo() || fi.voima.thor.core.Thor.isLite()) str(R.string.untested_on_this_device) else null,
+            GyroMode.entries,
+            gyro.mode,
+            { it.label },
+            icon = Icons.Rounded.ScreenRotation,
+        ) { gyro = gyro.copy(mode = it) }
+        if (gyro.mode == GyroMode.WHILE_HELD) {
+            ChoiceRow(
+                str(R.string.activation_button),
+                null,
+                GyroHoldButton.entries,
+                gyro.hold,
+                { it.label },
+                icon = Icons.Rounded.TouchApp,
+            ) { gyro = gyro.copy(hold = it) }
+        }
+        if (gyro.active) {
+            SliderRow(
+                str(R.string.sensitivity),
+                gyro.sensitivity,
+                GyroConfig.MIN_SENSITIVITY..GyroConfig.MAX_SENSITIVITY,
+                step = 1,
+                valueText = { "$it" },
+                onChange = { gyro = gyro.copy(sensitivity = it) },
+                icon = Icons.Rounded.Speed,
+            )
+            ToggleRow(
+                str(R.string.invert_y_axis),
+                gyro.invertY,
+                icon = Icons.Rounded.SwapVert,
+            ) { gyro = gyro.copy(invertY = it) }
+            FocusStrip {
+                Row {
+                    SecondaryButton(str(R.string.test_gyro)) { showGyroPreview = true }
+                }
+            }
+        }
+        if (showGyroPreview && gyro.active) {
+            GyroPreviewDialog(
+                config = gyro,
+                onChange = { gyro = it },
+                onClose = { showGyroPreview = false },
+            )
+        }
         if (existing != null) {
             if (confirmRemove) {
                 Txt(str(R.string.remove_x_s_own_settings_it_follows_the, app.label), style = VoimaType.Muted)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryButton(str(R.string.keep_them)) { confirmRemove = false }
-                    SecondaryButton(str(R.string.remove)) {
-                        core.removeGame(app.packageName)
-                        onDone()
+                FocusStrip {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryButton(str(R.string.keep_them)) { confirmRemove = false }
+                        SecondaryButton(str(R.string.remove)) {
+                            core.removeGame(app.packageName)
+                            onDone()
+                        }
                     }
                 }
             } else {
-                Row { SecondaryButton(str(R.string.remove_from_your_games)) { confirmRemove = true } }
+                FocusStrip { Row { SecondaryButton(str(R.string.remove_from_your_games)) { confirmRemove = true } } }
             }
         }
     }
 }
+
+/**
+ * What Save writes for the rows in [g]. A game that follows the global mode keeps its own values while that mode hides
+ * them: it can be Auto again at any time.
+ */
+private fun toSave(g: GameSettings): GameSettings =
+    if (g.mode == null || g.mode == GameMode.Of(PowerMode.AUTO)) g else g.copy(share = null, park = null, priority = null, wattLimit = null)
 
 internal fun gameModeName(mode: GameMode?, s: PowerSettings): String = when (mode) {
     null -> str(R.string.t_default)

@@ -14,28 +14,30 @@ class TypistTest {
         override fun commit(text: String) { if (out.length + text.length <= limit) out.append(text) }
         override fun deleteBefore(count: Int) { out.setLength(out.length - count) }
         override fun backspace(count: Int) { if (out.isNotEmpty()) out.setLength(out.length - maxOf(1, count)) }
-        override fun textBefore(then: (String?) -> Unit) = then(out.toString())
+        override fun textBefore(then: (String?) -> Unit) {
+            reads++
+            val answer = { then(out.takeLast(80).toString()) }
+            if (slow) waiting += answer else answer()
+        }
         override fun enter(action: EnterAction) { if (action == EnterAction.NEW_LINE) out.append('\n') }
         override fun key(scan: Int, down: Boolean) { if (down) keys += scan }
     })
     private var now = 10_000L
     private var limit = Int.MAX_VALUE
+    private var reads = 0
+
+    /** The app takes its time: its answers wait in [waiting]. */
+    private var slow = false
+    private val waiting = mutableListOf<() -> Unit>()
     private val sentences = TextFieldInfo(FieldKind.TEXT, capSentences = true, suggest = true)
 
     private fun write(s: String, gap: Long = 1_000) = s.forEach { now += gap; if (it == ' ') typist.space(now) else typist.type(it.toString()) }
 
-    @Test fun followsTheFirstSupportedSystemLanguage() {
-        val russian = Locale.forLanguageTag("ru-RU")
-        assertEquals(TypingLayout.RUSSIAN, TypingLayout.fromSystemLocales(listOf(Locale.FRENCH, russian, Locale.US)))
-        assertEquals(TypingLayout.ENGLISH, TypingLayout.fromSystemLocales(listOf(Locale.US, russian)))
-        assertEquals(TypingLayout.ENGLISH, TypingLayout.fromSystemLocales(listOf(Locale.FRENCH)))
-    }
-
     @Test fun refreshesTheLayoutWithoutChangingTheFieldsPage() {
         typist.start(TextFieldInfo(FieldKind.NUMBER), "")
-        typist.useLayout(TypingLayout.RUSSIAN)
+        typist.useLayout(TypeLayout.RUSSIAN)
 
-        assertEquals(TypingLayout.RUSSIAN, typist.letterLayout)
+        assertEquals(TypeLayout.RUSSIAN, typist.letterLayout)
         assertEquals(TypePage.NUMBERS, typist.page)
     }
 
@@ -112,6 +114,58 @@ class TypistTest {
         assertEquals("x", out.toString())
     }
 
+    @Test fun shiftALetterAndShiftInAHurryAreTwoCapitals() {
+        fun tapShift(at: Long) { typist.shiftDown(at); typist.shiftUp() }
+        typist.start(TextFieldInfo(FieldKind.TEXT), "")
+        tapShift(0); typist.type("j"); tapShift(300)
+        assertEquals(ShiftState.ONCE, typist.shift)
+        typist.type("f"); tapShift(600); typist.type("k"); typist.type("x")
+        assertEquals("JFKx", out.toString())
+    }
+
+    @Test fun withoutAFieldShiftALetterAndShiftAreTwoCapitalsToo() {
+        typist.start(TextFieldInfo(), "")
+        typist.shiftDown(0); typist.shiftUp()
+        typist.hold("j")!!.release()
+        typist.shiftDown(300); typist.shiftUp()
+        assertEquals(ShiftState.ONCE, typist.shift)
+    }
+
+    @Test fun deletingALongTextGivesNoCapitalInTheMiddle() {
+        for (info in listOf(sentences, sentences.copy(capSentences = false, capWords = true))) {
+            // Both what is left and what is remembered end inside a word.
+            out.clear(); out.append("word ".repeat(24).trimEnd())
+            typist.start(info, out.toString())
+            repeat(80) { typist.backspace() }
+            assertEquals(39, out.length)
+            assertFalse(typist.upper)
+            assertEquals("the whole word", "word", typist.word)
+            while (out.isNotEmpty()) typist.backspace()
+            assertTrue("the start of the field", typist.upper)
+        }
+    }
+
+    @Test fun aSlowAppIsAskedOnceAtATimeForWhatIsLeft() {
+        slow = true
+        out.append("word ".repeat(24).trimEnd())
+        typist.start(sentences, out.toString())
+        repeat(90) { typist.backspace() }
+        assertFalse("nothing is known yet", typist.upper)
+        assertEquals("asked at once", 1, reads)
+        while (waiting.isNotEmpty()) waiting.removeAt(0)()
+        assertEquals("the first answer came too late", 2, reads)
+        assertEquals("word", typist.word)
+        assertFalse(typist.upper)
+    }
+
+    @Test fun aShortTextIsNeverReadAgain() {
+        typist.start(sentences, "")
+        write("a short line. and one more")
+        while (out.isNotEmpty()) typist.backspace()
+        assertEquals(0, reads)
+        assertTrue(typist.upper)
+    }
+
     @Test fun suggestionsFollowTheWordTheyWereMadeFor() {
         typist.start(sentences, "")
         write("teh")
@@ -186,10 +240,10 @@ class TypistTest {
 
     @Test fun suggesterUsesEnglishLocaleWhenSystemLanguageIsRussian() {
         val russian = Locale.forLanguageTag("ru-RU")
-        assertEquals(TypingLayout.RUSSIAN.locale, Suggester.sessionLocale(TypingLayout.RUSSIAN, listOf(Locale.US)))
-        assertEquals(TypingLayout.ENGLISH.locale, Suggester.sessionLocale(TypingLayout.ENGLISH, listOf(russian, Locale.US)))
-        assertNull(Suggester.sessionLocale(TypingLayout.ENGLISH, listOf(Locale.US, russian)))
-        assertNull(Suggester.sessionLocale(TypingLayout.ENGLISH, listOf(Locale.GERMAN, russian)))
+        assertEquals(Locale.forLanguageTag("ru"), Suggester.sessionLocale(TypeLayout.RUSSIAN, listOf(Locale.US)))
+        assertEquals(Locale.ENGLISH, Suggester.sessionLocale(TypeLayout.QWERTY, listOf(russian, Locale.US)))
+        assertNull(Suggester.sessionLocale(TypeLayout.QWERTY, listOf(Locale.US, russian)))
+        assertNull(Suggester.sessionLocale(TypeLayout.QWERTY, listOf(Locale.GERMAN, russian)))
     }
 
     @Test fun itStartsAsWhatThePlayerNeeds() {

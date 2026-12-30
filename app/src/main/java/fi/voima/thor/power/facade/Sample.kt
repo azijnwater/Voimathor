@@ -20,8 +20,8 @@ import kotlin.math.abs
 
 /**
  * One reading of the live telemetry. [watts] is the draw while [charging] is false and the power going in while it is
- * true; on direct (bypass) power the draw is the USB input. [fps] is the game's present rate while an Auto session
- * runs, else null.
+ * true; on direct (bypass) power the draw is the USB input, on a charger too weak for the load both together. [fps] is
+ * the game's present rate while an Auto session runs, else null.
  */
 data class PowerSample(
     /** MHz now per CPU policy id: `scaling_cur_freq` under the LMh cap (`dcvsh_freq_limit`). */
@@ -29,6 +29,8 @@ data class PowerSample(
     val gpuMhz: Int? = null,
     val gpuBusy: Int? = null,
     val cpuC: Int? = null,
+    /** AYN's overall CPU thermal zone (`thermal_zone48`, matching the bottom panel); null when absent. */
+    val aynCpuC: Int? = null,
     val gpuC: Int? = null,
     val fanPercent: Int? = null,
     val batteryPercent: Int? = null,
@@ -53,14 +55,22 @@ data class PowerSample(
     val docked: Boolean = false,
     /** On a charger. [charging] is false on direct power. */
     val plugged: Boolean = false,
+    /** On direct power: the battery isn't used ([BatteryNow.bypass]). */
+    val directPower: Boolean = false,
     /** The `battery` thermal zone in °C, next to Android's reading in [batteryC]. */
     val batteryZoneC: Double? = null,
     /** See [Readings.wholeDrawW]. */
     val wholeDrawW: Double? = null,
+    /** What the battery gives on a charger too weak for the load, in watts; null in every other case. */
+    val batteryPartW: Double? = null,
 ) {
+    /** User-facing CPU temperature: AYN's reading when available, otherwise the hottest core. */
+    val shownCpuC: Int? get() = aynCpuC ?: cpuC
+
     fun readings() = Readings(
         cpuC, gpuC, thermalStatus, batteryC, skinC,
-        drawW = watts.takeUnless { charging },
+        drawW = batteryPartW ?: watts.takeUnless { charging },
+        drawIsPart = batteryPartW != null,
         gpuBusy = gpuBusy,
         busiestCore = coreBusy.values.maxOrNull(),
         docked = docked,
@@ -94,6 +104,9 @@ data class BatteryNow(
      * from USB and the battery shows no draw.
      */
     val bypass: Boolean get() = plugged && currentUa != null && abs(currentUa) <= BYPASS_MAX_UA
+
+    /** On a charger too weak for the load: the battery gives the rest, so its reading is only a part of the draw. */
+    val weakCharger: Boolean get() = plugged && currentUa != null && currentUa < -BYPASS_MAX_UA
 
     companion object {
         /** Under this battery current (µA) a plugged-in Thor counts as on direct power. */
@@ -133,6 +146,10 @@ data class SamplePaths(
 ) {
     /** True when CPU policies, CPU thermal zones, and GPU sysfs were all found. */
     internal val isComplete: Boolean get() = policies.isNotEmpty() && cpuZones.isNotEmpty() && gpuDir != null
+
+    /** Index of AYN's panel CPU zone (`thermal_zone48/temp`) inside [cpuZones], or -1 when absent or on Lite/Duo. */
+    private val aynCpuIndex: Int =
+        if (!fi.voima.thor.core.Thor.isLite() && !fi.voima.thor.core.Thor.isDuo()) cpuZones.indexOfFirst { it.endsWith(AYN_CPU_ZONE_SUFFIX) } else -1
 
     private val uiPathsCache = arrayOfNulls<List<String>>(16)
 
@@ -220,7 +237,7 @@ data class SamplePaths(
         var idx = 0
         fun next(): String = if (idx < texts.size) texts[idx++].trim() else ""
         val gpuBusy = if (gpuDir != null) parseLeadingInt(next())?.coerceIn(0, 100) else null
-        val cpuC = hottest(cpuZones.size, ::next)
+        val (cpuC, aynCpuC) = hottestWithIndex(cpuZones.size, aynCpuIndex, ::next)
         val gpuC = hottest(gpuZones.size, ::next)
         val battC = hottestDouble(batteryZones.size, ::next)
         val skinC = hottestDouble(skinZones.size, ::next)
@@ -228,6 +245,7 @@ data class SamplePaths(
         return PowerSample(
             gpuBusy = gpuBusy,
             cpuC = cpuC,
+            aynCpuC = aynCpuC,
             gpuC = gpuC,
             fanPercent = duty?.let { FanNodes.percent(it, fanPeriodOverride) },
             batteryC = battC,
@@ -281,7 +299,7 @@ data class SamplePaths(
             gpuMhz = (clk ?: cur)?.let { (it / 1_000_000).toInt() }
             gpuBusy = parseLeadingInt(next())?.coerceIn(0, 100)
         }
-        val cpuC = hottest(cpuZones.size, ::next)
+        val (cpuC, aynCpuC) = hottestWithIndex(cpuZones.size, aynCpuIndex, ::next)
         val gpuC = hottest(gpuZones.size, ::next)
         val battC = hottestDouble(batteryZones.size, ::next)
         val skinC = hottestDouble(skinZones.size, ::next)
@@ -295,6 +313,7 @@ data class SamplePaths(
             gpuMhz = gpuMhz,
             gpuBusy = gpuBusy,
             cpuC = cpuC,
+            aynCpuC = aynCpuC,
             gpuC = gpuC,
             fanPercent = duty?.let { FanNodes.percent(it, period) },
             ram = ram,
@@ -306,6 +325,8 @@ data class SamplePaths(
     }
 
     companion object {
+        private const val AYN_CPU_ZONE_SUFFIX = "/thermal_zone48/temp"
+
         fun resolve(fs: SysFs): SamplePaths {
             val zones = ThorLayout.zones(fs)
             val policies = fs.list(ThorLayout.CPUFREQ)
@@ -337,6 +358,21 @@ data class SamplePaths(
         }
 
         private inline fun hottest(count: Int, next: () -> String): Int? = hottestDouble(count, next)?.toInt()
+
+        private inline fun hottestWithIndex(count: Int, pickIndex: Int, next: () -> String): Pair<Int?, Int?> {
+            var max = Double.NEGATIVE_INFINITY
+            var found = false
+            var picked: Int? = null
+            for (i in 0 until count) {
+                val c = next().toIntOrNull()?.let(fi.voima.thor.power.device.ThermalZones::parseTempC) ?: continue
+                if (i == pickIndex) picked = c.toInt()
+                if (!found || c > max) {
+                    max = c
+                    found = true
+                }
+            }
+            return (if (found) max.toInt() else null) to picked
+        }
 
         private inline fun hottestDouble(count: Int, next: () -> String): Double? {
             var max = Double.NEGATIVE_INFINITY
@@ -515,8 +551,12 @@ class Sampler(
         val b = battery()
         val charge = if (readCharge) (chargeUah?.invoke() ?: b?.chargeUah) else null
         // On direct power the battery shows ~0 W whatever the load, so the draw is the USB input instead.
-        val usbW = if (b?.bypass == true) UsbInput.watts(helper(UsbInput.PATHS) ?: direct(UsbInput.PATHS)) else null
-        val (watts, charging) = usbW?.let { it to false } ?: b?.power() ?: (null to false)
+        val usbW = if (b?.bypass == true) usbInput() else null
+        val batteryPartW = b?.takeIf { it.weakCharger }?.power()?.first
+        val (watts, charging) = when {
+            batteryPartW != null -> usbInput()?.plus(batteryPartW) to false
+            else -> usbW?.let { it to false } ?: b?.power() ?: (null to false)
+        }
         val busy = lastStat?.let { prev -> stat?.let { ProcStat.busyPercent(prev, it) } }.orEmpty()
         lastStat = stat
         val fanRpm = when {
@@ -538,8 +578,10 @@ class Sampler(
             fanRpm = fanRpm,
             docked = docked(),
             plugged = b?.plugged == true,
+            directPower = b?.bypass == true,
             batteryZoneC = parsed.batteryC,
             wholeDrawW = usbW?.takeIf { it > 0 } ?: b?.wholeDrawW,
+            batteryPartW = batteryPartW,
         )
         at = t
         lastWasUi = needUi
@@ -582,6 +624,8 @@ class Sampler(
             batteryZoneC = parsed.batteryC,
         )
     }
+
+    private fun usbInput(): Double? = UsbInput.watts(helper(UsbInput.PATHS) ?: direct(UsbInput.PATHS))
 
     override fun read(): Readings = take().readings()
 

@@ -76,8 +76,22 @@ class AndroidDeviceFacts(context: Context, private val fs: SysFs, private val ro
     private fun system(key: String): String? = runCatching { Settings.System.getString(app.contentResolver, key) }.getOrNull()
 }
 
-/** Reads through the helper while it is up, else directly; lists directories directly. */
-class HelperFirstFs(private val helper: (String) -> String?, private val direct: SysFs) : SysFs {
-    override fun read(path: String): String? = helper(path)?.trim()?.ifEmpty { null } ?: direct.read(path)
+/** Reads through the daemon or helper in batches when available, else directly; lists directories directly. */
+class HelperFirstFs(private val helper: (List<String>) -> List<String>?, private val direct: SysFs) : SysFs {
+    override fun read(path: String): String? =
+        helper(listOf(path))?.firstOrNull()?.trim()?.ifEmpty { null } ?: direct.read(path)
+
+    override fun readAll(paths: List<String>): Map<String, String> {
+        if (paths.isEmpty()) return emptyMap()
+        val unique = paths.distinct()
+        val replies = helper(unique)
+        return buildMap(unique.size) {
+            unique.forEachIndexed { index, path ->
+                val value = replies?.getOrNull(index)?.trim()?.ifEmpty { null } ?: direct.read(path)
+                if (value != null) put(path, value)
+            }
+        }
+    }
+
     override fun list(dir: String): List<String> = direct.list(dir)
 }

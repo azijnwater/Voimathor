@@ -119,7 +119,7 @@ object OverlayMath {
     fun gigabytes(kb: Long): String = String.format(Locale.ROOT, "%.1f", kb / 1024.0 / 1024.0)
 }
 
-/** The cells for [elements], in drawing order. One with nothing to say (Time left while charging) is left out. */
+/** The cells for [elements], in drawing order. One with nothing to say (Time left while the battery isn't used) is left out. */
 object OverlayContent {
     fun cells(elements: Set<OverlayElement>, input: OverlayInput): List<OverlayCell> =
         elements.sorted().mapNotNull { cell(it, input) }
@@ -144,13 +144,13 @@ object OverlayContent {
             OverlayElement.CPU_LOAD ->
                 OverlayCell(e, "CPU", OverlayMath.cpuLoad(s.coreBusy, i.tables?.policies.orEmpty(), s.cpuMhz).percent())
             OverlayElement.CPU_CLOCK -> OverlayCell(e, str(R.string.cpu_clock), s.cpuMhz.values.maxOrNull()?.let { "$it MHz" } ?: "--")
-            OverlayElement.CPU_TEMP -> OverlayCell(e, str(R.string.cpu_temp), s.cpuC.degrees(), OverlayMath.tempTone(s.cpuC))
+            OverlayElement.CPU_TEMP -> OverlayCell(e, str(R.string.cpu_temp), s.shownCpuC.degrees(), OverlayMath.tempTone(s.shownCpuC))
             OverlayElement.RAM -> OverlayCell(
                 e, "RAM", s.ram?.let { "${OverlayMath.gigabytes(it.usedKb)}/${OverlayMath.gigabytes(it.totalKb)} GB" } ?: "--",
             )
             OverlayElement.POWER -> OverlayCell(e, str(R.string.power), OverlayMath.watts(s.watts, s.charging))
             OverlayElement.TIME_LEFT ->
-                OverlayMath.minutesLeft(s.chargeUah, s.voltageMv, i.averageDrawW, s.charging)
+                OverlayMath.minutesLeft(s.chargeUah, s.voltageMv, i.averageDrawW, s.charging || s.directPower)
                     ?.let { OverlayCell(e, str(R.string.left), OverlayMath.hoursMinutes(it)) }
             OverlayElement.AUTO -> OverlayCell(e, str(R.string.auto), OverlayMath.autoText(i.auto))
             OverlayElement.TIMER -> OverlayCell(e, str(R.string.time), i.sinceMs?.let { OverlayMath.timer(it) } ?: "--")
@@ -185,7 +185,8 @@ class OverlayTracker {
             while (fps.size > OverlayMath.LOW_WINDOW) fps.removeFirst()
         }
         if (s.charging) draw.clear()
-        else s.watts?.takeIf { it.isFinite() }?.let { draw.addLast(now to it) }
+        // Time left is about the battery, so on a weak charger only what the battery gives counts.
+        else (s.batteryPartW ?: s.watts)?.takeIf { it.isFinite() }?.let { draw.addLast(now to it) }
         while (draw.isNotEmpty() && now - draw.first().first > OverlayMath.DRAW_WINDOW_MS) draw.removeFirst()
     }
 

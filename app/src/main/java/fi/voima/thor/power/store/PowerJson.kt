@@ -1,9 +1,13 @@
 package fi.voima.thor.power.store
 
+import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.core.str
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.device.PowerPlans
+import fi.voima.thor.power.gyro.GyroConfig
+import fi.voima.thor.power.gyro.GyroHoldButton
+import fi.voima.thor.power.gyro.GyroMode
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,12 +27,31 @@ internal object PowerJson {
                 g.priority?.let { put("priority", it.name) }
                 g.overlay?.let { put("overlay", it) }
                 g.wattLimit?.let { put("wattLimit", it) }
+                g.buttons?.let { put("buttons", it.name) }
+                g.fanSpeed?.let { put("fanSpeed", it) }
+                g.gyro?.takeIf { it.active }?.let { gyro ->
+                    put("gyro", JSONObject().apply {
+                        put("mode", gyro.mode.name)
+                        put("hold", gyro.hold.name)
+                        put("sensitivity", gyro.sensitivity)
+                        put("invertY", gyro.invertY)
+                    })
+                }
             })
         }
     }.toString()
 
     fun games(text: String?): List<GameSettings> = objects(text).mapNotNull { o ->
         val pkg = o.optString("pkg").ifEmpty { return@mapNotNull null }
+        val gyro = o.optJSONObject("gyro")?.let { g ->
+            val mode = g.str("mode")?.let { enumOrNull<GyroMode>(it) } ?: GyroMode.OFF
+            if (mode == GyroMode.OFF) null else GyroConfig(
+                mode = mode,
+                hold = GyroHoldButton.of(g.str("hold")) ?: GyroHoldButton.L2,
+                sensitivity = g.optInt("sensitivity", GyroConfig.DEFAULT_SENSITIVITY),
+                invertY = g.optBoolean("invertY", false),
+            ).normalized()
+        }
         GameSettings(
             pkg = pkg,
             mode = o.str("mode")?.let(::mode),
@@ -38,6 +61,9 @@ internal object PowerJson {
             priority = o.str("priority")?.let { enumOrNull<Priority>(it) },
             overlay = if (o.has("overlay")) o.optBoolean("overlay") else null,
             wattLimit = if (o.has("wattLimit")) o.optInt("wattLimit") else null,
+            buttons = o.str("buttons")?.let { enumOrNull<ControllerStyle>(it) },
+            fanSpeed = if (o.has("fanSpeed")) o.optInt("fanSpeed") else null,
+            gyro = gyro,
         )
     }
 
@@ -73,6 +99,7 @@ internal object PowerJson {
             put("perfModeBefore", it)
             put(PERF_AT_START, true)
         }
+        l.layout?.let { put("layout", JSONObject().put("before", it.before.name).put("set", it.set.name).put("boot", it.boot)) }
     }.toString()
 
     fun ledger(text: String?): Ledger {
@@ -93,6 +120,13 @@ internal object PowerJson {
                 // one the vendor set meanwhile. Standard takes its place: kept as the first record, it also outlasts the
                 // old value the root helper still puts back once while the app is replaced.
                 else -> PowerPlans.PERF_STANDARD
+            },
+            layout = o.optJSONObject("layout")?.let { c ->
+                LayoutChange(
+                    before = c.str("before")?.let { enumOrNull<ControllerStyle>(it) } ?: return@let null,
+                    set = c.str("set")?.let { enumOrNull<ControllerStyle>(it) } ?: return@let null,
+                    boot = c.optInt("boot"),
+                )
             },
         )
     }

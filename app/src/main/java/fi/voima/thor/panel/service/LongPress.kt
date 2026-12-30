@@ -34,6 +34,7 @@ internal fun resolveLongPressAction(tile: PanelTile): LongPressAction = when (ti
     PanelTile.FOCUS_LOCK -> LongPressAction.Dialog(PanelDialog.FocusMode)
     PanelTile.CONTROLLER_STYLE -> LongPressAction.Dialog(PanelDialog.ControllerStyle)
     PanelTile.TRIGGER_MODE -> LongPressAction.Dialog(PanelDialog.TriggerMode)
+    PanelTile.MINIMIZE -> LongPressAction.Dialog(PanelDialog.Minimize)
     PanelTile.SCREENSHOT -> LongPressAction.Dialog(PanelDialog.Screenshot)
     PanelTile.SCREEN_RECORD -> LongPressAction.Dialog(PanelDialog.ScreenRecord)
     PanelTile.INSTANT_REPLAY -> LongPressAction.Dialog(PanelDialog.InstantReplay)

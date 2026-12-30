@@ -43,7 +43,7 @@ object CaptureShortcuts {
         KEY_BACK to str(R.string.back), KEY_HOME to str(R.string.home), KEY_AYN to "AYN",
     )
 
-    const val KEY_BACK = 158
+    const val KEY_BACK = InputDeviceList.KEY_BACK
     const val KEY_HOME = InputDeviceList.KEY_HOME
     const val KEY_AYN = InputDeviceList.KEY_F24
     val BUTTONS: Set<Int> = LABELS.keys
@@ -70,23 +70,55 @@ object CaptureShortcuts {
 
     /** What the helper times. [homeNeedsTwo]: one press of Home does nothing on this Thor. */
     fun combos(list: List<ControllerShortcut>, homeNeedsTwo: Boolean = false): List<HoldCombo> =
-        timed(list).map { HoldCombo(it.id, it.buttons, ms(it, list, homeNeedsTwo), it.press) }
+        timed(list, homeNeedsTwo).map {
+            HoldCombo(
+                it.id, it.buttons, ms(it, list, homeNeedsTwo), it.press,
+                eager = it.press == ButtonPress.CLICK && it.action.action == ShortcutAction.RECENT_APPS,
+            )
+        }
 
     /** The same shortcuts for the gate, which keeps their buttons from the game. */
     fun gated(list: List<ControllerShortcut>, homeNeedsTwo: Boolean): List<GateShortcut> =
-        timed(list).map { GateShortcut(it.buttons, it.press, ms(it, list, homeNeedsTwo)) }
+        timed(list, homeNeedsTwo).map { GateShortcut(it.buttons, it.press, ms(it, list, homeNeedsTwo), left = it.action.action == ShortcutAction.LEAVE) }
 
-    /** Without the ones that would only hold up a press: "Nothing" on two presses of buttons that do something on one. */
-    private fun timed(list: List<ControllerShortcut>) = list.filter {
-        val idle = it.press == ButtonPress.TWICE && it.action.action == ShortcutAction.NOTHING
-        it.buttons.isNotEmpty() && !(idle && find(list, it.buttons, ButtonPress.CLICK) != null)
+    /**
+     * Without the ones that would only hold up a press: "Nothing" on two presses of buttons that do something on one, and
+     * a hold or two presses left to other apps where they get the single press as well.
+     */
+    private fun timed(list: List<ControllerShortcut>, homeNeedsTwo: Boolean) = list.filter {
+        val pressRuns = find(list, it.buttons, ButtonPress.CLICK).let { click -> click != null && !click.left }
+        when {
+            it.buttons.isEmpty() -> false
+            it.left -> it.press != ButtonPress.CLICK && it.buttons.size == 1 && if (it.buttons == HOME) !homeLeft(list, homeNeedsTwo) else pressRuns
+            else -> !(it.press == ButtonPress.TWICE && it.action.action == ShortcutAction.NOTHING && pressRuns)
+        }
     }
+
+    private val ControllerShortcut.left get() = action.action == ShortcutAction.LEAVE
+    private val HOME = setOf(KEY_HOME)
+
+    /** A single press of Home is left to other apps. Where the Thor wants two presses, two of them are two single ones. */
+    fun homeLeft(list: List<ControllerShortcut>, homeNeedsTwo: Boolean): Boolean {
+        val click = find(list, HOME, ButtonPress.CLICK)
+        return click?.left == true || homeNeedsTwo && click == null && find(list, HOME, ButtonPress.TWICE)?.left == true
+    }
+
+    /** Some way to press Home is left to other apps, so the Thor's own Home Lock has to stay as the player set it. */
+    fun leavesHome(list: List<ControllerShortcut>): Boolean = list.any { it.left && it.buttons == HOME }
+
+    /** Whether [list] has something to run or to keep from the Thor. */
+    fun anyRuns(list: List<ControllerShortcut>): Boolean = list.any { !it.left }
 
     private fun ms(s: ControllerShortcut, list: List<ControllerShortcut>, homeNeedsTwo: Boolean): Long = when (s.press) {
         ButtonPress.CLICK -> 0L
         ButtonPress.HOLD -> s.holdMs.toLong()
         ButtonPress.TWICE -> if (homeNeedsTwo && s.buttons == setOf(KEY_HOME) && find(list, s.buttons, ButtonPress.CLICK) == null) HOME_TWICE_MS else TWICE_MS
     }
+
+    /** The code the same physical button has in the other controller layout: AYN swaps A with B and X with Y. */
+    fun swapped(code: Int): Int = SWAPPED[code] ?: code
+
+    private val SWAPPED = mapOf(304 to 305, 305 to 304, 307 to 308, 308 to 307)
 
     fun find(list: List<ControllerShortcut>, buttons: Set<Int>, press: ButtonPress): ControllerShortcut? =
         list.firstOrNull { it.buttons == buttons && it.press == press }

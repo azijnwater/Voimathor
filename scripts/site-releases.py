@@ -4,10 +4,14 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from html import escape
 from pathlib import Path
+from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 sys.dont_write_bytecode = True
@@ -32,22 +36,93 @@ class English:
 ENGLISH = English()
 
 
-def github(path=""):
+def _token():
+    token = os.getenv("SITE_GITHUB_TOKEN") or os.getenv("GITHUB_TOKEN")
+    if token or os.getenv("CI"):
+        return token
+    try:
+        res = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=3)
+        if res.returncode == 0:
+            return res.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def github(path="", token=None):
     headers = {"User-Agent": "Voimathor-site"}
-    if token := os.getenv("SITE_GITHUB_TOKEN"):
+    if token:
         headers["Authorization"] = f"Bearer {token}"
     with urlopen(Request(f"https://api.github.com/repos/{REPO}{path}", headers=headers), timeout=20) as response:
         return json.load(response)
 
 
-def published():
+def published(token=None):
     page = 1
     while True:
-        rows = github(f"/releases?per_page=100&page={page}")
+        rows = github(f"/releases?per_page=100&page={page}", token=token)
         yield from rows
         if len(rows) < 100:
             return
         page += 1
+
+
+def _cache_path():
+    if custom := os.getenv("SITE_CACHE_FILE"):
+        return Path(custom)
+    base = Path(os.getenv("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return base / "voimathor" / "site-releases.json"
+
+
+def _read_cache(path):
+    try:
+        data = json.loads(path.read_text())
+        if isinstance(data, dict) and isinstance(data.get("rows"), list):
+            return data["rows"], data.get("stars"), float(data.get("fetched_at", 0))
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def _write_cache(path, rows, stars):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".tmp.{os.getpid()}")
+        tmp.write_text(json.dumps({"fetched_at": time.time(), "rows": rows, "stars": stars}))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def load_releases(saved=None):
+    """Load releases and star count from a saved file, a fresh local cache, or the GitHub API."""
+    if saved:
+        stars = os.environ.get("SITE_STARS")
+        return json.loads(Path(saved).read_text()), (int(stars) if stars else None)
+
+    use_cache = not os.getenv("CI") and not os.getenv("SITE_NO_CACHE")
+    ttl = float(os.getenv("SITE_CACHE_TTL", "300"))
+    cache_file = _cache_path() if use_cache else None
+    cached = _read_cache(cache_file) if cache_file else None
+    if cached is not None and (time.time() - cached[2]) < ttl:
+        return cached[0], cached[1]
+
+    token = _token()
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rows_fut = pool.submit(lambda: list(published(token=token)))
+            repo_fut = pool.submit(github, "", token)
+            rows = rows_fut.result()
+            stars = repo_fut.result()["stargazers_count"]
+    except (OSError, URLError) as err:
+        if cached is not None:
+            print(f"site-releases: GitHub fetch failed ({err}); using cached releases from {cache_file}", file=sys.stderr)
+            return cached[0], cached[1]
+        raise
+
+    if cache_file:
+        _write_cache(cache_file, rows, stars)
+    return rows, stars
 
 
 def channels(rows):
@@ -62,18 +137,40 @@ def channels(rows):
     return releases[stable], newer
 
 
+TEST_TARGETS = (
+    ("lite", "thor-lite", "Thor Lite", "Lite test"),
+    ("duo", "retroid-duo", "Retroid Pocket Duo", "Duo test"),
+)
+
+
 def lite(rows, language=ENGLISH):
-    """The newest Thor Lite test. It has a tag of its own, so it never counts as Stable or Nightly."""
-    found = [row for row in rows if not row["draft"] and row["published_at"] and re.fullmatch(r"lite-\d+\.\d+\.\d+", row["tag_name"])]
-    summary = language.text("Power modes and the fan stay with AYN.")
-    if not found:
-        # For the minute between publishing the site and its Lite release, so it promises nothing.
+    """The newest experimental test builds (Thor Lite and Retroid Pocket Duo). Each has its own tag prefix."""
+    blocks = []
+    for prefix, suffix, device, button in TEST_TARGETS:
+        found = [
+            row for row in rows
+            if not row["draft"] and row["published_at"] and re.fullmatch(rf"{prefix}-\d+\.\d+\.\d+", row["tag_name"])
+        ]
+        if not found:
+            continue
+        row = max(found, key=lambda r: tuple(map(int, r["tag_name"][len(prefix) + 1:].split("."))))
+        version = row["tag_name"][len(prefix) + 1:]
+        tag = row["tag_name"]
+        apk = f"Voimathor-{version}-{suffix}.apk"
+        if not any(a["name"] == apk and a["state"] == "uploaded" for a in row["assets"]):
+            raise ValueError(f"{tag} has no uploaded {apk}")
+        label = language.text("Download {name}", name=language.text(button))
+        blocks.append(f'''
+          <div class="test-build">
+            <h4>{escape(device)}</h4>
+            <p class="stamp">{version} · {date(row, language)}</p>
+            <a class="download" href="{BASE}/download/{tag}/{apk}"><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>{label}</a>
+            <a class="notes" href="{BASE}/tag/{tag}">{language.text("Release notes")}</a>
+          </div>''')
+    if not blocks:
         return f'''
-        <p>{summary}</p>
         <a class="download" href="{BASE}">{language.text("See every release")}</a>'''
-    row = max(found, key=lambda r: tuple(map(int, r["tag_name"][5:].split("."))))
-    version = row["tag_name"][5:]
-    return download(row, version, f"Voimathor-{version}-thor-lite.apk", language.text("Lite test"), escape(summary), language)
+    return f'<div class="test-builds">{"".join(blocks)}\n        </div>'
 
 
 def date(row, language=ENGLISH):
@@ -195,9 +292,7 @@ def main(site, saved=None):
     highlights = json.loads((ROOT / "docs/releases/highlights.json").read_text())
     entries = json.loads((ROOT / "app/src/main/assets/changelog.json").read_text())
     changelog = {e["version"]: e for e in entries}
-    rows = json.loads(Path(saved).read_text()) if saved else list(published())
-    stars = os.environ.get("SITE_STARS") if saved else github()["stargazers_count"]
-    stars = stars and int(stars)
+    rows, stars = load_releases(saved)
 
     known = languages(site)
     for name in PAGES:

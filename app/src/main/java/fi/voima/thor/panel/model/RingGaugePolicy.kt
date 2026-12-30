@@ -45,6 +45,7 @@ object RingGaugePolicy {
         currentFraction: Float,
         targetFraction: Float,
         isInitial: Boolean,
+        animateUpdates: Boolean = true,
     ): RingGaugeUpdate {
         val current = if (currentFraction.isFinite()) currentFraction.coerceIn(-1f, 1f) else 0f
         val target = if (targetFraction.isFinite()) targetFraction.coerceIn(-1f, 1f) else 0f
@@ -68,7 +69,7 @@ object RingGaugePolicy {
         if (target != 0f && delta < SKIP_DELTA_THRESHOLD - THRESHOLD_EPSILON) {
             return RingGaugeUpdate.Skip
         }
-        if (delta < ANIMATE_DELTA_THRESHOLD - THRESHOLD_EPSILON) {
+        if (!animateUpdates || delta < ANIMATE_DELTA_THRESHOLD - THRESHOLD_EPSILON) {
             return RingGaugeUpdate.Snap(target)
         }
         return RingGaugeUpdate.Animate(

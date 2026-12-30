@@ -324,7 +324,7 @@ class HelperWindowRelayTest {
         assertFalse(relay.transact(WorkerProtocol.TX_WINDOW_SESSION_TRANSACT, garbage, Parcel.obtain(), 0))
     }
 
-    @Test fun theHelperServesTheAppAloneAndOnlyWindows() {
+    @Test fun theHelperServesTheAppAloneAndNoOtherCalls() {
         val relay = HelperWindowRelay(Process.myUid() + 1, WindowSessionRelay.addCodes)
         val data = Parcel.obtain().apply { writeInterfaceToken(WindowSessionRelay.SESSION_DESCRIPTOR) }
         val add = WindowSessionRelay.addCodes.first()

@@ -18,8 +18,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Modifier
 import fi.voima.thor.panel.media.MediaAccess
-import fi.voima.thor.ui.NO_SETTINGS_PAGE
-import fi.voima.thor.ui.openOther
+import fi.voima.thor.ui.NOTIFICATION_ACCESS_GUARDED
+import fi.voima.thor.ui.openAccessPage
 import fi.voima.thor.ui.screens.changeTarget
 import fi.voima.thor.ui.components.ActionPill
 import fi.voima.thor.ui.components.Section
@@ -32,7 +32,8 @@ internal fun openMediaAccess(context: Context) {
         Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
         ComponentName(context, MediaAccess::class.java).flattenToString(),
     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    context.openOther(NO_SETTINGS_PAGE) {
+    // Already given, the page is only opened to take it back.
+    context.openAccessPage(if (MediaAccess.granted(context)) Int.MAX_VALUE else NOTIFICATION_ACCESS_GUARDED) {
         context.startActivity(
             if (detail.resolveActivity(context.packageManager) != null) detail
             else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

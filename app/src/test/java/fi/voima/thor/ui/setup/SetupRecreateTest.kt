@@ -2,7 +2,6 @@ package fi.voima.thor.ui.setup
 
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -51,7 +50,7 @@ class SetupRecreateTest {
     @Test fun sleepStaysOff() {
         assertFalse(VoimaSleep.hasSavedSettings(ctx))
         switchOffThenRecreate("Manage sleep", "Turn on sleep") {
-            SleepStep(firstRun = true, dualScreenLive = false, stepIndex = 0, stepCount = 1, primary = FocusRequester())
+            SleepStep(firstRun = true, dualScreenLive = false, stepIndex = 0, stepCount = 1)
         }
     }
 }

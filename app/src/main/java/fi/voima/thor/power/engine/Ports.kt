@@ -97,6 +97,8 @@ data class Readings(
      * weak charger, for one, leaves [drawW] with only the battery's part.
      */
     val wholeDrawW: Double? = null,
+    /** On a charger too weak for the load: [drawW] is what the battery gives, and the charger's part is missing. */
+    val drawIsPart: Boolean = false,
 ) {
     val hotterC: Int? get() = when {
         cpuC != null && gpuC != null -> maxOf(cpuC, gpuC)

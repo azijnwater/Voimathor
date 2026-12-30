@@ -8,6 +8,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -31,7 +32,6 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,9 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -129,21 +127,48 @@ internal val LITE_LIGHTS: String get() = str(R.string.voimathor_couldnt_find_thi
 /** The Presets sub-page's route name. */
 private const val PRESETS = "presets"
 
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun TopLevel(lights: LightsCore, s: LightsState, openPresets: () -> Unit) {
-    val manage = remember { FocusRequester() }
-    // D-pad Right from the rail lands on Manage lights, whatever row is level with the rail item. Only Right: a
-    // requestFocus into the page (the picker giving focus back) enters with its own direction and keeps its target.
-    Column(Modifier.focusProperties { enter = { if (it == FocusDirection.Right) manage else FocusRequester.Default } }.focusGroup()) {
-        PreviewCard(lights, s, manage)
+    val ctx = LocalContext.current
+    var showSpotDialog by rememberSaveable { mutableStateOf(false) }
+    var sampleBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+
+    LaunchedEffect(showSpotDialog) {
+        if (!showSpotDialog) {
+            sampleBitmap = null
+            return@LaunchedEffect
+        }
+        sampleBitmap = withContext(Dispatchers.IO) { loadRecentAppPicture(ctx) }
+    }
+
+    Column {
+        PreviewCard(lights, s) { showSpotDialog = true }
         LookSection(lights, s)
         PresetsSection(lights, s, openPresets)
     }
+
+    if (showSpotDialog) {
+        ScreenSpotDialog(
+            left = s.look.leftSpot,
+            right = s.look.rightSpot,
+            sampleBitmap = sampleBitmap,
+            onChange = { l, r -> lights.setScreenSpots(l, r) },
+            onPreview = { pair -> lights.setScreenPreview(pair) },
+            onClose = { showSpotDialog = false },
+        )
+    }
 }
 
+/** Loads the most recent top-screen app snapshot from recent apps without storing it again; null if none. */
+private fun loadRecentAppPicture(ctx: Context): android.graphics.Bitmap? = runCatching {
+    val root = fi.voima.thor.panel.service.PanelRuntime.get(ctx).recentsRoot
+    if (!root.ready) return null
+    val task = root.list()?.firstOrNull { (it.display == Thor.TOP_DISPLAY || it.display == -1) && it.app != ctx.packageName } ?: return null
+    root.picture(task.id)?.bitmap
+}.getOrNull()
+
 @Composable
-private fun PreviewCard(lights: LightsCore, s: LightsState, manage: FocusRequester) {
+private fun PreviewCard(lights: LightsCore, s: LightsState, openSpots: () -> Unit) {
     val battery = rememberBattery()
     // Manage lights says "the Thor's own colours" itself, right under the switch.
     val line = s.inEffect.line.takeUnless { s.inEffect == InEffect.ThorsOwn }
@@ -156,9 +181,7 @@ private fun PreviewCard(lights: LightsCore, s: LightsState, manage: FocusRequest
     }
     val rows = buildList<@Composable () -> Unit> {
         add {
-            Box(Modifier.focusRequester(manage)) {
-                ToggleRow(str(R.string.manage_lights), s.manage, if (s.manage) null else InEffect.ThorsOwn.line, icon = Icons.Rounded.Lightbulb) { v -> lights.setManage(v) }
-            }
+            ToggleRow(str(R.string.manage_lights), s.manage, if (s.manage) null else InEffect.ThorsOwn.line, icon = Icons.Rounded.Lightbulb) { v -> lights.setManage(v) }
         }
         add { ToggleRow(str(R.string.sticks), s.sticksOn, icon = Icons.Rounded.Gamepad) { lights.setSticks(it) } }
         add { BrightnessSlider(s.brightness) { lights.setBrightness(it) } }
@@ -167,6 +190,12 @@ private fun PreviewCard(lights: LightsCore, s: LightsState, manage: FocusRequest
         if (s.look.effect.usesColours) add {
             ChoiceRow(str(R.string.colours), null, listOf(true, false), s.look.same, { if (it) str(R.string.same_for_both) else str(R.string.each_stick) }, icon = Icons.Rounded.Palette) { same ->
                 lights.setColours(same)
+            }
+        }
+        if (s.look.effect == Effect.SCREEN) add {
+            ChoiceRow(str(R.string.screen_area), null, listOf(false, true), s.look.screenCustom, { if (it) str(R.string.custom) else str(R.string.auto) }, icon = Icons.Rounded.CropFree) { custom ->
+                lights.setScreenCustom(custom)
+                if (custom) openSpots()
             }
         }
     }

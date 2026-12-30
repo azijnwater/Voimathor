@@ -7,12 +7,12 @@ import fi.voima.thor.ui.mhz
 import fi.voima.thor.ui.percent
 import fi.voima.thor.ui.celsius
 import fi.voima.thor.ui.watts
+import fi.voima.thor.power.device.CpuPolicy
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.games.Banner
 import fi.voima.thor.power.device.SysFs
 import fi.voima.thor.power.device.ThorLayout
 import fi.voima.thor.power.engine.Tables
-import fi.voima.thor.power.store.PowerSettings
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -127,7 +127,7 @@ data class DeviceReport(
     val spec: SpecSheet,
 ) {
     fun withSample(s: PowerSample): DeviceReport =
-        copy(cooling = cooling.copy(fanPercent = s.fanPercent, cpuC = s.cpuC, gpuC = s.gpuC, boardC = s.skinC))
+        copy(cooling = cooling.copy(fanPercent = s.fanPercent, cpuC = s.shownCpuC, gpuC = s.gpuC, boardC = s.skinC))
 }
 
 val NOT_REPORTED: String get() = str(R.string.not_reported)
@@ -186,34 +186,63 @@ object DataWrites {
 class DeviceReader(
     private val fs: SysFs,
     private val android: DeviceAndroid,
-    private val settings: () -> PowerSettings,
+    /** [PowerState.fanInEffect]. */
+    private val fanMode: () -> FanMode?,
     private val tables: () -> Tables?,
     private val baselineKb: () -> Long?,
 ) {
     fun full(): DeviceReport {
         val b = android.battery()
+        val currentTables = tables()
+        val policies = currentTables?.policies ?: ThorLayout.policies(fs)
+        val gpuDir = currentTables?.gpu?.dir ?: ThorLayout.gpu(fs)?.dir ?: ThorLayout.GPU
+        val ufsDirs = fs.list(PLATFORM_SOC).filter { it.endsWith(".ufshc") }.sorted()
+        val udcDirs = fs.list(UDC).sorted()
+        val writePath = android.mounts()?.let { DataWrites.path(it) }
+
+        val paths = buildList {
+            add("$BATTERY/charge_full")
+            add("$BATTERY/charge_full_design")
+            add("$BATTERY/cycle_count")
+            for (dir in ufsDirs) {
+                add("$PLATFORM_SOC/$dir/health_descriptor/life_time_estimation_a")
+                add("$PLATFORM_SOC/$dir/health_descriptor/life_time_estimation_b")
+            }
+            if (writePath != null) add(writePath)
+            for (dir in udcDirs) add("$UDC/$dir/maximum_speed")
+            add("$gpuDir/max_clock_mhz")
+            add("$gpuDir/gpu_model")
+            add("$UFS_LUN/device/vendor")
+            add("$UFS_LUN/device/model")
+            add("$UFS_LUN/size")
+        }
+        val values = fs.readAll(paths)
+        val usbSpeed = udcDirs.firstNotNullOfOrNull { values["$UDC/$it/maximum_speed"]?.ifEmpty { null } }
+
         return DeviceReport(
-            battery = battery(b),
-            storage = StorageReport(wear("a"), wear("b"), writtenKb()),
-            charging = charging(b),
+            battery = battery(b, values),
+            storage = StorageReport(wear(ufsDirs, "a", values), wear(ufsDirs, "b", values), writtenKb(writePath, values)),
+            charging = charging(b, usbSpeed),
             displays = android.displays(),
             cooling = cooling(),
-            spec = spec(),
+            spec = spec(policies, currentTables, gpuDir, values),
         )
     }
 
     /** [r] with its live rows read again. */
     fun live(r: DeviceReport): DeviceReport {
         val b = android.battery()
-        return r.copy(battery = r.battery.copy(tempC = b?.tempC), charging = charging(b), cooling = cooling())
+        // maximum_speed is the USB controller's fixed hardware limit; keep it once read.
+        val usbSpeed = r.charging.usbSpeed ?: readUsbSpeed()
+        return r.copy(battery = r.battery.copy(tempC = b?.tempC), charging = charging(b, usbSpeed), cooling = cooling())
     }
 
     /** The f2fs write counter of /data now, in kB. */
     fun lifetimeWriteKb(): Long? = android.mounts()?.let { DataWrites.path(it) }?.let { fs.read(it)?.toLongOrNull() }
 
-    private fun battery(b: BatteryFacts?): BatteryReport {
-        val full = long("$BATTERY/charge_full")?.takeIf { it > 0 }
-        val design = designUah(long("$BATTERY/charge_full_design"), full)
+    private fun battery(b: BatteryFacts?, values: Map<String, String>): BatteryReport {
+        val full = values["$BATTERY/charge_full"]?.toLongOrNull()?.takeIf { it > 0 }
+        val design = designUah(values["$BATTERY/charge_full_design"]?.toLongOrNull(), full)
         return BatteryReport(
             healthPercent = if (full != null && design != null && design > 0) {
                 (full * 100.0 / design).takeIf { it <= 125.0 }?.roundToInt()?.takeIf { it > 0 }?.coerceAtMost(100)
@@ -221,25 +250,32 @@ class DeviceReader(
                 null
             },
             designMah = design?.let { (it / 1000).toInt() },
-            cycles = long("$BATTERY/cycle_count")?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt(),
+            cycles = values["$BATTERY/cycle_count"]?.toLongOrNull()?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt(),
             tempC = b?.tempC,
         )
     }
 
-    private fun wear(which: String): Int? = fs.list(PLATFORM_SOC).filter { it.endsWith(".ufshc") }.sorted().firstNotNullOfOrNull { dir ->
-        fs.read("$PLATFORM_SOC/$dir/health_descriptor/life_time_estimation_$which")
-            ?.let { runCatching { Integer.decode(it) }.getOrNull() }
-            ?.takeIf { it in 1..11 }
-    }
+    private fun wear(ufsDirs: List<String>, which: String, values: Map<String, String>): Int? =
+        ufsDirs.firstNotNullOfOrNull { dir ->
+            values["$PLATFORM_SOC/$dir/health_descriptor/life_time_estimation_$which"]
+                ?.let { runCatching { Integer.decode(it) }.getOrNull() }
+                ?.takeIf { it in 1..11 }
+        }
 
-    private fun writtenKb(): Long? {
-        val now = lifetimeWriteKb() ?: return null
+    private fun writtenKb(writePath: String?, values: Map<String, String>): Long? {
+        val now = writePath?.let { values[it]?.toLongOrNull() } ?: return null
         val base = baselineKb() ?: return null
         return (now - base).takeIf { it >= 0 }
     }
 
-    private fun charging(b: BatteryFacts?): ChargingReport {
-        val speed = fs.list(UDC).sorted().firstNotNullOfOrNull { fs.read("$UDC/$it/maximum_speed")?.ifEmpty { null } }
+    private fun readUsbSpeed(): String? {
+        val paths = fs.list(UDC).sorted().map { "$UDC/$it/maximum_speed" }
+        if (paths.isEmpty()) return null
+        val values = fs.readAll(paths)
+        return paths.firstNotNullOfOrNull { values[it]?.ifEmpty { null } }
+    }
+
+    private fun charging(b: BatteryFacts?, speed: String?): ChargingReport {
         if (b == null || !b.plugged) return ChargingReport(ChargeState.UNPLUGGED, null, speed)
         val (watts, charging) = BatteryNow(null, b.currentUa, b.voltageMv, b.plugged).power()
         val state = when {
@@ -251,30 +287,31 @@ class DeviceReader(
     }
 
     private fun cooling(): CoolingReport {
-        val own = settings().fanMode
+        val own = fanMode()
         return CoolingReport(own ?: android.vendorFanMode()?.let { FanMode.of(it) }, managed = own != null)
     }
 
-    private fun spec(): SpecSheet {
-        val policies = tables()?.policies ?: ThorLayout.policies(fs)
-        val gpuDir = ThorLayout.gpu(fs)?.dir ?: ThorLayout.GPU
-        val gpuMax = fs.read("$gpuDir/max_clock_mhz")?.toIntOrNull()
-            ?: tables()?.gpu?.let { it.khz(0) / 1000 }
+    private fun spec(
+        policies: List<CpuPolicy>,
+        currentTables: Tables?,
+        gpuDir: String,
+        values: Map<String, String>,
+    ): SpecSheet {
+        val gpuMax = values["$gpuDir/max_clock_mhz"]?.toIntOrNull()
+            ?: currentTables?.gpu?.let { it.khz(0) / 1000 }
         return SpecSheet(
             socModel = android.socModel()?.ifBlank { null },
             socName = android.prop(SOC_NAME_PROP)?.ifBlank { null },
             clusters = policies.map { ClusterSpec(it.id, it.cpus.size, it.top / 1000) },
-            gpuModel = fs.read("$gpuDir/gpu_model")?.ifEmpty { null },
+            gpuModel = values["$gpuDir/gpu_model"]?.ifEmpty { null },
             gpuMaxMhz = gpuMax,
             ramBytes = android.ramBytes(),
-            storageVendor = fs.read("$UFS_LUN/device/vendor")?.ifEmpty { null },
-            storageModel = fs.read("$UFS_LUN/device/model")?.ifEmpty { null },
-            storageBytes = long("$UFS_LUN/size")?.let { it * SECTOR },
+            storageVendor = values["$UFS_LUN/device/vendor"]?.ifEmpty { null },
+            storageModel = values["$UFS_LUN/device/model"]?.ifEmpty { null },
+            storageBytes = values["$UFS_LUN/size"]?.toLongOrNull()?.let { it * SECTOR },
             android = android.android(),
         )
     }
-
-    private fun long(path: String): Long? = fs.read(path)?.toLongOrNull()
 
     companion object {
         const val BATTERY = "/sys/class/power_supply/battery"

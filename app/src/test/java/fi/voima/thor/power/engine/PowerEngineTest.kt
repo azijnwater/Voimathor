@@ -694,6 +694,31 @@ class PowerEngineTest {
         assertEquals(null, engine.autoFan.value)
     }
 
+    /** The battery gives 3.2 W here and the charger the rest, so the game's real draw isn't known to be light. */
+    @Test fun autoRunsAGameOnAWeakChargerBalanced() {
+        store.setFanMode(FanMode.AUTO)
+        val sampler = Sampler(
+            paths = { SamplePaths(emptyList(), null, emptyList(), emptyList()) },
+            helper = { req -> req.map { "" } },
+            direct = { req -> req.map { "" } },
+            battery = { BatteryNow(80, -800_000, 4_000, plugged = true) },
+            thermal = { 0 },
+            fps = { null },
+            now = { loop.now },
+        )
+        val e = PowerEngine(
+            store, port, port.fs, { sampler.read().copy(cpuC = 55, gpuC = 50, gpuBusy = 30) }, loop, wake,
+            vendorFanMode = { port.settings["fan_mode"]?.toIntOrNull() }, now = { loop.now },
+        )
+        e.start(run = true, screenOn = true)
+        loop.runReady()
+        port.up(1)
+        loop.runReady()
+        e.setGame(game)
+        repeat(AutoTierPicker.RISE_S + 2) { tick() }
+        assertEquals(AutoTier.BALANCED, e.autoFan.value)
+    }
+
     @Test fun autoRunsPerformanceWhileDocked() {
         store.setFanMode(FanMode.AUTO)
         readings = Readings(cpuC = 45, gpuC = 42, drawW = null, docked = true)
@@ -1346,10 +1371,11 @@ class PowerEngineTest {
         assertEquals(0, usbInputRoundTrips)
         assertEquals("alarm cadence must stay WAKE_MS on every check", List(20) { PowerEngine.WAKE_MS }, alarmDelays)
 
-        // Safety Rule #10: warm chip, GPU, battery zone, and board trigger identical ScreenOffGuard fan responses.
+        // Safety Rule #10: sustained warm chip (2 checks >= 65 C), GPU, battery zone, and board trigger ScreenOffGuard fan responses.
         port.fs.files["/sys/class/thermal/thermal_zone0/temp"] = "65000"
         loop.advance(PowerEngine.CHECK_MS)
-        assertEquals(FanNodes.duty(45, 50_000), port.fans.last())
+        loop.advance(PowerEngine.CHECK_MS)
+        assertEquals(FanNodes.duty(30, 50_000), port.fans.last())
         assertTrue(guardLock.held)
 
         port.fs.files["/sys/class/thermal/thermal_zone0/temp"] = "42000"

@@ -66,7 +66,7 @@ class PowerOverlays(
     private var shownGame: String? = null
     private var viewSize = IntSize.Zero
     private var dragged: Offset? = null
-    /** Where the last drag ended, until the store's position catches up. */
+    /** Where the last drag ended, until the store's position catches up. Null when that is where it already was: no new state comes then. */
     private var placed: OverlayPosition? = null
     private var lastSavedPos: OverlayPosition? = null
 
@@ -213,7 +213,7 @@ class PowerOverlays(
         if (dragged == null) return
         val p = position()
         dragged = null
-        placed = p
+        placed = p.takeIf { it != state.value.settings.overlayPosition }
         writes.apply(PowerWrite.Position(p))
         overlay?.update(overlaySpec())
     }
@@ -270,15 +270,14 @@ class PowerOverlays(
         /** The facade's writes. */
         fun writesTo(core: PowerCore) = PowerWrites { w ->
             when (w) {
-                is PowerWrite.Scope -> core.setQuickMenuScope(w.scope)
                 is PowerWrite.Mode -> core.setMode(w.mode)
                 is PowerWrite.Share -> core.setFrameShare(w.share)
                 is PowerWrite.SetPriority -> core.setPriority(w.priority)
                 is PowerWrite.Park -> core.setPark(w.on)
                 is PowerWrite.Fan -> core.setFanMode(w.mode)
+                is PowerWrite.FanSpeed -> core.setFanSlider(w.percent, w.save)
                 is PowerWrite.Overlay -> core.setOverlay(w.on)
-                is PowerWrite.Game -> core.saveGame(w.settings)
-                PowerWrite.PerGameOn -> core.setPerGame(true)
+                is PowerWrite.Game -> core.saveGame(w.settings, w.save)
                 is PowerWrite.Position -> core.setOverlayPosition(w.position)
             }
         }

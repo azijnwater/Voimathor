@@ -1,8 +1,17 @@
 package fi.voima.thor.power.auto
 
+import fi.voima.thor.core.helper.FrameCodec
+import fi.voima.thor.core.helper.Wire
 import fi.voima.thor.power.facade.RecordingAutoIo
+import fi.voima.thor.power.facade.ScreenRate
 import android.content.Context
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.Display
 import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.core.Thor
 import fi.voima.thor.power.device.BufferFates
 import fi.voima.thor.power.device.Bursts
 import fi.voima.thor.power.device.FrameGenSource
@@ -10,8 +19,10 @@ import fi.voima.thor.power.device.FrameProbe
 import fi.voima.thor.power.device.FrameRead
 import fi.voima.thor.power.device.OverlayLayer
 import fi.voima.thor.power.device.FrameWindow
+import fi.voima.thor.power.device.TimeStats
 import fi.voima.thor.power.device.GpuTable
 import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.device.PowerPlans
 import fi.voima.thor.power.device.RefreshRates
 import fi.voima.thor.power.engine.AutoOutput
 import fi.voima.thor.power.engine.FakeLoop
@@ -32,6 +43,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowDisplayManager
+import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 
 class FakeHost : AutoHost {
     var game: String? = null
@@ -131,6 +146,21 @@ class AutoRunnerTest {
         assertNull(host.last)
         assertEquals(1, io.stops)
         assertNull(runner.status.value)
+    }
+
+    @Test fun aRememberedLevelThatHalvesTheRateIsForgotten() {
+        settings = settings.copy(frameShare = FrameShare.HALF)
+        memory.remember(pkg, 60, 8)
+        // The remembered level is one slower than where a session starts; there the game falls to half its rate.
+        io.window = { if (runner.status.value?.gpuLevel == 8) FrameWindow(30, 30.0, 30) else FrameWindow(60, 60.0, 0) }
+        host.game = pkg
+        tick(30)
+        assertNull(memory.level(pkg, 60))
+        tick(90)
+        host.game = null
+        tick()
+        assertEquals("the level that did hold", 7, memory.level(pkg, 60))
+        assertTrue(runner.log.lines { _, key -> key }.first().second.startsWith("$pkg, target 60 fps"))
     }
 
     @Test fun aModeChangeEndsTheSession() {
@@ -414,6 +444,142 @@ class AutoRunnerTest {
         assertNull(runner.status.value!!.frameGen)
         assertTrue(io.overlays.all { it == null })
     }
+
+    @Test fun steadySixtySecondSessionThroughScreenRateCutsRefreshBinderReadsBy95Percent() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val displays = context.getSystemService(DisplayManager::class.java)
+        ShadowDisplayManager.setSupportedModes(Thor.TOP_DISPLAY, displayMode(0, 60f), displayMode(1, 120f))
+        Settings.System.putString(context.contentResolver, PowerPlans.REFRESH_MIN, "120.0")
+        Settings.System.putString(context.contentResolver, PowerPlans.REFRESH_PEAK, "120.0")
+        shadowOf(Looper.getMainLooper()).idle()
+
+        var refreshReads = 0
+        var currentHzReads = 0
+        val countingSettings = RefreshReader {
+            refreshReads++
+            RefreshRates(
+                Settings.System.getString(context.contentResolver, PowerPlans.REFRESH_PEAK),
+                Settings.System.getString(context.contentResolver, PowerPlans.REFRESH_MIN),
+            )
+        }
+        val countingDisplay = object : MainDisplay {
+            override fun modesHz() = displays.getDisplay(Thor.TOP_DISPLAY)?.supportedModes?.map { it.refreshRate }.orEmpty()
+            override fun currentHz(): Float? {
+                currentHzReads++
+                return displays.getDisplay(Thor.TOP_DISPLAY)?.refreshRate
+            }
+        }
+
+        // BEFORE: AutoRunner reading raw RefreshReader + MainDisplay every REFRESH_MS (3 s) for 60 s (20 intervals).
+        var simClock = 0L
+        val beforeHost = FakeHost().apply { game = pkg }
+        val beforeRunner = AutoRunner(
+            beforeHost, FakeIo(), { PowerSettings() }, countingSettings, countingDisplay,
+            AutoMemory(InMemoryStorage()), { simClock }, frameGenOn = false,
+        ).also { it.attach() }
+        repeat(60) {
+            beforeHost.tick()
+            simClock += 1_000L
+        }
+        val beforeSets = refreshReads
+        val beforeCurrentReads = currentHzReads
+        val beforeBinderCalls = refreshReads * 2 + currentHzReads
+        assertEquals(120, beforeRunner.status.value!!.target.fps)
+        assertEquals(20, beforeSets)
+        assertEquals(20, beforeCurrentReads)
+        assertEquals(60, beforeBinderCalls)
+
+        // AFTER: AutoRunner wired through ScreenRate.hz() with watch() active for 60 s (20 intervals).
+        refreshReads = 0
+        currentHzReads = 0
+        simClock = 0L
+        val screenRate = ScreenRate(context, now = { simClock }, settingsReader = countingSettings, mainDisplay = countingDisplay)
+        screenRate.watch(Handler(Looper.getMainLooper())) {}
+        try {
+            val afterHost = FakeHost().apply { game = pkg }
+            val afterRunner = AutoRunner(
+                afterHost, FakeIo(), { PowerSettings() }, screenRate.settings, screenRate.display,
+                AutoMemory(InMemoryStorage()), { simClock }, frameGenOn = false,
+                screenHzReader = screenRate::hz,
+            ).also { it.attach() }
+            repeat(60) {
+                afterHost.tick()
+                simClock += 1_000L
+            }
+            val afterSets = refreshReads
+            val afterCurrentReads = currentHzReads
+            val afterBinderCalls = refreshReads * 2 + currentHzReads
+            assertEquals(120, afterRunner.status.value!!.target.fps)
+            assertEquals(1, afterSets)
+            assertEquals(1, afterCurrentReads)
+            assertEquals(3, afterBinderCalls)
+        } finally {
+            screenRate.close()
+        }
+    }
+
+    @Test fun refreshSwitchThroughScreenRateRetargetsAutoRunnerOnTheVeryNextTick() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val displays = context.getSystemService(DisplayManager::class.java)
+        ShadowDisplayManager.setSupportedModes(Thor.TOP_DISPLAY, displayMode(0, 60f), displayMode(1, 120f))
+        Settings.System.putString(context.contentResolver, PowerPlans.REFRESH_MIN, "120.0")
+        Settings.System.putString(context.contentResolver, PowerPlans.REFRESH_PEAK, "120.0")
+        shadowOf(Looper.getMainLooper()).idle()
+
+        var simClock = 0L
+        val screenRate = ScreenRate(context, now = { simClock })
+        screenRate.watch(Handler(Looper.getMainLooper())) {}
+        try {
+            val simHost = FakeHost().apply { game = pkg }
+            val simIo = FakeIo()
+            val simRunner = AutoRunner(
+                simHost, simIo, { PowerSettings(frameShare = FrameShare.MATCH) },
+                screenRate.settings, screenRate.display, AutoMemory(InMemoryStorage()),
+                { simClock }, frameGenOn = false, screenHzReader = screenRate::hz,
+            ).also { it.attach() }
+
+            // Tick 0 (t = 0): 120 Hz -> 120 fps.
+            simHost.tick()
+            assertEquals(120, simHost.last!!.frameFps)
+            assertEquals(Triple(pkg, 120, 120), simIo.frameCalls.last())
+
+            // ContentObserver fires 120 -> 60 Hz; AutoRunner retargets on the very next tick (t = 1 s, < 3 s).
+            Settings.System.putString(context.contentResolver, PowerPlans.REFRESH_MIN, "60.0")
+            Settings.System.putString(context.contentResolver, PowerPlans.REFRESH_PEAK, "60.0")
+            shadowOf(Looper.getMainLooper()).idle()
+            simClock += 1_000L
+            simHost.tick()
+            assertEquals(60, simHost.last!!.frameFps)
+            assertEquals(Triple(pkg, 60, 60), simIo.frameCalls.last())
+
+            // Set up display-driven rate (REFRESH_MIN unset) at 60 Hz and cache it.
+            Settings.System.putString(context.contentResolver, PowerPlans.REFRESH_MIN, null)
+            shadowOf(displays.getDisplay(Thor.TOP_DISPLAY)).setRefreshRate(60f)
+            ShadowDisplayManager.changeDisplay(Thor.TOP_DISPLAY, "w900dp-h420dp")
+            shadowOf(Looper.getMainLooper()).idle()
+            simClock += 1_000L
+            simHost.tick()
+            assertEquals(60, simHost.last!!.frameFps)
+
+            // DisplayListener alone fires 60 -> 120 Hz; AutoRunner retargets on the very next tick.
+            shadowOf(displays.getDisplay(Thor.TOP_DISPLAY)).setRefreshRate(120f)
+            ShadowDisplayManager.changeDisplay(Thor.TOP_DISPLAY, "w832dp-h420dp")
+            shadowOf(Looper.getMainLooper()).idle()
+            simClock += 1_000L
+            simHost.tick()
+            assertEquals(120, simHost.last!!.frameFps)
+            assertEquals(120, simRunner.status.value!!.target.fps)
+            assertEquals(Triple(pkg, 120, 120), simIo.frameCalls.last())
+        } finally {
+            screenRate.close()
+        }
+    }
+
+    private fun displayMode(id: Int, hz: Float): Display.Mode = ReflectionHelpers.callConstructor(
+        Display.Mode::class.java,
+        from(Int::class.javaPrimitiveType, id), from(Int::class.javaPrimitiveType, 1920),
+        from(Int::class.javaPrimitiveType, 1080), from(Float::class.javaPrimitiveType, hz),
+    )
 }
 
 class RecordingAutoIoTest {
@@ -429,5 +595,27 @@ class RecordingAutoIoTest {
         assertNull(recording.fps(null))
         recording.framesStop()
         assertNull(recording.fps("first"))
+    }
+
+    /** SurfaceFlinger cuts the time between two frames off to whole milliseconds: 16.67 counts as 16. */
+    @Test fun aSteadyGameShowsTheScreensRateWhileAutoReadsTheSameNumberAsBefore() {
+        fun shown(bin: Int, hz: Int, overlay: Boolean = false): Pair<Double, Double> {
+            val window = TimeStats.window(mapOf(bin to 60L), TimeStats.lateLimitMs(hz, hz), hz)
+            val read = if (overlay) FrameRead(FrameWindow(30, 30.0, 0), null, window) else FrameRead(window)
+            val overWire = FrameCodec.parse(Wire.fields(Wire.ok(FrameCodec.fields(read))).drop(1))!!
+            val recording = RecordingAutoIo(object : AutoIo by FakeIo() {
+                override fun frames(pkg: String, targetFps: Int, refreshHz: Int, probe: Boolean, overlay: String?, gpuSweep: Boolean) = overWire
+            })
+            val forAuto = recording.frames("game", hz, hz, false, null, false)!!
+            return recording.fps("game")!! to (forAuto.overlay ?: forAuto.window).fps
+        }
+        assertEquals(60.0, shown(16, 60).first, 0.01)
+        assertEquals(120.0, shown(8, 120).first, 0.01)
+        assertEquals(60.0, shown(16, 120).first, 0.01)
+        assertEquals(30.0, shown(33, 60).first, 0.01)
+        assertEquals("an overlay's rate", 60.0, shown(16, 60, overlay = true).first, 0.01)
+        assertEquals(62.5, shown(16, 60).second, 0.0)
+        assertEquals(125.0, shown(8, 120).second, 0.0)
+        assertEquals(62.5, shown(16, 60, overlay = true).second, 0.0)
     }
 }

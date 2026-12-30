@@ -1,5 +1,6 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.core.Feature
 import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Context
@@ -54,7 +55,7 @@ object VoimaPower {
     fun standaloneInstalled(context: Context): Boolean = PowerHost.standaloneInstalled(context)
 
     /** Whether power can ever run here: setup and the Sleep page offer its choices only then. */
-    fun offered(context: Context): Boolean = !Thor.isLite() && !standaloneInstalled(context)
+    fun offered(context: Context): Boolean = Thor.has(Feature.POWER) && !standaloneInstalled(context)
 
     /** MainActivity's onResume: finishes a switch that waited for a grant; returns the next system page to open, if any. */
     fun onResume(context: Context): Intent? = of(context).onResume()?.let { grantIntent(context, it) }

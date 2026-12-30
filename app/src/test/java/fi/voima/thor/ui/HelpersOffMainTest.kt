@@ -8,6 +8,8 @@ import android.os.Parcel
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.root.RootTransport
+import fi.voima.thor.panel.host.HostTilesContract
+import fi.voima.thor.panel.host.ReplayPanelContract
 import fi.voima.thor.panel.root.DaemonConnection
 import fi.voima.thor.panel.root.DaemonOp
 import fi.voima.thor.panel.root.DaemonProtocol
@@ -26,6 +28,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import kotlinx.coroutines.Job
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -55,9 +58,34 @@ class HelpersOffMainTest {
     private val workerOps = WorkerProtocol::class.java.declaredFields.filter { it.type == Int::class.java && it.name.startsWith("TX_") }
         .associate { it.isAccessible = true; it.getInt(null) to it.name }
 
+    private val hostDelegateBefore = HostTilesContract.delegate
+    private val replayDelegateBefore = ReplayPanelContract.delegate
+
     @After fun restore() {
-        PanelRuntime.get(ctx).bridge.shutdown()
+        val runtime = PanelRuntime.get(ctx)
+        stopOverlayAndWait(runtime)
+        HostTilesContract.delegate = hostDelegateBefore
+        ReplayPanelContract.delegate = replayDelegateBefore
+        runtime.bridge.shutdown()
         RootClient.shared.transport = before
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    /** Hides the panel and waits for every in-flight polling job and queued write to finish. */
+    private fun stopOverlayAndWait(runtime: PanelRuntime) {
+        val jobs = listOfNotNull(
+            PanelRuntime::class.java.getDeclaredField("statusPollJob").apply { isAccessible = true }.get(runtime) as? Job,
+            runtime.telemetry.javaClass.getDeclaredField("fpsJob").apply { isAccessible = true }.get(runtime.telemetry) as? Job,
+            runtime.telemetry.javaClass.getDeclaredField("metricsJob").apply { isAccessible = true }.get(runtime.telemetry) as? Job,
+        )
+        runtime.onOverlayVisibilityChanged(false)
+        val flushed = CountDownLatch(1)
+        runtime.prefs.writeAsync { flushed.countDown() }
+        assertTrue("panel writes did not flush", flushed.await(20, TimeUnit.SECONDS))
+        fi.voima.thor.waitUntil("panel polling jobs to stop", seconds = 5, pollMs = 10, between = shadowOf(Looper.getMainLooper())::idle) {
+            jobs.all { it.isCompleted }
+        }
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     private fun note(what: String) {
@@ -184,7 +212,7 @@ class HelpersOffMainTest {
         }
         assertEquals(emptyList<String>(), shells.toList())
 
-        during(250) { runtime.onOverlayVisibilityChanged(false) }
+        stopOverlayAndWait(runtime)
         during(500) {}
         assertEquals(emptyList<String>(), asked.toList() + shells)
     }

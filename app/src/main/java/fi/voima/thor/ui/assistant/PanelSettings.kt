@@ -9,7 +9,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.core.ShortcutPick
 import fi.voima.thor.core.root.RootClient
-import fi.voima.thor.panel.keyboard.TypingLayout
+import fi.voima.thor.panel.keyboard.TypeLayout
+import fi.voima.thor.panel.root.StockReturns
 import fi.voima.thor.panel.model.TileOrderState
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.panel.theme.CustomThemeColors
@@ -46,8 +47,9 @@ data class PanelSettingsSnapshot(
     /** Null for Android's own. */
     val homeAppTop: String? = null,
     val homeAppBottom: String? = null,
+    val replaceAndroidsRecents: Boolean = true,
     val keyboardForTextFields: Boolean,
-    val typingLayout: TypingLayout? = null,
+    val keyboardLayout: TypeLayout = TypeLayout.AUTO,
     val showEditButton: Boolean,
     val showTasksButton: Boolean,
     val showNetworkSpeed: Boolean = true,
@@ -114,8 +116,9 @@ class PanelSettings(context: Context) {
         swapStayApps = runtime.swapStayApps,
         homeAppTop = runtime.homeAppTop,
         homeAppBottom = runtime.homeAppBottom,
+        replaceAndroidsRecents = runtime.replaceAndroidsRecents,
         keyboardForTextFields = runtime.keyboardForTextFields,
-        typingLayout = runtime.prefs.typingLayout,
+        keyboardLayout = runtime.keyboardLayout,
         showEditButton = runtime.showEditButton,
         showTasksButton = runtime.showTasksButton,
         showNetworkSpeed = runtime.showNetworkSpeed,
@@ -168,7 +171,12 @@ class PanelSettings(context: Context) {
 }
 
 /** What the panel connection rows (System > Diagnostics) show. */
-data class PanelStatus(val helperConnected: Boolean, val rootAvailable: Boolean, val stockDisabled: Boolean) {
+data class PanelStatus(
+    val helperConnected: Boolean,
+    val rootAvailable: Boolean,
+    val stockDisabled: Boolean,
+    val stockReturns: StockReturns? = null,
+) {
     companion object {
         /** Asks root and the helper; off the main thread. */
         fun read(runtime: PanelRuntime): PanelStatus {
@@ -177,6 +185,7 @@ data class PanelStatus(val helperConnected: Boolean, val rootAvailable: Boolean,
                 helperConnected = daemonUp,
                 rootAvailable = RootClient.shared.available(),
                 stockDisabled = if (daemonUp) !runtime.bridge.isStockAssistantActive() else runtime.takesOverStock,
+                stockReturns = if (daemonUp) runtime.bridge.getDiagnostics()?.stockReturns else null,
             )
         }
     }

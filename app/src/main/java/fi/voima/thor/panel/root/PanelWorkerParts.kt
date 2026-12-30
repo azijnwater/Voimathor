@@ -7,6 +7,7 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import fi.voima.thor.core.Thor
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -60,11 +61,7 @@ internal val PROTECTED_PACKAGES = setOf(
     "fi.voima.thor",
     "com.android.systemui",
     "com.android.launcher3",
-    "com.odin.dualscreen.assistant",
-    "com.odin.gameassistant",
-    "com.odin.mapping",
-    "com.odin.settings",
-)
+) + Thor.profile.makerPackages
 
 private const val UIDS_PER_USER = 100_000
 

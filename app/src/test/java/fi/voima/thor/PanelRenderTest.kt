@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.panel.host.PanelGameScope
+import fi.voima.thor.power.facade.PanelDelegate
 import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.host.HostTileId
 import fi.voima.thor.panel.host.HostTileState
@@ -20,6 +22,7 @@ import fi.voima.thor.panel.media.MediaOutput
 import fi.voima.thor.panel.media.MediaOutputs
 import fi.voima.thor.panel.media.MediaTrack
 import fi.voima.thor.panel.media.RemotePlayback
+import fi.voima.thor.panel.model.MinimizeTarget
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.model.Readouts
@@ -114,6 +117,11 @@ class PanelRenderTest {
         outputs: Boolean = false,
         tilePage: Int = 0,
         firstTiles: List<QuickToggleTileUi> = emptyList(),
+        game: Boolean = false,
+        usesGlobal: Boolean = false,
+        modeId: Int? = null,
+        fanId: Int? = null,
+        fpsNoteOverride: String? = null,
     ) {
         val dir = out()
         runtime.setLayout(layout)
@@ -146,12 +154,24 @@ class PanelRenderTest {
                     style = style,
                     font = font,
                     customColors = customColors,
-                    fanMode = if (dialog == PanelDialog.FanControl) 6 else state.fanMode,
+                    performanceMode = modeId ?: state.performanceMode,
+                    fanMode = fanId ?: if (dialog == PanelDialog.FanControl) 6 else state.fanMode,
                     fpsTarget = if (dialog == PanelDialog.FpsTarget) fi.voima.thor.panel.host.HostTileState(
-                        active = true, label = "40 FPS",
+                        active = true, label = if (usesGlobal) "60 FPS" else "40 FPS",
                         options = listOf(120, 60, 40, 30).map { fi.voima.thor.panel.host.HostTileOption(120 / it, "$it FPS") },
-                        selected = 3, note = "Applies when a game starts",
-                    ) else state.fpsTarget,
+                        selected = if (usesGlobal) PanelGameScope.GENERAL else 3, note = if (fpsNoteOverride != null) fpsNoteOverride.ifEmpty { null } else "Applies when a game starts",
+                    ).let {
+                        val back = fi.voima.thor.panel.host.HostTileOption(PanelGameScope.GENERAL, "Use global (60 FPS)")
+                        if (game) it.copy(options = listOf(back) + it.options, note = "This game") else it
+                    } else state.fpsTarget,
+                    gameScope = if (game) PanelGameScope(
+                        PanelDelegate.OPTIONS.first { it.id == 0 }.copy(id = PanelGameScope.GENERAL, label = "Use global (Balanced)"),
+                        PanelDelegate.FAN_OPTIONS.first { it.id == 1 }.copy(id = PanelGameScope.GENERAL, label = "Use global (Quiet)"),
+                        modeUsesGlobal = usesGlobal,
+                        fanUsesGlobal = usesGlobal,
+                    ) else null,
+                    performanceOptions = if (game || modeId != null) PanelDelegate.OPTIONS.filter { it.id != 4 } else state.performanceOptions,
+                    fanOptions = if (game || fanId != null) PanelDelegate.FAN_OPTIONS.filter { it.id != 6 } else state.fanOptions,
                     replaySaveOptions = listOf(30, 60, 120, 300).map { ReplaySaveOption(it, "Save last ${fi.voima.thor.ui.seconds(it.toLong())}") },
                     replayDefaultOption = 60,
                 ),
@@ -228,6 +248,19 @@ class PanelRenderTest {
     @Test fun extraDimNoNames() = extraDim("no_names", true, names = false)
     @Test fun extraDimVoima() = extraDim("voima", true, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA)
     @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun extraDimChinese() = extraDim("zh", true)
+
+    /** Minimize next to the tiles it could be taken for, and what a hold opens. */
+    private fun minimize(name: String, target: MinimizeTarget, names: Boolean = true, theme: Int = PanelThemeId.STOCK_DARK, style: PanelStyle = PanelStyle.AYN) = render(
+        "minimize_$name", 1, PanelLayout(toggleNames = names, columns = 9, rows = 9, fpsCard = names), theme = theme, style = style,
+        firstTiles = listOf(QuickToggleTileUi(PanelTile.MINIMIZE, label = target.tileLabel)) +
+            listOf(PanelTile.SWAP_SCREENS, PanelTile.CLOSE_GAME, PanelTile.DISPLAYS_OFF).map { QuickToggleTileUi(it) },
+    )
+    @Test fun minimizeTop() = minimize("top", MinimizeTarget.TOP)
+    @Test fun minimizeBottomVoima() = minimize("bottom_voima", MinimizeTarget.BOTTOM, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA)
+    @Test fun minimizeNoNames() = minimize("no_names", MinimizeTarget.BOTH, names = false)
+    @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun minimizeChinese() = minimize("zh", MinimizeTarget.BOTH)
+    @Test fun minimizeDialog() = render("minimize_dialog", 1, dialog = PanelDialog.Minimize)
+    @Test fun minimizeDialogVoima() = render("minimize_dialog_voima", 1, dialog = PanelDialog.Minimize, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA)
 
     /** The eight tiles added for the Thor, first on the panel, with a host that lights two of them. */
     private fun newTilesFirst() {
@@ -375,11 +408,23 @@ class PanelRenderTest {
     @Test fun playing() = render("playing", 1, playing = true)
     @Test fun playingLight() = render("playing_light", 1, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA, playing = true)
     @Test fun fan() = render("fan", 1, dialog = PanelDialog.FanControl, theme = PanelThemeId.STOCK_LIGHT)
+    // In a game with Per-game settings on: before a choice ("Use global" selected) and after (same rows, new selection).
+    @Test fun gameModeBefore() = render("game_mode_before", 1, dialog = PanelDialog.PerformanceMode, game = true, usesGlobal = true, modeId = 0)
+    @Test fun gameMode() = render("game_mode", 1, dialog = PanelDialog.PerformanceMode, game = true, modeId = 2)
+    @Test fun gameFanBefore() = render("game_fan_before", 1, dialog = PanelDialog.FanControl, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA, game = true, usesGlobal = true, fanId = 1)
+    @Test fun gameFan() = render("game_fan", 1, dialog = PanelDialog.FanControl, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA, game = true)
+    @Test fun gameFpsBefore() = render("game_fps_before", 1, dialog = PanelDialog.FpsTarget, game = true, usesGlobal = true)
+    @Test fun gameFps() = render("game_fps", 1, dialog = PanelDialog.FpsTarget, game = true)
+    // In a game with Per-game settings off: no "This game" and no "Use global".
+    @Test fun gameOffMode() = render("game_off_mode", 1, dialog = PanelDialog.PerformanceMode, modeId = 2)
+    @Test fun gameOffFan() = render("game_off_fan", 1, dialog = PanelDialog.FanControl, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA, fanId = 5)
+    @Test fun gameOffFps() = render("game_off_fps", 1, dialog = PanelDialog.FpsTarget, fpsNoteOverride = "")
     @Test fun replay() = render("replay", 1, dialog = PanelDialog.InstantReplay, theme = PanelThemeId.AURORA)
     @Test fun fpsTarget() = render("fps_target", 1, dialog = PanelDialog.FpsTarget)
     @Test fun voimaFpsTarget() = render("voima_fps_target", 1, dialog = PanelDialog.FpsTarget, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA)
     @Test fun themes() = render("themes", 1, dialog = PanelDialog.ThemeMode, theme = PanelThemeId.DARK)
     @Test fun record() = render("record", 1, dialog = PanelDialog.ScreenRecord)
+    @Test fun voimaRecord() = render("voima_record", 1, dialog = PanelDialog.ScreenRecord, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA)
     @Test fun screenshot() = render("screenshot", 1, dialog = PanelDialog.Screenshot)
     @Test fun closeTip() = render("close_tip", 1, dialog = PanelDialog.CloseBottomScreenTip)
 

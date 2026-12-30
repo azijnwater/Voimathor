@@ -68,7 +68,8 @@ class PanelLayoutTest {
     }
 
     @Test fun fpsMenuSaysWhenTheTargetApplies() {
-        assertEquals(null, HostPanelTiles.fpsNote(auto = true, gameInFront = true))
+        assertEquals("This game", HostPanelTiles.fpsNote(auto = true, gameInFront = true))
+        assertEquals(null, HostPanelTiles.fpsNote(auto = true, gameInFront = true, gameScoped = false))
         assertEquals("Applies when a game starts", HostPanelTiles.fpsNote(auto = true, gameInFront = false))
         assertEquals("Applies in Auto mode", HostPanelTiles.fpsNote(auto = false, gameInFront = true))
     }

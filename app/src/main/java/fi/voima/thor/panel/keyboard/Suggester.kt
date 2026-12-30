@@ -15,7 +15,7 @@ import java.util.Locale
  */
 internal class Suggester(
     context: Context,
-    val layout: TypingLayout,
+    val layout: TypeLayout,
     private val onWords: (word: String, words: List<String>) -> Unit,
 ) : SpellCheckerSession.SpellCheckerSessionListener {
     private val session: SpellCheckerSession? = runCatching {
@@ -66,10 +66,9 @@ internal class Suggester(
          * Latin keeps Android's setting on Latin-script systems (e.g. Dutch, German), but asks for English explicitly
          * when the system's primary language has its own layout (e.g. Russian).
          */
-        fun sessionLocale(layout: TypingLayout, systemLocales: List<Locale>): Locale? {
-            if (layout != TypingLayout.ENGLISH) return layout.locale
-            val primary = TypingLayout.fromId(systemLocales.firstOrNull()?.language)
-            return if (primary != null && primary != TypingLayout.ENGLISH) layout.locale else null
+        fun sessionLocale(layout: TypeLayout, systemLocales: List<Locale>): Locale? {
+            if (layout == TypeLayout.RUSSIAN) return Locale.forLanguageTag("ru")
+            return if (systemLocales.firstOrNull()?.language == "ru") Locale.ENGLISH else null
         }
 
         private fun systemLocales(context: Context): List<Locale> {

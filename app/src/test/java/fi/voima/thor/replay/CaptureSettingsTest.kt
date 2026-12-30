@@ -173,4 +173,30 @@ class ShortcutMigrationTest {
         assertEquals(ControllerShortcut.MAX_HOLD_MS, CaptureShortcuts.clampHold(Int.MAX_VALUE))
         assertEquals(ControllerShortcut.MIN_HOLD_MS, CaptureShortcuts.clampHold(Int.MIN_VALUE))
     }
+
+    private fun pick(id: Int, action: ShortcutAction, button: Int, press: ButtonPress) = ControllerShortcut(id, ShortcutPick(action), setOf(button), press)
+
+    @Test fun leaveIsStoredAndAnUnknownActionIsDropped() {
+        val list = listOf(pick(1, ShortcutAction.LEAVE, 102, ButtonPress.CLICK), pick(2, ShortcutAction.SCREENSHOT, 102, ButtonPress.HOLD))
+        val json = CaptureShortcuts.encode(list)
+        assertEquals(list, CaptureShortcuts.decode(json))
+        assertEquals("what a build does that doesn't know it", listOf(list[1]), CaptureShortcuts.decode(json.replace("LEAVE", "FROM_LATER")))
+    }
+
+    @Test fun leaveCountsOnlyWhereItChangesSomething() {
+        fun timed(two: Boolean, vararg list: ControllerShortcut) = CaptureShortcuts.combos(list.toList(), two).map { it.id }
+        val shot = ShortcutAction.SCREENSHOT
+        val left = ShortcutAction.LEAVE
+        for (button in listOf(102, 158, 304)) for (two in listOf(false, true)) {
+            assertEquals(emptyList<Int>(), timed(two, pick(1, left, button, ButtonPress.CLICK), pick(2, left, button, ButtonPress.HOLD), pick(3, left, button, ButtonPress.TWICE)))
+            assertEquals(listOf(1, 2, 3), timed(two, pick(1, shot, button, ButtonPress.CLICK), pick(2, left, button, ButtonPress.HOLD), pick(3, left, button, ButtonPress.TWICE)))
+        }
+        assertEquals("without a press the game has it all", listOf(3), timed(false, pick(2, left, 304, ButtonPress.HOLD), pick(3, shot, 304, ButtonPress.TWICE)))
+        assertEquals("of Home the hold would be kept", listOf(2), timed(false, pick(2, left, 102, ButtonPress.HOLD)))
+    }
+
+    @Test fun twoLeftPressesOfHomeAreTwoSingleOnesWhereTheThorWantsTwo() {
+        val twice = listOf(pick(1, ShortcutAction.LEAVE, 102, ButtonPress.TWICE))
+        assertEquals(true to false, CaptureShortcuts.homeLeft(twice, homeNeedsTwo = true) to CaptureShortcuts.homeLeft(twice, homeNeedsTwo = false))
+    }
 }

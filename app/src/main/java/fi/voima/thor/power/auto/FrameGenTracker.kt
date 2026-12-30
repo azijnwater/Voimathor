@@ -6,6 +6,7 @@ import fi.voima.thor.power.device.FrameGenEvidence
 import fi.voima.thor.power.device.FrameGenMath
 import fi.voima.thor.power.device.FrameGenSource
 import fi.voima.thor.power.device.FrameRead
+import fi.voima.thor.power.device.FrameWindow
 import fi.voima.thor.ui.percent
 import kotlin.math.roundToInt
 
@@ -21,6 +22,8 @@ data class FrameGen(
     val overlay: String? = null,
     /** Frames actually shown on screen per second, at the last probe. */
     val shownFps: Double = outputFps,
+    /** [realFps] for the player, without TimeStats' error ([FrameWindow.shownFps]). */
+    val realFpsShown: Double = realFps,
 ) {
     /** Share of handed-over game-layer frames discarded before reaching the screen (0..100). */
     val droppedPercent: Int
@@ -119,8 +122,9 @@ class FrameGenTracker(private val enabled: Boolean = true) {
             probedAt = now
         }
         val g = gen ?: return
-        val fps = read?.window?.fps ?: return
-        gen = g.copy(realFps = if (g.source == FrameGenSource.OVERLAY) fps else fps * handedPerShown / g.multiplier)
+        val window = read?.window ?: return
+        fun real(fps: Double) = if (g.source == FrameGenSource.OVERLAY) fps else fps * handedPerShown / g.multiplier
+        gen = g.copy(realFps = real(window.fps), realFpsShown = real(window.shownFps))
     }
 
     private fun judge(e: FrameGenEvidence, now: Long, gpuOnly: Boolean = false) {
@@ -212,6 +216,14 @@ object FrameGenText {
     /** Under the frame target while frame generation keeps Voimathor's cap off. */
     val PACES: String get() = str(R.string.frame_generation_is_on_the_games_own_cap)
 
+    /** What the target does now, when frame generation makes that something else than usual. */
+    fun note(auto: AutoStatus?): String? = when {
+        auto?.frameGen == null -> null
+        auto.countsOwn -> str(R.string.frame_generation_target_counts_own_frames)
+        auto.frameGenPaces -> PACES
+        else -> null
+    }
+
     /** Drop share from which readouts note discarded generated frames. */
     const val DROP_NOTE_PERCENT = 15
 
@@ -220,7 +232,7 @@ object FrameGenText {
 
     /** "30 rendered · FG 2x", or "40 rendered · FG 3x · 33% dropped" when many generated frames are discarded. */
     fun detail(g: FrameGen): String = buildString {
-        if (g.realFps.isFinite()) append(str(R.string.x_rendered, g.realFps.roundToInt())).append(" · ")
+        if (g.realFpsShown.isFinite()) append(str(R.string.x_rendered, g.realFpsShown.roundToInt())).append(" · ")
         append(badge(g))
         if (g.droppedPercent >= DROP_NOTE_PERCENT) append(" · ").append(str(R.string.x_dropped, percent(g.droppedPercent)))
     }

@@ -25,6 +25,7 @@ import fi.voima.thor.core.settings.ButtonLook
 import fi.voima.thor.core.settings.VoimaSettings
 import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.replay.CaptureShortcuts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -54,7 +55,10 @@ data class FaceButtons(val look: ButtonLook = ButtonLook.NINTENDO, val style: Co
     }
 }
 
-/** The names to show now. AYN's settings and the panel can change the layout too, so it is read again with each page. */
+/**
+ * The names to show now. AYN's settings and the panel can change the layout too, so it is read again with each page. An app's
+ * own layout doesn't count: it is gone once the player leaves that app, and shortcuts keep to the same buttons in it.
+ */
 @Composable
 fun faceButtons(): FaceButtons {
     val ctx = LocalContext.current
@@ -63,7 +67,8 @@ fun faceButtons(): FaceButtons {
     LaunchedEffect(controls) { withContext(Dispatchers.IO) { controls.refreshControllerStyle() } }
     val look = settings.state.collectAsState().value.buttonLook
     val state by controls.state.collectAsState()
-    return FaceButtons(look, state.controllerStyle)
+    val own by remember(ctx) { VoimaPower.of(ctx) }.ownButtons.collectAsState()
+    return FaceButtons(look, own ?: state.controllerStyle)
 }
 
 /** PlayStation's shapes, drawn as heavy as the letters around them: the system font has them small and thin. */

@@ -7,7 +7,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
@@ -44,8 +43,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -67,10 +66,15 @@ import fi.voima.thor.update.Changelog
 import fi.voima.thor.update.Updater
 import fi.voima.thor.ui.screens.WhatsNewDialog
 import fi.voima.thor.ui.assistant.BottomScreenPage
+import fi.voima.thor.ui.components.AreaEdges
+import fi.voima.thor.ui.components.FocusArea
+import fi.voima.thor.ui.components.FocusAreaTarget
 import fi.voima.thor.ui.components.RowIcon
 import fi.voima.thor.ui.components.Txt
+import fi.voima.thor.ui.components.WithFocusNavigation
 import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.components.holdsFocus
+import fi.voima.thor.ui.components.rememberFocusArea
 import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.assistant.AssistantTab
 import fi.voima.thor.ui.components.SubPageTitle
@@ -116,6 +120,9 @@ class MainActivity : ComponentActivity() {
     /** Bumped when a hold on the Swap Screens tile asks for the apps that stay. */
     private val openSwapScreens = mutableStateOf(0)
 
+    /** Bumped when the panel's Report button asks for the Problem Report page. */
+    private val openProblemReport = mutableStateOf(0)
+
     /** Counts the times Voimathor is opened (created, or brought back by a new intent); the update prompt asks once per open. */
     private val opens = mutableStateOf(0)
 
@@ -133,11 +140,12 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_OPEN_LIGHTS, false) == true) openLights.value++
         if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_SLEEP, false) == true) openSleep.value++
         if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_SWAP_SCREENS, false) == true) openSwapScreens.value++
+        if (intent?.getBooleanExtra(PanelOverlayHost.EXTRA_OPEN_PROBLEM_REPORT, false) == true) openProblemReport.value++
     }
 
     /** The shell answers every count above zero when it is built, so before setup replaces it the answered ones go. */
     private fun forgetRequests() {
-        listOf(openAssistantSettings, openAppearance, openPower, openPowerTune, openFan, openOverlay, openLights, openSleep, openSwapScreens)
+        listOf(openAssistantSettings, openAppearance, openPower, openPowerTune, openFan, openOverlay, openLights, openSleep, openSwapScreens, openProblemReport)
             .forEach { it.value = 0 }
     }
 
@@ -151,7 +159,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (!Thor.supported()) return
         // Finishes a power switch that waited for a grant, or opens the next grant page it still needs.
-        VoimaPower.onResume(this)?.let { runCatching { startActivity(it) } }
+        VoimaPower.onResume(this)?.let { openAccessPage(OTHER_ACCESS_GUARDED) { startActivity(it) } }
         Updater.get(this).windowOpen = true
     }
 
@@ -201,6 +209,7 @@ class MainActivity : ComponentActivity() {
                         openLights = openLights.value,
                         openSleep = openSleep.value,
                         openSwapScreens = openSwapScreens.value,
+                        openProblemReport = openProblemReport.value,
                         rerunSetup = { forgetRequests(); rerun = true },
                         onResetAll = {
                             if (!resetting) {
@@ -257,6 +266,7 @@ fun AppShell(
     openLights: Int = 0,
     openSleep: Int = 0,
     openSwapScreens: Int = 0,
+    openProblemReport: Int = 0,
     onResetAll: () -> Unit = {},
     nav: AppNav = rememberAppNav(start),
     rerunSetup: () -> Unit,
@@ -278,24 +288,54 @@ fun AppShell(
     androidx.compose.runtime.LaunchedEffect(openSwapScreens) {
         if (openSwapScreens > 0) nav.go(AppRoute(Dest.BOTTOM_SCREEN, AssistantTab.SWAP_SCREENS.name))
     }
+    androidx.compose.runtime.LaunchedEffect(openProblemReport) {
+        if (openProblemReport > 0) nav.go(AppRoute(Dest.SYSTEM, fi.voima.thor.ui.screens.SystemPage.PROBLEM_REPORT.name))
+    }
     androidx.activity.compose.BackHandler(enabled = nav.canGoBack) { nav.back() }
     val editingTiles = dest == Dest.BOTTOM_SCREEN && nav.route.child == AssistantTab.EDIT_PANEL.name
     val railFocus = remember { Dest.entries.associateWith { FocusRequester() } }
-    val content = remember { FocusRequester() }
+    val railArea = rememberFocusArea()
+    val headerArea = rememberFocusArea()
+    val content = rememberFocusArea()
+    val subHeaderArea = rememberFocusArea()
+    val pageBody = rememberFocusArea()
+    var railHasFocus by remember { mutableStateOf(false) }
+    var contentHasFocus by remember { mutableStateOf(false) }
+    var shoulderSwitch by remember { mutableStateOf(0) }
+    var shoulderWasInContent by remember { mutableStateOf(false) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // Start with focus on the selected rail item so the first D-pad press is meaningful.
     androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { railFocus.getValue(dest).requestFocus() } }
+    // Keep focus on the matching area after switching sections with L1/R1.
+    androidx.compose.runtime.LaunchedEffect(shoulderSwitch) {
+        if (shoulderSwitch == 0) return@LaunchedEffect
+        if (shoulderWasInContent) content.focus()
+        else runCatching { railFocus.getValue(dest).requestFocus() }
+    }
+    WithFocusNavigation(Modifier.fillMaxSize()) {
     Column(
         Modifier.fillMaxSize().background(Voima.Surface).onPreviewKeyEvent { e ->
+            fi.voima.thor.core.DuoDiagnostics.recordConsoleButton(e.nativeKeyEvent)
             // The tile editor uses the shoulders to turn pages.
             if (editingTiles || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-            val i = dest.ordinal
+            val shown = Dest.shown
+            val i = shown.indexOf(dest)
             when (e.key) {
-                Key.ButtonL1 -> { nav.select(Dest.entries[(i - 1).mod(Dest.entries.size)]); true }
-                Key.ButtonR1 -> { nav.select(Dest.entries[(i + 1).mod(Dest.entries.size)]); true }
+                Key.ButtonL1 -> {
+                    shoulderWasInContent = contentHasFocus && !railHasFocus
+                    nav.select(shown[(i - 1).mod(shown.size)])
+                    shoulderSwitch++
+                    true
+                }
+                Key.ButtonR1 -> {
+                    shoulderWasInContent = contentHasFocus && !railHasFocus
+                    nav.select(shown[(i + 1).mod(shown.size)])
+                    shoulderSwitch++
+                    true
+                }
                 else -> false
             }
-        }.holdsFocus { (if (nav.route.child == null) railFocus.getValue(dest) else content).requestFocus() },
+        }.holdsFocus { if (nav.route.child == null) railFocus.getValue(dest).requestFocus() else content.focus() },
     ) {
         // On the bottom screen (about 468 dp wide) the full rail would leave the pages too narrow: icons only there.
         val compact = compactWidth()
@@ -306,62 +346,97 @@ fun AppShell(
         // Edit panel takes the whole screen: it has a title and Done of its own, and needs the room.
         val move = rememberSectionMove(dest)
         PanelFollows(dest)
-        if (!editingTiles) AppBar(dest, move, compact) { nav.gate.leave { (ctx as? android.app.Activity)?.finishAndRemoveTask() } }
+        if (!editingTiles) FocusArea(
+            handle = headerArea,
+            edges = AreaEdges(down = FocusAreaTarget.Area(railArea)),
+        ) {
+            AppBar(dest, move, compact) { nav.gate.leave { (ctx as? android.app.Activity)?.finishAndRemoveTask() } }
+        }
         val pill = remember { GlidingPill() }
+        val activeRail = railFocus.getValue(dest)
         Row(Modifier.fillMaxSize().then(if (editingTiles) Modifier else Modifier.inTheAir(dest, move))) {
-            // Category rail: entering the group focuses the selected item.
-            if (!editingTiles) Column(
-                Modifier.width(rail).fillMaxHeight().verticalScroll(rememberScrollState()).padding(start = if (compact) 8.dp else 12.dp, end = if (compact) 8.dp else 12.dp, top = 8.dp, bottom = 8.dp)
-                    .glidingPill(pill, Voima.Raised).focusProperties { enter = { railFocus.getValue(dest) } }.focusGroup(),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+            // Category rail: Up at top reaches Close on a new push, Right enters the page content, Left/Down stay put.
+            if (!editingTiles) FocusArea(
+                handle = railArea,
+                edges = AreaEdges(up = FocusAreaTarget.Area(headerArea), right = FocusAreaTarget.Area(content)),
+                defaultTarget = { activeRail },
+                modifier = Modifier.width(rail).fillMaxHeight().onFocusChanged { railHasFocus = it.hasFocus },
             ) {
-                Dest.entries.forEach { d ->
-                    val selected = d == dest
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 42.dp).then(if (selected) Modifier.pillStop(pill) else Modifier)
-                            .focusRequester(railFocus.getValue(d))
-                            .focusClick { nav.select(d) }
-                            .then(if (compact) Modifier.semantics { contentDescription = d.label } else Modifier)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = if (compact) Arrangement.Center else Arrangement.Start,
-                    ) {
-                        RowIcon(d.icon, tint = if (selected) Voima.Accent else Voima.Text, size = 22.dp)
-                        if (!compact) {
-                            Spacer(Modifier.width(12.dp))
-                            Txt(d.label, style = VoimaType.RowTitle.copy(color = if (selected) Voima.Accent else Voima.Text), maxLines = 1)
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = if (compact) 8.dp else 12.dp, end = if (compact) 8.dp else 12.dp, top = 8.dp, bottom = 8.dp)
+                        .glidingPill(pill, Voima.Raised),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Dest.shown.forEach { d ->
+                        val selected = d == dest
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 42.dp).then(if (selected) Modifier.pillStop(pill) else Modifier)
+                                .focusRequester(railFocus.getValue(d))
+                                .focusClick(selected = selected) { nav.select(d) }
+                                .then(if (compact) Modifier.semantics { contentDescription = d.label } else Modifier)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = if (compact) Arrangement.Center else Arrangement.Start,
+                        ) {
+                            RowIcon(d.icon, tint = if (selected) Voima.Accent else Voima.Text, size = 22.dp)
+                            if (!compact) {
+                                Spacer(Modifier.width(12.dp))
+                                Txt(d.label, style = VoimaType.RowTitle.copy(color = if (selected) Voima.Accent else Voima.Text), maxLines = 1)
+                            }
                         }
                     }
                 }
             }
-            Column(Modifier.weight(1f).fillMaxHeight().clipToBounds().arrives(move).focusRequester(content).focusGroup()) {
-                // A child page's title row stays put above its scrolling content.
-                nav.header?.let { h ->
-                    Box(Modifier.padding(start = 12.dp, end = 16.dp, bottom = 4.dp)) { SubPageTitle(h.parent, h.title, h.onBack) }
-                }
-                // One scroll position per route: a child opens at its top and its parent keeps its place.
-                val scroll = nav.scrolls.getOrPut(nav.route.scrollKey) { ScrollState(0) }
-                Column(
-                    Modifier.fillMaxSize().then(if (editingTiles) Modifier else Modifier.verticalScroll(scroll))
-                        .padding(start = if (editingTiles) 16.dp else 12.dp, end = 16.dp, bottom = 16.dp)
-                        .widthIn(max = 900.dp),
-                ) {
-                    CompositionLocalProvider(LocalNav provides nav) {
-                        when (dest) {
-                            Dest.HOME -> HomeScreen(core) { nav.go(it) }
-                            Dest.BOTTOM_SCREEN -> BottomScreenPage()
-                            Dest.POWER -> PowerScreen(core)
-                            Dest.SHORTCUTS -> ShortcutsScreen()
-                            Dest.CAPTURE -> CaptureScreen()
-                            Dest.SLEEP -> SleepPage(core)
-                            Dest.LIGHTS -> LightsPage()
-                            Dest.SYSTEM -> SystemScreen(rerunSetup, onResetAll = onResetAll)
+            val contentLeft = if (editingTiles) FocusAreaTarget.Wall else FocusAreaTarget.Node(activeRail)
+            FocusArea(
+                handle = content,
+                edges = AreaEdges(left = contentLeft),
+                modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds().arrives(move).onFocusChanged { contentHasFocus = it.hasFocus },
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    // A child page's title row stays put above its scrolling content.
+                    val hasHeader = nav.header != null
+                    nav.header?.let { h ->
+                        FocusArea(
+                            handle = subHeaderArea,
+                            edges = AreaEdges(left = contentLeft, down = FocusAreaTarget.Area(pageBody)),
+                            modifier = Modifier.padding(start = 12.dp, end = 16.dp, bottom = 4.dp),
+                        ) {
+                            SubPageTitle(h.parent, h.title, h.onBack)
                         }
                     }
-                    Spacer(Modifier.height(24.dp))
+                    // One scroll position per route: a child opens at its top and its parent keeps its place.
+                    val scroll = nav.scrolls.getOrPut(nav.route.scrollKey) { ScrollState(0) }
+                    val bodyEdges = AreaEdges(left = contentLeft, up = if (hasHeader) FocusAreaTarget.Area(subHeaderArea) else FocusAreaTarget.Wall)
+                    FocusArea(
+                        handle = pageBody,
+                        edges = bodyEdges,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    ) {
+                        Column(
+                            Modifier.fillMaxSize().then(if (editingTiles) Modifier else Modifier.verticalScroll(scroll))
+                                .padding(start = if (editingTiles) 16.dp else 12.dp, end = 16.dp, bottom = 16.dp)
+                                .widthIn(max = 900.dp),
+                        ) {
+                            CompositionLocalProvider(LocalNav provides nav) {
+                                when (dest) {
+                                    Dest.HOME -> HomeScreen(core) { nav.go(it) }
+                                    Dest.BOTTOM_SCREEN -> BottomScreenPage()
+                                    Dest.POWER -> PowerScreen(core)
+                                    Dest.SHORTCUTS -> ShortcutsScreen()
+                                    Dest.CAPTURE -> CaptureScreen()
+                                    Dest.SLEEP -> SleepPage(core)
+                                    Dest.LIGHTS -> LightsPage()
+                                    Dest.SYSTEM -> SystemScreen(rerunSetup, onResetAll = onResetAll)
+                                }
+                            }
+                            Spacer(Modifier.height(24.dp))
+                        }
+                    }
                 }
             }
         }
+    }
     }
 }
 

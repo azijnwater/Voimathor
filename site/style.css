@@ -374,6 +374,13 @@ kbd { font: inherit; border-radius: 50px; background: white; padding: .37em 1.1e
 #lite .download { background: #47331a; color: #ffe9b4; box-shadow: 0 4px 0 #d08a20, 0 10px 20px #7a4b0a40 }
 #lite .download:hover { background: #5b4324 }
 #lite :focus-visible { outline-color: #47331a }
+#lite .test-builds { display: flex; flex-direction: column; align-items: center; width: 84%; padding-top: 0; margin-top: 20px; gap: 18px }
+#lite .test-build { display: flex; flex-direction: column; align-items: center; width: 100% }
+#lite .test-build + .test-build { padding-top: 18px; border-top: 1px solid #9a520029 }
+#lite .test-build h4 { margin: 0; font-size: 18px; font-weight: 900; letter-spacing: -.02em }
+#lite .test-build .stamp { margin-top: 2px; font-size: 14px }
+#lite .test-build .download { margin-top: 10px; font-size: 15px; padding: .68em 1.25em }
+#lite .test-build .notes { margin-top: 4px; padding: 6px 10px; font-size: 14px }
 .changes:not(:has(*)) { display: none }
 .changes:has(.history) {
   display: grid;
@@ -466,14 +473,25 @@ ol p { margin-top: 7px; font-size: 17px; max-width: 52ch }
 .guide:after { z-index: -1 }
 .guide i { position: absolute; top: 0; right: 0; font-size: 33px; width: 1.5em; text-align: center; transform: rotate(11deg); border-radius: 47% 54% 45% 12%; background: var(--blue); color: var(--snow); font-weight: 900; font-style: normal }
 footer { background: var(--waves) center bottom / 100% 185px no-repeat, linear-gradient(var(--snow),#cef1ff); padding: 40px 0 200px }
-footer .wrap { gap: 30px; font-size: 15px }
+footer .wrap { position: relative; gap: 30px; font-size: 15px }
 footer .brand { margin-right: auto }
 .credits { border: 0 }
 .credits summary { font-size: inherit; letter-spacing: normal; gap: 6px }
 .credits summary:after { font-size: 17px }
 .credits summary:hover { color: var(--blue) }
-.credits p { position: absolute; width: min(90%, 424px); right: max(5%, calc(50% - 590px)); font-size: 15px; padding: 18px; border-radius: 20px; background: white; box-shadow: 0 8px 18px #102d541a }
-.credits p a { color: var(--blue); text-decoration: underline }
+.credits-box {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 12px);
+  z-index: 2;
+  width: min(100%, 440px);
+  padding: 18px 20px;
+  border-radius: 20px;
+  background: white;
+  box-shadow: 0 10px 28px #102d5424;
+}
+.credits-box p { font-size: 15px; padding: 0; max-width: none }
+.credits-box a { color: var(--blue); text-decoration: underline }
 .notfound { position: relative; overflow: hidden; min-height: 100vh; display: grid; place-items: center; text-align: center; background: var(--waves) center bottom / 100% 25vh no-repeat, var(--sky); padding: 5vw 5vw 34vh }
 .notfound h1 { font-size: clamp(30px,5vw,66px) }
 /* The floe broke off with Voima on it. It drifts out and back, and Voima keeps looking around for the way. */
@@ -505,7 +523,8 @@ footer .brand { margin-right: auto }
 }
 [data-theme=dark] footer { background-image: var(--waves), linear-gradient(var(--snow), #4370a0 60%, var(--snow)) }
 [data-theme=dark] .night { background-image: url(art/night.svg#dark), linear-gradient(#10264a,#1a4380) }
-[data-theme=dark] .source, [data-theme=dark] .controls, [data-theme=dark] .credits p, [data-theme=dark] .skip { background-color: #112d51; border-color: #638abf }
+[data-theme=dark] .source, [data-theme=dark] .controls, [data-theme=dark] .credits-box, [data-theme=dark] .skip { background-color: #112d51; border-color: #638abf }
+[data-theme=dark] .credits-box { border: 1px solid #638abf; box-shadow: 0 10px 28px #05112466 }
 [data-theme=dark] .stars { background: #112d51; box-shadow: 0 3px 0 #0a1f3b, 0 8px 16px #0a1f3b40 }
 [data-theme=dark] .source:hover, [data-theme=dark] .controls button:hover, [data-theme=dark] .panel:before { background: #204675 }
 [data-theme=dark] nav a[aria-current] { background: #204675; color: #d5f0ff }
@@ -697,7 +716,7 @@ html { scroll-behavior: smooth; scroll-padding-top: calc(var(--header) + 4px) }
 .parcel:hover img { transform: translateY(-12%) rotate(9deg) }
 .questions:has(details[open]) .guide img { transform: rotate(-7deg) }
 [data-away] :is(.rotor,.floe,.guide i,.rest img,.rings i,.above output i) { animation-play-state: paused }
-details[open] > :is(p,h4,ul), .scene div { animation: appear .24s ease-out }
+details[open] > :is(p,h4,ul,.credits-box), .scene div { animation: appear .24s ease-out }
 /* An answer opens and closes at the height it has. The credits lie over the page and move nothing. */
 @supports (interpolate-size: allow-keywords) {
   :root { interpolate-size: allow-keywords }

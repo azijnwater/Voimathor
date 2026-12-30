@@ -4,6 +4,8 @@ import fi.voima.thor.R
 import fi.voima.thor.core.str
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.power.games.AndroidAppFacts
+import fi.voima.thor.sound.OwnAudioCapture
+import fi.voima.thor.sound.VoimaSpeakers
 import fi.voima.thor.ui.seconds
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -334,8 +336,9 @@ class Replay private constructor(private val app: Context) {
         stopSession()
         sessionPrefs = prefs
         val existingRing = ring
+        val diskCap = maxOf(SegmentRing.diskBudgetBytes(prefs.length.us, prefs.bitsPerSecond), MAX_IN_MEMORY_BYTES)
         val activeRing = if (existingRing != null && existingRing.canHold(prefs)) {
-            existingRing.setWindowUs(prefs.length.us)
+            existingRing.setWindowUs(prefs.length.us, if (existingRing.inMemory) null else diskCap)
             existingRing.beginSession()
             if (existingRing.bufferedUs <= 0L || _status.value.state == ReplayState.Paused) setState(ReplayState.Starting)
             existingRing
@@ -345,7 +348,7 @@ class Replay private constructor(private val app: Context) {
             val created = if (shouldUseInMemory(prefs)) {
                 SegmentRing.inMemory(prefs.length.us)
             } else {
-                SegmentRing(newDiskRingDir(File(app.cacheDir, "replay")), prefs.length.us, deleteDirOnClose = true)
+                SegmentRing(newDiskRingDir(File(app.cacheDir, "replay")), prefs.length.us, deleteDirOnClose = true, maxBytes = diskCap)
             }
             created.also { ring = it }
         }
@@ -427,7 +430,12 @@ class Replay private constructor(private val app: Context) {
         say(problem.message)
     }
 
-    private fun setState(state: ReplayState) = _status.update { it.copy(state = state) }
+    private fun setState(state: ReplayState) {
+        val capturing = (state == ReplayState.Recording || state == ReplayState.Starting) &&
+            (sessionPrefs ?: settings.value).audio != ReplayAudio.OFF
+        VoimaSpeakers.setOwnAudioCapture(OwnAudioCapture.REPLAY, capturing)
+        _status.update { it.copy(state = state) }
+    }
 
     private fun say(message: String) {
         _messages.tryEmit(message)

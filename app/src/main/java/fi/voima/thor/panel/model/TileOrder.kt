@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.model
 
+import fi.voima.thor.core.Thor
+
 /**
  * Normalized quick-toggle order, disabled set, and known-tile migration snapshot.
  *
@@ -97,7 +99,8 @@ object TileOrder {
         // 2. Disabled + upgrade migration via known_quick_tiles.
         val normalizedDisabled = LinkedHashSet<String>()
         if (disabledCsv == null) {
-            normalizedDisabled.addAll(PanelTile.defaultDisabledKeys)
+            // A device with a short list of tiles starts with all of them.
+            normalizedDisabled.addAll(PanelTile.defaultDisabledKeys - Thor.profile.tiles.orEmpty().map { it.key }.toSet())
         } else {
             for (key in parseCsv(disabledCsv)) {
                 if (key in knownRecognized) {

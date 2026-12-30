@@ -2,6 +2,8 @@ package fi.voima.thor.core.root
 
 import android.os.IBinder
 import android.os.Parcel
+import fi.voima.thor.core.DuoDiagnostics
+import fi.voima.thor.core.HardwareGate
 import fi.voima.thor.core.Thor
 import java.io.File
 import java.util.concurrent.ExecutionException
@@ -75,26 +77,44 @@ class ProbedTransport(private val inner: RootTransport) : RootTransport {
 class RootClient(
     @Volatile var transport: RootTransport = BinderTransport,
     private val timeoutMs: Long = TIMEOUT_MS,
+    private val mayRun: (String) -> Boolean = { HardwareGate.mayRun(it) },
 ) : RootExec {
     private val lock = Any()
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "voima-root").apply { isDaemon = true } }
     @Volatile private var stuck: Future<*>? = null
 
     override fun exec(command: String): Result<String?> {
-        if (hung()) return Result.failure(RootException("an earlier root call is still hung"))
+        val startMs = System.currentTimeMillis()
+        if (!mayRun(command)) {
+            DuoDiagnostics.recordRootCall(command, 0L, "REFUSED", "blocked by HardwareGate")
+            return Result.failure(RootException("not on this device"))
+        }
+        if (hung()) {
+            DuoDiagnostics.recordRootCall(command, 0L, "HUNG", "earlier root call still hung")
+            return Result.failure(RootException("an earlier root call is still hung"))
+        }
         synchronized(lock) {
-            if (hung()) return Result.failure(RootException("an earlier root call is still hung"))
+            if (hung()) {
+                DuoDiagnostics.recordRootCall(command, 0L, "HUNG", "earlier root call still hung")
+                return Result.failure(RootException("an earlier root call is still hung"))
+            }
             val t = transport
             val call = worker.submit<ByteArray?> { t.call(command) }
             return try {
-                Result.success(decode(call.get(timeoutMs, TimeUnit.MILLISECONDS)))
+                val out = decode(call.get(timeoutMs, TimeUnit.MILLISECONDS))
+                DuoDiagnostics.recordRootCall(command, System.currentTimeMillis() - startMs, "OK", out)
+                Result.success(out)
             } catch (_: TimeoutException) {
                 stuck = call
+                DuoDiagnostics.recordRootCall(command, System.currentTimeMillis() - startMs, "TIMEOUT", ">${timeoutMs}ms")
                 Result.failure(RootException("root call took longer than $timeoutMs ms"))
             } catch (e: ExecutionException) {
-                Result.failure(e.cause ?: e)
+                val cause = e.cause ?: e
+                DuoDiagnostics.recordRootCall(command, System.currentTimeMillis() - startMs, "ERROR", "${cause.javaClass.simpleName}: ${cause.message}")
+                Result.failure(cause)
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
+                DuoDiagnostics.recordRootCall(command, System.currentTimeMillis() - startMs, "INTERRUPTED", e.message)
                 Result.failure(e)
             }
         }
@@ -109,6 +129,7 @@ class RootClient(
 
     /** Writes [body] to `dir/name`, makes it and [dir] world-readable and executable, and runs it with `sh`. */
     fun runScript(dir: File, name: String, body: String): Result<String?> {
+        if (!mayRun(body)) return Result.failure(RootException("not on this device"))
         val file = File(dir, name)
         val written = runCatching {
             dir.mkdirs()
@@ -129,7 +150,7 @@ class RootClient(
         const val TIMEOUT_MS = 8_000L
         const val CHUNK = 200
 
-        val shared: RootClient by lazy { RootClient(if (Thor.isLite()) ProbedTransport(BinderTransport) else BinderTransport) }
+        val shared: RootClient by lazy { RootClient(if (Thor.profile.proveRoot) ProbedTransport(BinderTransport) else BinderTransport) }
 
         internal fun decode(bytes: ByteArray?): String? {
             val text = bytes?.toString(Charsets.UTF_8) ?: return null

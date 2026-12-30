@@ -3,7 +3,7 @@ package fi.voima.thor.panel.controls
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.UserManager
-import fi.voima.thor.panel.keyboard.TypingLayout
+import fi.voima.thor.panel.model.MinimizeTarget
 import fi.voima.thor.panel.model.TileOrder
 import fi.voima.thor.panel.theme.CustomThemeColors
 import fi.voima.thor.panel.theme.PanelFont
@@ -169,6 +169,11 @@ class PanelPrefs(
                 add(KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK)
                 add(KEY_SAVED_ENABLE_SYSTEM_KEY_FOCUS_LOCK)
             }
+            if (all[KEY_RECENTS_FOCUS_LOCK_OVERRIDE_ACTIVE] == true) {
+                add(KEY_RECENTS_FOCUS_LOCK_OVERRIDE_ACTIVE)
+                add(KEY_SAVED_RECENTS_FOCUS_LOCK)
+                add(KEY_SAVED_RECENTS_ENABLE_SYSTEM_KEY_FOCUS_LOCK)
+            }
             for (key in listOf(KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE, KEY_KEYGUARD_SAVED_IME_PIN_MODE)) {
                 if ((all[key] as? Int ?: -1) >= 0) add(key)
             }
@@ -177,11 +182,6 @@ class PanelPrefs(
     }
 
     // --- Typed accessors for Thor hardware / panel control state ---
-
-    /** Null follows the Android system languages. */
-    var typingLayout: TypingLayout?
-        get() = TypingLayout.fromId(getString(KEY_LAST_TYPING_LAYOUT))
-        set(value) = putString(KEY_LAST_TYPING_LAYOUT, value?.id)
 
     var dualBrightnessActive: Boolean
         get() = getBoolean(KEY_DUAL_BRIGHTNESS_ACTIVE, false)
@@ -195,6 +195,21 @@ class PanelPrefs(
         get() = getInt(KEY_DUAL_VOLUME_PERCENT, 50)
         set(value) = putInt(KEY_DUAL_VOLUME_PERCENT, value.coerceIn(0, 100))
 
+    /** The top screen's volume step from before its mute, or -1. Stored, so a restart of the app doesn't lose it. */
+    var mutedTopStep: Int
+        get() = getInt(KEY_MUTED_TOP_STEP, -1)
+        set(value) = putInt(KEY_MUTED_TOP_STEP, value)
+
+    /** The bottom screen's volume from before both screens were muted, or -1. Stored, so a restart of the app doesn't lose it. */
+    var mutedBottomVolume: Int
+        get() = getInt(KEY_MUTED_BOTTOM_VOLUME, -1)
+        set(value) = putInt(KEY_MUTED_BOTTOM_VOLUME, value)
+
+    /** The two screens went together before that mute. */
+    var mutedTogether: Boolean
+        get() = getBoolean(KEY_MUTED_TOGETHER, false)
+        set(value) = putBoolean(KEY_MUTED_TOGETHER, value)
+
     var savedDualScreenFocusLock: Int
         get() = getInt(KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK, 0)
         set(value) = putInt(KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK, value)
@@ -206,6 +221,34 @@ class PanelPrefs(
     var singleScreenFocusOverrideActive: Boolean
         get() = getBoolean(KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE, false)
         set(value) = putBoolean(KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE, value)
+
+    val recentsFocusLockOverrideActive: Boolean
+        get() = getBoolean(KEY_RECENTS_FOCUS_LOCK_OVERRIDE_ACTIVE, false)
+
+    val savedRecentsFocusLock: Int
+        get() = getInt(KEY_SAVED_RECENTS_FOCUS_LOCK, 0)
+
+    val savedRecentsEnableSystemKeyFocusLock: Int
+        get() = getInt(KEY_SAVED_RECENTS_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 0)
+
+    /** Stored before writing the temporary top focus lock so a crash or restart restores the player's lock. */
+    fun saveRecentsFocusLockOverride(mode: Int, keyFlag: Int) = mutateLocked(
+        KEY_RECENTS_FOCUS_LOCK_OVERRIDE_ACTIVE,
+        KEY_SAVED_RECENTS_FOCUS_LOCK,
+        KEY_SAVED_RECENTS_ENABLE_SYSTEM_KEY_FOCUS_LOCK,
+    ) {
+        it.putBoolean(KEY_RECENTS_FOCUS_LOCK_OVERRIDE_ACTIVE, true)
+            .putInt(KEY_SAVED_RECENTS_FOCUS_LOCK, mode)
+            .putInt(KEY_SAVED_RECENTS_ENABLE_SYSTEM_KEY_FOCUS_LOCK, keyFlag)
+    }
+
+    fun clearRecentsFocusLockOverride() = mutateLocked(KEY_RECENTS_FOCUS_LOCK_OVERRIDE_ACTIVE) {
+        it.putBoolean(KEY_RECENTS_FOCUS_LOCK_OVERRIDE_ACTIVE, false)
+    }
+
+    var savedWallpaperDim: Float
+        get() = getFloat(KEY_SAVED_WALLPAPER_DIM, -1f)
+        set(value) = putFloat(KEY_SAVED_WALLPAPER_DIM, value)
 
     var chargingSeparation9vOverrideActive: Boolean
         get() = getBoolean(KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE, false)
@@ -247,6 +290,10 @@ class PanelPrefs(
     var tempFahrenheit: Boolean
         get() = getBoolean(KEY_TEMP_FAHRENHEIT, false)
         set(value) = putBoolean(KEY_TEMP_FAHRENHEIT, value)
+
+    var minimizeTarget: MinimizeTarget
+        get() = MinimizeTarget.of(getString(KEY_MINIMIZE_TARGET))
+        set(value) = putString(KEY_MINIMIZE_TARGET, value.name)
 
     var screenshotTargetMode: Int
         get() = getInt(KEY_SCREENSHOT_TARGET_MODE, ScreenshotTarget.ASK.value)
@@ -446,6 +493,9 @@ class PanelPrefs(
             KEY_DUAL_BRIGHTNESS_ACTIVE,
             KEY_DUAL_VOLUME_ACTIVE,
             KEY_DUAL_VOLUME_PERCENT,
+            KEY_MUTED_TOP_STEP,
+            KEY_MUTED_BOTTOM_VOLUME,
+            KEY_MUTED_TOGETHER,
         )
 
         const val KEY_QUICK_TILE_ORDER = "quick_tile_order"
@@ -465,8 +515,9 @@ class PanelPrefs(
         const val KEY_SWAP_STAY_APPS = "swap_stay_apps"
         const val KEY_HOME_APP_TOP = "home_app_top"
         const val KEY_HOME_APP_BOTTOM = "home_app_bottom"
+        const val KEY_REPLACE_ANDROIDS_RECENTS = "replace_androids_recents"
         const val KEY_KEYBOARD_FOR_TEXT_FIELDS = "keyboard_for_text_fields"
-        const val KEY_LAST_TYPING_LAYOUT = "last_typing_layout"
+        const val KEY_KEYBOARD_LAYOUT = "keyboard_layout"
         const val KEY_SHOW_EDIT_BUTTON = "show_edit_button"
         const val KEY_SHOW_TASKS_BUTTON = "show_tasks_button"
         const val KEY_SHOW_NETWORK_SPEED = "show_network_speed"
@@ -477,6 +528,7 @@ class PanelPrefs(
         const val KEY_ACCURATE_GAME_FPS = "accurate_game_fps"
         const val KEY_CPU_FREQ_SCALING_MODE = "cpu_freq_scaling_mode"
         const val KEY_TEMP_FAHRENHEIT = "temp_fahrenheit"
+        const val KEY_MINIMIZE_TARGET = "minimize_target"
         const val KEY_SCREENSHOT_TARGET_MODE = "screenshot_target_mode"
         const val KEY_SCREENSHOT_COMBINE_BOTH = "screenshot_combine_both"
         const val KEY_APP_THEME_MODE = "app_theme_mode"
@@ -494,9 +546,16 @@ class PanelPrefs(
         const val KEY_DUAL_BRIGHTNESS_ACTIVE = "dual_brightness_active"
         const val KEY_DUAL_VOLUME_ACTIVE = "dual_volume_active"
         const val KEY_DUAL_VOLUME_PERCENT = "dual_volume_percent"
+        const val KEY_MUTED_TOP_STEP = "muted_top_step"
+        const val KEY_MUTED_BOTTOM_VOLUME = "muted_bottom_volume"
+        const val KEY_MUTED_TOGETHER = "muted_together"
         const val KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK = "saved_dual_screen_focus_lock"
         const val KEY_SAVED_ENABLE_SYSTEM_KEY_FOCUS_LOCK = "saved_enable_system_key_focus_lock"
         const val KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE = "single_screen_focus_override_active"
+        const val KEY_RECENTS_FOCUS_LOCK_OVERRIDE_ACTIVE = "recents_focus_lock_override_active"
+        const val KEY_SAVED_RECENTS_FOCUS_LOCK = "saved_recents_focus_lock"
+        const val KEY_SAVED_RECENTS_ENABLE_SYSTEM_KEY_FOCUS_LOCK = "saved_recents_enable_system_key_focus_lock"
+        const val KEY_SAVED_WALLPAPER_DIM = "saved_wallpaper_dim"
         const val KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE = "charging_separation_9v_override_active"
         const val KEY_SAVED_CHARGING_POWER_LIMIT = "saved_charging_power_limit"
         const val KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE = "saved_dual_screen_ime_pin_mode"

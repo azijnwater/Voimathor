@@ -202,36 +202,48 @@ class ScreenOffFanTest {
         assertEquals(ScreenOffGuard.BLIND_PERCENT, percent)
     }
 
-    @Test fun onTheChargerItNeverRunsSlowerThanAynsSmart() {
-        fun smart(c: Double) = if (c <= 65) 20 + (c - 25) * 25 / 40 else 45 + (c - 65) * 55 / 40
-        for (c in 50..105) {
-            val ours = ScreenOffGuard { 0L }.percent(null, cool.copy(cpuC = c, plugged = true))
-            assertTrue("$c: $ours", ours >= smart(c.toDouble()).toInt())
+    @Test fun onTheChargerSustainedHeatStillCoolsWhileBriefWakeSpikesStayQuiet() {
+        // Cool sleeping on the charger (up to 64 C single-core) never starts the fan.
+        val quiet = ScreenOffGuard { 0L }
+        repeat(5) {
+            assertEquals(0, quiet.percent(null, cool.copy(cpuC = 60, plugged = true)))
         }
+        // A single brief wake spike to 72 C does not blast the fan; cooling back down resets the streak.
+        assertEquals(0, quiet.percent(null, cool.copy(cpuC = 72, plugged = true)))
+        assertEquals(0, quiet.percent(null, cool.copy(cpuC = 45, plugged = true)))
+        assertEquals(0, quiet.percent(null, cool.copy(cpuC = 72, plugged = true)))
+        // Two consecutive warm checks (>= 65 C) do spin the fan to cool sustained charging heat.
+        assertTrue(quiet.percent(null, cool.copy(cpuC = 72, plugged = true)) >= 40)
+        // High chip heat (>= 80 C) cools immediately without waiting for a second check.
+        assertTrue(ScreenOffGuard { 0L }.percent(null, cool.copy(cpuC = 80, plugged = true)) >= 50)
     }
 
     @Test fun aChipStillWarmFromUseDoesNotStartTheFanOnTheCharger() {
         start(FanMode.QUIET)
-        readings = cool.copy(cpuC = 55, plugged = true)
+        readings = cool.copy(cpuC = 68, plugged = true)
         port.fans.clear()
         screen(false)
         assertTrue(port.fans.none { (it ?: 0) > 0 })
+        // First screen-off check sees 68 C once (streak 1); second consecutive check starts the fan.
         nextCheck()
-        assertTrue("still warm 20 s later: something runs", percent!! >= 39)
+        assertTrue(port.fans.none { (it ?: 0) > 0 })
+        nextCheck()
+        assertTrue("still warm across two checks: something runs", percent!! >= 34)
     }
 
     @Test fun aChipThatCoolsAtOnceDoesNotStopAndStartTheFanOnTheCharger() {
         start(FanMode.AUTO)
-        readings = cool.copy(cpuC = 50, plugged = true)
+        readings = cool.copy(cpuC = 65, plugged = true)
         screen(false)
         nextCheck()
-        assertEquals(36, percent)
+        nextCheck()
+        assertEquals(30, percent)
         port.fans.clear()
-        repeat(60) {
-            readings = readings.copy(cpuC = if (it % 4 == 3) 50 else 46)
+        repeat(20) {
+            readings = readings.copy(cpuC = if (it % 4 == 3) 65 else 46)
             nextCheck()
         }
-        assertTrue("never off in 20 minutes", port.fans.all { (it ?: 0) >= 10_000 })
+        assertTrue("never off while warmth keeps returning", port.fans.all { (it ?: 0) >= 10_000 })
 
         readings = readings.copy(cpuC = 46)
         loop.advance(ScreenOffGuard.HOLD_MS - 60_000)

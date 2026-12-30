@@ -60,6 +60,8 @@ class FanControlBinder(
     }
 
     private fun resolveProvider(): IBinder? {
+        // Nobody has measured what this service does to a Duo's fan, so it isn't asked anything.
+        if (Thor.isDuo()) return null
         val existing = cachedProvider
         if (existing != null && existing.isBinderAlive) return existing
         val manager = serviceLookup(SERVICE_SETTINGS_CONTROLLER) ?: return null
@@ -263,8 +265,8 @@ class OverviewProxyBinder(
 
 /**
  * Binder client for Thor's `com.ro.mapping.action.MAPPING_SERVICE` (`IServerApi`), which asks about each press and release
- * of the buttons it was given by name before anything else gets them. [onButton] answers whether to keep one. It offers Home and
- * the gamepad's buttons, but not L2, R2 and Back.
+ * of the buttons it was given by name before anything else gets them. [onButton] answers whether to keep one. It offers Home,
+ * Back and the gamepad's buttons, but not L2 and R2. A service that refuses the list with Back is asked for the rest.
  *
  * Since firmware 492 the service is `singleUser`, for which Android closes it to other apps. [fromRoot] then gets the running
  * one. It may wait for the root worker, so it is only called from [later].
@@ -293,7 +295,7 @@ class MappingServiceBinder(
     private var stopped = false
 
     private val binding = KeptBinding(
-        context, { Intent(ACTION_MAPPING_SERVICE).setPackage(FALLBACK_MAPPING_PACKAGE) },
+        context, { Intent(ACTION_MAPPING_SERVICE).setPackage(Thor.profile.mappingPackage) },
         onConnected = { register(it) },
         onLost = { onListening(emptySet()) },
     )
@@ -323,7 +325,8 @@ class MappingServiceBinder(
     private fun live(): IBinder? = (binding.binder ?: found)?.takeIf { it.isBinderAlive }
 
     @Synchronized private fun register(server: IBinder): Boolean =
-        registerListener(server, inputListener, names).also { onListening(if (it) names else emptySet()) }
+        listOf(names, names - INPUT_ID_BACK).distinct().firstOrNull { it.isNotEmpty() && registerListener(server, inputListener, it) }
+            .also { onListening(it.orEmpty()) } != null
 
     @Synchronized private fun askRoot(tries: Int, delayMs: Long = 0L) {
         val ask = fromRoot ?: return
@@ -377,13 +380,13 @@ class MappingServiceBinder(
 
     companion object {
         const val ACTION_MAPPING_SERVICE = "com.ro.mapping.action.MAPPING_SERVICE"
-        const val FALLBACK_MAPPING_PACKAGE = "com.odin.mapping"
-        val COMPONENT = ComponentName(FALLBACK_MAPPING_PACKAGE, "com.ro.mapping.service.ApiService")
+        val COMPONENT get() = ComponentName(Thor.profile.mappingPackage, "com.ro.mapping.service.ApiService")
         const val DESCRIPTOR_SERVER_API = "com.ro.mapping.sdk.IServerApi"
         const val DESCRIPTOR_INPUT_LISTENER = "com.ro.mapping.sdk.listener.OnInputEventListener"
         const val TX_REGISTER_LISTENER = 2
         const val TX_UNREGISTER_LISTENER = 3
         const val INPUT_ID_HOME = "HOME"
+        const val INPUT_ID_BACK = "BACK"
         private const val ROOT_TRIES = 6
         private const val ROOT_RETRY_MS = 5_000L
         private const val IDLE_S = 10L

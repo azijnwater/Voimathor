@@ -12,6 +12,7 @@ import fi.voima.thor.core.str
 import fi.voima.thor.dual.HomeApps
 import fi.voima.thor.dual.ShortcutActions
 import fi.voima.thor.ui.components.CheckChip
+import fi.voima.thor.ui.components.FocusFlowRow
 import fi.voima.thor.ui.components.Section
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.power.rememberInstalledApps
@@ -33,7 +34,7 @@ internal fun HomeAppPage(picked: String?, other: String?, display: Int, onPick: 
     val apps = rememberInstalledApps(launchers = true)
     Section("") {
         Txt(str(R.string.home_shortcuts_open_it), style = VoimaType.Muted)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FocusFlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             CheckChip(str(R.string.androids_own), name == null) { onPick(null) }
             if (name != null) CheckChip(name, true) { onPick(picked) }
         }

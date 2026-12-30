@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.ui
 
+import fi.voima.thor.core.Thor
+import fi.voima.thor.core.Feature
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -122,6 +124,7 @@ internal fun FpsRefreshCard(
     val frameTimesMs by remember(readings) { derivedStateOf { readings.value.frameTimesMs } }
     val palette = LocalPanelPalette.current
     val is120 = refreshRateHz >= 90
+    val canSwitch = remember { Thor.has(Feature.REFRESH_RATE) }
     val pillFill = if (is120) palette.fps120Fill else palette.fps60Fill
     val style = LocalPanelStyle.current
     val voima = style == PanelStyle.VOIMA
@@ -137,7 +140,7 @@ internal fun FpsRefreshCard(
             .clip(fpsCardShape)
             .background(cardColor)
             .panelCardBorder(palette, fpsCardShape)
-            .panelClick(onLongClick = onLongClick) { if (showRate) onClick() },
+            .then(if (canSwitch) Modifier.panelClick(onLongClick = onLongClick) { if (showRate) onClick() } else Modifier),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (roomy && showRate) {

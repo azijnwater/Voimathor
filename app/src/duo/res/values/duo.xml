@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duo_app_name">Voimathor Duo test</string>
+    <string name="duo_open_panel">Open bottom panel</string>
+    <string name="duo_close_panel">Close bottom panel</string>
+    <string name="duo_style_label">Panel style</string>
+    <string name="duo_style_voima">Voima</string>
+    <string name="duo_style_ayn">AYN</string>
+    <string name="duo_font_cycle">Font: %1$s</string>
+    <string name="duo_past_reports">Past reports (%1$d)</string>
+    <string name="duo_share_past">Share %1$s</string>
+    <string name="duo_guide_step1">Next (1/5): Open bottom panel</string>
+    <string name="duo_guide_step2">Next (2/5): Watch settings (60s)</string>
+    <string name="duo_guide_step3">Next (3/5): Start play log</string>
+    <string name="duo_guide_step4">Next (4/5): Check root service</string>
+    <string name="duo_guide_step5">Done (5/5): Share report</string>
+    <string name="duo_guide_all_set">All steps complete. Ready to share.</string>
+    <string name="duo_guide_missing">Still to do: %1$s</string>
+    <string name="duo_miss_panel">panel</string>
+    <string name="duo_miss_questions">Yes/No answers</string>
+    <string name="duo_miss_watch">settings watch</string>
+    <string name="duo_miss_log">play log</string>
+    <string name="duo_miss_root">root check</string>
+    <string name="duo_brightness_question">Did brightness change only the bottom screen?</string>
+    <string name="duo_game_running_question">Did a game on top keep running while touching the panel?</string>
+    <string name="duo_game_controller_question">Did the game keep the controller after touching the panel?</string>
+    <string name="duo_yes">Yes</string>
+    <string name="duo_no">No</string>
+    <string name="duo_watch_start">Watch settings (60s)</string>
+    <string name="duo_watch_stop">Stop watching, %1$s</string>
+    <string name="duo_watch_note">Switch Retroid\'s fan, power and layout modes while this runs.</string>
+    <string name="duo_start_log">Start play log</string>
+    <string name="duo_stop_log">Stop play log, %1$s</string>
+    <string name="duo_log_note">Logs clocks, temps and refresh rates while you play, up to 10 min.</string>
+    <string name="duo_log_tile">Play log</string>
+    <string name="duo_log_tile_stop">Stop log</string>
+    <string name="duo_root_check">Check root service</string>
+    <string name="duo_root_checking">Checking root service…</string>
+    <string name="duo_root_note">Looks up which buttons, screens, sound effects and system parts your Duo has. It changes nothing, and names of your own devices and apps are left out.</string>
+    <string name="duo_share">Share report</string>
+    <string name="duo_save">Save report as a file</string>
+    <string name="duo_reading">Reading the device…</string>
+    <string name="duo_no_second_screen">No second screen found</string>
+    <string name="duo_panel_refused">Android didn\'t open the panel</string>
+    <string name="duo_saved">Report saved</string>
+    <string name="duo_not_saved">Saving failed</string>
+
+    <!-- Read-only Duo status strip labels -->
+    <string name="duo_mode_fan">Fan</string>
+    <string name="duo_mode_power">Power</string>
+    <string name="duo_mode_charge">Charge</string>
+    <string name="duo_mode_layout">Layout</string>
+    <string name="duo_fan_off">Off</string>
+    <string name="duo_fan_quiet">Quiet</string>
+    <string name="duo_fan_smart">Smart</string>
+    <string name="duo_fan_sport">Sport</string>
+    <string name="duo_fan_custom">Custom</string>
+    <string name="duo_power_standard">Standard</string>
+    <string name="duo_power_perf">Performance</string>
+    <string name="duo_power_high">High</string>
+    <string name="duo_charge_direct">Direct</string>
+    <string name="duo_charge_limit">80% limit</string>
+    <string name="duo_charge_normal">Normal</string>
+    <string name="duo_layout_retro">Retro</string>
+    <string name="duo_layout_xbox">Xbox</string>
+</resources>

@@ -11,6 +11,7 @@ import fi.voima.thor.power.device.FakeThor
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.FrameGenSource
 import fi.voima.thor.power.device.Limits
+import fi.voima.thor.panel.host.PanelGameScope
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.engine.Desired
 import fi.voima.thor.power.engine.Tables
@@ -20,7 +21,6 @@ import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.GameSettings
 import fi.voima.thor.power.store.PowerStore
 import fi.voima.thor.power.store.Priority
-import fi.voima.thor.power.store.QuickMenuScope
 import fi.voima.thor.dual.HostPanelTiles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -287,7 +287,7 @@ class PowerCoreTest {
     @Test fun panelDelegateMapsBothWays() {
         val vendor = MutableStateFlow<Int?>(5)
         val panel = PanelDelegate(core, vendor, CoroutineScope(Dispatchers.Unconfined))
-        assertEquals(listOf(1, 3, 0, 2, 4), panel.performanceOptions.map { it.id })
+        assertEquals(listOf(1, 3, 0, 2), panel.performanceOptions.map { it.id })
         assertEquals(PanelIds.AUTO, panel.performanceMode.value)
         assertEquals(5, panel.fanMode.value)
         vendor.value = 1
@@ -302,7 +302,7 @@ class PowerCoreTest {
         panel.setPerformanceMode(9)
         assertEquals(PowerMode.AUTO, store.value.mode)
 
-        panel.setFanMode(0)
+        panel.setCustomFanSpeed(0, temporary = false)
         assertEquals(FanMode.OFF, store.value.fanMode)
         assertEquals(0, panel.fanMode.await { it == 0 })
         panel.setFanMode(4)
@@ -310,14 +310,31 @@ class PowerCoreTest {
         panel.setFanMode(8)
         assertEquals(FanMode.BALANCED, store.value.fanMode)
         assertEquals(
-            listOf("Auto", "Quiet", "Balanced", "Performance", "Your own speed", "Thor's own", "Off"),
-            panel.fanOptions.map { it.label },
+            listOf("Auto", "Quiet", "Balanced", "Performance", "Thor's own"),
+            panel.fanOptionsFlow.await { it.size == 5 }.map { it.label },
         )
+        // Hiding Thor's own removes it while another mode is active, but keeps it while in effect.
+        core.setShowThorsOwnFan(false)
+        assertEquals(
+            listOf("Auto", "Quiet", "Balanced", "Performance"),
+            panel.fanOptionsFlow.await { it.size == 4 }.map { it.label },
+        )
+        panel.setFanMode(FanMode.STOCK.value)
+        assertEquals(
+            listOf("Auto", "Quiet", "Balanced", "Performance", "Thor's own"),
+            panel.fanOptionsFlow.await { it.size == 5 }.map { it.label },
+        )
+        core.setShowThorsOwnFan(true)
         panel.setCustomFanSpeed(65, temporary = false)
         assertEquals(FanMode.CUSTOM, store.value.fanMode)
         assertTrue(store.value.fanSliderOn)
+        assertTrue(store.value.fanSliderUsed)
         assertEquals(65, panel.fanSpeed.await { it == 65 })
         assertEquals(6, panel.fanMode.await { it == 6 })
+        assertEquals(
+            listOf("Auto", "Quiet", "Balanced", "Performance", "Custom", "Thor's own"),
+            panel.fanOptionsFlow.await { it.size == 6 }.map { it.label },
+        )
         // Picking Custom on the panel runs the speed its slider shows, not the curve.
         panel.setFanMode(4)
         panel.setFanMode(6)
@@ -325,6 +342,15 @@ class PowerCoreTest {
         assertTrue(store.value.fanSliderOn)
         assertEquals(65, store.value.fanSlider)
 
+        assertEquals(
+            listOf("Auto", "Battery saver", "Balanced", "Max"),
+            panel.performanceOptionsFlow.await { it.size == 4 }.map { it.label },
+        )
+        core.setCustomGpu(500_000)
+        assertEquals(
+            listOf("Auto", "Battery saver", "Balanced", "Max", "Custom"),
+            panel.performanceOptionsFlow.await { it.size == 5 }.map { it.label },
+        )
         panel.install()
         assertTrue(fi.voima.thor.panel.host.PowerPanelContract.delegate === panel)
         panel.uninstall()
@@ -352,7 +378,6 @@ class PowerCoreTest {
     }
 
     private fun owner() {
-        store.setQuickMenuScope(QuickMenuScope.THIS_GAME)
         store.setPerGame(true)
         store.setMode(PowerMode.BALANCED)
         store.setFrameShare(FrameShare.MATCH)
@@ -378,9 +403,9 @@ class PowerCoreTest {
         assertEquals(PanelIds.BALANCED, panel.performanceMode.await { it == PanelIds.BALANCED })
     }
 
-    @Test fun panelChangesInThisGameScopeLandInTheGamesEntry() {
+    @Test fun panelChangesDuringAGameLandInTheGamesEntryWhenPerGameIsOn() {
         owner()
-        store.setPerGame(false)
+        store.setPerGame(true)
         env.grants = Grants(usageAccess = true)
         game.value = "com.g"
         val panel = PanelDelegate(core, MutableStateFlow(null), CoroutineScope(Dispatchers.Unconfined))
@@ -404,43 +429,105 @@ class PowerCoreTest {
         assertEquals(FrameShare.MATCH, store.value.frameShare)
     }
 
-    @Test fun panelChangesInAllGamesScopeLandInTheGlobals() {
-        owner()
-        store.setQuickMenuScope(QuickMenuScope.ALL_GAMES)
-        game.value = "com.g"
-        val panel = PanelDelegate(core, MutableStateFlow(null), CoroutineScope(Dispatchers.Unconfined))
-        core.state.await { it.game == "com.g" }
-        assertEquals(PanelIds.BALANCED, panel.performanceMode.value)
-        panel.setPerformanceMode(PanelIds.MAX)
-        assertEquals(PowerMode.MAX, store.value.mode)
-        assertEquals(GameMode.Of(PowerMode.AUTO), store.value.games.getValue("com.g").mode)
-        assertEquals(PanelIds.MAX, panel.performanceMode.await { it == PanelIds.MAX })
-    }
-
-    @Test fun panelNoteSaysWhereAPickGoesAndTheModeIsTheOneInEffect() {
+    @Test fun panelChangesDuringAGameWithPerGameOffChangeGlobalsAndStayOff() {
         owner()
         store.setPerGame(false)
+        store.setFanMode(FanMode.QUIET)
         env.grants = Grants(usageAccess = true)
+        val savedBefore = store.value.games.getValue("com.g")
         game.value = "com.g"
-        core.state.await { it.game == "com.g" }
         val panel = PanelDelegate(core, MutableStateFlow(null), CoroutineScope(Dispatchers.Unconfined))
-        assertEquals("This game", panel.performanceScopeNote.await { it != null })
+        core.state.await { it.game == "com.g" }
+
+        assertNull("no This game note when per-game is off", panel.gameScope.value)
         assertEquals(PanelIds.BALANCED, panel.performanceMode.value)
-        HostPanelTiles.fpsTile(core.state.value).let { assertEquals(FrameShare.MATCH to false, it.share to it.auto) }
+        assertEquals(FanMode.QUIET.value, panel.fanMode.value)
 
         panel.setPerformanceMode(PanelIds.MAX)
-        assertEquals(PanelIds.MAX, panel.performanceMode.await { it == PanelIds.MAX })
-        assertEquals("This game", panel.performanceScopeNote.value)
+        assertFalse(store.value.perGame)
+        assertEquals(PowerMode.MAX, store.value.mode)
+        assertEquals(savedBefore, store.value.games.getValue("com.g"))
 
-        store.setPerGame(false)
-        store.setQuickMenuScope(QuickMenuScope.ALL_GAMES)
-        assertEquals("All games", panel.performanceScopeNote.await { it == "All games" })
-        panel.setPerformanceMode(PanelIds.SAVER)
-        assertEquals(PanelIds.SAVER, panel.performanceMode.await { it == PanelIds.SAVER })
-        assertEquals("All games", panel.performanceScopeNote.value)
+        panel.setFanMode(FanMode.PERFORMANCE.value)
+        assertFalse(store.value.perGame)
+        assertEquals(FanMode.PERFORMANCE, store.value.fanMode)
+        assertEquals(savedBefore, store.value.games.getValue("com.g"))
+
+        panel.setCustomFanSpeed(45, temporary = false)
+        assertFalse(store.value.perGame)
+        assertEquals(FanMode.CUSTOM, store.value.fanMode)
+        assertEquals(45, store.value.fanSlider)
+        assertEquals(savedBefore, store.value.games.getValue("com.g"))
+
+        val fps = HostPanelTiles.fpsTile(core.state.value)
+        assertNull("no Use global row when per-game is off", fps.general)
+        fi.voima.thor.power.overlay.QuickMenu.shareWrites(store.value, "com.g", FrameShare.HALF)
+            .forEach(fi.voima.thor.power.overlay.PowerOverlays.writesTo(core)::apply)
+        assertFalse(store.value.perGame)
+        assertEquals(FrameShare.HALF, store.value.frameShare)
+        assertEquals(savedBefore, store.value.games.getValue("com.g"))
     }
 
-    @Test fun panelWithNoGameInFrontWritesTheGlobalsInThisGameScope() {
+    @Test fun panelAlwaysShowsUseGlobalInAGameWhenPerGameIsOn() {
+        owner()
+        store.setFanMode(FanMode.QUIET)
+        val panel = PanelDelegate(core, MutableStateFlow(null), CoroutineScope(Dispatchers.Unconfined))
+        assertNull("no game, no note", panel.gameScope.value)
+        game.value = "com.other"
+        val plain = panel.gameScope.await { it != null }!!
+        assertEquals("Use global (Balanced)", plain.generalMode?.label)
+        assertEquals("Use global (Quiet)", plain.generalFan?.label)
+        assertTrue(plain.modeUsesGlobal)
+        assertTrue(plain.fanUsesGlobal)
+        val fpsPlain = HostPanelTiles.fpsTile(core.state.value)
+        assertEquals(120, fpsPlain.general)
+        assertTrue(fpsPlain.usesGlobal)
+
+        panel.setPerformanceMode(PanelIds.MAX)
+        val picked = panel.gameScope.await { it != null && !it.modeUsesGlobal }!!
+        assertEquals("Use global (Balanced)", picked.generalMode?.label)
+        assertTrue(picked.fanUsesGlobal)
+        panel.setPerformanceMode(PanelGameScope.GENERAL)
+        assertEquals(PanelIds.BALANCED, panel.performanceMode.await { it == PanelIds.BALANCED })
+        assertTrue(panel.gameScope.await { it?.modeUsesGlobal == true }!!.modeUsesGlobal)
+        assertFalse("nothing left of its own, so no entry", "com.other" in store.value.games)
+        assertEquals(PowerMode.BALANCED, store.value.mode)
+    }
+
+    @Test fun theFanOnThePanelIsTheGamesOwnAndLeavingBringsTheGeneralOneBack() {
+        owner()
+        store.setFanMode(FanMode.QUIET)
+        store.saveGame(store.value.games.getValue("com.g").copy(fan = FanMode.AUTO))
+        val panel = PanelDelegate(core, MutableStateFlow(null), CoroutineScope(Dispatchers.Unconfined))
+        assertEquals(FanMode.QUIET.value, panel.fanMode.value)
+        game.value = "com.g"
+        assertEquals(FanMode.AUTO.value, panel.fanMode.await { it == FanMode.AUTO.value })
+        assertEquals("Use global (Quiet)", panel.gameScope.await { it?.generalFan != null }!!.generalFan!!.label)
+
+        panel.setFanMode(FanMode.PERFORMANCE.value)
+        assertEquals(FanMode.PERFORMANCE.value, panel.fanMode.await { it == FanMode.PERFORMANCE.value })
+        assertEquals(FanMode.PERFORMANCE, store.value.games.getValue("com.g").fan)
+        assertEquals("never from inside a game", FanMode.QUIET, store.value.fanMode)
+
+        // The slider: a drag's steps count at once and only the last one is saved.
+        panel.setCustomFanSpeed(40, temporary = true)
+        panel.setCustomFanSpeed(45, temporary = false)
+        assertEquals(45, panel.fanSpeed.await { it == 45 })
+        assertFalse(panel.fanCurveActive.value)
+        assertEquals(45 to 50, store.value.games.getValue("com.g").fanSpeed to store.value.fanSlider)
+
+        game.value = null
+        assertEquals(FanMode.QUIET.value, panel.fanMode.await { it == FanMode.QUIET.value })
+        assertEquals(50, panel.fanSpeed.await { it == 50 })
+        game.value = "com.g"
+        assertEquals("back the next time", 45, panel.fanSpeed.await { it == 45 })
+        panel.setFanMode(PanelGameScope.GENERAL)
+        assertEquals(FanMode.QUIET.value, panel.fanMode.await { it == FanMode.QUIET.value })
+        assertNull(store.value.games.getValue("com.g").fanSpeed)
+        assertEquals("the rest of the game's own stays", Priority.SMOOTH, store.value.games.getValue("com.g").priority)
+    }
+
+    @Test fun panelWithNoGameInFrontWritesTheGlobals() {
         owner()
         val panel = PanelDelegate(core, MutableStateFlow(null), CoroutineScope(Dispatchers.Unconfined))
         panel.setPerformanceMode(PanelIds.SAVER)
