@@ -46,19 +46,22 @@ object Thor {
 
     /** This device, or null when it isn't the Thor this build is for. */
     // The device name alone is shared with other ROMs. Require LineageOS too.
-    internal fun isLineageDevice(model: String?, soc: String?, device: String?, lineage: String?) =
-        model == "Thor" && soc == ThorModel.THOR.soc && device == "odin2thor" && !lineage.isNullOrBlank()
+    internal fun isLineageDevice(model: String?, soc: String?, device: String?, flavor: String?) =
+        model == "Thor" && soc == ThorModel.THOR.soc && device == "odin2thor" &&
+            flavor?.substringBefore("-") == "lineage_odin2thor"
 
     val isLineageThor: Boolean by lazy {
         if (Build.MODEL != "Thor" || Build.SOC_MODEL != ThorModel.THOR.soc || Build.DEVICE != "odin2thor") {
             false
         } else {
-            val lineage = runCatching {
-                val process = ProcessBuilder("/system/bin/getprop", "ro.lineage.version").start()
+            // LineageOS restricts ro.lineage.version to privileged processes.
+            // The build flavor is readable by ordinary apps.
+            val flavor = runCatching {
+                val process = ProcessBuilder("/system/bin/getprop", "ro.build.flavor").start()
                 val value = process.inputStream.bufferedReader().use { it.readText().trim() }
                 if (process.waitFor() == 0) value else null
             }.getOrNull()
-            isLineageDevice(Build.MODEL, Build.SOC_MODEL, Build.DEVICE, lineage)
+            isLineageDevice(Build.MODEL, Build.SOC_MODEL, Build.DEVICE, flavor)
         }
     }
 
@@ -85,7 +88,7 @@ object Thor {
     fun soc(): String = (model() ?: ThorModel.THOR).soc
 
     const val TOP_DISPLAY = 0
-    /** On a Thor "Screen-2", 1080x1240 portrait-native, used as 1240x1080 landscape. The Lite's logs show the same id. */
+    /** On a Thor "Screen-2", 1080x1240 portrait-native, used as 1240x1080 landscape. The Lite's logs say the same id. */
     val BOTTOM_DISPLAY: Int get() = profile.bottomDisplay
 
     val STOCK_ASSISTANT: String get() = profile.stockAssistant
