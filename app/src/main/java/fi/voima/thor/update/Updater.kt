@@ -52,7 +52,7 @@ import java.io.File
 class Updater internal constructor(
     private val app: Context,
     private val github: ReleaseSource = GitHubReleases(BuildConfig.UPDATE_API, BuildConfig.UPDATE_REPO, "Voimathor/${BuildConfig.VERSION_NAME}"),
-    enabled: Boolean = false, // This fork must never install upstream APKs.
+    enabled: Boolean = !BuildConfig.DEBUG && !fi.voima.thor.core.Thor.isLineageThor,
     private val device: UpdaterDevice = AndroidUpdaterDevice(app),
     val installed: Version = Version.parse(BuildConfig.VERSION_NAME) ?: Version(0, 0, 0),
     private val now: () -> Long = System::currentTimeMillis,

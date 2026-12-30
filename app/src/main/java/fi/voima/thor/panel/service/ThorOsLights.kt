@@ -22,7 +22,6 @@ internal class ThorOsLights(private val scope: CoroutineScope) : LightsPanelDele
     override val state = live
     override val messages = emptyFlow<String>()
     private val mutex = Mutex()
-    private var poll: Job? = null
 
     private fun call(args: String): List<Int>? {
         val out = RootClient.shared.exec("service call $service $args").getOrNull() ?: return null
@@ -55,16 +54,9 @@ internal class ThorOsLights(private val scope: CoroutineScope) : LightsPanelDele
 
     fun start() {
         LightsPanelContract.install(this)
-        poll = scope.launch(Dispatchers.IO) {
-            while (isActive) {
-                mutex.withLock { read() }
-                delay(15000)
-            }
-        }
     }
 
     fun stop() {
-        poll?.cancel()
         LightsPanelContract.uninstall(this)
     }
 

@@ -74,7 +74,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = if (duo) "fi.voima.duo" else "org.thoros.voimathor"
+        applicationId = if (duo) "fi.voima.duo" else "fi.voima.thor"
         // Thor-only: Android 13 (API 33).
         minSdk = 33
         targetSdk = 35
@@ -107,6 +107,10 @@ android {
 
     buildTypes {
         debug {
+            // Optional parallel installation for local ThorOS testing only.
+            if (!duo && providers.gradleProperty("thor.testPackage").orNull == "true") {
+                applicationIdSuffix = ".thorostest"
+            }
             signingConfigs.findByName("voimathor")?.let { signingConfig = it }
         }
         release {
@@ -239,6 +243,7 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.androidx.datastore.preferences)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
@@ -247,4 +252,5 @@ dependencies {
     testImplementation(libs.androidx.datastore.preferences)
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.ui.test.junit4)
+    debugImplementation(libs.androidx.ui.test.manifest)
 }

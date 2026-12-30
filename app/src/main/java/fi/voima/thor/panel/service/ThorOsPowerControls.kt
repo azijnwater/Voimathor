@@ -9,9 +9,6 @@ import fi.voima.thor.panel.host.PowerPanelContract
 import fi.voima.thor.panel.host.PowerPanelDelegate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -31,7 +28,7 @@ internal class ThorOsPowerControls(private val scope: CoroutineScope, private va
     override val fanSpeed = _speed.asStateFlow()
     private val lock = Mutex()
     private val speedVersion = AtomicLong()
-    private var polling: Job? = null
+    // Refresh on panel open and after writes. Avoid repeated su prompts in the background.
 
     // IDs used by the panel's fixed speed dialog are mapped to the HAL's FanMode values.
     override val fanOptions: List<PerformanceOption> get() = listOf(
@@ -39,6 +36,7 @@ internal class ThorOsPowerControls(private val scope: CoroutineScope, private va
         PerformanceOption(1, str(R.string.quiet_mode)),
         PerformanceOption(4, str(R.string.balanced)),
         PerformanceOption(5, str(R.string.performance)),
+        PerformanceOption(8, str(R.string.smooth_balanced)),
         PerformanceOption(6, str(R.string.custom)),
     )
     override val performanceOptions: List<PerformanceOption> get() = listOf(
@@ -63,23 +61,20 @@ internal class ThorOsPowerControls(private val scope: CoroutineScope, private va
     private fun refresh() {
         read(performance, 1)?.takeIf { it in 0..2 }?.let { _mode.value = it }
         read(fan, 1)?.let {
-            _fan.value = when (it) { 0 -> 7; 1 -> 1; 2 -> 4; 3 -> 5; 4, 5 -> 6; else -> -1 }
+            _fan.value = when (it) { 0 -> 7; 1 -> 1; 2 -> 4; 3 -> 5; 4 -> 8; 5 -> 6; else -> -1 }
         }
         read(fan, 5)?.takeIf { it in 0..100 }?.let { _speed.value = it }
     }
 
     fun start() {
         PowerPanelContract.install(this)
-        polling = scope.launch(Dispatchers.IO) {
-            while (isActive) {
-                lock.withLock { refresh() }
-                delay(10000)
-            }
-        }
+    }
+
+    fun refreshPanel() {
+        scope.launch(Dispatchers.IO) { lock.withLock { refresh() } }
     }
 
     fun stop() {
-        polling?.cancel()
         PowerPanelContract.uninstall(this)
     }
 
@@ -101,6 +96,21 @@ internal class ThorOsPowerControls(private val scope: CoroutineScope, private va
     }
 
     override fun setFanMode(mode: Int) {
+        if (mode == 8) {
+            update {
+                // Points stay at or above the measured balanced curve. The HAL owns
+                // temperature control and any firmware thermal overrides.
+                val points = listOf(45 to 25, 50 to 30, 54 to 35, 58 to 43,
+                    66 to 62, 72 to 78, 75 to 87, 82 to 100)
+                val args = points.joinToString(" ") { (temp, duty) ->
+                    "i32 1 i32 12 i32 $temp i32 $duty"
+                }
+                val result = RootClient.shared.exec("service call $fan 4 i32 ${points.size} $args").getOrNull()
+                result?.contains(Regex("Parcel\\(\\s*00000000(?:\\s|\\))")) == true &&
+                    call(fan, 2, 4) != null && read(fan, 1) == 4
+            }
+            return
+        }
         val hal = when (mode) { 7 -> 0; 1 -> 1; 4 -> 2; 5 -> 3; 6 -> 5; else -> return }
         update { call(fan, 2, hal) != null && read(fan, 1) == hal }
     }

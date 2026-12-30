@@ -68,7 +68,7 @@ private fun awaitHangUp(sock: LocalSocket) {
 
 /**
  * Client for the native C++ PIE daemon (`libvoima_panel_daemon.so`) over Linux abstract
- * `AF_UNIX` socket `\0thor_os_voima_helper_v1`.
+ * `AF_UNIX` socket named by [DaemonProtocol.SOCKET_NAME].
  *
  * - Keeps one persistent control socket (3 s timeout) for registration, fast RPCs, and EOF death
  *   detection.
@@ -529,7 +529,7 @@ class PanelDaemonClient internal constructor(
                 append("#!/system/bin/sh\n")
                 append("nohup ")
                 append(RootClient.quote(binary.absolutePath))
-                if (Thor.isLineageThor) append(" --leave-stock-alone")
+                if (Thor.isLineageThor) append(" --leave-stock-alone --thor-os-socket")
                 append(" --app-pkg=").append(RootClient.quote(context.packageName))
                 append(" --app-uid=").append(Process.myUid())
                 append(" --stock-pkg=").append(RootClient.quote(Thor.STOCK_ASSISTANT))

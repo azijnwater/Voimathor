@@ -45,9 +45,22 @@ object Thor {
     }
 
     /** This device, or null when it isn't the Thor this build is for. */
-    // ThorOS reports "Thor" and assigns the secondary screen display ID 1.
-    val isLineageThor: Boolean
-        get() = Build.MODEL == "Thor" && Build.SOC_MODEL == ThorModel.THOR.soc && Build.DEVICE == "odin2thor"
+    // The device name alone is shared with other ROMs. Require LineageOS too.
+    internal fun isLineageDevice(model: String?, soc: String?, device: String?, lineage: String?) =
+        model == "Thor" && soc == ThorModel.THOR.soc && device == "odin2thor" && !lineage.isNullOrBlank()
+
+    val isLineageThor: Boolean by lazy {
+        if (Build.MODEL != "Thor" || Build.SOC_MODEL != ThorModel.THOR.soc || Build.DEVICE != "odin2thor") {
+            false
+        } else {
+            val lineage = runCatching {
+                val process = ProcessBuilder("/system/bin/getprop", "ro.lineage.version").start()
+                val value = process.inputStream.bufferedReader().use { it.readText().trim() }
+                if (process.waitFor() == 0) value else null
+            }.getOrNull()
+            isLineageDevice(Build.MODEL, Build.SOC_MODEL, Build.DEVICE, lineage)
+        }
+    }
 
     fun model(): ThorModel? = (if (isLineageThor) ThorModel.THOR else modelOf(Build.MODEL, Build.SOC_MODEL))
         .takeIf { it == builtFor }

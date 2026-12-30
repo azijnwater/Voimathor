@@ -1,9 +1,3 @@
-# Voimathor ThorOS
-
-Experimental adaptation of [Voimathor](https://github.com/azijnwater/Voimathor) for the ThorOS LineageOS fork that reports model `Thor`, SoC `QCS8550` and bottom display ID 1. **Root access is required**, for example through Magisk.
-
-See [THOROS.md](THOROS.md) for changes and limitations. Upstream documentation follows.
-
 <div align="center">
 
 <h1>

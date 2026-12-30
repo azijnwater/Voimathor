@@ -24,6 +24,7 @@ internal class ThorOsButtonWatcher(private val onPress: () -> Unit) {
     fun start(scope: CoroutineScope) {
         if (job != null) return
         job = scope.launch(Dispatchers.IO) {
+            var failures = 0
             while (isActive) {
                 try {
                     // Input event numbers can change after reboot. Match the kernel device name.
@@ -42,6 +43,7 @@ internal class ThorOsButtonWatcher(private val onPress: () -> Unit) {
                     var held = false
                     child.inputStream.use { input ->
                         InputRecord.readAll(input, keysOnly = true) { record ->
+                            failures = 0
                             if (record.isKey && record.code == InputDeviceList.KEY_F24) {
                                 when (record.value) {
                                     0 -> held = false
@@ -54,14 +56,22 @@ internal class ThorOsButtonWatcher(private val onPress: () -> Unit) {
                             }
                         }
                     }
+                    val exit = child.waitFor()
                     child.destroy()
+                    if (exit != 0) failures++
                 } catch (e: Exception) {
                     if (isActive) Log.w(TAG, "Button reader failed", e)
+                    failures++
                 } finally {
                     process?.destroy()
                     process = null
                 }
-                if (isActive) delay(3000)
+                // A denied su must not generate a new prompt every few seconds.
+                if (failures >= 3) {
+                    Log.w(TAG, "Button reader stopped after repeated root failures")
+                    break
+                }
+                if (isActive) delay(if (failures > 0) 30_000 else 3000)
             }
         }
     }
