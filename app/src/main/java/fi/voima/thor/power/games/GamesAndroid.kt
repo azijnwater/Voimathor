@@ -139,10 +139,19 @@ class AndroidAppFacts(context: Context) : AppFacts {
     }
 }
 
-/** `cmd activity stack list` through [shell] (a root shell that replies with the first line), parsed by [TopScreen]. */
-class ShellTopScreen(private val shell: (String) -> Result<String?>) : TopScreenReader {
-    override fun top(): Result<String?> = shell(COMMAND).mapCatching { out ->
-        TopScreen.topAppOnDisplay(checkNotNull(out) { "no stack listing" }.split('|'), Thor.TOP_DISPLAY, emptySet())
+/**
+ * `cmd activity stack list` through [shell] (a root shell that replies with the first line), parsed by [TopScreen]. What is on one of the
+ * [external] displays comes first, unless it is [neutral], such as a launcher's own second screen. A mirrored screen has no apps of its own.
+ */
+class ShellTopScreen(
+    private val shell: (String) -> Result<String?>,
+    private val external: () -> List<Int> = { emptyList() },
+    private val neutral: (String) -> Boolean = { false },
+) : TopScreenReader {
+    override fun top(): Result<TopApp?> = shell(COMMAND).mapCatching { out ->
+        val lines = checkNotNull(out) { "no stack listing" }.split('|')
+        fun on(display: Int) = TopScreen.topAppOnDisplay(lines, display, emptySet())?.let { TopApp(it, display) }
+        external().firstNotNullOfOrNull { d -> on(d)?.takeUnless { neutral(it.pkg) } } ?: on(Thor.TOP_DISPLAY)
     }
 
     companion object {

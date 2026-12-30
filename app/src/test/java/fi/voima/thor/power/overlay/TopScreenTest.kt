@@ -25,7 +25,7 @@ class TopScreenTest {
     }
 
     @Test fun readingTheSizeRegistersNothingWithTheSystem() {
-        repeat(60) { assertEquals(IntSize(1920, 1080), PowerOverlays.topScreen(app)) }
+        repeat(60) { assertEquals(IntSize(1920, 1080), PowerOverlays.screenSize(app, 0)) }
         assertEquals(0, contexts)
 
         ComposeWindowHost.windowContext(app)
@@ -33,8 +33,8 @@ class TopScreenTest {
     }
 
     @Test fun aTurnedScreenIsReadAsItIsNow() {
-        assertEquals(IntSize(1920, 1080), PowerOverlays.topScreen(app))
+        assertEquals(IntSize(1920, 1080), PowerOverlays.screenSize(app, 0))
         RuntimeEnvironment.setQualifiers("w540dp-h960dp-port-xhdpi")
-        assertEquals(IntSize(1080, 1920), PowerOverlays.topScreen(app))
+        assertEquals(IntSize(1080, 1920), PowerOverlays.screenSize(app, 0))
     }
 }

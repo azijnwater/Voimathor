@@ -42,10 +42,11 @@ class PrefsMemoryStorage(private val prefs: SharedPreferences) : MemoryStorage {
 
 /**
  * What Auto remembers: per game key and target fps, the slowest GPU level that held the target for 60 ticks.
- * Keeps the [limit] most recently used keys.
+ * Also the games that Android's frame cap halves ([CapCheck]). Keeps the [limit] most recently used keys of both.
  */
 class AutoMemory(private val storage: MemoryStorage, private val limit: Int = LIMIT) {
     private var otherDropped = false
+    private val halved = LinkedHashSet<String>()
     private val entries: LinkedHashMap<String, MutableMap<Int, Int>> = load()
 
     /**
@@ -85,10 +86,21 @@ class AutoMemory(private val storage: MemoryStorage, private val limit: Int = LI
         save()
     }
 
+    /** The frame cap at [fps] holds this game at half its speed. */
+    @Synchronized fun capHalves(key: String, fps: Int): Boolean = "$key@$fps" in halved
+
+    @Synchronized fun setCapHalves(key: String, fps: Int, halves: Boolean) {
+        val changed = if (halves) halved.add("$key@$fps") else halved.remove("$key@$fps")
+        if (!changed) return
+        while (halved.size > limit) halved.remove(halved.first())
+        save()
+    }
+
     @Synchronized fun keys(): List<String> = entries.keys.toList()
 
     @Synchronized fun clear() {
         entries.clear()
+        halved.clear()
         storage.clear()
     }
 
@@ -99,13 +111,14 @@ class AutoMemory(private val storage: MemoryStorage, private val limit: Int = LI
             order.put(key)
             root.put(key, JSONObject().apply { levels.forEach { (fps, level) -> put(fps.toString(), level) } })
         }
-        storage.save(JSONObject().put(ORDER, order).put(LEVELS, root).apply { if (otherDropped) put(OTHER_DROPPED, true) }.toString())
+        storage.save(JSONObject().put(ORDER, order).put(LEVELS, root).put(HALVED, JSONArray(halved)).apply { if (otherDropped) put(OTHER_DROPPED, true) }.toString())
     }
 
     private fun load(): LinkedHashMap<String, MutableMap<Int, Int>> {
         val out = LinkedHashMap<String, MutableMap<Int, Int>>()
         val json = storage.load()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return out
         otherDropped = json.optBoolean(OTHER_DROPPED)
+        json.optJSONArray(HALVED)?.let { for (i in 0 until it.length()) halved += it.optString(i) }
         val order = json.optJSONArray(ORDER) ?: return out
         val levels = json.optJSONObject(LEVELS) ?: return out
         for (i in 0 until order.length()) {
@@ -122,6 +135,7 @@ class AutoMemory(private val storage: MemoryStorage, private val limit: Int = LI
         const val LIMIT = 100
         private const val ORDER = "order"
         private const val LEVELS = "levels"
+        private const val HALVED = "capHalves"
         private const val OTHER_DROPPED = "otherDropped"
     }
 }

@@ -82,6 +82,12 @@ class RecentTasksTest {
         assertEquals(emptyList<String>(), phone.calls)
     }
 
+    @Test fun anAppWithAKeyboardIsListedWhenItOpensByItself() {
+        val out = RecentTasks.leftOut(homes = setOf("home"), keyboards = setOf("keyboard", "launcher.with.keyboard"), launchable = setOf("home", "launcher.with.keyboard", "game"))
+        assertEquals(setOf("home", "keyboard"), out)
+        assertEquals("without a home app nothing is known", emptySet<String>(), RecentTasks.leftOut(emptySet(), setOf("keyboard"), setOf("game")))
+    }
+
     /** It is a keyboard as well. Closing it takes the app itself: Android can end the process, and the panel is in it. */
     @Test fun voimathorIsAnAppThatRootNeverCloses() {
         val phone = Phone(app(1), app(2, visible = true, name = "fi.voima.thor")).apply { keepOut = setOf("home", "fi.voima.thor") }

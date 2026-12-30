@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -201,6 +202,7 @@ fun SystemScreen(
     }
     Section(if (Thor.isDuo()) str(R.string.this_device) else str(R.string.this_thor)) {
         if (Thor.has(Feature.SOUND)) BetterSpeakers(app.betterSpeakers, speakers, equalizer = { SpeakerEqualizer(settings) }) { on -> settings.update { it.copy(betterSpeakers = on) } }
+        LinkVolumeRow(remember { PanelRuntime.get(ctx) })
         Open(SystemPage.ACCESS, value = status.takeIf { it.isNotEmpty() }?.let(::accessSummary))
         Open(SystemPage.HEALTH, str(R.string.battery_storage_charging_displays_and))
         if (advanced) Open(SystemPage.DIAGNOSTICS, str(R.string.reports_and_the_bottom_screen_panels))
@@ -237,6 +239,13 @@ internal fun UltraBlackRow(runtime: PanelRuntime) {
         onPauseOrDispose {}
     }
     ToggleRow(str(R.string.ultra_black), thor.ultraBlack, icon = Icons.Rounded.Contrast) { runtime.pressTile(PanelTile.ULTRA_BLACK) }
+}
+
+@Composable
+private fun LinkVolumeRow(runtime: PanelRuntime) {
+    val revision by runtime.prefs.revision.collectAsStateWithLifecycle()
+    val linked = remember(revision) { runtime.linkVolume }
+    ToggleRow(str(R.string.same_volume_on_both_screens), linked, icon = Icons.Rounded.Link, modifier = Modifier.changeTarget("link-volume")) { on -> runtime.linkVolume = on }
 }
 
 @Composable

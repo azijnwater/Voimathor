@@ -57,6 +57,7 @@ class WireTest {
             ),
             Request.Heard(setOf(102, 314)),
             Request.Heard(emptySet()),
+            Request.Heard(setOf(304), swapped = true),
             Request.Holds(listOf(HoldCombo(1, setOf(314, 315), 600), HoldCombo(7, setOf(318), 2_000))),
             Request.Holds(listOf(HoldCombo(2, setOf(102), 300, ButtonPress.TWICE), HoldCombo(3, setOf(317), 0, ButtonPress.CLICK))),
             Request.Holds(emptyList()),
@@ -400,6 +401,82 @@ class FrameReaderTest {
         calls.clear()
         reader.read(pkg, 60, 120, probe = true)
         assertTrue(fi.voima.thor.power.device.Timeline.ARGS in calls)
+    }
+}
+
+/** A paired controller next to the Thor's own gamepad, whose buttons AYN's service tells the app about. */
+class PairedControllerTest {
+    private val device = FakeDevice().apply {
+        fs.files[InputDeviceList.PATH] = """
+            I: Bus=0003 Vendor=2020 Product=0112 Version=0001
+            N: Name="Xbox Wireless Controller"
+            H: Handlers=event5 js0
+            B: KEY=7fff000000000000 0 0 0 0
+
+            I: Bus=0005 Vendor=045e Product=0b13 Version=0001
+            N: Name="Xbox Wireless Controller"
+            H: Handlers=event9 js1
+            B: KEY=7fff000000000000 0 0 0 0
+        """.trimIndent()
+    }
+    private val nodes = mapOf("/dev/input/event5" to PipedOutputStream(), "/dev/input/event9" to PipedOutputStream())
+    private val streams = nodes.mapValues { PipedInputStream(it.value, 4096) }
+    private val own = nodes.getValue("/dev/input/event5")
+    private val paired = nodes.getValue("/dev/input/event9")
+    private val clock = FakeClock()
+    private val helper = Helper(device, { null }, clock.now, quietLights(), openInput = { streams.getValue(it) }, gpuProbe = NoopGpuProbe)
+    private val toHelper = PipedOutputStream()
+    private val fromHelper = PipedInputStream(65536)
+    private val replies = fromHelper.bufferedReader()
+
+    private fun ask(r: Request) {
+        toHelper.write((r.encode() + "\n").toByteArray())
+        toHelper.flush()
+        assertEquals(Wire.ok(), replies.readLine())
+    }
+
+    private fun serve(test: () -> Unit) {
+        val input = PipedInputStream(toHelper, 65536)
+        val output = PipedOutputStream(fromHelper)
+        val serving = java.util.concurrent.Executors.newSingleThreadExecutor().submit { helper.serve(input, output) }
+        test()
+        toHelper.close()
+        serving.get(5, TimeUnit.SECONDS)
+        nodes.values.forEach { it.close() }
+    }
+
+    private fun PipedOutputStream.press(vararg codes: Int) {
+        write(records(*codes.map { key(it, 1) }.toTypedArray(), *codes.map { key(it, 0) }.toTypedArray(), syn()))
+        flush()
+    }
+
+    @Test fun itsButtonsRunShortcutsAlthoughTheAppHearsOfTheThorsOwn() = serve {
+        ask(Request.Heard(setOf(314, 315)))
+        ask(Request.Holds(listOf(HoldCombo(4, setOf(314, 315), 0, ButtonPress.CLICK), HoldCombo(5, setOf(312), 0, ButtonPress.CLICK))))
+        paired.press(314, 315)
+        assertEquals(HelperPush.Held(4).encode(), replies.readLine())
+        // The Thor's own is still counted once, through the app.
+        own.press(314, 315)
+        own.press(312)
+        assertEquals(HelperPush.Held(5).encode(), replies.readLine())
+    }
+
+    @Test fun aPressTheServiceAlsoTellsOfCountsOnce() = serve {
+        ask(Request.Heard(setOf(314)))
+        ask(Request.Holds(listOf(HoldCombo(4, setOf(314), 300, ButtonPress.TWICE), HoldCombo(5, setOf(312), 0, ButtonPress.CLICK))))
+        ask(Request.Press(314, true))
+        ask(Request.Press(314, false))
+        paired.press(314)
+        paired.press(312)
+        assertEquals("one press, not two", HelperPush.Held(5).encode(), replies.readLine())
+    }
+
+    /** The app sends the combinations in the swapped codes, which only the Thor's own gamepad has then. */
+    @Test fun itKeepsItsButtonsInAnAppWithTheOtherLayout() = serve {
+        ask(Request.Heard(setOf(305), swapped = true))
+        ask(Request.Holds(listOf(HoldCombo(4, setOf(305), 0, ButtonPress.CLICK), HoldCombo(5, setOf(304), 0, ButtonPress.CLICK))))
+        paired.press(304)
+        assertEquals(HelperPush.Held(4).encode(), replies.readLine())
     }
 }
 

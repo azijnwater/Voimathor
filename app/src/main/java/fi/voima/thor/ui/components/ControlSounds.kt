@@ -29,6 +29,7 @@ internal class ControlSounds(context: Context) {
         context,
         AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
         files = Effect.entries.map { it.file },
+        quiet = setOf(Effect.MOVE.file),
     )
     private val last = mutableMapOf<Effect, Long>()
 

@@ -81,7 +81,7 @@ internal class SetupSound(context: Context, sounds: Boolean = true) {
         .setOnAudioFocusChangeListener(::onFocus, main)
         .build()
 
-    private val effects = ShortSounds(ctx, attributes, files = Effect.entries.map { it.file })
+    private val effects = ShortSounds(ctx, attributes, files = Effect.entries.map { it.file }, quiet = setOf(Effect.MOVE.file))
     private val music = Loop(Recording.MUSIC, 0.6f)
     private var place: Loop? = null
 

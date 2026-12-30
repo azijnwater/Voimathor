@@ -131,16 +131,16 @@ internal class OutsideChanges(private val context: Context, private val heard: H
 
         /** `DisplayManager.ACTION_WIFI_DISPLAY_STATUS_CHANGED`, which the SDK leaves out. It also tells about connecting. */
         private const val WIFI_DISPLAY_CHANGED = "android.hardware.display.action.WIFI_DISPLAY_STATUS_CHANGED"
-        private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
 
         /**
          * `AudioManager.STREAM_DEVICES_CHANGED_ACTION`, which the SDK leaves out. Each output has a volume of its own, and
          * Android doesn't announce a volume change when another one comes into use.
          */
-        private const val OUTPUT_CHANGED = "android.media.STREAM_DEVICES_CHANGED_ACTION"
+        const val OUTPUT_CHANGED = "android.media.STREAM_DEVICES_CHANGED_ACTION"
 
         /** In both of them. */
-        private const val EXTRA_VOLUME_STREAM = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+        const val EXTRA_VOLUME_STREAM = "android.media.EXTRA_VOLUME_STREAM_TYPE"
 
         private val ANY_VPN: NetworkRequest = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_VPN)

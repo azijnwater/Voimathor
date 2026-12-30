@@ -3,6 +3,7 @@ package fi.voima.thor.recents
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.hardware.display.DisplayManager
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
@@ -13,6 +14,9 @@ import fi.voima.thor.panel.controls.FocusLock
 import fi.voima.thor.panel.controls.FocusLockHold
 import fi.voima.thor.panel.controls.FocusLockOutcome
 import fi.voima.thor.panel.controls.ThorSystemControls
+import fi.voima.thor.panel.overlay.PoisonedConfiguration
+import fi.voima.thor.panel.overlay.realSize
+import fi.voima.thor.panel.overlay.setTopPanel
 import fi.voima.thor.panel.root.Finger
 import fi.voima.thor.panel.root.OpenTask
 import fi.voima.thor.panel.root.Overview
@@ -27,6 +31,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDisplayManager
 import org.robolectric.shadows.ShadowSettings
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -470,6 +475,55 @@ class RecentAppsTest {
         until("privileged window shown over Settings") { seen() }
         privRecents.dismiss(top = false)
         until("closed") { window() == null }
+    }
+
+    /** Voimathor's own window or keyboard is on the bottom screen, and Android 13 hands that size to the whole process. */
+    @Test @Config(qualifiers = "w1920dp-h1080dp-land-mdpi")
+    fun itFillsTheTopScreenWhileTheAppIsConfiguredForTheBottomOne() {
+        setTopPanel()
+        PoisonedConfiguration.bottomScreen(app).use {
+            val display = app.getSystemService(DisplayManager::class.java).getDisplay(Thor.TOP_DISPLAY)
+            assertEquals("Android gives the wrong size", 1240 to 1080, realSize(display, 0 to 0))
+            val recents = RecentApps(app, root, onBottomApp = {}, say = {}, installSession = { true })
+            recents.toggle {}
+            until("the window opens") { window() != null }
+
+            val lp = window()!!.layoutParams as WindowManager.LayoutParams
+            assertEquals(1920 to 1080, lp.width to lp.height)
+            assertEquals(0, lp.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+            val fullScreen = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_FULLSCREEN or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+            assertEquals(fullScreen, lp.flags and fullScreen)
+            assertEquals(0, lp.fitInsetsTypes)
+            assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS, lp.layoutInDisplayCutoutMode)
+
+            val shown = window()!!.context
+            assertEquals(Thor.TOP_DISPLAY, shown.display!!.displayId)
+            assertEquals(1920 to 1080, shown.resources.configuration.run { screenWidthDp to screenHeightDp })
+
+            recents.dismiss(top = false)
+            until("closed") { window() == null }
+        }
+    }
+
+    @Test @Config(qualifiers = "w1920dp-h1080dp-land-mdpi")
+    fun itFollowsTheTopScreenWhenThatTurnsUntilItCloses() {
+        setTopPanel()
+        open()
+        val view = window()!!
+        val lp = view.layoutParams as WindowManager.LayoutParams
+        assertEquals(1920 to 1080, lp.width to lp.height)
+        ShadowDisplayManager.changeDisplay(Thor.TOP_DISPLAY, "w1080dp-h1920dp-port-mdpi")
+        setTopPanel()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1080 to 1920, lp.width to lp.height)
+
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        until("it is gone") { window() == null }
+        ShadowDisplayManager.changeDisplay(Thor.TOP_DISPLAY, "w1920dp-h1080dp-land-mdpi")
+        setTopPanel()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("nothing listens for a closed window", 1080 to 1920, lp.width to lp.height)
     }
 
     @Test fun selfTakenHomeSwipeShowsImmediatelyWithoutCallingEndSwipeOrHold() {

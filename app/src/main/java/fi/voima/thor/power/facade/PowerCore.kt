@@ -173,6 +173,7 @@ class PowerCore(
             a.cooling == b.cooling &&
             a.notRendering == b.notRendering &&
             a.capLifted == b.capLifted &&
+            a.capHalves == b.capHalves &&
             a.powerLimited == b.powerLimited &&
             sameFrameGenForState(a.frameGen, b.frameGen)
     }

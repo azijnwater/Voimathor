@@ -104,12 +104,14 @@ data class AutoStatus(
     val notRendering: Boolean,
     /** Frame generation in the game, null when none is seen. */
     val frameGen: FrameGen? = null,
-    /** Voimathor's frame cap is off for frame generation: held off while it's on, or lifted to check for it. */
+    /** Voimathor's frame cap is off: for frame generation, to check for it, or because of [capHalves]. */
     val capLifted: Boolean = false,
     /** The power limit keeps the GPU from going faster. */
     val powerLimited: Boolean = false,
     /** With frame generation: the target counts the frames the game renders itself, not the shown ones. */
     val countsOwn: Boolean = false,
+    /** The frame cap is off because it holds the game at half its speed, or to see whether it does. */
+    val capHalves: Boolean = false,
 ) {
     /** The cap is off because frame generation is on and hands over more frames than the target. */
     val frameGenPaces: Boolean get() = frameGen != null && capLifted
@@ -140,6 +142,7 @@ class AutoRunner(
         var refreshAt: Long,
         var identityAt: Long,
         frameGenOn: Boolean,
+        var capCheck: CapCheck,
         /** Another app has the GPU: Auto parks and caps frames, moves no GPU level and remembers none. */
         val gpuTaken: Boolean,
     ) {
@@ -210,7 +213,7 @@ class AutoRunner(
             startLevel = memory.startLevel(key, target.fps), fromMemory = remembered != null, wattLimit = plan.wattLimit,
         )
         lastStat = null
-        return Session(pkg, key, plan, hz, target, controller, t, t, frameGenOn, taken).also { session = it }
+        return Session(pkg, key, plan, hz, target, controller, t, t, frameGenOn, capCheck(key, target.fps), taken).also { session = it }
     }
 
     private fun follow(s: Session, plan: AutoPlan, t: Long) {
@@ -229,8 +232,22 @@ class AutoRunner(
             s.target = FrameTarget.resolve(plan.share, hz)
             s.controller.retarget(s.target.fps)
             s.frameGen.onTargetChanged()
+            s.capCheck = capCheck(s.key, s.target.fps)
         }
         s.plan = plan
+    }
+
+    private fun capCheck(key: String, fps: Int) = CapCheck(fps, knownToHalve = memory.capHalves(key, fps))
+
+    private fun checkCap(s: Session, sample: AutoSample) {
+        val check = s.capCheck
+        // At the screen's own rate the cap takes nothing away. With frame generation the tracker decides about it.
+        if (s.target.fps >= s.target.screenHz || s.frameGen.gen != null || s.frameGen.testing || !sample.rendering || s.controller.isTrying) {
+            return check.interrupt()
+        }
+        val gpuFits = sample.fps > 0 && sample.gpuBusy * s.target.fps / sample.fps <= 100
+        check.step(sample.fps, canBeCap = gpuFits && sample.busiestCore < AutoController.CORE_BUSY)
+        memory.setCapHalves(s.key, s.target.fps, check.halves)
     }
 
     private fun step(s: Session, r: Readings) {
@@ -275,12 +292,14 @@ class AutoRunner(
         }
         val tooSlow = s.controller.tooSlow[s.target.fps]
         if (tooSlow != null && !s.gpuTaken && (memory.level(s.key, s.target.fps) ?: -1) >= tooSlow) memory.forget(s.key, s.target.fps)
-        s.cap = cap(s.target.fps, s.frameGen, s.controller.shownGoal)
+        checkCap(s, sample)
+        val halves = gen == null && s.capCheck.lifted
+        s.cap = if (halves) null else cap(s.target.fps, s.frameGen, s.controller.shownGoal)
         host.setAuto(AutoOutput(s.pkg, out.gpuLevel, out.park, s.cap))
         _status.value = AutoStatus(
             s.pkg, s.key, s.target, out.gpuLevel, gpu?.takeIf { !s.gpuTaken }?.let { it.khz(out.gpuLevel.coerceIn(0, it.slowest)) / 1000 },
             out.park, out.cooling, out.notRendering, gen, capLifted = s.cap == null, powerLimited = out.limited,
-            countsOwn = s.controller.countsOwn,
+            countsOwn = s.controller.countsOwn, capHalves = halves,
         )
     }
 

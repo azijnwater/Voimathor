@@ -198,7 +198,7 @@ object PowerDiagnostics {
             line("Not rendering", yesNo(a.notRendering))
             line("Held by the power limit", yesNo(a.powerLimited))
             line("Frame generation", frameGen(a, hideOverlay = onlySaved))
-            line("Frame cap", if (a.capLifted) "off for frame generation" else "${a.target.fps} fps")
+            line("Frame cap", if (a.capHalves) "off, or being checked: it can hold this game at half its speed" else if (a.capLifted) "off for frame generation" else "${a.target.fps} fps")
         }
         line("Holding", st.desired?.let { w -> w.copy(frameCaps = w.frameCaps.mapKeys { gameName(it.key) }) } ?: "nothing")
 
@@ -228,7 +228,7 @@ object PowerDiagnostics {
 
     /** "2x, 30 rendered, 60 handed over, in the game's layer"; "checking without the cap"; "not seen". */
     internal fun frameGen(a: AutoStatus, hideOverlay: Boolean = false): String {
-        val g = a.frameGen ?: return if (a.capLifted) "checking without the cap" else "not seen"
+        val g = a.frameGen ?: return if (a.capLifted && !a.capHalves) "checking without the cap" else "not seen"
         val where = when (g.source) {
             FrameGenSource.GAME_LAYER -> "in the game's layer"
             FrameGenSource.OVERLAY -> if (hideOverlay) "from another app's overlay" else "from overlay ${g.overlay}"

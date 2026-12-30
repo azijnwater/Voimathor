@@ -28,8 +28,11 @@ object PowerDebug {
         return stateLine(core.state.value)
     }
 
-    /** `power`: mode, manage, helper up, game in front, target, GPU level, parked, fan mode, duty. */
-    fun power(core: PowerCore): String = stateLine(core.state.value)
+    /** `power`: mode, manage, helper up, game in front, target, GPU level, parked, fan mode, duty. `power <on|off>` switches Manage power first. */
+    fun power(core: PowerCore, arg: String? = null): String {
+        if (arg == "on" || arg == "off") core.setManage(arg == "on")
+        return stateLine(core.state.value)
+    }
 
     fun stateLine(st: PowerState): String {
         val s = st.settings

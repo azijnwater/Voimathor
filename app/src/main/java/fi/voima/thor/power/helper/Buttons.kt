@@ -260,14 +260,14 @@ class TwoWayPresses(private val now: () -> Long) {
 
 /**
  * Reads the event nodes of every gamepad and of the AYN button, each on its own daemon thread, while [active] says so,
- * and closes them when it doesn't. Call [update] after anything that changes [active], and when there may be a new gamepad.
+ * and closes them when it doesn't. [onRecord] also hears whether the record is from another gamepad than the Thor's own. Call [update] after anything that changes [active], and when there may be a new gamepad.
  * [onEnd] is told of a node that ended by itself: the buttons held on it send no release.
  */
 class ButtonWatcher(
     private val io: DeviceIo,
     private val open: (String) -> InputStream,
     private val active: () -> Boolean,
-    private val onRecord: (InputRecord) -> List<HelperPush>,
+    private val onRecord: (InputRecord, otherPad: Boolean) -> List<HelperPush>,
     private val onEnd: (node: String) -> Unit = {},
     private val push: (HelperPush) -> Unit,
 ) {
@@ -293,20 +293,22 @@ class ButtonWatcher(
     }
 
     private fun openNew() {
-        val nodes = InputDeviceList.shortcutNodes(io.read(InputDeviceList.PATH).orEmpty())
+        val devices = io.read(InputDeviceList.PATH).orEmpty()
+        val nodes = InputDeviceList.shortcutNodes(devices)
+        val others = InputDeviceList.otherPads(devices)
         for (node in nodes) {
             if (node in streams) continue
             val stream = runCatching { open(node) }.getOrNull() ?: continue
             streams[node] = stream
-            Thread({ read(node, stream) }, "helper-buttons").apply { isDaemon = true; start() }
+            Thread({ read(node, stream, otherPad = node in others) }, "helper-buttons").apply { isDaemon = true; start() }
         }
     }
 
-    private fun read(node: String, stream: InputStream) {
+    private fun read(node: String, stream: InputStream, otherPad: Boolean) {
         runCatching {
             val hat = HatKeys()
             InputRecord.readAll(BufferedInputStream(stream, InputRecord.SIZE * 64), keysOnly = true) { r ->
-                hat.of(r).forEach { onRecord(it).forEach(push) }
+                hat.of(r).forEach { onRecord(it, otherPad).forEach(push) }
             }
         }
         runCatching { stream.close() }

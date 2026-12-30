@@ -75,7 +75,7 @@ internal fun changeRoute(key: String): AppRoute = when (key) {
     "fan" -> AppRoute(Dest.POWER, PowerTab.FAN.name)
     "sleep" -> AppRoute(Dest.SLEEP)
     "lights" -> AppRoute(Dest.LIGHTS)
-    "app-theme", "updates" -> AppRoute(Dest.SYSTEM, key = key)
+    "app-theme", "updates", "link-volume" -> AppRoute(Dest.SYSTEM, key = key)
     "system" -> AppRoute(Dest.SYSTEM)
     else -> error("Unknown changelog link $key")
 }

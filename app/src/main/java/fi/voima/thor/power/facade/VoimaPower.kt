@@ -129,7 +129,7 @@ object VoimaPower {
 
     fun debug(context: Context, op: String, arg: String?): String? = when (op) {
         "profile" -> PowerDebug.profile(of(context), arg)
-        "power" -> PowerDebug.power(of(context))
+        "power" -> PowerDebug.power(of(context), arg)
         "fan" -> PowerDebug.fan(of(context), arg)
         else -> null
     }

@@ -277,7 +277,7 @@ object ShortcutActions {
     }.getOrDefault(pkg)
 
     /**
-     * The screens' volume together while they go together on the panel, else the one of the screen in use, as [brightness] does.
+     * Both screens' volume while it is linked, else the one of the screen in use.
      * Android's bar shows the level when the top screen changes, also together with the bottom one. It doesn't know the
      * bottom screen's own volume, so that one is said.
      */

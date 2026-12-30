@@ -10,8 +10,11 @@ enum class CustomGovernor { POWER_SAVE, BALANCED, PERFORMANCE }
 /** The owner's Custom limits: kHz per policy id, and the GPU in kHz. Missing entries mean the top. */
 data class Limits(val cpuKhz: Map<Int, Int> = emptyMap(), val gpuKhz: Int? = null) : java.io.Serializable
 
-/** What a mode writes: a real table frequency per policy id, and a GPU level (null when the GPU can't be read). */
-data class Caps(val cpuKhz: Map<Int, Int>, val gpuLevel: Int?)
+/**
+ * What a mode writes: a real table frequency per policy id, and a GPU level (null when the GPU can't be read). [gpuHeldAt] is the
+ * slowest level the GPU may drop to, where that isn't [GpuTable.floor].
+ */
+data class Caps(val cpuKhz: Map<Int, Int>, val gpuLevel: Int?, val gpuHeldAt: Int? = null)
 
 /** Each mode's caps and governor. */
 object ModeCaps {
@@ -20,7 +23,9 @@ object ModeCaps {
     const val SAVER_GPU = 0.45
 
     fun of(mode: PowerMode, policies: List<CpuPolicy>, gpu: GpuTable?, custom: Limits = Limits()): Caps = when (mode) {
-        PowerMode.MAX, PowerMode.AUTO -> Caps(policies.associate { it.id to it.top }, gpu?.let { 0 })
+        // The kernel's governor leaves a bursty game, such as one in an emulator, at a third of the clock. Its own heat limit still goes above this.
+        PowerMode.MAX -> Caps(policies.associate { it.id to it.top }, gpu?.let { 0 }, gpuHeldAt = gpu?.let { 0 })
+        PowerMode.AUTO -> Caps(policies.associate { it.id to it.top }, gpu?.let { 0 })
         PowerMode.BALANCED -> Caps(policies.associate { it.id to it.nearest(it.nominalTop * BALANCED_CPU) }, gpu?.let { 0 })
         PowerMode.BATTERY_SAVER -> Caps(
             policies.associate { it.id to saverCap(it) },
@@ -95,11 +100,11 @@ object PowerPlans {
 
     /**
      * min_pwrlevel to the slowest level first, since the kernel refuses a cap below it, then max_pwrlevel to the cap,
-     * then min_pwrlevel up to [GpuTable.floor] unless the cap itself is slower. All left read-only.
+     * then min_pwrlevel up to [heldAt] unless the cap itself is slower. All left read-only.
      */
-    fun gpuCap(gpu: GpuTable, level: Int): List<Step> = buildList {
+    fun gpuCap(gpu: GpuTable, level: Int, heldAt: Int = gpu.floor): List<Step> = buildList {
         val cap = level.coerceIn(0, gpu.slowest)
-        val min = maxOf(cap, gpu.floor)
+        val min = maxOf(cap, heldAt)
         add(Step.Write("${gpu.dir}/min_pwrlevel", gpu.slowest.toString(), WRITABLE, CAP_LOCKED))
         add(Step.Write("${gpu.dir}/max_pwrlevel", cap.toString(), WRITABLE, CAP_LOCKED))
         if (min != gpu.slowest) add(Step.Write("${gpu.dir}/min_pwrlevel", min.toString(), WRITABLE, CAP_LOCKED))
@@ -123,7 +128,7 @@ object PowerPlans {
     ): List<Step> = buildList {
         policies.forEach { p -> governors[p.id]?.let { add(governor(p, it)) } }
         policies.forEach { p -> caps.cpuKhz[p.id]?.let { addAll(cpuCap(p, it, currentMinKhz[p.id])) } }
-        if (gpu != null && caps.gpuLevel != null) addAll(gpuCap(gpu, caps.gpuLevel))
+        if (gpu != null && caps.gpuLevel != null) addAll(gpuCap(gpu, caps.gpuLevel, caps.gpuHeldAt ?: gpu.floor))
         offline.sorted().forEach { add(coreOnline(it, false)) }
     }
 
@@ -138,7 +143,10 @@ object PowerPlans {
                 governors[p.id]?.let { add(Step.ExpectFile("${p.dir}/scaling_governor", it)) }
                 caps.cpuKhz[p.id]?.let { add(Step.ExpectFile("${p.dir}/scaling_max_freq", it.toString())) }
             }
-            if (gpu != null && caps.gpuLevel != null) add(Step.ExpectFile("${gpu.dir}/max_pwrlevel", caps.gpuLevel.toString()))
+            if (gpu != null && caps.gpuLevel != null) {
+                add(Step.ExpectFile("${gpu.dir}/max_pwrlevel", caps.gpuLevel.toString()))
+                caps.gpuHeldAt?.let { add(Step.ExpectFile("${gpu.dir}/min_pwrlevel", it.toString())) }
+            }
         }
 
     /** The GPU's whole range, writable as the firmware leaves it. */

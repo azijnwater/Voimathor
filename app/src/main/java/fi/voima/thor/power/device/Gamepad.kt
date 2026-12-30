@@ -40,6 +40,14 @@ object InputDeviceList {
         "Vendor=2020 Product=0112" in it || "Vendor=2020 Product=0111" in it
     }
 
+    /** The paired and plugged in gamepads: all but the Thor's own. None when that one isn't found, because any of them can then be it. */
+    fun otherPads(text: String): Set<String> = ownPad(text)?.let { gamepads(text).toSet() - it }.orEmpty()
+
+    /** The code the same physical button has in the other controller layout: AYN swaps A with B and X with Y. */
+    fun inOtherLayout(code: Int): Int = SWAPPED[code] ?: code
+
+    private val SWAPPED = mapOf(304 to 305, 305 to 304, 307 to 308, 308 to 307)
+
     private fun nodes(text: String, wanted: (name: String, keys: String) -> Boolean) = text.split(Regex("\\n\\s*\\n")).mapNotNull { block ->
         val lines = block.lines().map { it.trim() }
         val keys = lines.firstOrNull { it.startsWith("B: KEY=") }?.removePrefix("B: KEY=") ?: return@mapNotNull null

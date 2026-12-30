@@ -169,12 +169,13 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
                 // Only while the app hears of Home: a press nobody keeps would go home at once with AYN's lock off.
                 val keepLock = keeps && CaptureShortcuts.KEY_HOME in h && c.any { CaptureShortcuts.KEY_HOME in it.codes }
                 (s as? HelperStatus.Up)?.connection to InputWants(if (r) emptyList() else c, r, h, keepLock)
-            }.combine(devicesAdded) { (conn, wants), added -> conn to wants.copy(devices = added) }.distinctUntilChanged().collect { (conn, wants) ->
+            }.combine(devicesAdded) { (conn, wants), added -> conn to wants.copy(devices = added) }
+                .combine(swapped) { (conn, wants), other -> conn to wants.copy(swapped = other) }.distinctUntilChanged().collect { (conn, wants) ->
                 loop.execute {
                     sync.sync(
                         conn = conn,
                         wants = wants,
-                        sendHeard = { client.heard(it).onFailure { e -> Log.w(TAG, "heard", e) }.isSuccess },
+                        sendHeard = { client.heard(it.heard, it.swapped).onFailure { e -> Log.w(TAG, "heard", e) }.isSuccess },
                         sendHolds = { client.holds(it).onFailure { e -> Log.w(TAG, "holds", e) }.isSuccess },
                         sendLive = { client.live(it).onFailure { e -> Log.w(TAG, "live", e) }.isSuccess },
                         sendKeepLock = ::keepHomeLock,
@@ -431,6 +432,8 @@ internal data class InputWants(
     val heard: Set<Int> = emptySet(),
     val keepLock: Boolean? = false,
     val devices: Int = 0,
+    /** The app in front has the other controller layout. */
+    val swapped: Boolean = false,
 )
 
 /**
@@ -445,7 +448,7 @@ internal class ShortcutSync {
     fun sync(
         conn: Int?,
         wants: InputWants,
-        sendHeard: (Set<Int>) -> Boolean,
+        sendHeard: (InputWants) -> Boolean,
         sendHolds: (List<HoldCombo>) -> Boolean,
         sendLive: (Boolean) -> Boolean,
         sendKeepLock: (Boolean) -> Boolean = { true },
@@ -456,7 +459,7 @@ internal class ShortcutSync {
         sentTo = conn
         if (conn == null) return
         // First, so a press isn't counted twice: from the app and from the gamepad.
-        if (wants.heard != sent.heard && sendHeard(wants.heard)) sent = sent.copy(heard = wants.heard)
+        if ((wants.heard != sent.heard || wants.swapped != sent.swapped) && sendHeard(wants)) sent = sent.copy(heard = wants.heard, swapped = wants.swapped)
         if ((wants.combos != sent.combos || wants.devices != sent.devices) && sendHolds(wants.combos)) sent = sent.copy(combos = wants.combos, devices = wants.devices)
         if (wants.keepLock != sent.keepLock && wants.keepLock != null && sendKeepLock(wants.keepLock)) sent = sent.copy(keepLock = wants.keepLock)
         if (wants.live != sent.live && sendLive(wants.live)) sent = sent.copy(live = wants.live)

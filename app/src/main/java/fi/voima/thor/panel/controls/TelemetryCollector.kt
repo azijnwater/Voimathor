@@ -282,7 +282,7 @@ object TelemetryParsers {
  *
  * Polling runs only while started (when the panel is visible on the Settings tab and either the
  * FPS card or readouts are enabled). Calling [stop] cancels polling immediately and zeroes ring
- * gauge values (`cpuCurFreqMhz`, `gpuCurFreqMhz`, `powerWatts`, `ramUsedGb`) and `fps`.
+ * gauge values (`cpuCurFreqMhz`, `gpuCurFreqMhz`, `powerWatts`, `ramUsedGb`) and `fps`. [pause] keeps them.
  */
 class TelemetryCollector(
     private val dataSource: TelemetryDataSource,
@@ -299,6 +299,7 @@ class TelemetryCollector(
     private var metricsJob: Job? = null
     private var thermalZoneVerified: Boolean? = null
     private var systemMemory: SystemMemoryBytes? = null
+    private var paused = false
 
     @Volatile private var accurateFpsProvider: () -> Boolean = { true }
     @Volatile private var cpuFreqScalingProvider: () -> Boolean = { false }
@@ -354,6 +355,8 @@ class TelemetryCollector(
 
         if (pollFps) {
             if (fpsJob?.isActive != true) {
+                // The worker follows the game anew after a pause, and says 0 until the game's first report.
+                val zeroCountsFromMs = if (paused) dataSource.elapsedRealtimeMs() + RESUME_GRACE_MS else 0L
                 fpsJob = scope.launch(ioDispatcher) {
                     var lastFlips: Long? = null
                     var lastFlipTimeMs: Long? = null
@@ -379,7 +382,7 @@ class TelemetryCollector(
                                 }
                                 fps
                             }
-                            if (computedFps != null) {
+                            if (computedFps != null && (computedFps > 0 || dataSource.elapsedRealtimeMs() >= zeroCountsFromMs)) {
                                 recordFps(computedFps, showFrameTimesProvider()) { isActive }
                             }
                             delay(ACCURATE_FPS_POLL_MS)
@@ -404,7 +407,7 @@ class TelemetryCollector(
                     }
                 }
             }
-        } else if (fpsJob != null) {
+        } else {
             synchronized(publishing) {
                 fpsJob?.cancel()
                 fpsJob = null
@@ -422,7 +425,7 @@ class TelemetryCollector(
                     }
                 }
             }
-        } else if (metricsJob != null) {
+        } else {
             synchronized(publishing) {
                 metricsJob?.cancel()
                 metricsJob = null
@@ -436,6 +439,13 @@ class TelemetryCollector(
                 }
             }
         }
+        paused = false
+    }
+
+    /** Stops polling and leaves the last readings in place, for a panel that is dimmed but still in sight. */
+    fun pause() {
+        stopInternal(resetValues = false)
+        paused = true
     }
 
     /**
@@ -583,6 +593,7 @@ class TelemetryCollector(
         fpsJob = null
         metricsJob?.cancel()
         metricsJob = null
+        paused = false
         if (resetValues) {
             _snapshot.update {
                 it.copy(
@@ -602,5 +613,6 @@ class TelemetryCollector(
         const val ACCURATE_FPS_POLL_MS = 1_000L
         const val LEGACY_FPS_POLL_MS = 1_500L
         const val METRICS_POLL_MS = 1_500L
+        const val RESUME_GRACE_MS = 3_000L
     }
 }

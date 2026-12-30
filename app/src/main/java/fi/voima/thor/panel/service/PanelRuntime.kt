@@ -664,6 +664,8 @@ class PanelRuntime internal constructor(
         },
     )
 
+    private val linkedVolume = LinkedVolumeListener(appContext) { prefs.writeAsync { controls.onExternalVolumeChanged() } }
+
     init {
         controls.onNotice = ::emitToast
         appContext.registerComponentCallbacks(object : ComponentCallbacks {
@@ -675,6 +677,7 @@ class PanelRuntime internal constructor(
             override fun onLowMemory() = Unit
         })
         startUiStateAggregation()
+        followLinkedVolume()
         scope.launch { layoutStore.layout.collect { updateTelemetryLifecycle() } }
     }
 
@@ -875,6 +878,11 @@ class PanelRuntime internal constructor(
             prefs.putBoolean(PanelPrefs.KEY_REPLACE_ANDROIDS_RECENTS, value)
             scope.launch { androidsRecents.sync() }
         }
+
+    /** Both screens always have the same volume, whatever changes it. */
+    var linkVolume: Boolean
+        get() = controls.volumesLinked
+        set(value) = controls.linkVolumes(value)
 
     val homeAppPicked: Boolean get() = homeAppTop != null || homeAppBottom != null
 
@@ -1299,7 +1307,7 @@ class PanelRuntime internal constructor(
         updateTelemetryLifecycle()
     }
 
-    /** Pauses telemetry and status bar polling while the panel is dimmed by Dim when idle, resuming on first touch. */
+    /** Pauses telemetry and status bar polling while the panel is dimmed by Dim when idle, resuming on first touch. The last readings stay. */
     fun onOverlayIdleDimChanged(dimmed: Boolean) {
         if (overlayIdleDimmed == dimmed) return
         overlayIdleDimmed = dimmed
@@ -1372,7 +1380,9 @@ class PanelRuntime internal constructor(
                 peakRefreshRate = { refreshRate.currentRefreshRateHz.value },
                 showFrameTimes = { PanelPart.FPS in layoutStore.layout.value && showFrameTimeGraph },
             )
-        } else if (telemetry.isRunning) {
+        } else if (overlayVisible && overlayIdleDimmed) {
+            telemetry.pause()
+        } else {
             telemetry.stop()
         }
     }
@@ -1380,6 +1390,14 @@ class PanelRuntime internal constructor(
     // -------------------------------------------------------------------------
     // Internal state aggregation & actions
     // -------------------------------------------------------------------------
+
+    /** Also after a reset or a restored backup. At the start it catches up with what changed while the app wasn't there. */
+    private fun followLinkedVolume() = scope.launch {
+        prefs.revision.map { controls.volumesLinked }.distinctUntilChanged().collect { linked ->
+            linkedVolume.listen(linked)
+            if (linked) controls.matchVolumes()
+        }
+    }
 
     private fun startUiStateAggregation() {
         // The snapshots hold the names of the modes, so a new language builds them again.

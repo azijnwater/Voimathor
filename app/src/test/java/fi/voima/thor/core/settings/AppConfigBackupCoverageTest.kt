@@ -198,6 +198,7 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_HOME_APP_TOP to "com.example.frontend",
         PanelPrefs.KEY_HOME_APP_BOTTOM to "com.example.notes",
         PanelPrefs.KEY_REPLACE_ANDROIDS_RECENTS to false,
+        PanelPrefs.KEY_LINK_VOLUME to true,
         PanelPrefs.KEY_KEYBOARD_FOR_TEXT_FIELDS to true,
         PanelPrefs.KEY_KEYBOARD_LAYOUT to fi.voima.thor.panel.keyboard.TypeLayout.QWERTZ.id,
         PanelPrefs.KEY_SHOW_EDIT_BUTTON to false,

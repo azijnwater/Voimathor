@@ -419,11 +419,12 @@ fun ToggleRow(
     enabled: Boolean = true,
     icon: ImageVector? = null,
     app: String? = null,
+    modifier: Modifier = Modifier,
     onChange: (Boolean) -> Unit,
 ) {
     // A disabled row stays focusable (so D-pad focus never jumps away) but ignores A and shows a dimmed switch.
     val pressed = switchPress(checked)
-    SettingRow(label, detail, onClick = { pressed(); if (enabled) onChange(!checked) }, icon = icon, app = app, pressSound = false) {
+    SettingRow(label, detail, modifier, onClick = { pressed(); if (enabled) onChange(!checked) }, icon = icon, app = app, pressSound = false) {
         Box(if (enabled) Modifier else Modifier.alpha(0.4f)) { Switch(checked) }
     }
 }

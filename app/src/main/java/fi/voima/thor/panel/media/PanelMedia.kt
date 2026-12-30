@@ -80,7 +80,6 @@ data class MediaTrack(
     val remote: RemotePlayback? = null,
     val sessionToken: MediaSession.Token? = null,
     val canPrevious: Boolean = true,
-    val canPlayPause: Boolean = true,
     val canNext: Boolean = true,
 ) {
     fun positionAt(now: Long): Long {
@@ -92,6 +91,24 @@ data class MediaTrack(
 
 data class RemotePlayback(val name: String?, val volumePercent: Int?) {
     val label get() = name ?: str(R.string.other_device)
+}
+
+/** Which buttons the island offers for what a player says it can do. */
+internal data class MediaButtons(val previous: Boolean, val next: Boolean) {
+    companion object {
+        private const val PLAY_PAUSE = PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE
+        private const val SKIPS = PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SKIP_TO_NEXT
+
+        /**
+         * A player can name none of these actions and answer them all the same: Android takes the buttons of an app made for Android 12
+         * or older from its notification. Such a player gets every button. Play and pause are never off, because what plays can pause.
+         */
+        fun of(actions: Long): MediaButtons {
+            val names = actions and (PLAY_PAUSE or SKIPS) != 0L
+            fun skip(action: Long) = !names || actions and action != 0L
+            return MediaButtons(skip(PlaybackState.ACTION_SKIP_TO_PREVIOUS), skip(PlaybackState.ACTION_SKIP_TO_NEXT))
+        }
+    }
 }
 
 enum class MediaCommand { PREVIOUS, PLAY_PAUSE, NEXT, VOLUME_DOWN, VOLUME_UP }
@@ -263,11 +280,7 @@ internal class PanelMedia(
         val playerPackage = controller.packageName.orEmpty()
         val previous = track?.takeIf { it.playerPackage == playerPackage }
         val playing = playback.state == PlaybackState.STATE_PLAYING || playback.state in TRANSITIONS
-        val actions = playback.actions
-        val canPrev = (actions and PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0L
-        val canToggle = (actions and (PlaybackState.ACTION_PLAY_PAUSE or
-            if (playing) PlaybackState.ACTION_PAUSE else PlaybackState.ACTION_PLAY)) != 0L
-        val canNxt = (actions and PlaybackState.ACTION_SKIP_TO_NEXT) != 0L
+        val can = MediaButtons.of(playback.actions)
         track = MediaTrack(
             title = title.ifBlank { previous?.title ?: str(R.string.media) },
             artist = if (title.isBlank()) previous?.artist.orEmpty() else artist,
@@ -281,9 +294,8 @@ internal class PanelMedia(
             updatedAtMs = playback.lastPositionUpdateTime,
             speed = playback.playbackSpeed,
             playing = playing,
-            canPrevious = canPrev,
-            canPlayPause = canToggle,
-            canNext = canNxt,
+            canPrevious = can.previous,
+            canNext = can.next,
         )
         // An empty callback during a skip does not identify a different track.
         val last = artwork.key?.takeIf { it.session == controller.sessionToken }

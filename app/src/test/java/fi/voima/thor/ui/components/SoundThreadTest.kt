@@ -43,10 +43,15 @@ class StuckSoundPool {
         reached.countDown()
         away?.await(3, TimeUnit.SECONDS)
         played += soundID
+        heard += played.size
         return played.size
     }
 
-    @Implementation fun stop(streamID: Int) { stopped += streamID }
+    @Implementation fun stop(streamID: Int) { stopped += streamID; heard -= streamID }
+
+    @Implementation fun setVolume(streamID: Int, leftVolume: Float, rightVolume: Float) { if (leftVolume == 0f) heard -= streamID }
+
+    @Implementation fun setPriority(streamID: Int, priority: Int) = Unit
 
     @Implementation fun setOnLoadCompleteListener(l: SoundPool.OnLoadCompleteListener?) { listener = l }
 
@@ -61,6 +66,8 @@ class StuckSoundPool {
         val loading: MutableSet<Int> = ConcurrentHashMap.newKeySet()
         val played = CopyOnWriteArrayList<Int>()
         val stopped = CopyOnWriteArrayList<Int>()
+        /** The streams that play and are not silent. */
+        val heard = CopyOnWriteArrayList<Int>()
 
         fun goAway() {
             reached = CountDownLatch(1)
@@ -83,6 +90,7 @@ class StuckSoundPool {
             released = 0
             played.clear()
             stopped.clear()
+            heard.clear()
         }
     }
 }
@@ -144,11 +152,21 @@ class SoundThreadTest {
         sounds.release()
     }
 
-    @Test fun aNewSoundReplacesTheLast() {
-        val sounds = ControlSounds(ctx)
-        settleSounds()
-        assertEquals(1, StuckSoundPool.streams)
-        sounds.release()
+    private fun heardAfter(vararg effects: Int): List<Int> {
+        StuckSoundPool.reset()
+        val sounds = ShortSounds(ctx, AudioAttributes.Builder().build(), listOf(R.raw.setup_select, R.raw.setup_back, R.raw.setup_move), quiet = setOf(R.raw.setup_move))
+        effects.forEach { sounds.play(it, 0.3f); settleSounds() }
+        assertTrue("no room for a sound that fades", StuckSoundPool.streams > StuckSoundPool.heard.size)
+        return StuckSoundPool.heard.map { StuckSoundPool.played[it - 1] }.also { sounds.release(); settleSounds() }
+    }
+
+    @Test fun aMoveLetsASelectFinishAndAnyOtherSoundReplacesTheLast() {
+        val (select, back, move) = listOf(R.raw.setup_select, R.raw.setup_back, R.raw.setup_move)
+        assertEquals(listOf(select, move), heardAfter(select, move))
+        assertEquals("moves don't pile up", listOf(select, move), heardAfter(select, move, move, move))
+        assertEquals(listOf(back), heardAfter(select, back))
+        assertEquals(listOf(select), heardAfter(move, select))
+        assertEquals(listOf(back), heardAfter(select, move, back))
     }
 
     @Test fun pressesDoNotPileUp() {

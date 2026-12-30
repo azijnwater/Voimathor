@@ -580,6 +580,66 @@ class AutoRunnerTest {
         from(Int::class.javaPrimitiveType, id), from(Int::class.javaPrimitiveType, 1920),
         from(Int::class.javaPrimitiveType, 1080), from(Float::class.javaPrimitiveType, hz),
     )
+
+    /** A game that shows [capped] fps under a frame cap and [free] without one. */
+    private fun plays(capped: Double, free: Double) {
+        settings = settings.copy(frameShare = FrameShare.HALF)
+        io.read = { _, probed ->
+            val fps = if (host.outputs.lastOrNull()?.frameFps == null) free else capped
+            FrameRead(FrameWindow(fps.toLong(), fps, 0), if (probed) plain else null)
+        }
+        host.game = pkg
+    }
+
+    /** Seconds with and without the cap in the next [n]. */
+    private fun capSeconds(n: Int): Pair<Int, Int> {
+        var on = 0
+        repeat(n) { tick(); if (host.last!!.frameFps != null) on++ }
+        return on to n - on
+    }
+
+    @Test fun aCapThatHalvesTheGameGoesOffAndIsRememberedForTheNextTime() {
+        io.gpuBusy = "30 %"
+        plays(capped = 30.0, free = 60.0)
+        tick(40)
+        assertNull(host.last!!.frameFps)
+        assertTrue(runner.status.value!!.capHalves)
+        assertFalse("no frame generation", runner.status.value!!.frameGenPaces)
+        assertEquals("it stays off", 0 to 600, capSeconds(600))
+
+        host.game = null
+        tick()
+        host.game = pkg
+        tick()
+        assertNull("off from the start", host.last!!.frameFps)
+    }
+
+    @Test fun aGameThatMakes30ByItselfKeepsItsCapAndIsLookedAtLessAndLess() {
+        io.gpuBusy = "30 %"
+        plays(capped = 30.0, free = 30.0)
+        val (_, off) = capSeconds(3_600)
+        assertTrue("looked at for $off s in an hour", off in CapCheck.LOOK_TICKS..60)
+        assertEquals(60, host.last!!.frameFps)
+        assertFalse(memory.capHalves(pkg, 60))
+    }
+
+    @Test fun aGameOnItsTargetOrWithABusyGpuNeverLosesItsCap() {
+        io.gpuBusy = "30 %"
+        plays(capped = 60.0, free = 120.0)
+        assertEquals(300 to 0, capSeconds(300))
+        host.game = null
+        tick()
+        io.gpuBusy = "95 %"
+        plays(capped = 30.0, free = 31.0)
+        assertEquals(300 to 0, capSeconds(300))
+    }
+
+    @Test fun atTheScreensOwnRateTheCapStays() {
+        rates = RefreshRates("60.0", "60.0")
+        io.gpuBusy = "30 %"
+        plays(capped = 30.0, free = 30.0)
+        assertEquals(300 to 0, capSeconds(300))
+    }
 }
 
 class RecordingAutoIoTest {

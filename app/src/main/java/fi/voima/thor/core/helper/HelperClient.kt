@@ -224,7 +224,7 @@ class HelperClient(
     /** A duty to hold, or null to hand the fan back to the vendor. */
     fun fan(duty: Int?): Result<Unit> = call(Request.Fan(duty)).map { }
     fun ledger(state: HandBackState): Result<Unit> = call(Request.Ledger(state)).map { }
-    fun heard(codes: Set<Int>): Result<Unit> = call(Request.Heard(codes)).map { }
+    fun heard(codes: Set<Int>, swapped: Boolean = false): Result<Unit> = call(Request.Heard(codes, swapped)).map { }
     fun pass(code: Int, down: Boolean): Result<Unit> = quick(Request.Pass(code, down)).map { }
     fun gyro(on: Boolean, hold: Int?): Result<Unit> = call(Request.Gyro(on, hold)).map { }
     fun gyroTurn(to: Deflection): Result<Unit> = quick(Request.GyroTurn((to.x * 1000).toInt(), (to.y * 1000).toInt())).map { }

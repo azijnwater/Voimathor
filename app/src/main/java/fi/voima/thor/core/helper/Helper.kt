@@ -64,8 +64,12 @@ class Helper(
     private val buttons = ButtonWatcher(io, openInput, { holds.active }, ::fromPad, { onButtonsGone() }) { p -> out?.send(p.encode()) }
     /** AYN's service may not ask about these, and then only the gamepad has them. */
     private val twoWays = (InputDeviceList.DPAD + InputDeviceList.KEY_BACK).associateWith { TwoWayPresses(clock) }
-    /** These come from the app, which hears of them first. The gamepad node has only what it let through. */
-    @Volatile private var heard = emptySet<Int>()
+    /**
+     * [Request.Heard.codes] come from the app, which hears of them first. The Thor's own gamepad node has only what it let through. AYN's
+     * service may not ask about another gamepad's buttons, so there each press counts whichever way it comes.
+     */
+    @Volatile private var heard = Request.Heard(emptySet())
+    private val otherPadWays = java.util.concurrent.ConcurrentHashMap<Int, TwoWayPresses>()
     /** AYN's Home lock was on, and is off because the app asked. */
     private var homeUnlocked = false
     private val dumps = BoundedDump(surface, DUMP_TIMEOUT_MS)
@@ -116,10 +120,15 @@ class Helper(
         return pushes
     }
 
-    private fun fromPad(r: InputRecord): List<HelperPush> = when {
-        r.code in twoWays -> if (r.isKey && r.value != 2 && counts(r.code, "gamepad", r.held) { fromPad(r.held) }) onButton(r) else emptyList()
-        r.code in heard -> emptyList()
-        else -> onButton(r)
+    private fun fromPad(read: InputRecord, otherPad: Boolean): List<HelperPush> {
+        // AYN swaps the buttons of the Thor's own gamepad only, and the combinations come in the codes that one sends.
+        val r = if (otherPad && read.isKey && heard.swapped) read.copy(code = InputDeviceList.inOtherLayout(read.code)) else read
+        val bothWays = r.code in twoWays || otherPad && r.code in heard.codes
+        return when {
+            bothWays -> if (r.isKey && r.value != 2 && counts(r.code, "gamepad", r.held) { fromPad(r.held) }) onButton(r) else emptyList()
+            r.code in heard.codes -> emptyList()
+            else -> onButton(r)
+        }
     }
 
     private fun fromApp(p: Request.Press): List<HelperPush> {
@@ -130,7 +139,7 @@ class Helper(
     }
 
     private fun counts(code: Int, way: String, down: Boolean, once: TwoWayPresses.() -> Boolean): Boolean {
-        val yes = twoWays[code]?.once() ?: true
+        val yes = (twoWays[code] ?: otherPadWays.getOrPut(code) { TwoWayPresses(clock) }).once()
         if (code == InputDeviceList.KEY_BACK) backSeen("$way ${if (down) "down" else "up"}, ${if (yes) "counted" else "the same press again"}")
         return yes
     }
@@ -232,7 +241,7 @@ class Helper(
             is Request.Holds -> { holds.watch(r.combos); buttons.update(); updateTicker(); Wire.ok() }
             is Request.Key -> if (pressKey(r.keyCode)) Wire.ok() else Wire.err("could not press ${r.keyCode}")
             Request.FocusedDisplay -> focusedDisplay()?.let { Wire.ok("$it") } ?: Wire.err("no display in use")
-            is Request.Heard -> { heard = r.codes; Wire.ok() }
+            is Request.Heard -> { heard = r; Wire.ok() }
             is Request.Press -> press(r)
             is Request.Pass -> pass(r.code, r.down)
             is Request.Gyro -> if (gyro(r)) Wire.ok() else Wire.err("no gamepad to add the gyroscope to")
@@ -265,7 +274,7 @@ class Helper(
         pad.releaseAll()
         holds.watch(emptyList())
         holds.live(false)
-        heard = emptySet()
+        heard = Request.Heard(emptySet())
         if (homeUnlocked) homeLock(true)
         buttons.update()
         updateTicker()

@@ -452,7 +452,7 @@ class PowerEngine(
 
     private fun Tables.ours() = if (_gpuTaker.value == null) this else copy(gpu = null)
 
-    private fun Desired.withoutGpu() = copy(tuning = (tuning as? Tuning.Tuned)?.copy(gpuLevel = null) ?: tuning)
+    private fun Desired.withoutGpu() = copy(tuning = (tuning as? Tuning.Tuned)?.copy(gpuLevel = null, gpuHeldAt = null) ?: tuning)
 
     private fun tick() {
         cancelTick = null

@@ -1,5 +1,6 @@
 package fi.voima.thor.power.games
 
+import fi.voima.thor.core.Thor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -26,6 +27,8 @@ class ForegroundDetectorTest {
     private val events = mutableListOf<Resumed>()
     private var access = true
     private var top: Result<String?> = Result.success(null)
+    private var topOn = Thor.TOP_DISPLAY
+    private var docked = false
     private var topReads = 0
     private val windows = mutableListOf<Pair<Long, Long>>()
 
@@ -34,8 +37,9 @@ class ForegroundDetectorTest {
             windows += from to to
             if (access) events.filter { it.atMs in from..to } else null
         },
-        top = TopScreenReader { topReads++; top },
+        top = TopScreenReader { topReads++; top.map { pkg -> pkg?.let { TopApp(it, topOn) } } },
         facts = FakeFacts(),
+        docked = { docked },
         now = { now },
     )
 
@@ -123,6 +127,55 @@ class ForegroundDetectorTest {
         resume("com.game.a")
         tick(5)
         assertEquals(1, topReads)
+    }
+
+    @Test fun aGameThatOpensOnTheMonitorFromItsOwnMenuIsFoundThere() {
+        docked = true
+        resume("com.game.a", "Menu")
+        tick()
+        assertEquals(0, detector.display)
+        topOn = 7
+        resume("com.game.a", "Game")
+        assertEquals("com.game.a", tick())
+        assertEquals(7, detector.display)
+    }
+
+    @Test fun aGameOnTheMonitorComesBackWhenTheMonitorGoes() {
+        docked = true
+        topOn = 7
+        resume("com.game.a")
+        tick()
+        assertEquals(7, detector.display)
+        docked = false
+        topOn = 0
+        assertEquals("com.game.a", tick())
+        assertEquals(0, detector.display)
+    }
+
+    @Test fun aGameThatClosesOnTheMonitorEndsWithoutAnEvent() {
+        docked = true
+        topOn = 7
+        resume("com.game.a")
+        tick()
+        topOn = 0
+        top = Result.success("com.android.launcher3")
+        assertEquals(null, tick(15))
+        assertEquals(0, detector.display)
+    }
+
+    @Test fun anAppOnTheMonitorComesBeforeTheOneOnTheThorUnlessItIsALauncher() {
+        fun listing(onMonitor: String) = """
+            RootTask id=9 bounds=[0,0][1920,1080] displayId=0 userId=0
+              taskId=9: com.game.menu/.Main visible=true topActivity=ComponentInfo{com.game.menu/com.game.menu.Main}
+            RootTask id=8 bounds=[0,0][3840,2160] displayId=7 userId=0
+              taskId=8: $onMonitor/.Main visible=true topActivity=ComponentInfo{$onMonitor/$onMonitor.Main}
+        """.trimIndent().replace('\n', '|')
+        fun top(onMonitor: String, external: List<Int>) =
+            ShellTopScreen({ Result.success(listing(onMonitor)) }, { external }) { it == "com.launcher" }.top().getOrThrow()
+
+        assertEquals(TopApp("com.game.a", 7), top("com.game.a", listOf(7)))
+        assertEquals(TopApp("com.game.menu", 0), top("com.launcher", listOf(7)))
+        assertEquals(TopApp("com.game.menu", 0), top("com.game.a", emptyList()))
     }
 
     @Test fun afterASwapTheGameNowOnTopIsTheGame() {

@@ -1262,6 +1262,7 @@
     <string name="voimathor_running">Voimathor 正在运行</string>
     <string name="voimathor_will_stop_trying_to_restore_these">你需要自己恢复这些设置。</string>
     <string name="voimathor_x_is_ready">Voimathor %1$s 已就绪</string>
+    <string name="same_volume_on_both_screens">两个屏幕音量相同</string>
     <string name="volume">音量</string>
     <string name="volume_down">降低音量</string>
     <string name="volume_up">提高音量</string>

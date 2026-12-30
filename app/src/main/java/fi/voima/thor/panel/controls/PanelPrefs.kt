@@ -191,6 +191,11 @@ class PanelPrefs(
         get() = getBoolean(KEY_DUAL_VOLUME_ACTIVE, false)
         set(value) = putBoolean(KEY_DUAL_VOLUME_ACTIVE, value)
 
+    /** The player's choice that both screens always have the same volume. */
+    var volumesLinked: Boolean
+        get() = getBoolean(KEY_LINK_VOLUME, false)
+        set(value) = putBoolean(KEY_LINK_VOLUME, value)
+
     var dualVolumePercent: Int
         get() = getInt(KEY_DUAL_VOLUME_PERCENT, 50)
         set(value) = putInt(KEY_DUAL_VOLUME_PERCENT, value.coerceIn(0, 100))
@@ -545,6 +550,7 @@ class PanelPrefs(
         const val KEY_OLED_IDLE_AUTO_DIM = "oled_idle_auto_dim"
         const val KEY_DUAL_BRIGHTNESS_ACTIVE = "dual_brightness_active"
         const val KEY_DUAL_VOLUME_ACTIVE = "dual_volume_active"
+        const val KEY_LINK_VOLUME = "link_volume"
         const val KEY_DUAL_VOLUME_PERCENT = "dual_volume_percent"
         const val KEY_MUTED_TOP_STEP = "muted_top_step"
         const val KEY_MUTED_BOTTOM_VOLUME = "muted_bottom_volume"

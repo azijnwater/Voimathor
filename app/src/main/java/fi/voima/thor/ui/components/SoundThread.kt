@@ -19,8 +19,11 @@ internal object SoundThread {
     fun run(task: () -> Unit) = worker.execute { runCatching(task).onFailure { Log.w("SoundThread", "a sound does not play", it) } }
 }
 
-/** Short sounds, ready to play. A new one replaces the last, so they never play over each other. Asking for one never waits, and one that would come too late isn't heard. */
-internal class ShortSounds(context: Context, attributes: AudioAttributes, files: List<Int>) {
+/**
+ * Short sounds, ready to play. A new one replaces what plays, except that one of the [quiet] ones lets a louder one finish. So at most
+ * two are heard at once. Asking for one never waits, and one that would come too late isn't heard.
+ */
+internal class ShortSounds(context: Context, attributes: AudioAttributes, files: List<Int>, private val quiet: Set<Int> = emptySet()) {
     private val ctx = context.applicationContext
     private val waiting = AtomicInteger()
 
@@ -28,13 +31,16 @@ internal class ShortSounds(context: Context, attributes: AudioAttributes, files:
     private var pool: SoundPool? = null
     private var loaded = emptyMap<Int, Int>()
     private var early: Wanted? = null
+    /** The streams started last. Android ignores what is asked of one that has ended. */
+    private var loudStream = 0
+    private var quietStream = 0
 
     /** Asked for before Android had it ready, as setup's very first sound is. */
     private class Wanted(val sound: Int, val level: Float, val asked: Long)
 
     init {
         SoundThread.run {
-            val made = SoundPool.Builder().setMaxStreams(1).setAudioAttributes(attributes).build()
+            val made = SoundPool.Builder().setMaxStreams(STREAMS).setAudioAttributes(attributes).build()
             pool = made
             made.setOnLoadCompleteListener { _, sound, _ -> SoundThread.run { ready(sound) } }
             loaded = files.associateWith { made.load(ctx, it, 1) }
@@ -58,13 +64,27 @@ internal class ShortSounds(context: Context, attributes: AudioAttributes, files:
 
     private fun start(wanted: Wanted) {
         val from = pool ?: return
+        val isQuiet = quiet.any { loaded[it] == wanted.sound }
         fun late() = SystemClock.uptimeMillis() - wanted.asked > LATE_MS
         if (late()) return
-        val stream = from.play(wanted.sound, wanted.level, wanted.level, 1, 0, 1f)
+        val stream = from.play(wanted.sound, wanted.level, wanted.level, HEARD, 0, 1f)
         // No stream: it isn't loaded yet.
-        if (stream == 0) early = wanted
+        if (stream == 0) {
+            early = wanted
+            return
+        }
+        from.silence(quietStream)
+        if (!isQuiet) from.silence(loudStream)
+        if (isQuiet) quietStream = stream else loudStream = stream
         // The call itself can be what waited.
-        else if (late()) from.stop(stream)
+        if (late()) from.stop(stream)
+    }
+
+    /** Android turns a volume down over a few milliseconds, where stopping cuts the sound off with a tick. The stream ends by itself, or gives way first. */
+    private fun SoundPool.silence(stream: Int) {
+        if (stream == 0) return
+        setVolume(stream, 0f, 0f)
+        setPriority(stream, SILENT)
     }
 
     private fun ready(sound: Int) {
@@ -82,5 +102,9 @@ internal class ShortSounds(context: Context, attributes: AudioAttributes, files:
         const val LATE_MS = 400L
         /** Presses while Android's sound service is busy. */
         const val WAITING_MOST = 3
+        /** The two that can be heard, and one that is fading. */
+        const val STREAMS = 3
+        const val HEARD = 1
+        const val SILENT = 0
     }
 }

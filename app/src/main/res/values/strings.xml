@@ -1265,6 +1265,7 @@
     <string name="voimathor_running">Voimathor running</string>
     <string name="voimathor_will_stop_trying_to_restore_these">You\'ll need to put these back yourself.</string>
     <string name="voimathor_x_is_ready">Voimathor %1$s is ready</string>
+    <string name="same_volume_on_both_screens">Same volume on both screens</string>
     <string name="volume">Volume</string>
     <string name="volume_down">Volume down</string>
     <string name="volume_up">Volume up</string>

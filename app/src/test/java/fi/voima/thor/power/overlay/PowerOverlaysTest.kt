@@ -25,7 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-private class FakeWindow : WindowHost {
+private class FakeWindow(val display: Int = 0) : WindowHost {
     var adds = 0
     var spec: WindowSpec? = null
     var shown = false
@@ -49,16 +49,18 @@ class PowerOverlaysTest {
     private val sample = MutableStateFlow(PowerSample())
     private val banners = MutableSharedFlow<String>(extraBufferCapacity = 4)
     private val notices = mutableListOf<String>()
+    private val display = MutableStateFlow(0)
 
     private fun TestScope.overlays(): PowerOverlays {
         val o = PowerOverlays(
             state, sample, banners,
             writes = { writes += it },
-            windows = { _: @Composable () -> Unit -> FakeWindow().also { created += it } },
+            windows = { on, _: @Composable () -> Unit -> FakeWindow(on).also { created += it } },
             notice = { notices += it },
             screen = { IntSize(1920, 1080) },
             insetPx = 55,
             gameName = { "Hades" },
+            display = display,
             clock = { testScheduler.currentTime },
         )
         o.start(CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
@@ -280,7 +282,7 @@ class PowerOverlaysTest {
         val o = PowerOverlays(
             state, sample, banners,
             writes = { writes += it },
-            windows = { _: @Composable () -> Unit -> FakeWindow().also { created += it } },
+            windows = { _, _: @Composable () -> Unit -> FakeWindow().also { created += it } },
             notice = { notices += it },
             screen = { screenQueries++; IntSize(1920, 1080) },
             insetPx = 55,
@@ -302,13 +304,43 @@ class PowerOverlaysTest {
         assertTrue(screenQueries > queriesAfterShow)
     }
 
+    @Test fun theOverlayAndTheMenuFollowTheGameToTheMonitorAndBack() = runTest {
+        set(PowerSettings(overlay = true, quickMenu = true))
+        val o = overlays()
+        display.value = 7
+        val moved = created.last()
+        assertTrue(created.first().removed)
+        assertEquals(7, moved.display)
+        assertTrue(moved.shown)
+
+        o.toggleMenu()
+        assertEquals(7, menuWindow().display)
+
+        display.value = 0
+        assertTrue(moved.removed)
+        assertTrue(menuWindow().removed)
+        assertFalse(o.menuOpen.value)
+        assertEquals(0, created.last().display)
+        assertTrue(created.last().shown)
+    }
+
+    @Test fun placingTheOverlayStaysOnTheThor() = runTest {
+        set(PowerSettings(overlay = true))
+        val o = overlays()
+        display.value = 7
+        o.setPreview(true)
+        assertEquals(0, created.last().display)
+        o.setPreview(false)
+        assertEquals(7, created.last().display)
+    }
+
     @Test fun displayChangeReclampsOverlayPosition() = runTest {
         var screenSize = IntSize(1920, 1080)
         set(PowerSettings(overlay = true, overlayPosition = OverlayPosition(1500, 100)))
         val o = PowerOverlays(
             state, sample, banners,
             writes = { writes += it },
-            windows = { _: @Composable () -> Unit -> FakeWindow().also { created += it } },
+            windows = { _, _: @Composable () -> Unit -> FakeWindow().also { created += it } },
             notice = { notices += it },
             screen = { screenSize },
             insetPx = 55,
@@ -378,7 +410,7 @@ class PowerOverlaysTest {
         val o = PowerOverlays(
             state, sample, banners,
             writes = { writes += it },
-            windows = { _: @Composable () -> Unit -> FakeWindow().also { created += it } },
+            windows = { _, _: @Composable () -> Unit -> FakeWindow().also { created += it } },
             notice = { notices += it },
             screen = { IntSize(1920, 1080) },
             insetPx = 55,

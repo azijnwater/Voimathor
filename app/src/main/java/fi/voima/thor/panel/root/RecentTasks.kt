@@ -43,7 +43,7 @@ internal data class Overview(val showing: Boolean, val under: Int, val finger: F
 internal interface TaskSystem {
     /** The player's own apps on both screens, the one used last first. */
     fun tasks(): List<OpenTask>
-    /** Home apps and keyboards. */
+    /** Home apps, and keyboards that are nothing else: see [RecentTasks.leftOut]. */
     fun homesAndKeyboards(): Set<String>
     /** Null for an app that has no picture. Without a buffer for one that forbids them. */
     fun picture(id: Int, visible: Boolean): TaskPicture?
@@ -82,7 +82,6 @@ internal interface TaskSystem {
 internal class RecentTasks(private val system: TaskSystem) {
     /** Null when it can't tell which apps are home apps or keyboards. */
     fun list(): List<OpenTask>? {
-        // Voimathor is a keyboard too, and still an app the player opens.
         val spare = system.homesAndKeyboards().ifEmpty { return null } - OWN + NEVER
         return system.tasks().filter { it.app !in spare && it.display in SCREENS + NO_DISPLAY }.take(MAX)
     }
@@ -314,6 +313,13 @@ internal class RecentTasks(private val system: TaskSystem) {
         /** Done, but the buttons still go to the bottom screen and only the home screen is left to give them to. */
         const val NEEDS_HOME = 1
 
+        /**
+         * Of the apps with a [homes] or [keyboards] entry, those that have no card. An app that brings a keyboard along and can be opened by
+         * itself, such as Wayfinder, is an app like any other. Empty without [homes], when nothing can be told.
+         */
+        internal fun leftOut(homes: Set<String>, keyboards: Set<String>, launchable: Set<String>): Set<String> =
+            if (homes.isEmpty()) emptySet() else homes + (keyboards - launchable)
+
         val android: RecentTasks by lazy { RecentTasks(AndroidTasks) }
     }
 }
@@ -379,8 +385,9 @@ private object AndroidTasks : TaskSystem {
                 // Android's Settings has a stand-in home screen for while the Thor starts, below every real one.
                 .filter { it.priority >= 0 }.map { it.activityInfo.packageName }
         }
-        if (homes.isEmpty()) return emptySet()
-        return (homes + query("queryIntentServices", Intent(InputMethod.SERVICE_INTERFACE)).map { it.serviceInfo.packageName }).toSet()
+        val keyboards = query("queryIntentServices", Intent(InputMethod.SERVICE_INTERFACE)).mapTo(mutableSetOf()) { it.serviceInfo.packageName }
+        val launchable = query("queryIntentActivities", Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)).mapTo(mutableSetOf()) { it.activityInfo.packageName }
+        return RecentTasks.leftOut(homes.toSet(), keyboards, launchable)
     }
 
     override fun picture(id: Int, visible: Boolean): TaskPicture? {

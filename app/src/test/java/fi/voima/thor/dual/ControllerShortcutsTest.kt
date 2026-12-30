@@ -135,4 +135,13 @@ class ControllerShortcutsTest {
         pad.pass(304, true)
         assertEquals("only Back, Home, Select and Start have one", 4, keys.size)
     }
+
+    @Test fun theOtherLayoutIsToldWithTheButtonsTheAppHears() {
+        val sent = mutableListOf<Boolean>()
+        val sync = ShortcutSync()
+        for (swapped in listOf(false, true, true, false)) {
+            sync.sync(1, InputWants(heard = setOf(304), swapped = swapped), sendHeard = { sent += it.swapped; true }, sendHolds = { true }, sendLive = { true })
+        }
+        assertEquals(listOf(false, true, false), sent)
+    }
 }

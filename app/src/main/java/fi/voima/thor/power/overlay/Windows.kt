@@ -32,7 +32,7 @@ import fi.voima.thor.ui.Motion
 import fi.voima.thor.ui.onFirstPicture
 import fi.voima.thor.ui.theme.VoimaTheme
 
-/** A window's layout on display 0, as plain values. */
+/** A window's layout, as plain values. */
 data class WindowSpec(
     val title: String,
     val width: Int = WRAP_CONTENT,
@@ -109,7 +109,7 @@ fun interface PrivilegedAttach {
 }
 
 fun interface WindowFactory {
-    fun create(content: @Composable () -> Unit): WindowHost
+    fun create(display: Int, content: @Composable () -> Unit): WindowHost
 }
 
 /**

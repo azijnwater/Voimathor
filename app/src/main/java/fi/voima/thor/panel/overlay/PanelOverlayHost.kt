@@ -81,7 +81,7 @@ class PanelOverlayHost(
     private var displayWidthPx: Int = ThorMetrics.THOR_BOTTOM_WIDTH_PX
     private var displayHeightPx: Int = ThorMetrics.THOR_BOTTOM_HEIGHT_PX
     private var touchLockBypassed: Boolean = false
-    private val sizeWatch = DisplaySizeWatch(displayManager, Thor.BOTTOM_DISPLAY, THOR_SIZE, ::onDisplaySize)
+    private val sizeWatch = DisplaySizeWatch(displayManager, Thor.BOTTOM_DISPLAY, THOR_SIZE, onSize = ::onDisplaySize)
     @Volatile
     private var isHiding: Boolean = false
 

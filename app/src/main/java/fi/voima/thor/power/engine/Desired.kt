@@ -38,6 +38,8 @@ sealed interface Tuning {
         val governors: Map<Int, String>,
         val gpuLevel: Int?,
         val offline: Set<Int> = emptySet(),
+        /** As [fi.voima.thor.power.device.Caps.gpuHeldAt]. */
+        val gpuHeldAt: Int? = null,
     ) : Tuning
 }
 
@@ -113,7 +115,7 @@ private fun globalLimits(s: PowerSettings): Limits = s.selectedSetup?.let { setu
 
 private fun tuned(tables: Tables, mode: PowerMode, s: PowerSettings, limits: Limits = Limits()): Tuning.Tuned {
     val caps = ModeCaps.of(mode, tables.policies, tables.gpu, limits)
-    return Tuning.Tuned(caps.cpuKhz, PowerPlans.governors(mode, tables.policies, s.customGovernor), caps.gpuLevel)
+    return Tuning.Tuned(caps.cpuKhz, PowerPlans.governors(mode, tables.policies, s.customGovernor), caps.gpuLevel, gpuHeldAt = caps.gpuHeldAt)
 }
 
 /** [speed]: the one steady speed Custom runs at, or null for its curve. */

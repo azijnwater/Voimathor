@@ -100,6 +100,9 @@ internal class Reconciler(
         data class Gov(val policy: Int) : Key
         data class Cap(val policy: Int) : Key
         data object Gpu : Key
+
+        /** The GPU's slowest level, where a mode holds the clock up. */
+        data object GpuHeld : Key
     }
 
     private var stock = false
@@ -186,14 +189,16 @@ internal class Reconciler(
     /** Whether the next [sync] writes the GPU levels. */
     fun gpuDue(want: Desired): Boolean = when (val t = want.tuning) {
         Tuning.Stock -> !stock
-        is Tuning.Tuned -> t.gpuLevel != null && applied[Key.Gpu] != t.gpuLevel.toString()
+        is Tuning.Tuned -> t.gpuLevel != null && (applied[Key.Gpu] != t.gpuLevel.toString() || applied[Key.GpuHeld] != t.gpuHeldAt?.toString())
     }
 
     /** Another app took the GPU or gave it back: what power wrote there no longer counts. Pass [Tables] without a GPU meanwhile. */
     fun forgetGpu(tables: Tables) {
-        unapply(Key.Gpu)
-        attempted.remove(Key.Gpu)
-        forgetFailure(Key.Gpu)
+        for (k in listOf(Key.Gpu, Key.GpuHeld)) {
+            unapply(k)
+            attempted.remove(k)
+            forgetFailure(k)
+        }
         stock = false
         report(tables)
     }
@@ -274,7 +279,13 @@ internal class Reconciler(
         }
         val governors = writable.mapNotNull { p -> want.governors[p.id]?.takeIf { wanted(Key.Gov(p.id), it) }?.let { p.id to it } }.toMap()
         val caps = writable.mapNotNull { p -> want.cpuKhz[p.id]?.takeIf { wanted(Key.Cap(p.id), it.toString()) }?.let { p.id to it } }.toMap()
-        val gpu = tables.gpu?.takeIf { wanted(Key.Gpu, want.gpuLevel?.toString()) }
+        if (want.gpuHeldAt == null && attempted.remove(Key.GpuHeld) != null) {
+            // Held up until now: the levels are written again, with the usual slowest one.
+            unapply(Key.GpuHeld)
+            forgetFailure(Key.GpuHeld)
+            unapply(Key.Gpu)
+        }
+        val gpu = tables.gpu?.takeIf { wanted(Key.Gpu, want.gpuLevel?.toString()) || wanted(Key.GpuHeld, want.gpuHeldAt?.toString()) }
         if (governors.isEmpty() && caps.isEmpty() && gpu == null && bringOnline.isEmpty() && takeOffline.isEmpty()) return
 
         val byId = tables.policies.associateBy { it.id }
@@ -287,13 +298,16 @@ internal class Reconciler(
             val withGov = before.entries.fold(l) { acc, (id, v) -> if (v.isEmpty()) acc else acc.governor(id, v) }
             takeOffline.fold(withGov) { acc, cpu -> acc.offline(cpu) }
         }
-        val capsToWrite = Caps(caps, gpu?.let { want.gpuLevel })
+        val capsToWrite = Caps(caps, gpu?.let { want.gpuLevel }, gpu?.let { want.gpuHeldAt })
         val steps = bringOnline.sorted().map { PowerPlans.coreOnline(it, true) } +
             PowerPlans.apply(tables.policies, gpu, capsToWrite, governors, mins, takeOffline)
         val checks = PowerPlans.readBack(tables.policies, gpu, capsToWrite, governors)
         caps.forEach { (id, v) -> attempted[Key.Cap(id)] = v.toString() }
         governors.forEach { (id, v) -> attempted[Key.Gov(id)] = v }
-        if (gpu != null) attempted[Key.Gpu] = want.gpuLevel.toString()
+        if (gpu != null) {
+            attempted[Key.Gpu] = want.gpuLevel.toString()
+            want.gpuHeldAt?.let { attempted[Key.GpuHeld] = it.toString() }
+        }
 
         val outcomes = port.apply(steps + checks).getOrNull() ?: return
         val coreOutcomes = outcomes.take(bringOnline.size) + outcomes.subList(steps.size - takeOffline.size, steps.size)
@@ -353,7 +367,7 @@ internal class Reconciler(
     private fun report(tables: Tables) {
         val names = gaveUp.keys.mapNotNull { k ->
             when (k) {
-                Key.Gpu -> "GPU"
+                Key.Gpu, Key.GpuHeld -> "GPU"
                 is Key.Gov -> tables.policies.firstOrNull { it.id == k.policy }?.let(::clusterName)
                 is Key.Cap -> tables.policies.firstOrNull { it.id == k.policy }?.let(::clusterName)
             }
@@ -362,6 +376,7 @@ internal class Reconciler(
         val detail = gaveUp.entries.joinToString("\n") { (k, asked) ->
             val what = when (k) {
                 Key.Gpu -> "GPU max_pwrlevel"
+                Key.GpuHeld -> "GPU min_pwrlevel"
                 is Key.Gov -> "policy${k.policy} governor"
                 is Key.Cap -> "policy${k.policy} max"
             }
@@ -396,17 +411,21 @@ internal class Reconciler(
     private fun policyOf(k: Key, tables: Tables): CpuPolicy? = when (k) {
         is Key.Gov -> tables.policies.firstOrNull { it.id == k.policy }
         is Key.Cap -> tables.policies.firstOrNull { it.id == k.policy }
-        Key.Gpu -> null
+        Key.Gpu, Key.GpuHeld -> null
     }
 
     private fun path(k: Key, tables: Tables): String = when (k) {
         is Key.Gov -> "${policyOf(k, tables)!!.dir}/scaling_governor"
         is Key.Cap -> "${policyOf(k, tables)!!.dir}/scaling_max_freq"
         Key.Gpu -> "${tables.gpu!!.dir}/max_pwrlevel"
+        Key.GpuHeld -> "${tables.gpu!!.dir}/min_pwrlevel"
     }
 
     private fun keyOf(path: String, tables: Tables): Key? {
-        tables.gpu?.let { if (path == "${it.dir}/max_pwrlevel") return Key.Gpu }
+        tables.gpu?.let {
+            if (path == "${it.dir}/max_pwrlevel") return Key.Gpu
+            if (path == "${it.dir}/min_pwrlevel") return Key.GpuHeld
+        }
         val p = tables.policies.firstOrNull { path.startsWith(it.dir + "/") } ?: return null
         return when (path.substringAfterLast('/')) {
             "scaling_governor" -> Key.Gov(p.id)

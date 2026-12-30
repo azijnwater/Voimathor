@@ -34,6 +34,7 @@ import fi.voima.thor.power.auto.AutoMemory
 import fi.voima.thor.power.auto.AutoRunner
 import fi.voima.thor.power.auto.EngineHost
 import fi.voima.thor.power.auto.HelperAutoIo
+import fi.voima.thor.power.auto.OverlayFrames
 import fi.voima.thor.power.auto.PrefsMemoryStorage
 import fi.voima.thor.power.device.CoreTimes
 import fi.voima.thor.power.device.FanNodes
@@ -52,6 +53,7 @@ import fi.voima.thor.power.games.AndroidAppFacts
 import fi.voima.thor.power.games.Banner
 import fi.voima.thor.power.games.ForegroundDetector
 import fi.voima.thor.power.games.RateHoldCleanup
+import fi.voima.thor.power.games.Neutral
 import fi.voima.thor.power.games.ShellTopScreen
 import fi.voima.thor.power.games.UsageStatsEvents
 import fi.voima.thor.core.helper.HelperClient
@@ -121,11 +123,11 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     private val loop = ExecutorLoop()
 
     private val screenRate = ScreenRate(app, elapsed)
-    @Volatile private var cachedDocked: Boolean? = null
+    @Volatile private var cachedExternal: List<Int>? = null
     @Volatile private var displaysWatched = false
 
     private val autoIo = RecordingAutoIo(HelperAutoIo(client))
-    private var autoRunning: () -> Boolean = { false }
+    private var framesRead: () -> Boolean = { false }
     private var foreground: () -> String? = { null }
     @Volatile private var overlayVisible = false
 
@@ -136,7 +138,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         battery = ::battery,
         // Stored only once the listener is there: it isn't while power is blocked.
         thermal = { cachedThermalStatus ?: runCatching { pm.currentThermalStatus }.getOrDefault(0) },
-        fps = { autoIo.fps(foreground()).takeIf { autoRunning() } },
+        fps = { autoIo.fps(foreground()).takeIf { framesRead() } },
         now = elapsed,
         docked = ::docked,
         nativeCore = ::samplePowerNative,
@@ -149,20 +151,22 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
 
     private fun fanInEffect() = core.state.value.fanInEffect
 
-    /** A public presentation display other than the Thor's two built-in screens: an external monitor or TV. */
-    private fun docked(): Boolean {
-        cachedDocked?.let { return it }
+    private fun docked() = externalDisplays().isNotEmpty()
+
+    /** The public presentation displays other than the Thor's two built-in screens: an external monitor or TV. */
+    private fun externalDisplays(): List<Int> {
+        cachedExternal?.let { return it }
         // Without the listener nothing would clear a stored answer.
-        if (!displaysWatched) return computeDocked()
-        return computeDocked().also { cachedDocked = it }
+        if (!displaysWatched) return readExternalDisplays()
+        return readExternalDisplays().also { cachedExternal = it }
     }
 
-    private fun computeDocked(): Boolean = runCatching {
-        displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).any {
+    private fun readExternalDisplays(): List<Int> = runCatching {
+        displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).filter {
             it.displayId != Thor.TOP_DISPLAY && it.displayId != Thor.BOTTOM_DISPLAY &&
                 it.flags and Display.FLAG_PRIVATE == 0
-        }
-    }.getOrDefault(false)
+        }.map { it.displayId }
+    }.getOrDefault(emptyList())
 
     private val guardLock = AndroidPowerWakeLock(pm, "voima:fan-guard")
     private val fanAlarm = FanCheckAlarm(app)
@@ -185,9 +189,17 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         EngineHost(engine), autoIo, { store.value }, screenRate.settings, screenRate.display, autoMemory, elapsed,
         screenHzReader = screenRate::hz,
     )
+    private val overlayFrames = OverlayFrames(
+        EngineHost(engine), autoIo, autoRuns = { auto.status.value != null },
+        wanted = { overlayVisible && store.value.overlayElements.any { it in FRAME_ELEMENTS } }, screenHz = screenRate::hz,
+    )
 
     private val facts = AndroidAppFacts(app)
-    private val detector = ForegroundDetector(UsageStatsEvents(app), ShellTopScreen(::rootShell), facts, System::currentTimeMillis)
+    private val detector = ForegroundDetector(
+        UsageStatsEvents(app), ShellTopScreen(::rootShell, ::externalDisplays) { Neutral.isNeutral(it, facts) }, facts, ::docked, System::currentTimeMillis,
+    )
+    /** The display [game] is on. */
+    private val gameDisplay = MutableStateFlow(Thor.TOP_DISPLAY)
     private val game = MutableStateFlow<String?>(null)
 
     /** Whether a game is open on the top screen. Null while nobody looks (power off, no helper, screen off) or it can't be read. */
@@ -224,7 +236,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     val core: PowerCore
 
     init {
-        autoRunning = { auto.status.value != null }
+        framesRead = { auto.status.value != null || overlayFrames.game != null }
         foreground = { game.value }
         engine.addTickListener { detect() }
         engine.addStopListener { forgetGame() }
@@ -232,6 +244,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
             engine.gpuTaker.drop(1).collect { PanelEvents.record("GPU", it?.let { t -> "left to DroidDeck (${t.name.lowercase()})" } ?: "Voimathor's again") }
         }
         auto.attach()
+        overlayFrames.attach()
         core = PowerCore(
             store, EngineControlOf(engine), env, helperStatus, auto.status, game, tables, sampler.live, scope, ::firstStart,
             reads = deviceFacts, autoLog = auto.log,
@@ -356,6 +369,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         PowerOverlays.create(
             app, core, sample, banners,
             gameName = facts::label,
+            display = gameDisplay,
             onOverlayVisibleChanged = { overlayVisible = it },
         )
     }
@@ -422,11 +436,11 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     }
 
     private val displayListener = object : DisplayManager.DisplayListener {
-        override fun onDisplayAdded(displayId: Int) { cachedDocked = null }
-        override fun onDisplayRemoved(displayId: Int) { cachedDocked = null }
+        override fun onDisplayAdded(displayId: Int) { cachedExternal = null }
+        override fun onDisplayRemoved(displayId: Int) { cachedExternal = null }
         override fun onDisplayChanged(displayId: Int) {
-            if (displayId == Thor.TOP_DISPLAY && overlaysStarted) overlays.onDisplayChanged()
-            cachedDocked = null
+            if ((displayId == Thor.TOP_DISPLAY || displayId == gameDisplay.value) && overlaysStarted) overlays.onDisplayChanged()
+            cachedExternal = null
         }
     }
 
@@ -462,6 +476,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         val before = game.value
         val after = detector.tick()
         engine.setGameShown(detector.shown)
+        gameDisplay.value = detector.display
         gameOpen = if (after != null) true else if (detector.topKnown) false else null
         if (after == before) return
         game.value = after
@@ -476,6 +491,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     private fun forgetGame() {
         detector.screenOff()
         gameOpen = null
+        gameDisplay.value = Thor.TOP_DISPLAY
         if (game.value == null) return
         game.value = null
         engine.setGame(null)
@@ -629,6 +645,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
         private const val FAN_TAG = "VoimaFan"
         private const val FAN_CHECK_LOCK_MS = 10_000L
         private const val SAMPLE_MS = 1_000L
+        private val FRAME_ELEMENTS = setOf(OverlayElement.FPS, OverlayElement.FPS_TREND)
         private const val DEVICE_LIVE_MS = 2_000L
         private const val ROOT_COMMAND_MAX = 250
 

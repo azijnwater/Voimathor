@@ -637,34 +637,94 @@ class ThorSystemControlsTest {
 
     private fun FakePlatform.bottomVolume() = getIntSetting(SettingsNamespace.SYSTEM, ThorSystemControls.KEY_SECONDARY_SCREEN_VOLUME_LEVEL, -1)
 
+    private fun FakePlatform.steps() = currentMusicVolume to bottomVolume()
+
     @Test
-    fun `a volume step moves both screens while they go together, also in a new process`() {
+    fun `a volume step moves both linked screens, also in a new process`() {
         val platform = FakePlatform()
         val prefs = newPrefs()
         fun controls() = ThorSystemControls(platform, FakeBackend(), prefs, clockMs = { 1_000L }, brightnessExecutor = Executor { it.run() })
-        controls().setDualVolume(60)
-        assertEquals(9 to 9, platform.currentMusicVolume to platform.bottomVolume())
+        controls().run { setPrimaryVolume(60); linkVolumes(true) }
+        assertEquals("linking gives the bottom screen the top one's volume", 9 to 9, platform.steps())
 
         val controls = controls()
         val steps = mutableListOf<Pair<VolumeStep, Int>>()
         controls.stepVolume(1) { screen, level -> steps += screen to level }
-        assertEquals(10 to 10, platform.currentMusicVolume to platform.bottomVolume())
+        assertEquals(10 to 10, platform.steps())
         repeat(2) { controls.stepVolume(-1) { screen, level -> steps += screen to level } }
-        assertEquals(8 to 8, platform.currentMusicVolume to platform.bottomVolume())
+        assertEquals(8 to 8, platform.steps())
         assertEquals(listOf(VolumeStep.BOTH to 67, VolumeStep.BOTH to 60, VolumeStep.BOTH to 53), steps)
-        assertTrue(controls.state.value.isDualVolumeActive)
     }
 
     @Test
-    fun `a volume step is left to Android once a volume key moved the top screen away`() {
+    fun `without the link a volume step is Android's, also after the slider for both`() {
         val (controls, platform, _) = newFixture()
         controls.setDualVolume(60)
-        platform.currentMusicVolume = 3
         val steps = mutableListOf<VolumeStep>()
         controls.stepVolume(1) { screen, _ -> steps += screen }
         assertEquals(listOf(VolumeStep.TOP), steps)
-        assertEquals(3 to 9, platform.currentMusicVolume to platform.bottomVolume())
-        assertFalse(controls.state.value.isDualVolumeActive)
+        assertEquals(9 to 9, platform.steps())
+    }
+
+    @Test
+    fun `linked screens follow each other whatever changes one of them`() {
+        val (controls, platform, _) = newFixture()
+        controls.linkVolumes(true)
+        for (step in listOf(3, 4, 5, 0, 7)) {
+            platform.currentMusicVolume = step
+            controls.onExternalVolumeChanged()
+            assertEquals("a volume key", step to step, platform.steps())
+        }
+        platform.putIntSettingDirect(SettingsNamespace.SYSTEM, ThorSystemControls.KEY_SECONDARY_SCREEN_VOLUME_LEVEL, 12)
+        controls.onExternalVolumeChanged()
+        assertEquals("the bottom screen, by another app", 12 to 12, platform.steps())
+        controls.setPrimaryVolume(40)
+        assertEquals("the top slider", 6 to 6, platform.steps())
+        controls.setSecondaryVolume(20)
+        assertEquals("the bottom slider", 3 to 3, platform.steps())
+
+        controls.linkVolumes(false)
+        platform.currentMusicVolume = 10
+        controls.onExternalVolumeChanged()
+        assertEquals(10 to 3, platform.steps())
+    }
+
+    @Test
+    fun `a volume key pressed while a linked write waits is not lost`() {
+        val queued = ArrayDeque<Runnable>()
+        val platform = FakePlatform()
+        val controls = ThorSystemControls(platform, FakeBackend(), newPrefs(), clockMs = { 1_000L }, brightnessExecutor = Executor { queued.add(it) })
+        fun settle() { while (queued.isNotEmpty()) queued.removeFirst().run() }
+        platform.currentMusicVolume = 5
+        controls.linkVolumes(true)
+        settle()
+        platform.currentMusicVolume = 6
+        controls.onExternalVolumeChanged()
+        platform.currentMusicVolume = 7
+        controls.onExternalVolumeChanged()
+        settle()
+        assertEquals(7 to 7, platform.steps())
+    }
+
+    @Test
+    fun `mute and its end keep linked screens together`() {
+        val (controls, platform, _) = newFixture()
+        platform.currentMusicVolume = 9
+        controls.linkVolumes(true)
+        controls.toggleMuteAll()
+        controls.onExternalVolumeChanged()
+        assertEquals(0 to 0, platform.steps())
+        controls.toggleMuteAll()
+        controls.onExternalVolumeChanged()
+        assertEquals(9 to 9, platform.steps())
+        for (speaker in VolumeStep.entries) {
+            controls.toggleMute(speaker)
+            controls.onExternalVolumeChanged()
+            assertEquals("$speaker", 0 to 0, platform.steps())
+            controls.toggleMute(speaker)
+            controls.onExternalVolumeChanged()
+            assertEquals("$speaker", 9 to 9, platform.steps())
+        }
     }
 
     @Test
@@ -684,6 +744,7 @@ class ThorSystemControlsTest {
         val queued = ArrayDeque<Runnable>()
         val platform = FakePlatform()
         val controls = ThorSystemControls(platform, FakeBackend(), newPrefs(), clockMs = { 1_000L }, brightnessExecutor = Executor { queued.add(it) })
+        controls.linkVolumes(true)
         controls.setDualVolume(20)
         while (queued.isNotEmpty()) queued.removeFirst().run()
         repeat(3) { controls.stepVolume(1) { _, _ -> } }
@@ -692,7 +753,7 @@ class ThorSystemControlsTest {
     }
 
     @Test
-    fun `dual volume links both streams and individual or external change unlinks`() {
+    fun `the slider for both sets both, until one of them changes`() {
         val (controls, platform, _) = newFixture()
 
         controls.setDualVolume(60)

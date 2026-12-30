@@ -19,10 +19,8 @@ import android.view.WindowManager
 import android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
 import android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND
 import android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN
-import android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
 import android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
 import android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-import android.view.WindowManager.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,7 +40,10 @@ import fi.voima.thor.panel.controls.FocusLockHold
 import fi.voima.thor.panel.controls.FocusLockOutcome
 import fi.voima.thor.panel.controls.OverviewProxyBinder
 import fi.voima.thor.panel.controls.ThorSystemControls
+import fi.voima.thor.panel.overlay.DisplaySizeWatch
 import fi.voima.thor.panel.overlay.PanelOverlayHost
+import fi.voima.thor.panel.overlay.ScreenBlankingHost
+import fi.voima.thor.panel.overlay.physicalSize
 import fi.voima.thor.panel.overlay.realSize
 import fi.voima.thor.panel.root.OpenTask
 import fi.voima.thor.panel.root.RecentTasks
@@ -282,6 +283,11 @@ internal class RecentApps(
         private var changes = 0
         private var openDone: CompletableDeferred<Unit>? = null
         private var host: OverlayHost? = null
+        private val displays = app.getSystemService(DisplayManager::class.java)
+        private val sizeWatch = DisplaySizeWatch(displays, Thor.TOP_DISPLAY, TOP_SIZE, ::physicalSize) { w, h ->
+            RecentsLog.add("the screen turned to ${w}x$h")
+            host?.change { width = w; height = h }
+        }
         private var backdrop by mutableStateOf<Backdrop>(if (under != null || swipe && !overHome) Backdrop.Plain else Backdrop.Home)
         private var androidsGone = (under == null && !swipe) || selfTaken
         /** The player paused or let go of the button, so it has to show. Before that it only prepares behind the scenes. */
@@ -747,9 +753,10 @@ internal class RecentApps(
         private fun show(row: RecentsRow): Boolean {
             // Type 2021 sits above the lock screen, so re-check interactivity/keyguard right before attaching.
             if (!inUse()) return false
+            val size = displays?.getDisplay(Thor.TOP_DISPLAY)?.let { physicalSize(it, TOP_SIZE) } ?: return false
             val window = OverlayHost(app, Thor.TOP_DISPLAY, takesFocus = true, adjust = {
                 title = TITLE
-                flags = flags or FLAG_FULLSCREEN or FLAG_LAYOUT_NO_LIMITS or FLAG_ALT_FOCUSABLE_IM
+                flags = flags or FLAG_FULLSCREEN or FLAG_ALT_FOCUSABLE_IM
                 fitInsetsTypes = 0
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 if (!appeared) {
@@ -760,11 +767,14 @@ internal class RecentApps(
                 if (!row.shown && padButton(event) == PadButton.B && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) out()
                 key(row, event)
             }, installSession = installSession)
-            if (!window.show(MATCH_PARENT, MATCH_PARENT) { RecentsScreen(row, buttons(), solid = swipe) { backdrop } }) return false
-            if (installSession != null && window.attachedType != PanelOverlayHost.TYPE_BOOT_PROGRESS) {
-                RecentsLog.add("attached as fallback type ${window.attachedType} (may be hidden by permission popups)")
-            }
+            if (!window.show(size.first, size.second) { RecentsScreen(row, buttons(), solid = swipe) { backdrop } }) return false
+            val fellBack = installSession != null && window.attachedType != PanelOverlayHost.TYPE_BOOT_PROGRESS
+            RecentsLog.add(
+                "attached ${size.first}x${size.second} as type ${window.attachedType}" +
+                    if (fellBack) ", the fallback (may be hidden by permission popups)" else "",
+            )
             host = window
+            sizeWatch.start(size)
             val view = window.rootView as FrameLayout
             // While a view group has the focus, Android can take the first press of the D-pad to leave touch mode.
             val focus = View(view.context).apply { isFocusable = true; isFocusableInTouchMode = true }
@@ -1092,6 +1102,7 @@ internal class RecentApps(
             session = null
             _isOpen.value = false
             if (host != null) runCatching { app.unregisterReceiver(closes) }
+            sizeWatch.stop()
             host?.hide()
             host = null
             scope.cancel()
@@ -1117,6 +1128,7 @@ internal class RecentApps(
     private companion object {
         const val TAG = "VoimaRecents"
         const val TITLE = "Voimathor recent apps"
+        val TOP_SIZE = ScreenBlankingHost.TOP_WIDTH_PX to ScreenBlankingHost.TOP_HEIGHT_PX
         /** System apps that set HIDE_NON_SYSTEM_OVERLAY_WINDOWS and would hide our recents overlay if brought to front behind it. */
         val HIDE_OVERLAY_APPS = setOf(
             "com.android.settings",

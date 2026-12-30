@@ -1383,6 +1383,7 @@ class ThorSystemControls(
             applyVolumeWrite(output, req)
         } finally {
             if (!volumePending.remove(output, req)) runVolumeWrite(output)
+            else if (volumePending.isEmpty() && heardWhileWriting) onExternalVolumeChanged()
         }
     }
 
@@ -1432,7 +1433,31 @@ class ThorSystemControls(
         }
     }
 
-    fun setPrimaryVolume(percent: Int, temporary: Boolean = false) {
+    /** Whether the two screens always have the same volume: a change of either, from here or from outside, is made on both. */
+    val volumesLinked: Boolean get() = prefs.volumesLinked
+
+    /** Linking gives both screens the volume of the one in use. */
+    fun linkVolumes(link: Boolean) {
+        prefs.volumesLinked = link
+        if (link) matchVolumes()
+    }
+
+    /** What [linkVolumes] starts with. Also for a new process, which doesn't know which of the two changed last. */
+    fun matchVolumes() = brightnessExecutor.execute {
+        val bottom = readSecondaryVolumePercent(_state.value.secondaryVolume)
+        if (_state.value.displayMode == DISPLAY_MODE_BOTTOM_ONLY) setDualVolume(bottom)
+        else bottomFollows(readPrimaryVolumePercent(_state.value.primaryVolume), bottom)
+    }
+
+    /** The top screen's slider. */
+    fun setPrimaryVolume(percent: Int, temporary: Boolean = false) =
+        if (volumesLinked) setDualVolume(percent, temporary) else setTopVolume(percent, temporary)
+
+    /** The bottom screen's slider. */
+    fun setSecondaryVolume(percent: Int, temporary: Boolean = false) =
+        if (volumesLinked) setDualVolume(percent, temporary) else setBottomVolume(percent, temporary)
+
+    private fun setTopVolume(percent: Int, temporary: Boolean = false) {
         val clamped = percent.coerceIn(0, 100)
         held = null
         isDraggingVolume = temporary
@@ -1441,7 +1466,7 @@ class ThorSystemControls(
         submitVolumeWrite(VOLUME_OUTPUT_PRIMARY, VolumeWrite(clamped, temporary, fromDual = false))
     }
 
-    fun setSecondaryVolume(percent: Int, temporary: Boolean = false) {
+    private fun setBottomVolume(percent: Int, temporary: Boolean = false) {
         val clamped = percent.coerceIn(0, 100)
         isDraggingVolume = temporary
         if (clamped > 0) forgetMute(VolumeStep.BOTTOM)
@@ -1524,7 +1549,7 @@ class ThorSystemControls(
             val given = held ?: return@execute
             held = null
             if (platform.getMusicVolume() > 0) return@execute
-            if (given.together) setDualVolume(given.percent) else setPrimaryVolume(given.percent)
+            if (given.together) setDualVolume(given.percent) else setTopVolume(given.percent)
         }
     }
 
@@ -1545,13 +1570,18 @@ class ThorSystemControls(
     @Synchronized fun toggleMuteAll(): Boolean {
         readVolumes()
         if (isSilent()) {
-            unmuteAll()
+            changeBoth(::unmuteAll)
             return false
         }
+        changeBoth(::muteAll)
+        return true
+    }
+
+    private fun muteAll() {
         val now = _state.value
         if (percentToStep(now.secondaryVolume, 0, SECONDARY_VOLUME_MAX) > 0) {
             // First, because a volume that is heard while this write waits is no change from outside.
-            setSecondaryVolume(0)
+            setBottomVolume(0)
             beforeMute[VolumeStep.BOTTOM] = Volumes(now.primaryVolume, now.secondaryVolume, now.dualVolume, now.isDualVolumeActive, platform.getMusicOutputs())
             prefs.mutedBottomVolume = now.secondaryVolume
             prefs.mutedTogether = now.isDualVolumeActive
@@ -1561,15 +1591,27 @@ class ThorSystemControls(
         }
         muteTop()
         _state.update { it.copy(primaryVolume = 0, isDualVolumeActive = false) }
-        return true
     }
 
     /** Gives both screens their volume back when [toggleMuteAll] silenced them, else does nothing and is false. */
     @Synchronized fun endMuteAll(): Boolean {
         readVolumes()
         if (prefs.mutedBottomVolume < 0 || !isSilent()) return false
-        unmuteAll()
+        changeBoth(::unmuteAll)
         return true
+    }
+
+    /** One screen is done and the other isn't yet, which linked volumes would take for a change of one of them. */
+    @Volatile private var changingBoth = false
+
+    private fun changeBoth(change: () -> Unit) {
+        changingBoth = true
+        try {
+            change()
+        } finally {
+            changingBoth = false
+        }
+        if (volumesLinked) onExternalVolumeChanged()
     }
 
     private fun isSilent(): Boolean {
@@ -1591,8 +1633,8 @@ class ThorSystemControls(
             setDualVolume(both)
             return holdTop()
         }
-        if (topBySlider != null) setPrimaryVolume(top) else _state.update { it.copy(primaryVolume = top) }
-        setSecondaryVolume(bottom ?: 0)
+        if (topBySlider != null) setTopVolume(top) else _state.update { it.copy(primaryVolume = top) }
+        setBottomVolume(bottom ?: 0)
         forgetMute(VolumeStep.TOP)
         forgetMute(VolumeStep.BOTTOM)
         holdTop()
@@ -1602,7 +1644,8 @@ class ThorSystemControls(
      * A tap on a volume slider's speaker: silent, and with the next tap as loud as before. A slider that was pulled down
      * to 0 has nothing to go back to and gets the quietest step.
      */
-    fun toggleMute(slider: VolumeStep) {
+    fun toggleMute(tapped: VolumeStep) {
+        val slider = if (volumesLinked) VolumeStep.BOTH else tapped
         // What the slider shows can be the volume of the output before.
         onExternalVolumeChanged()
         val now = _state.value
@@ -1618,8 +1661,8 @@ class ThorSystemControls(
     private fun mute(slider: VolumeStep, before: Volumes) {
         beforeMute[slider] = before
         when (slider) {
-            VolumeStep.TOP -> setPrimaryVolume(0)
-            VolumeStep.BOTTOM -> setSecondaryVolume(0)
+            VolumeStep.TOP -> setTopVolume(0)
+            VolumeStep.BOTTOM -> setBottomVolume(0)
             VolumeStep.BOTH -> {
                 // Each screen's own speaker can bring its half back.
                 if (before.top > 0) beforeMute[VolumeStep.TOP] = before
@@ -1637,24 +1680,24 @@ class ThorSystemControls(
         when (slider) {
             VolumeStep.TOP -> when {
                 before == null -> brightnessExecutor.execute {
-                    if (unmuteTop()) onExternalVolumeChanged() else setPrimaryVolume(QUIETEST_VOLUME)
+                    if (unmuteTop()) onExternalVolumeChanged() else setTopVolume(QUIETEST_VOLUME)
                 }
                 otherOutput -> endAndroidMute(atMost = before.top)
                 before.together && now.secondaryVolume == before.bottom -> setDualVolume(before.both)
-                else -> setPrimaryVolume(before.top)
+                else -> setTopVolume(before.top)
             }
             VolumeStep.BOTTOM -> when {
-                before == null -> setSecondaryVolume(QUIETEST_VOLUME)
+                before == null -> setBottomVolume(QUIETEST_VOLUME)
                 before.together && !otherOutput && now.primaryVolume == before.top -> setDualVolume(before.both)
-                else -> setSecondaryVolume(before.bottom)
+                else -> setBottomVolume(before.bottom)
             }
             VolumeStep.BOTH -> when {
                 before?.together == true && !otherOutput -> setDualVolume(before.both)
                 before == null && top == null && bottom == null -> setDualVolume(QUIETEST_VOLUME)
                 else -> {
-                    setSecondaryVolume(before?.bottom ?: bottom ?: 0)
+                    setBottomVolume(before?.bottom ?: bottom ?: 0)
                     val topBefore = before?.top ?: top ?: 0
-                    if (otherOutput && topBefore > 0) endAndroidMute(atMost = topBefore) else setPrimaryVolume(topBefore)
+                    if (otherOutput && topBefore > 0) endAndroidMute(atMost = topBefore) else setTopVolume(topBefore)
                     if (before != null) {
                         prefs.dualVolumePercent = before.both
                         _state.update { it.copy(dualVolume = before.both) }
@@ -1670,15 +1713,15 @@ class ThorSystemControls(
         // Android also counts a volume of 0 as muted, and then ending the mute leaves it at 0.
         val kept = if (platform.unmuteMusic()) readPrimaryVolumePercent(0) else 0
         when {
-            kept == 0 -> setPrimaryVolume(QUIETEST_VOLUME)
-            kept > atMost -> setPrimaryVolume(atMost)
+            kept == 0 -> setTopVolume(QUIETEST_VOLUME)
+            kept > atMost -> setTopVolume(atMost)
             else -> onExternalVolumeChanged()
         }
     }
 
     /**
      * One of the bottom screen's 15 volume steps up or down, for a change made with the panel closed: on both screens while
-     * they go together, on the bottom one while it is the only one on. [done] hears which, with the new percentage.
+     * they are linked, else on the bottom one while it is the only one on. [done] hears which, with the new percentage.
      * [VolumeStep.TOP] changes nothing: that volume is Android's own.
      */
     fun stepVolume(by: Int, done: (VolumeStep, Int) -> Unit) = brightnessExecutor.execute {
@@ -1686,8 +1729,8 @@ class ThorSystemControls(
         val now = _state.value
         fun next(percent: Int) = stepToPercent(percentToStep(percent, 0, SECONDARY_VOLUME_MAX) + by, 0, SECONDARY_VOLUME_MAX)
         when {
-            now.displayMode == DISPLAY_MODE_BOTTOM_ONLY -> next(now.secondaryVolume).let { setSecondaryVolume(it); done(VolumeStep.BOTTOM, it) }
-            now.isDualVolumeActive -> next(now.dualVolume).let { setDualVolume(it); done(VolumeStep.BOTH, it) }
+            volumesLinked -> next(now.primaryVolume).let { setDualVolume(it); done(VolumeStep.BOTH, it) }
+            now.displayMode == DISPLAY_MODE_BOTTOM_ONLY -> next(now.secondaryVolume).let { setBottomVolume(it); done(VolumeStep.BOTTOM, it) }
             else -> done(VolumeStep.TOP, now.primaryVolume)
         }
     }
@@ -1700,19 +1743,29 @@ class ThorSystemControls(
         onExternalVolumeChanged()
     }
 
+    /** A change came while a write waited. It may be the player's, so the volumes are read once the writes are done. */
+    @Volatile private var heardWhileWriting = false
+
     /**
      * A volume change from outside the panel (volume keys, another app) or the echo of the panel's own write.
      * Dual stays active while both screens still sit on the dual level, so the Both slider's own echo
-     * doesn't switch it off.
+     * doesn't switch it off. While the volumes are linked, the other screen follows.
      */
     fun onExternalVolumeChanged() {
-        if (isDraggingVolume || volumePending.isNotEmpty()) return
+        if (volumePending.isNotEmpty()) {
+            heardWhileWriting = true
+            // The last write can have ended just before that was said.
+            if (volumePending.isNotEmpty()) return
+        }
+        heardWhileWriting = false
+        if (isDraggingVolume || changingBoth) return
         val primary = readPrimaryVolumePercent(_state.value.primaryVolume)
         val secondary = readSecondaryVolumePercent(_state.value.secondaryVolume)
         if (primary > 0) forgetMute(VolumeStep.TOP)
         if (secondary > 0) forgetMute(VolumeStep.BOTTOM)
         if (primary != _state.value.primaryVolume) PanelEvents.record("Top volume", "$primary %, changed outside the panel", merge = true)
         if (secondary != _state.value.secondaryVolume) PanelEvents.record("Bottom volume", "$secondary %, changed outside the panel", merge = true)
+        if (volumesLinked) return followLinked(primary, secondary)
         val (min, max) = platform.getMusicVolumeRange()
         val dual = _state.value.dualVolume
         val stillDual = _state.value.isDualVolumeActive &&
@@ -1727,6 +1780,22 @@ class ThorSystemControls(
             )
         }
     }
+
+    /** Gives the other screen the volume of the one that changed: the top one's, unless only the bottom one did. */
+    private fun followLinked(top: Int, bottom: Int) {
+        val before = _state.value
+        if (!sameStep(top, bottom) && top == before.primaryVolume && bottom != before.secondaryVolume) setDualVolume(bottom)
+        else bottomFollows(top, bottom)
+    }
+
+    /** Writes only the bottom one: writing the top one too would undo the next press of a volume key. */
+    private fun bottomFollows(top: Int, bottom: Int) {
+        val same = sameStep(top, bottom)
+        _state.update { it.copy(primaryVolume = top, secondaryVolume = if (same) bottom else top, dualVolume = top, isDualVolumeActive = true) }
+        if (!same) submitVolumeWrite(VOLUME_OUTPUT_SECONDARY, VolumeWrite(top, temporary = false, fromDual = true))
+    }
+
+    private fun sameStep(a: Int, b: Int) = percentToStep(a, 0, SECONDARY_VOLUME_MAX) == percentToStep(b, 0, SECONDARY_VOLUME_MAX)
 
     private fun readPrimaryVolumePercent(cachedPercent: Int): Int {
         val (min, max) = platform.getMusicVolumeRange()

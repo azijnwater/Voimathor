@@ -13,7 +13,7 @@ class ModeCapsTest {
 
     @Test fun maxAndAutoLeaveEverythingAtTheTop() {
         val top = Caps(mapOf(0 to 2016000, 3 to 2803200, 7 to 3187200), 0)
-        assertEquals(top, ModeCaps.of(PowerMode.MAX, policies, gpu))
+        assertEquals("Max also keeps the GPU there", top.copy(gpuHeldAt = 0), ModeCaps.of(PowerMode.MAX, policies, gpu))
         assertEquals(top, ModeCaps.of(PowerMode.AUTO, policies, gpu))
     }
 

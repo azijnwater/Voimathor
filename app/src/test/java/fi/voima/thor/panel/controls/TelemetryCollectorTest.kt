@@ -80,6 +80,60 @@ class TelemetryCollectorTest {
         collector.stop()
     }
 
+    @Test
+    fun `a pause keeps every reading and stops asking until polling goes on`() = runTest {
+        val source = FakeTelemetryDataSource().apply {
+            perGameFps = 45f
+            files[TelemetryParsers.CPU7_INFO_CUR_FREQ] = "1800000"
+            files[TelemetryParsers.GPU_CUR_FREQ] = "680000000"
+        }
+        val collector = TelemetryCollector(source, this, StandardTestDispatcher(testScheduler))
+        fun open(fps: Boolean = true, sensors: Boolean = true) = collector.update(fps, sensors, { true }, { false }, { 60 })
+        fun passes(ms: Long) = repeat((ms / 100).toInt()) { source.nowMs += 100; advanceTimeBy(100); runCurrent() }
+
+        open()
+        passes(3_000)
+        val shown = collector.snapshot.value
+        assertEquals(listOf(45f, 1800f, 680f), listOf(shown.fps.toFloat(), shown.cpuCurFreqMhz, shown.gpuCurFreqMhz))
+
+        collector.pause()
+        val asked = source.perGameFpsCalls to source.batchCalls.size
+        passes(60_000)
+        assertFalse(collector.isRunning)
+        assertEquals(asked, source.perGameFpsCalls to source.batchCalls.size)
+        assertEquals(shown, collector.snapshot.value)
+
+        // The worker says 0 until the game's first report.
+        source.perGameFps = 0f
+        open()
+        passes(1_500)
+        assertEquals(shown.fps, collector.snapshot.value.fps)
+        assertEquals(shown.frameTimesMs, collector.snapshot.value.frameTimesMs)
+        source.perGameFps = 40f
+        source.files[TelemetryParsers.CPU7_INFO_CUR_FREQ] = "2400000"
+        passes(2_000)
+        assertEquals(40, collector.snapshot.value.fps)
+        assertEquals(2400f, collector.snapshot.value.cpuCurFreqMhz, 0f)
+
+        // A screen that really stands still does get its 0.
+        collector.pause()
+        source.perGameFps = 0f
+        open()
+        passes(4_500)
+        assertEquals(0, collector.snapshot.value.fps)
+
+        // Woken on a page without the fps card, and closed while paused: nothing old is left for the next time.
+        source.perGameFps = 40f
+        passes(1_000)
+        collector.pause()
+        open(fps = false)
+        assertEquals(0, collector.snapshot.value.fps)
+        assertEquals(2400f, collector.snapshot.value.cpuCurFreqMhz, 0f)
+        collector.pause()
+        collector.stop()
+        assertEquals(0f, collector.snapshot.value.cpuCurFreqMhz, 0f)
+    }
+
     /** AYN's fan service does root work for every question, so it is asked only when the fan's own files say nothing. */
     @Test
     fun `the fan speed comes from its files and only without them from the vendor service`() = runTest {

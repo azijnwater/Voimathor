@@ -359,6 +359,7 @@ object AppConfigBackup {
             put("homeAppTop", runtime.homeAppTop.orEmpty())
             put("homeAppBottom", runtime.homeAppBottom.orEmpty())
             put("replaceAndroidsRecents", runtime.replaceAndroidsRecents)
+            put("linkVolume", runtime.linkVolume)
             put("keyboardForTextFields", runtime.keyboardForTextFields)
             put("keyboardLayout", runtime.keyboardLayout.id)
             put("showEditButton", runtime.showEditButton)
@@ -516,6 +517,7 @@ object AppConfigBackup {
         val homeAppTop: String?,
         val homeAppBottom: String?,
         val replaceAndroidsRecents: Boolean?,
+        val linkVolume: Boolean,
         val keyboardForTextFields: Boolean?,
         val keyboardLayout: fi.voima.thor.panel.keyboard.TypeLayout?,
         val showEditButton: Boolean,
@@ -673,6 +675,7 @@ object AppConfigBackup {
             homeAppTop = if (o.has("homeAppTop")) o.getString("homeAppTop") else null,
             homeAppBottom = if (o.has("homeAppBottom")) o.getString("homeAppBottom") else null,
             replaceAndroidsRecents = if (o.has("replaceAndroidsRecents")) o.getBoolean("replaceAndroidsRecents") else null,
+            linkVolume = o.optBoolean("linkVolume", false),
             keyboardForTextFields = if (o.has("keyboardForTextFields")) o.getBoolean("keyboardForTextFields") else null,
             keyboardLayout = if (o.has("keyboardLayout")) fi.voima.thor.panel.keyboard.TypeLayout.fromId(o.optString("keyboardLayout")) else null,
             showEditButton = o.optBoolean("showEditButton", true),
@@ -878,6 +881,7 @@ object AppConfigBackup {
         p.homeAppTop?.let { runtime.homeAppTop = it.ifBlank { null } }
         p.homeAppBottom?.let { runtime.homeAppBottom = it.ifBlank { null } }
         p.replaceAndroidsRecents?.let { runtime.replaceAndroidsRecents = it }
+        runtime.linkVolume = p.linkVolume
         p.keyboardForTextFields?.let { runtime.keyboardForTextFields = it }
         p.keyboardLayout?.let { runtime.keyboardLayout = it }
         runtime.showEditButton = p.showEditButton

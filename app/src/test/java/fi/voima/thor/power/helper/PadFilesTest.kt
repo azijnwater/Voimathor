@@ -77,7 +77,7 @@ class PadFilesTest {
     private fun files(load: () -> Unit = {}, mask: (FileInputStream) -> Int = { 0 }) =
         PadFiles(load, { file -> log += "mask ${names[file]}"; mask(file) }, { warnings += it }, ::openLogged)
 
-    private fun watcher(files: PadFiles) = ButtonWatcher(device, files::open, { holds.active }, holds::onRecord) { pushed += it }
+    private fun watcher(files: PadFiles) = ButtonWatcher(device, files::open, { holds.active }, { r, _ -> holds.onRecord(r) }) { pushed += it }
 
     private fun waitFor(what: String, done: () -> Boolean) {
         val end = System.nanoTime() + 5_000_000_000

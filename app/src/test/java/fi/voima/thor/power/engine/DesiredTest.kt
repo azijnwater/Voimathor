@@ -52,7 +52,7 @@ class DesiredTest {
         for (mode in listOf(PowerMode.MAX, PowerMode.BALANCED, PowerMode.BATTERY_SAVER)) {
             val caps = ModeCaps.of(mode, tables.policies, tables.gpu)
             val gov = if (mode == PowerMode.MAX) "performance" else "walt"
-            assertEquals(mode.name, Tuning.Tuned(caps.cpuKhz, tables.policies.associate { it.id to gov }, caps.gpuLevel), want(PowerSettings(mode = mode)).tuning)
+            assertEquals(mode.name, Tuning.Tuned(caps.cpuKhz, tables.policies.associate { it.id to gov }, caps.gpuLevel, gpuHeldAt = caps.gpuHeldAt), want(PowerSettings(mode = mode)).tuning)
         }
     }
 

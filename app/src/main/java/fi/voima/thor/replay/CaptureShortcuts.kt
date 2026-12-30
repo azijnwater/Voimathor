@@ -116,9 +116,7 @@ object CaptureShortcuts {
     }
 
     /** The code the same physical button has in the other controller layout: AYN swaps A with B and X with Y. */
-    fun swapped(code: Int): Int = SWAPPED[code] ?: code
-
-    private val SWAPPED = mapOf(304 to 305, 305 to 304, 307 to 308, 308 to 307)
+    fun swapped(code: Int): Int = InputDeviceList.inOtherLayout(code)
 
     fun find(list: List<ControllerShortcut>, buttons: Set<Int>, press: ButtonPress): ControllerShortcut? =
         list.firstOrNull { it.buttons == buttons && it.press == press }

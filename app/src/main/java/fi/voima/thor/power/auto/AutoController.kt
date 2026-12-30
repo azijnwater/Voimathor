@@ -133,6 +133,9 @@ class AutoController(
     val tooSlow: Map<Int, Int> get() = failedAt
     private val failedAt = mutableMapOf<Int, Int>()
 
+    /** A faster level is being tried, which changes the rate. */
+    val isTrying: Boolean get() = trying != null
+
     /** How often a faster level was tried for a game whose GPU wasn't busy. */
     var tries = 0
         private set

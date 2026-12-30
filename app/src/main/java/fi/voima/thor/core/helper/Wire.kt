@@ -231,8 +231,11 @@ sealed interface Request {
     /** Reply: the id of the display in use, where [Key] would go. */
     data object FocusedDisplay : Request
 
-    /** The buttons the app hears of before the system does. They come as [Press], and not from the gamepad's own node. */
-    data class Heard(val codes: Set<Int>) : Request
+    /**
+     * The buttons the app hears of before the system does. They come as [Press], and not from the gamepad's own node. [swapped]: the
+     * app in front has the other controller layout, which the [Holds] are in.
+     */
+    data class Heard(val codes: Set<Int>, val swapped: Boolean = false) : Request
 
     /** A button of [Heard] went down or up, to time with the ones the helper reads. [atMs] is when, in `System.nanoTime` milliseconds. */
     data class Press(val code: Int, val down: Boolean, val atMs: Long? = null) : Request
@@ -297,7 +300,7 @@ sealed interface Request {
             is Ledger -> listOf("ledger") + LedgerCodec.fields(state)
             is Key -> listOf("key", keyCode.toString())
             FocusedDisplay -> listOf("focused-display")
-            is Heard -> listOf("heard") + codes.sorted().map { it.toString() }
+            is Heard -> listOf("heard", if (swapped) "1" else "0") + codes.sorted().map { it.toString() }
             is Press -> listOfNotNull("press", code.toString(), flag(down), atMs?.toString())
             is Pass -> listOf("pass", code.toString(), flag(down))
             is Gyro -> listOf("gyro", flag(on), hold?.toString())
@@ -365,7 +368,7 @@ sealed interface Request {
                 "sh" -> Shell(arg(0))
                 "fan" -> Fan(if (arg(0) == VENDOR) null else int(0))
                 "ledger" -> Ledger(LedgerCodec.parse(args))
-                "heard" -> Heard(args.indices.map { int(it) }.toSet())
+                "heard" -> Heard(args.indices.drop(1).map { int(it) }.toSet(), swapped = int(0) == 1)
                 "holds" -> Holds(args.map { combo(it) })
                 "key" -> Key(int(0))
                 "focused-display" -> FocusedDisplay

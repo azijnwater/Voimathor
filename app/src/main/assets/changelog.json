@@ -1,5 +1,24 @@
 [
   {
+    "version": "1.5.4",
+    "nightly": true,
+    "New": [
+      {"text": "Same volume on both screens, also with the volume buttons and shortcuts.", "open": "link-volume"}
+    ],
+    "Fixes": [
+      {"text": "Recent apps fills the whole top screen again.", "open": "shortcuts"},
+      {"text": "Dim when idle no longer sets the panel's FPS and clock readings to 0."},
+      {"text": "Play, pause and skip work again on the panel for every music player."},
+      {"text": "Recent apps shows apps that bring their own keyboard, such as Wayfinder."},
+      {"text": "Auto no longer holds Peanuts Native and similar games at half their speed.", "open": "power"},
+      {"text": "Max now keeps the GPU at its top speed, in Cemu too.", "open": "power"},
+      {"text": "The overlay shows FPS in every power mode."},
+      {"text": "The overlay and quick menu follow games to a monitor or TV."},
+      {"text": "Shortcuts work with paired Bluetooth controllers."},
+      {"text": "Selecting something and moving on quickly no longer cuts off the sound."}
+    ]
+  },
+  {
     "version": "1.5.3",
     "nightly": true,
     "New": [

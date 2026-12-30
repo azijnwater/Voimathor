@@ -39,10 +39,12 @@ class PowerOverlays(
     private val windows: WindowFactory,
     /** Shows a banner text; [Notices] outside tests. */
     private val notice: (String) -> Unit,
-    private val screen: () -> IntSize?,
+    private val screen: (display: Int) -> IntSize?,
     /** 24 dp in px: the overlay's default inset. */
     private val insetPx: Int,
     private val gameName: (String) -> String,
+    /** The display the game is on: a monitor or TV when the player's emulator puts it there. */
+    private val display: StateFlow<Int> = MutableStateFlow(WindowSpec.DISPLAY),
     private val clock: () -> Long = SystemClock::elapsedRealtime,
     private val onOverlayVisibleChanged: (Boolean) -> Unit = {},
 ) {
@@ -59,6 +61,7 @@ class PowerOverlays(
     private var overlay: WindowHost? = null
     private var menu: WindowHost? = null
     private var overlayShown = false
+    private var shownOn = display.value
     private var jobs: List<Job> = emptyList()
     private var lastSample = PowerSample()
     /** Sample already shown before the overlay last hid; skipped if replayed unchanged on next open. */
@@ -76,6 +79,8 @@ class PowerOverlays(
         lastSavedPos = state.value.settings.overlayPosition
         val visible = combine(state, preview) { s, p -> OverlayRules.overlayVisible(s, p) }.distinctUntilChanged()
         jobs = listOf(
+            // Placing it is done by touch, so that stays on the Thor.
+            scope.launch { combine(display, preview) { d, p -> if (p) WindowSpec.DISPLAY else d }.collect(::moveTo) },
             scope.launch { visible.collect(::setOverlayVisible) },
             scope.launch {
                 visible.flatMapLatest { if (it) sample else emptyFlow() }.collect { s ->
@@ -142,6 +147,28 @@ class PowerOverlays(
 
     // ---- Overlay --------------------------------------------------------------------------------------------------
 
+    /** A window can't change displays, so both are made again on the new one. */
+    private fun moveTo(display: Int) {
+        if (display == shownOn) return
+        shownOn = display
+        closeMenu()
+        listOfNotNull(overlay, menu).forEach { it.remove() }
+        overlay = null
+        menu = null
+        if (overlayShown) showOverlay()
+    }
+
+    private fun showOverlay() {
+        val existing = overlay
+        val w = if (existing == null) {
+            windows.create(shownOn) { OverlayContentView() }.also { it.add(overlaySpec()); overlay = it }
+        } else {
+            existing.update(overlaySpec())
+            existing
+        }
+        w.show()
+    }
+
     private fun setOverlayVisible(on: Boolean) {
         if (on == overlayShown) return
         if (!on) {
@@ -153,14 +180,7 @@ class PowerOverlays(
         onOverlayVisibleChanged(on)
         if (on) {
             render()
-            val existing = overlay
-            val w = if (existing == null) {
-                windows.create { OverlayContentView() }.also { it.add(overlaySpec()); overlay = it }
-            } else {
-                existing.update(overlaySpec())
-                existing
-            }
-            w.show()
+            showOverlay()
         } else {
             overlay?.hide()
         }
@@ -190,7 +210,7 @@ class PowerOverlays(
             ?: placed
             ?: state.value.settings.overlayPosition
             ?: OverlayPosition(insetPx, insetPx)
-        val box = screen() ?: return saved
+        val box = screen(shownOn) ?: return saved
         return OverlayRules.keepOnScreen(saved, viewSize.width, viewSize.height, box.width, box.height)
     }
 
@@ -199,7 +219,7 @@ class PowerOverlays(
     internal fun drag(amount: Offset) {
         val start = dragged ?: position().let { Offset(it.x.toFloat(), it.y.toFloat()) }
         val moved = start + amount
-        val box = screen()
+        val box = screen(shownOn)
         dragged = if (box == null) moved else {
             val p = OverlayRules.keepOnScreen(
                 OverlayPosition(moved.x.roundToInt(), moved.y.roundToInt()), viewSize.width, viewSize.height, box.width, box.height,
@@ -240,7 +260,7 @@ class PowerOverlays(
     }
 
     private fun openMenu() {
-        val w = menu ?: windows.create { MenuContentView() }.also { it.add(WindowSpec.quickMenu); menu = it }
+        val w = menu ?: windows.create(shownOn) { MenuContentView() }.also { it.add(WindowSpec.quickMenu); menu = it }
         _menuOpen.value = true
         w.show()
     }
@@ -283,14 +303,14 @@ class PowerOverlays(
         }
 
         /**
-         * Display 0's size in px as it is turned now, or null when it isn't there. Read with every sample, so from the
+         * The size of [display] in px as it is turned now, or null when it isn't there. Read with every sample, so from the
          * display: a window context would register with the system each time and stay until it is garbage collected.
          */
-        fun topScreen(context: Context): IntSize? {
-            val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(WindowSpec.DISPLAY) ?: return null
+        fun screenSize(context: Context, display: Int): IntSize? {
+            val found = context.getSystemService(DisplayManager::class.java)?.getDisplay(display) ?: return null
             val size = Point()
             @Suppress("DEPRECATION")
-            display.getRealSize(size)
+            found.getRealSize(size)
             return IntSize(size.x, size.y).takeIf { it.width > 0 && it.height > 0 }
         }
 
@@ -300,17 +320,19 @@ class PowerOverlays(
             sample: StateFlow<PowerSample>,
             banners: Flow<String>,
             gameName: (String) -> String,
+            display: StateFlow<Int>,
             onOverlayVisibleChanged: (Boolean) -> Unit = {},
         ): PowerOverlays {
             val app = context.applicationContext
             val density = ComposeWindowHost.windowContext(app)?.resources?.displayMetrics?.density ?: app.resources.displayMetrics.density
             return PowerOverlays(
                 core.state, sample, banners, writesTo(core),
-                windows = { content -> ComposeWindowHost(app, content) },
+                windows = { on, content -> ComposeWindowHost(app, content, on) },
                 notice = { Notices.show(app, it) },
-                screen = { topScreen(app) },
+                screen = { screenSize(app, it) },
                 insetPx = (24 * density).roundToInt(),
                 gameName = gameName,
+                display = display,
                 onOverlayVisibleChanged = onOverlayVisibleChanged,
             )
         }

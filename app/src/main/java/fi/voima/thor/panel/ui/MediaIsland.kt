@@ -346,7 +346,6 @@ private fun Controls(track: MediaTrack, command: (MediaCommand) -> Unit, output:
             if (track.playing) str(R.string.pause) else str(R.string.play),
             if (track.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
             Modifier.offset(x = 194.dp),
-            enabled = track.canPlayPause,
         ) { command(MediaCommand.PLAY_PAUSE) }
         Control(str(R.string.next), Icons.Rounded.SkipNext, Modifier.offset(x = 285.dp), enabled = track.canNext) {
             command(MediaCommand.NEXT)

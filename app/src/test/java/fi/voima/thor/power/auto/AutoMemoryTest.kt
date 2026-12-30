@@ -88,4 +88,13 @@ class AutoMemoryTest {
         m.remember("com.a", 60, 3)
         assertEquals("bumping non-most-recent key to most recent must save", 4, saves)
     }
+
+    @Test fun gamesTheCapHalvesAreKeptPerTargetUntilCleared() {
+        val storage = InMemoryStorage()
+        AutoMemory(storage).apply { setCapHalves("game", 60, true); setCapHalves("other", 60, true); setCapHalves("other", 60, false) }
+        val next = AutoMemory(storage)
+        assertEquals(listOf(true, false, false), listOf(next.capHalves("game", 60), next.capHalves("game", 30), next.capHalves("other", 60)))
+        next.clear()
+        assertEquals(false, AutoMemory(storage).capHalves("game", 60))
+    }
 }
