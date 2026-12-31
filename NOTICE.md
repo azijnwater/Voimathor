@@ -14,11 +14,13 @@ It is shared here under the GPL with stormpanda's permission too, so please keep
 |---|---|---|---|---|
 | Nunito, JetBrains Mono and Fredoka fonts | [Nori-Oppi/brand](https://github.com/Nori-Oppi/brand) | SIL Open Font License 1.1 | The app's text; Nunito and Fredoka (cut to Latin characters at normal width) are also bottom-panel fonts | `app/src/main/res/font/`; licenses in `third_party/fonts/` |
 | Atkinson Hyperlegible Next font, cut to Latin characters | [googlefonts/atkinson-hyperlegible-next](https://github.com/googlefonts/atkinson-hyperlegible-next) | SIL Open Font License 1.1 | A bottom-panel font | `app/src/main/res/font/atkinson_hyperlegible.ttf`; license in `third_party/fonts/OFL-AtkinsonHyperlegibleNext.txt` |
+| Pixelify Sans font, changed: the figures 0-9 and the Russian capital К were taken out of its character table | [eifetx/Pixelify-Sans](https://github.com/eifetx/Pixelify-Sans) | SIL Open Font License 1.1 | A bottom-panel font | `app/src/main/res/font/pixelify_sans.ttf`; license in `third_party/fonts/OFL-PixelifySans.txt` |
 | AYN Thor panel icons | The Thor's stock Dual Screen Assistant | Property of AYN; not covered by the GPL | The bottom-screen panel's icons that match the system's own, so the panel looks native | `app/src/main/res/drawable/panel_ic_*` |
 | Setup preview cover: "Do It" by underscores | underscores | Used with permission; not covered by the GPL | The album cover on the sample track the media island shows in setup | `app/src/main/res/drawable-nodpi/setup_preview_cover.png` |
 | Song under Better speakers: 27 seconds of "Do It" by underscores | underscores | Used with permission; not covered by the GPL | The small player under the Better speakers switch | `app/src/main/res/raw/speaker_song.ogg` |
 | The music and sounds in setup and the app, Voima's voice included | Generated for Voimathor | No third-party recordings are included | Setup, and the buttons and switches in the app | `app/src/main/res/raw/setup_*` |
 | Sound of a saved screenshot | Generated for Voimathor | No third-party recordings are included | A saved screenshot | `app/src/main/res/raw/screenshot.wav` |
+| English word list, almost 20,000 words | [English Speller Database](https://wordlist.aspell.net), ordered by how many English sentences of [Tatoeba](https://tatoeba.org) have the word | The database's own license, which has to go along; Tatoeba is CC BY 2.0 | Swipe typing | `app/src/main/assets/words/en.txt`; license in `app/src/main/assets/words/en-LICENCE.txt` |
 | AndroidX, Jetpack Compose and Kotlin libraries | Google, JetBrains | Apache License 2.0 | Build dependencies | Gradle |
 
 The AYN Thor icons are AYN's work and are credited to them. They are kept so the panel looks like the rest of the

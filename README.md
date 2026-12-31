@@ -24,6 +24,8 @@ and [ClusterTune](https://github.com/AurelioB/ClusterTune) by AurelioB. [Read mo
 <a href="https://github.com/azijnwater/Voimathor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/button-nightly-dark.png"><img src="docs/images/button-nightly.png" width="219" height="48" alt="Download Nightly"></picture></a>
 &nbsp;
 <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22fi.voima.thor%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fazijnwater%2FVoimathor%22%2C%22author%22%3A%22azijnwater%22%2C%22name%22%3A%22Voimathor%22%7D"><img src="docs/images/badge-obtainium.png" width="161" height="48" alt="Get it on Obtainium"></a>
+&nbsp;
+<a href="https://ko-fi.com/azijnwater"><img src="docs/images/badge-kofi.png" width="91" height="48" alt="Support me on Ko-fi"></a>
 
 <img src="docs/images/hero.png" width="760" alt="A white AYN Thor playing Silksong at 60 FPS with Voimathor's panel on the bottom screen, and Voima the seal beside it">
 
@@ -254,6 +256,9 @@ About) gives you everything to paste in.
 other ideas and show your setup. No Discord? An
 [issue](https://github.com/azijnwater/Voimathor/issues/new/choose) works too. See [CONTRIBUTING.md](CONTRIBUTING.md) if
 you'd like to help with code.
+
+**Can I support Voimathor?** It's free and always will be. If you want to give something anyway, there's a
+[Ko-fi](https://ko-fi.com/azijnwater). Telling us what you think helps a lot too.
 
 ## Where Voimathor comes from
 
