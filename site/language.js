@@ -18,3 +18,11 @@ try {
     scrollTo({ top: scrollY+top+place.part*height-innerHeight/3, behavior: 'instant' });
   }
 } catch {}
+
+const picker = document.querySelector('.languages');
+addEventListener('click', event => { if (!picker?.contains(event.target)) picker?.removeAttribute('open') });
+addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !picker?.open) return;
+  picker.open = false;
+  picker.querySelector('summary').focus();
+});

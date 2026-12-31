@@ -85,9 +85,25 @@ nav a:hover, .tour:hover, footer a:hover { color: var(--blue) }
   box-shadow: 0 3px 8px #2b74a313;
 }
 .tools { display: flex; align-items: center; gap: 12px }
-.language { padding: 9px 11px; border-radius: 30px; font-size: 15px; white-space: nowrap }
-.language:hover { background: #ffffff55 }
-.language:active { transform: scale(.94) }
+.languages { position: relative; border: none }
+.languages summary { display: block; padding: 10px; line-height: 0; border-radius: 50% }
+.languages summary:before, .languages summary:after { display: none }
+.languages summary:hover, .languages[open] summary { background: #ffffff55 }
+.languages summary svg { width: 20px; height: 20px }
+.languages div {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  display: grid;
+  min-width: 132px;
+  padding: 6px;
+  border-radius: 20px;
+  background: var(--snow);
+  box-shadow: 0 10px 28px #1b4f8a33;
+}
+.languages div > * { padding: 10px 14px; border-radius: 14px; font-size: 15px; white-space: nowrap }
+.languages span { color: var(--blue) }
+.language:hover { background: #7ba7d626 }
 .scheme { border: none; background: transparent; padding: 10px; line-height: 0; border-radius: 50% }
 .scheme:hover { background: #ffffff55 }
 .scheme svg { width: 20px; height: 20px }
@@ -536,9 +552,9 @@ footer .brand { margin-right: auto }
   .bay { background-size: 100% var(--shore), 1800px 79%, cover }
 }
 /* The header gives up its button labels first, so the languages always fit. */
-@media (max-width: 1340px) {
-  .code span { display: none }
-  .source.code { padding-inline: 11px }
+@media (max-width: 1440px) {
+  .code span, .tip span { display: none }
+  .source.code, .source.tip { padding-inline: 11px }
 }
 @media (max-width: 1160px) {
   .chat span { display: none }
@@ -558,7 +574,6 @@ footer .brand { margin-right: auto }
 @media (max-width: 960px) {
   .tools { gap: 6px }
   .chat + .code { margin-left: 5px }
-  .language { padding-inline: 6px }
 }
 @media (max-width: 900px) {
   :root { --header: 70px; --bay-height: 610px; --shore: 210px }
@@ -567,7 +582,6 @@ footer .brand { margin-right: auto }
   nav { font-size: 14px }
   nav a { padding-inline: 5px }
   .tools { gap: 2px }
-  .language { font-size: 14px; padding-inline: 6px }
   .source { font-size: 13px; padding: 9px 11px; gap: 6px }
   h1 { font-size: 7.8vw }
   .intro p { font-size: 17px }
@@ -601,7 +615,6 @@ footer .brand { margin-right: auto }
   .brand img { width: 41px; height: 41px }
   .tools { gap: 5px }
   .source { padding: 8px 11px; gap: 6px; font-size: 13px }
-  .language { font-size: 15px; padding-inline: 9px }
   .source svg { width: 18px }
   .bay { background-size: 128% var(--shore), 109% 43%, cover; background-position: center bottom, center 70%, center }
   .hero { display: flex; flex-direction: column; padding: 126px 0 calc(var(--shore) * 1.06); gap: 20px }
@@ -678,20 +691,18 @@ footer .brand { margin-right: auto }
   .actions { gap: 12px }
   .tour { font-size: 13px }
   .actions .download { padding-inline: 1.05em; font-size: 15px }
-  .source, .source.code, .source.chat { padding-inline: 8px }
-  .language { padding-inline: 7px }
+  .source, .source.code, .source.chat, .source.tip { padding-inline: 8px }
   .brand { font-size: 20px }
   .tools { gap: 0 }
-  .scheme { padding: 8px }
-  .scheme svg { width: 17px; height: 17px }
+  .scheme, .languages summary { padding: 8px }
+  .scheme svg, .languages summary svg { width: 17px; height: 17px }
   .brand img { width: 35px; height: 35px }
 }
 @media (max-width: 360px) {
   header .brand { font-size: 18px }
   header .brand img { width: 31px }
   .restart { margin: 4px 0 0; display: block }
-  .language { padding-inline: 3px }
-  .source, .source.code, .source.chat { padding: 6px }
+  .source, .source.code, .source.chat, .source.tip { padding: 6px }
   .actions { flex-direction: column; gap: 18px }
 }
 
@@ -720,8 +731,8 @@ details[open] > :is(p,h4,ul,.credits-box), .scene div { animation: appear .24s e
 /* An answer opens and closes at the height it has. The credits lie over the page and move nothing. */
 @supports (interpolate-size: allow-keywords) {
   :root { interpolate-size: allow-keywords }
-  details:not(.credits)::details-content { height: 0; overflow: clip; transition: height .24s cubic-bezier(.2,.8,.3,1), content-visibility .24s allow-discrete }
-  details[open]:not(.credits)::details-content { height: auto }
+  details:not(.credits,.languages)::details-content { height: 0; overflow: clip; transition: height .24s cubic-bezier(.2,.8,.3,1), content-visibility .24s allow-discrete }
+  details[open]:not(.credits,.languages)::details-content { height: auto }
 }
 @keyframes drift { 50% { translate: 0 -7px } }
 @keyframes glow { to { filter: hue-rotate(135deg) } }

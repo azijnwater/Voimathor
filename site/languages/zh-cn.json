@@ -22,6 +22,7 @@
     "Main": "主导航",
     "Voimathor": "Voimathor",
     "Discord": "Discord",
+    "Ko-fi": "Ko-fi",
     "Features": "功能",
     "Try it": "试一试",
     "Download": "下载",
@@ -144,6 +145,8 @@
     "Voimathor looks for one every day. <b>System → Updates</b> checks right now and switches between Stable and Nightly. Your settings stay.": "Voimathor 每天都会检查更新。在“<b>系统 → 更新</b>”中可以立即检查，也可以在稳定版和每夜版之间切换。你的设置会保留。",
     "What if I get stuck?": "遇到困难怎么办？",
     "The <a>setup guide</a> goes through it step by step. Still stuck? <a>Ask on Discord</a>, or <a>open an issue on GitHub</a>.": "<a>设置指南（英文）</a>有每一步的说明。还是不行？<a>到 Discord 提问</a>，或<a>在 GitHub 上提交问题</a>。",
+    "Can I support Voimathor?": "可以支持 Voimathor 吗？",
+    "It’s free and always will be. If you want to give something anyway, there’s a <a>Ko-fi</a>. Telling us what you think helps a lot too.": "Voimathor 免费，以后也一直免费。如果还是想支持一下，可以去 <a>Ko-fi</a>。告诉我们你的想法也很有帮助。",
 
     "Report a problem": "报告问题",
     "Credits": "致谢",

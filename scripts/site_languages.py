@@ -164,9 +164,16 @@ def publish(html, name, code, known):
     head.append(f'<meta property="og:locale" content="{here["locale"]}">')
     switch = []
     for other in everyone:
-        if other is not here:
+        if other is here:
+            switch.append(f'<span aria-current="true">{other["name"]}</span>')
+        else:
             head.append(f'<link rel="prefetch" href="{home(other, True)}">')
             switch.append(f'<a class="language" lang="{other["lang"]}" hreflang="{other["lang"]}" href="{home(other, True)}">{other["name"]}</a>')
+    # Its name is in English on every page, so someone who opened the wrong language can find the way back.
+    picker = f"""<details class="languages">
+      <summary aria-label="Language"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"/></svg></summary>
+      <div>{"".join(switch)}</div>
+    </details>"""
     if name == "index.html" and not code:
         head.insert(0, f"""<script>
 try {{
@@ -174,7 +181,7 @@ try {{
   if ({json.dumps([language.code for language in known])}.includes(chosen)) location.replace('/' + chosen + '/' + location.search + location.hash);
 }} catch {{}}
 </script>""")
-    html = html.replace("<!-- languages -->", "\n".join(head)).replace("<!-- language switch -->", "\n    ".join(switch))
+    html = html.replace("<!-- languages -->", "\n".join(head)).replace("<!-- language switch -->", picker)
     if not code:
         return html
 
