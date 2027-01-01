@@ -7,6 +7,7 @@ import fi.voima.thor.lights.LightsLedger
 import fi.voima.thor.lights.LightsPlayer
 import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.ScreenArea
 import fi.voima.thor.lights.ScreenSpot
 import fi.voima.thor.lights.Speed
 import fi.voima.thor.power.device.HandBackState
@@ -28,10 +29,11 @@ class LightsWireTest {
                 beat = true,
             ),
             Request.LightsLook(
-                Look(Effect.SCREEN, screenCustom = true, leftSpot = ScreenSpot(15, 75), rightSpot = ScreenSpot(85, 25)),
+                Look(Effect.SCREEN, screenArea = ScreenArea.CUSTOM, leftSpot = ScreenSpot(15, 75), rightSpot = ScreenSpot(85, 25)),
                 42_000L,
                 beat = false,
             ),
+            Request.LightsLook(Look(Effect.SCREEN, screenArea = ScreenArea.DYNAMIC), 42_000L, beat = false),
             Request.LightsInputs(14, charging = true, brightness = "0.35", sticks = "1,0", bottomOnly = true),
             Request.LightsInputs(100, charging = false, brightness = null, sticks = null),
             Request.LightsStop,

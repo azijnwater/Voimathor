@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
+import fi.voima.thor.core.Feature
 import fi.voima.thor.core.Thor
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -309,9 +310,10 @@ class MappingServiceBinder(
 
     /**
      * Listens, and registers again when it already did: AYN's panel has a listener too, and the service can stop asking
-     * this one.
+     * this one. Without AYN's button service, as on LineageOS, nothing is looked for.
      */
     @Synchronized fun connect(): Boolean {
+        if (!Thor.has(Feature.MAKER_BUTTON)) return false
         stopped = false
         live()?.let {
             unregisterListener(it, inputListener)

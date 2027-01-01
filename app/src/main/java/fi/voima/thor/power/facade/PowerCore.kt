@@ -61,6 +61,8 @@ interface EngineControl {
     fun onSleepStarted()
     fun onRealWake()
     fun previewFan(percent: Int?) {}
+    fun lab(fan: fi.voima.thor.power.engine.FanWant?, limits: fi.voima.thor.power.device.Limits?, seconds: Int, governor: fi.voima.thor.power.device.CustomGovernor?) {}
+    val labOn: Boolean get() = false
 
     /** The player's own controller layout while the app in front has another, else null. */
     val ownButtons: StateFlow<ControllerStyle?> get() = NO_BUTTONS
@@ -96,6 +98,10 @@ class EngineControlOf(private val engine: PowerEngine) : EngineControl {
     override fun previewFan(percent: Int?) {
         engine.previewFan(percent)
     }
+    override fun lab(fan: fi.voima.thor.power.engine.FanWant?, limits: fi.voima.thor.power.device.Limits?, seconds: Int, governor: fi.voima.thor.power.device.CustomGovernor?) {
+        engine.lab(fan, limits, seconds, governor)
+    }
+    override val labOn: Boolean get() = engine.labOn
 }
 
 /** What the facade asks Android. */
@@ -357,6 +363,8 @@ class PowerCore(
     }
 
     fun setMode(mode: PowerMode) = store.setMode(mode).also { changed() }
+    fun setMaxGpuTop(on: Boolean) = store.setMaxGpuTop(on).also { changed() }
+    fun setModesShown(modes: Set<PowerMode>) = store.setModesShown(modes)
     fun setFrameShare(share: FrameShare) = store.setFrameShare(share).also { changed() }
     fun setPriority(priority: Priority) = store.setPriority(priority).also { changed() }
     fun setPark(on: Boolean) = store.setPark(on).also { changed() }
@@ -394,6 +402,12 @@ class PowerCore(
     fun setHoldTemp(tempC: Int) = store.setHoldTemp(tempC).also { changed() }
     fun setFanBatteryGuard(on: Boolean) = store.setFanBatteryGuard(on).also { changed() }
     fun previewFan(percent: Int?) = engine.previewFan(percent)
+
+    fun lab(fan: fi.voima.thor.power.engine.FanWant?, limits: fi.voima.thor.power.device.Limits?, seconds: Int, governor: fi.voima.thor.power.device.CustomGovernor? = null) =
+        engine.lab(fan, limits, seconds, governor)
+
+    val labOn: Boolean get() = engine.labOn
+    val screenOn: Boolean get() = env.screenOn()
 
     /** The panel's slider: Custom with a flat curve at [percent]. The fan follows a drag's steps too, which don't [save]. */
     fun setFanSlider(percent: Int, save: Boolean = true) = store.setFanSlider(percent, save).also { changed() }

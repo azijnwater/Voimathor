@@ -23,6 +23,9 @@ class PanelLayoutStore(
     private val _layout = MutableStateFlow(readFrom(prefs))
     val layout: StateFlow<PanelLayout> = _layout.asStateFlow()
 
+    /** Also with the parts this device doesn't have, for a backup: the device it is loaded on may have them. */
+    val stored: PanelLayout get() = storedIn(prefs)
+
     // Hold a strong reference: SharedPreferences stores listeners in a WeakHashMap.
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         _layout.value = readFrom(prefs)
@@ -115,7 +118,9 @@ class PanelLayoutStore(
             return store
         }
 
-        fun readFrom(prefs: SharedPreferences): PanelLayout {
+        fun readFrom(prefs: SharedPreferences): PanelLayout = storedIn(prefs).without(Thor.profile.missingParts)
+
+        private fun storedIn(prefs: SharedPreferences): PanelLayout {
             val defaults = PanelLayout()
             return PanelLayout(
                 columns = prefs.getInt(KEY_COLUMNS, defaults.columns),
@@ -129,7 +134,7 @@ class PanelLayoutStore(
                 startPage = StartPage.fromName(prefs.getString(KEY_START_PAGE, defaults.startPage.name)),
                 pages = PanelGrid.decode(prefs.getString(KEY_PAGES, null)),
                 hidden = TileOrder.parseCsv(prefs.getString(KEY_HIDDEN, null)).toSet(),
-            ).without(Thor.profile.missingParts)
+            )
         }
 
         fun writeTo(prefs: SharedPreferences, layout: PanelLayout) {

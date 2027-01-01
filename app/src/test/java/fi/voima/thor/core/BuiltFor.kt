@@ -17,3 +17,19 @@ class BuiltFor(private val model: ThorModel) : ExternalResource() {
     override fun before() { Thor.builtFor = model }
     override fun after() { Thor.builtFor = own }
 }
+
+/** Runs each test on a Thor with LineageOS, then forgets it again. */
+class OnLineage : ExternalResource() {
+    private val lineage = Thor.lineage
+    private val builtFor = Thor.builtFor
+    override fun before() {
+        ShadowBuild.setModel("Thor")
+        ShadowBuild.setSystemOnChipModel(ThorModel.THOR.soc)
+        Thor.builtFor = ThorModel.THOR
+        Thor.lineage = lazyOf(true)
+    }
+    override fun after() {
+        Thor.lineage = lineage
+        Thor.builtFor = builtFor
+    }
+}

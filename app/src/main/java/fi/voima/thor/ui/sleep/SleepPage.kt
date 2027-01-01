@@ -136,7 +136,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-private enum class SubPage(@StringRes private val titleRes: Int) {
+internal enum class SubPage(@StringRes private val titleRes: Int) {
     BATTERY(R.string.battery_drain), ACTIVITY(R.string.activity);
 
     val title: String get() = str(titleRes)

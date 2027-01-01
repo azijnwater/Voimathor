@@ -37,6 +37,10 @@ data class AutoStep(
     val notRendering: Boolean,
     /** The watt limit keeps the GPU from going faster. */
     val limited: Boolean = false,
+    /** The GPU shouldn't slow down much: see [GpuFloor]. */
+    val holdFloor: Boolean = false,
+    /** Nor below [AutoController.jumpLevel]: see [JumpFloor]. */
+    val holdForJumps: Boolean = false,
 )
 
 /** How cautious Auto is, per priority. */
@@ -54,6 +58,8 @@ data class PriorityRule(val steadyTicks: Int, val busyUnder: Int, val lateAllowe
  * Holds [targetFps], as [FrameGoal] reads it with frame generation, at the lowest GPU level that keeps frames on time,
  * and parks the big core while the game doesn't need it. Levels count from 0 (fastest) to [slowest]. Stepped once per second; ticks are seconds.
  * [wattLimit] is the most the Thor may draw, 0 for no limit; it wins over the frame target.
+ * [jumpLevel] is the slowest level for a fast game whose load jumps.
+ * [loadJumps] says it did before.
  * [fromMemory] says [startLevel] came from a remembered level, which a miss in the first 10 ticks forgets.
  */
 class AutoController(
@@ -64,6 +70,8 @@ class AutoController(
     startLevel: Int = 0,
     private val fromMemory: Boolean = false,
     private var wattLimit: Int = 0,
+    private val jumpLevel: Int = slowest,
+    loadJumps: Boolean = false,
 ) {
     var targetFps: Int = targetFps
         private set
@@ -93,6 +101,12 @@ class AutoController(
     private var rule = PriorityRule.of(priority)
     private var parkOn = park
     private val limiter = WattLimiter()
+    private val floor = GpuFloor()
+    private val jumps = JumpFloor(loadJumps)
+
+    /** Whether to remember that this game's load jumps, null when it runs too slowly to tell. */
+    val loadJumps: Boolean? get() = jumps.known.takeIf { goal.fps >= JumpFloor.FAST_FPS }
+    private val slowestNow: Int get() = if (jumps.on) minOf(slowest, jumpLevel) else slowest
     private var tick = 0L
     private val lateWindow = ArrayDeque<Long>()
     private var steady = 0
@@ -101,6 +115,7 @@ class AutoController(
     private var levelRun = 0
     private var watchLeft = 0
     private var idleTicks = 0
+    private var shortWhileHot = 0
     private val bans = mutableMapOf<Int, Long>()
     private val fails = mutableMapOf<Int, Int>()
 
@@ -188,10 +203,20 @@ class AutoController(
         lateWindow.addLast(if (s.rendering) countedLate(s) else 0)
         if (lateWindow.size > WINDOW) lateWindow.removeFirst()
         idleTicks = if (s.rendering) 0 else idleTicks + 1
-        val hot = s.thermalStatus >= THERMAL_CRITICAL || (s.cpuC ?: 0) >= HOT_C || (s.gpuC ?: 0) >= HOT_C
+        // A GPU that can't be read is taken to be as hot as the processor.
+        val gpuHot = s.thermalStatus >= THERMAL_CRITICAL || (s.gpuC ?: s.cpuC ?: 0) >= HOT_C
+        val hot = gpuHot || (s.cpuC ?: 0) >= HOT_C
+        shortWhileHot = if (hot && !gpuHot && s.rendering && isShort(s) && s.gpuBusy >= TRY_LOAD) shortWhileHot + 1 else 0
 
         when {
-            hot -> hold()
+            hot -> {
+                hold()
+                // A light menu may have left a slow level, and a heavy game keeps the processor hot for as long as it runs.
+                if (shortWhileHot >= 2 && level > limiter.fastest) {
+                    setLevel(level - 1)
+                    shortWhileHot = 0
+                }
+            }
             !s.rendering -> {
                 hold()
                 if (idleTicks >= IDLE_TICKS && level != limiter.fastest) setLevel(0)
@@ -201,7 +226,14 @@ class AutoController(
         limiter.step(s.drawW, wattLimit, level, slowest)
         if (level < limiter.fastest) setLevel(limiter.fastest)
         val limited = limiter.fastest > 0 && level == limiter.fastest
-        last = AutoStep(level, parked, cooling = hot, notRendering = !s.rendering, limited = limited)
+        val mayHold = s.rendering && !limited && !gpuHot
+        floor.step(isShort(s), s.gpuBusy, mayHold)
+        jumps.step(countedLate(s), goal.fps, mayHold)
+        if (level > slowestNow) {
+            dropTry()
+            setLevel(slowestNow)
+        }
+        last = AutoStep(level, parked, cooling = hot, notRendering = !s.rendering, limited = limited, holdFloor = floor.on, holdForJumps = jumps.on)
         return last
     }
 
@@ -292,7 +324,7 @@ class AutoController(
         }
         onTargetRun = if (onTarget) onTargetRun + 1 else 0
 
-        if (!moved && !watching && steady >= rule.steadyTicks && s.gpuBusy < rule.busyUnder && level < slowest && !banned(level + 1)) {
+        if (!moved && !watching && steady >= rule.steadyTicks && s.gpuBusy < rule.busyUnder && level < slowestNow && !banned(level + 1)) {
             setLevel(level + 1)
             watchLeft = WATCH_TICKS
         }
@@ -314,7 +346,8 @@ class AutoController(
         val halved = rate <= goal.fps * HALVED
 
         val from = keptFrom
-        if (from != null && tick >= checkAt) {
+        // Not while jumps hold the GPU faster than that: the check would end in the same second, and the kept level with it.
+        if (from != null && from <= slowestNow && tick >= checkAt) {
             begin(SpeedTry(from, level, rate, goal.fps, checkingBack = true))
             return true
         }
@@ -335,7 +368,7 @@ class AutoController(
         // Measured against the best rate, or each level could cost a little more of it.
         val best = ownRate?.takeIf { steadyAt >= it - MISS_FPS } ?: steadyAt
         ownRate = maxOf(best, steadyAt)
-        if (keptFrom != null || load >= rule.busyUnder || level >= slowest || banned(level + 1)) return false
+        if (keptFrom != null || load >= rule.busyUnder || level >= slowestNow || banned(level + 1)) return false
         setLevel(level + 1)
         watchLeft = WATCH_TICKS
         watchOwnRate = true

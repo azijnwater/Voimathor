@@ -21,6 +21,7 @@ import fi.voima.thor.core.str
 import fi.voima.thor.core.ReportScrub
 import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.overlay.Toasts
+import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.ui.components.dropsIn
 import fi.voima.thor.ui.percent
 import android.content.BroadcastReceiver
@@ -69,8 +70,10 @@ import fi.voima.thor.lights.LightsCore
 import fi.voima.thor.lights.LightsState
 import fi.voima.thor.lights.Presets
 import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.ScreenArea
 import fi.voima.thor.lights.Speed
 import fi.voima.thor.lights.StickPair
+import fi.voima.thor.lights.Sticks
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.power.facade.Blocked
 import fi.voima.thor.power.facade.Grant
@@ -125,26 +128,28 @@ fun LightsPage() {
 internal val LITE_LIGHTS: String get() = str(R.string.voimathor_couldnt_find_this_thors_light)
 
 /** The Presets sub-page's route name. */
-private const val PRESETS = "presets"
+internal const val PRESETS = "presets"
 
 @Composable
 private fun TopLevel(lights: LightsCore, s: LightsState, openPresets: () -> Unit) {
     val ctx = LocalContext.current
     var showSpotDialog by rememberSaveable { mutableStateOf(false) }
     var sampleBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    // One picker open at a time, so the page never grows two grids.
+    var picker by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(showSpotDialog) {
         if (!showSpotDialog) {
             sampleBitmap = null
             return@LaunchedEffect
         }
-        sampleBitmap = withContext(Dispatchers.IO) { loadRecentAppPicture(ctx) }
+        sampleBitmap = withContext(Dispatchers.IO) { runCatching { PanelRuntime.get(ctx).recentApps.lastTopPicture() }.getOrNull() }
     }
 
     Column {
         PreviewCard(lights, s) { showSpotDialog = true }
-        LookSection(lights, s)
-        PresetsSection(lights, s, openPresets)
+        LookSection(lights, s, picker) { picker = it }
+        PresetsSection(lights, s, openPresets) { picker = null }
     }
 
     if (showSpotDialog) {
@@ -159,14 +164,6 @@ private fun TopLevel(lights: LightsCore, s: LightsState, openPresets: () -> Unit
     }
 }
 
-/** Loads the most recent top-screen app snapshot from recent apps without storing it again; null if none. */
-private fun loadRecentAppPicture(ctx: Context): android.graphics.Bitmap? = runCatching {
-    val root = fi.voima.thor.panel.service.PanelRuntime.get(ctx).recentsRoot
-    if (!root.ready) return null
-    val task = root.list()?.firstOrNull { (it.display == Thor.TOP_DISPLAY || it.display == -1) && it.app != ctx.packageName } ?: return null
-    root.picture(task.id)?.bitmap
-}.getOrNull()
-
 @Composable
 private fun PreviewCard(lights: LightsCore, s: LightsState, openSpots: () -> Unit) {
     val battery = rememberBattery()
@@ -174,7 +171,7 @@ private fun PreviewCard(lights: LightsCore, s: LightsState, openSpots: () -> Uni
     val line = s.inEffect.line.takeUnless { s.inEffect == InEffect.ThorsOwn }
     val rings: @Composable () -> Unit = {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            StickRings(s.inEffect, StickPair.parse(s.hardware.colour), s.brightness, previewInputs(battery.first, battery.second), s.lookStartMs)
+            StickRings(s.inEffect, StickPair.parse(s.hardware.colour), s.brightness, previewInputs(battery.first, battery.second), s.lookStartMs, sticks = s.sticks)
             if (line != null) Txt(line, Modifier.padding(top = 8.dp), style = VoimaType.Muted, maxLines = 2)
             s.problem?.let { Txt(it, Modifier.padding(top = 4.dp), style = VoimaType.Muted.copy(color = Voima.Error), maxLines = 2) }
         }
@@ -183,7 +180,7 @@ private fun PreviewCard(lights: LightsCore, s: LightsState, openSpots: () -> Uni
         add {
             ToggleRow(str(R.string.manage_lights), s.manage, if (s.manage) null else InEffect.ThorsOwn.line, icon = Icons.Rounded.Lightbulb) { v -> lights.setManage(v) }
         }
-        add { ToggleRow(str(R.string.sticks), s.sticksOn, icon = Icons.Rounded.Gamepad) { lights.setSticks(it) } }
+        add { ChoiceRow(str(R.string.sticks), null, Sticks.entries, s.sticks, { it.label }, icon = Icons.Rounded.Gamepad) { lights.setSticks(it) } }
         add { BrightnessSlider(s.brightness) { lights.setBrightness(it) } }
         // Effect and colours sit beside the preview, so it stays in view while they change.
         add { ChoiceRow(str(R.string.effect), null, Effect.entries, s.look.effect, { it.label }, icon = Icons.Rounded.AutoAwesome) { e -> lights.setEffect(e) } }
@@ -193,9 +190,9 @@ private fun PreviewCard(lights: LightsCore, s: LightsState, openSpots: () -> Uni
             }
         }
         if (s.look.effect == Effect.SCREEN) add {
-            ChoiceRow(str(R.string.screen_area), null, listOf(false, true), s.look.screenCustom, { if (it) str(R.string.custom) else str(R.string.auto) }, icon = Icons.Rounded.CropFree) { custom ->
-                lights.setScreenCustom(custom)
-                if (custom) openSpots()
+            ChoiceRow(str(R.string.screen_area), null, ScreenArea.entries, s.look.screenArea, { it.label }, icon = Icons.Rounded.CropFree) { area ->
+                lights.setScreenArea(area)
+                if (area == ScreenArea.CUSTOM) openSpots()
             }
         }
     }
@@ -233,7 +230,7 @@ internal fun BrightnessSlider(percent: Int, onChange: (Int) -> Unit) =
  * while the look is a custom one.
  */
 @Composable
-private fun PresetsSection(lights: LightsCore, s: LightsState, openPresets: () -> Unit) {
+private fun PresetsSection(lights: LightsCore, s: LightsState, openPresets: () -> Unit, onPicked: () -> Unit) {
     val ctx = LocalContext.current
     val selected = s.selected
     val full = s.settings.presets.size >= Presets.MAX_OWN
@@ -247,7 +244,11 @@ private fun PresetsSection(lights: LightsCore, s: LightsState, openPresets: () -
         ChipFlow {
             if (selected == null) PresetChip(str(R.string.custom), s.look, selected = true) {}
             s.presets.forEach { p ->
-                PresetChip(p.name, p.look, selected = p.id == selected?.id) { lights.pick(p.id) }
+                PresetChip(p.name, p.look, selected = p.id == selected?.id) {
+                    // The colour picker's Cancel would put the old colour back over the preset.
+                    onPicked()
+                    lights.pick(p.id)
+                }
             }
         }
         if (selected == null) {
@@ -259,15 +260,13 @@ private fun PresetsSection(lights: LightsCore, s: LightsState, openPresets: () -
 }
 
 @Composable
-private fun LookSection(lights: LightsCore, s: LightsState) {
+private fun LookSection(lights: LightsCore, s: LightsState, picker: String?, onPicker: (String?) -> Unit) {
     val look = s.look
-    // One picker open at a time, so the page never grows two grids.
-    var picker by rememberSaveable { mutableStateOf<String?>(null) }
     Section(str(R.string.look)) {
         if (look.effect.usesColours) {
             val rows = if (look.same) listOf(str(R.string.colour) to look.left) else listOf(str(R.string.left_2) to look.left, str(R.string.right) to look.right)
             rows.forEach { (label, colour) ->
-                ColourRow(label, colour, quickPicks(s.settings.presets), open = picker == label, onOpen = { picker = if (picker == label) null else label }, onClose = { picker = null }) { c ->
+                ColourRow(label, colour, quickPicks(s.settings.presets), open = picker == label, onOpen = { onPicker(if (picker == label) null else label) }, onClose = { onPicker(null) }) { c ->
                     if (label == str(R.string.right)) lights.setRight(c) else lights.setLeft(c)
                 }
             }

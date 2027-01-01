@@ -89,21 +89,13 @@ class EmojiCatalog internal constructor(
 /** Last-used emojis, kept locally in their own pref file so backups and bug reports stay clear. */
 class EmojiRecents(private val context: Context) {
     private val prefs by lazy { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
-    private var cached: MutableList<String>? = null
 
-    fun list(): List<String> = items().toList()
+    /** Read each time: the low keys and the full keyboard each have one of these. */
+    fun list(): List<String> = prefs.getString(KEY, null).orEmpty().split('\n').filter { it.isNotEmpty() }.take(LIMIT)
 
     fun record(glyph: String) {
-        val list = items()
-        list.remove(glyph)
-        list.add(0, glyph)
-        while (list.size > LIMIT) list.removeAt(list.lastIndex)
+        val list = (listOf(glyph) + (list() - glyph)).take(LIMIT)
         prefs.edit().putString(KEY, list.joinToString("\n")).apply()
-    }
-
-    private fun items(): MutableList<String> = cached ?: run {
-        val raw = prefs.getString(KEY, null).orEmpty()
-        raw.split('\n').filter { it.isNotEmpty() }.take(LIMIT).toMutableList().also { cached = it }
     }
 
     companion object {

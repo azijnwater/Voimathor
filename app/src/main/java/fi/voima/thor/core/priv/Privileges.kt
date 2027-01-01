@@ -32,7 +32,15 @@ enum class Grant(@StringRes private val titleRes: Int, @StringRes private val wh
     BLUETOOTH(R.string.nearby_devices, R.string.bluetooth_toggle);
 
     val title: String get() = str(titleRes)
-    val why: String get() = str(if (this == PSERVER && Thor.isDuo()) R.string.built_in_readings_and_the_panels_buttons else whyRes)
+    val why: String
+        get() = str(
+            when {
+                this != PSERVER -> whyRes
+                Thor.isDuo() -> R.string.built_in_readings_and_the_panels_buttons
+                Thor.isLineageThor -> R.string.allow_voimathor_in_your_root_app
+                else -> whyRes
+            },
+        )
 }
 
 object Privileges {

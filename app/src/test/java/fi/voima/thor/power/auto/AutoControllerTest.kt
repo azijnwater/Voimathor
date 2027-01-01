@@ -3,6 +3,7 @@ package fi.voima.thor.power.auto
 import fi.voima.thor.power.store.Priority
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,6 +20,131 @@ class AutoControllerTest {
         var last = status
         repeat(n) { last = step(s) }
         return last
+    }
+
+    @Test fun aGameUnderItsTargetGetsTheGpuFloorUntilItKeepsUp() {
+        val c = controller()
+        val slow = sample(fps = 29.0, busy = 70, cpuC = 94)
+        assertFalse(c.run(4, slow).holdFloor)
+        assertTrue("also on a hot processor, where nothing else is left to try", c.step(slow).holdFloor)
+        assertTrue(c.run(120, slow).holdFloor)
+        assertTrue("a moment on target isn't enough", c.run(29, sample()).holdFloor)
+        assertFalse(c.step(sample()).holdFloor)
+    }
+
+    @Test fun aHotProcessorDoesNotKeepAHeavyGameAtTheLevelOfItsMenu() {
+        val c = controller()
+        val menu = c.run(120, sample(busy = 20)).gpuLevel
+        assertTrue(menu > 5)
+        val heavy = sample(fps = 45.0, busy = 99, cpuC = 95, gpuC = 80)
+        assertEquals(menu - 1, c.run(2, heavy).gpuLevel)
+        assertEquals(0, c.run(30, heavy).gpuLevel)
+        val hotGpu = controller(start = 5)
+        assertEquals("the GPU's own heat still holds", 5, hotGpu.run(30, sample(fps = 45.0, busy = 99, cpuC = 95, gpuC = 91)).gpuLevel)
+        val keepsUp = controller(start = 5)
+        assertEquals("on target nothing changes", 5, keepsUp.run(30, sample(busy = 99, cpuC = 95)).gpuLevel)
+    }
+
+    /** Nothing says it is cool, so the processor's heat counts for it. */
+    @Test fun aGpuThatCannotBeReadIsAsHotAsTheProcessor() {
+        val unknown = sample(fps = 45.0, busy = 99, cpuC = 90, gpuC = null)
+        val hot = controller(start = 5).run(30, unknown)
+        assertEquals(5, hot.gpuLevel)
+        assertFalse(hot.holdFloor)
+        val c = fast()
+        c.jump()
+        assertTrue(c.jump().holdForJumps)
+        assertFalse(c.step(sample(fps = 120.0, cpuC = 90, gpuC = null)).holdForJumps)
+        assertTrue("a cool processor stops nothing", controller().run(5, unknown.copy(cpuC = 89)).holdFloor)
+    }
+
+    @Test fun aGameThatKeepsItsOwnRateLosesTheGpuFloor() {
+        val c = controller()
+        val own = sample(fps = 30.0, busy = 30)
+        assertTrue(c.run(5, own).holdFloor)
+        assertFalse("the GPU idles at it", c.run(5, own).holdFloor)
+        assertFalse("and it isn't tried again for 2 minutes", c.run(100, own).holdFloor)
+    }
+
+    @Test fun aHotGpuAndAMenuGetNoGpuFloor() {
+        assertFalse(controller().run(20, sample(fps = 29.0, busy = 70, gpuC = 90)).holdFloor)
+        val c = controller()
+        assertTrue(c.run(5, sample(fps = 29.0, busy = 70)).holdFloor)
+        assertFalse(c.step(idle).holdFloor)
+    }
+
+    private fun fast(fps: Int = 120) = AutoController(8, fps, Priority.EFFICIENT, park = false, jumpLevel = 4)
+
+    /** 6 light seconds and then a jump to a heavier 2. */
+    private fun AutoController.jump(fps: Double = 120.0): AutoStep {
+        run(6, sample(fps = fps, busy = 30))
+        step(sample(fps = fps, late = 2, busy = 60))
+        return step(sample(fps = fps, busy = 60))
+    }
+
+    @Test fun aFastGameWhoseLoadJumpsKeepsTheGpuReady() {
+        val c = fast()
+        assertEquals("a light game goes to the slowest level", 8, c.run(120, sample(fps = 120.0, busy = 20)).gpuLevel)
+        assertFalse("one jump can be a new scene", c.jump().holdForJumps)
+        val held = c.jump()
+        assertTrue(held.holdForJumps)
+        assertTrue("and Auto's own level isn't slower either", held.gpuLevel <= 4)
+        assertTrue(c.run(250, sample(fps = 120.0, busy = 20)).let { it.holdForJumps && it.gpuLevel <= 4 })
+        val after = c.run(100, sample(fps = 120.0, busy = 20))
+        assertFalse(after.holdForJumps)
+        assertEquals("then it saves power again", 8, after.gpuLevel)
+        c.jump()
+        c.jump()
+        assertTrue("a game that jumps again keeps it twice as long", c.run(550, sample(fps = 120.0, busy = 20)).holdForJumps)
+    }
+
+    @Test fun aLevelThatGaveABetterRateStaysWhileJumpsHoldTheGpu() {
+        val c = AutoController(7, 120, Priority.EFFICIENT, park = false, startLevel = 7, jumpLevel = 4)
+        fun heavy(seconds: Int) = repeat(seconds) {
+            c.step(sample(fps = if (c.level <= 3) 80.0 else if (c.level == 4) 70.0 else 50.0, busy = if (c.level == 7) 85 else 50))
+        }
+        heavy(20)
+        assertEquals(3, c.level)
+        // A light scene with a hot processor, whose load jumps. The check of the kept level comes due in it.
+        repeat(140) { c.step(sample(fps = 120.0, busy = 50, cpuC = 92, late = if (it % 4 == 3) 2 else 0)) }
+        assertTrue(c.status.holdForJumps)
+        assertEquals(3, c.level)
+        heavy(60)
+        assertEquals(3, c.level)
+    }
+
+    @Test fun aGameKnownToJumpIsReadyFromTheStartUntilItNoLongerDoes() {
+        val c = AutoController(8, 120, Priority.EFFICIENT, park = false, startLevel = 8, jumpLevel = 4, loadJumps = true)
+        val first = c.step(sample(fps = 120.0, busy = 20))
+        assertTrue(first.holdForJumps && first.gpuLevel <= 4)
+        assertFalse("looks again after 20 minutes", c.run(20 * 60, sample(fps = 120.0, busy = 20)).holdForJumps)
+        assertEquals(true, c.loadJumps)
+        c.run(20 * 60, sample(fps = 120.0, busy = 20))
+        assertEquals(false, c.loadJumps)
+    }
+
+    @Test fun whetherTheLoadJumpsIsOnlyKnownOfAFastGame() {
+        val c = fast()
+        assertEquals(false, c.loadJumps)
+        c.jump()
+        c.jump()
+        assertEquals(true, c.loadJumps)
+        c.retarget(60)
+        assertNull(c.apply { step(sample()) }.loadJumps)
+        c.retarget(120)
+        assertTrue(c.step(sample(fps = 120.0)).holdForJumps)
+    }
+
+    @Test fun jumpsDoNotHoldAHotGpuOrASlowerGame() {
+        val slow = fast(60)
+        repeat(5) { assertFalse(slow.jump(60.0).holdForJumps) }
+        val c = fast()
+        c.jump()
+        assertTrue(c.jump().holdForJumps)
+        assertFalse(c.step(sample(fps = 120.0, gpuC = 90)).holdForJumps)
+        assertTrue("back once it cooled down", c.step(sample(fps = 120.0)).holdForJumps)
+        c.retarget(60)
+        assertFalse(c.step(sample()).holdForJumps)
     }
 
     @Test fun lowersOneLevelAfterEachPrioritysSteadyTime() {
@@ -118,7 +244,7 @@ class AutoControllerTest {
 
         assertEquals(3, controller(start = 3).run(20, sample(gpuC = 90)).gpuLevel)
         assertEquals(3, controller(start = 3).run(20, sample(cpuC = 95)).gpuLevel)
-        assertEquals(3, controller(start = 3).run(20, sample(fps = 40.0, busy = 99, cpuC = 90)).gpuLevel)
+        assertEquals(3, controller(start = 3).run(20, sample(fps = 40.0, busy = 99, gpuC = 90)).gpuLevel)
         assertEquals("severe (3) is not the heat rule", 4, controller(start = 3).run(5, sample(thermal = 3)).gpuLevel)
     }
 

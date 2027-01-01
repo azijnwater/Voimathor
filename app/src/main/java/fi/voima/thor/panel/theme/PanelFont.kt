@@ -25,6 +25,8 @@ enum class PanelFont(val id: Int, @StringRes private val titleRes: Int, @FontRes
     /** Its bold runs together at panel sizes, so it stays under semibold. */
     FREDOKA(3, R.string.fredoka, R.font.fredoka, { 400 + (it - 400) * 3 / 8 }),
     ATKINSON(4, R.string.atkinson_hyperlegible, R.font.atkinson_hyperlegible),
+    /** Pixel letters. Its figures were taken out, as they are hard to tell apart, so Android's show. Its boldest is 700. */
+    PIXELIFY(5, R.string.pixelify_sans, R.font.pixelify_sans, { minOf(it, 700) }),
     ;
 
     val title: String get() = str(titleRes)

@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import fi.voima.thor.core.PanelEvents
+import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.Sticks
 import fi.voima.thor.panel.model.MinimizeTarget
 import fi.voima.thor.panel.overlay.PanelOverlayHost
 import fi.voima.thor.panel.controls.ControllerStyle
@@ -121,6 +123,7 @@ data class ThorPanelUiState(
     val font: PanelFont = PanelFont.DEFAULT,
     val customAccentArgb: Int = PanelThemes.DEFAULT_CUSTOM_ACCENT.toArgb(),
     val customColors: CustomThemeColors = CustomThemeColors.DEFAULT,
+    val systemDark: Boolean = true,
     val mediaEnabled: Boolean = false,
     val wallpaperVersion: Long = 0,
     val backgroundBlurPercent: Int = PanelRuntime.DEFAULT_BLUR_PERCENT,
@@ -129,6 +132,7 @@ data class ThorPanelUiState(
     val cardTransparencyPercent: Int = 0,
     val oledPixelShift: Boolean = true,
     val oledIdleAutoDim: Boolean = false,
+    val bottomOffWhenIdle: Boolean = false,
     val gameInFront: Boolean = false,
     val layout: PanelLayout = PanelLayout.STANDARD,
     val activeTab: Int = 0,
@@ -262,12 +266,16 @@ data class ThorPanelCallbacks(
     val onRecordFpsChange: (Int) -> Unit = {},
     val onSaveReplay: (Int) -> Unit = {},
     val onReplayEnabledChange: (Boolean) -> Unit = {},
-    val onLightsSetSticks: (Boolean) -> Unit = {},
+    val onLightsSetSticks: (Sticks) -> Unit = {},
     val onLightsSetBrightness: (percent: Int, temporary: Boolean) -> Unit = { _, _ -> },
     val onLightsPickChip: (String) -> Unit = {},
+    val onLightsSetSameColour: (Boolean) -> Unit = {},
+    val onLightsPickColour: (right: Boolean, colour: Rgb) -> Unit = { _, _ -> },
     val onLightsOpenInApp: () -> Unit = {},
     val onConfirmCloseBottomScreen: (doNotShowAgain: Boolean) -> Unit = {},
     val onIdleDimChanged: (Boolean) -> Unit = {},
+    /** Nobody has touched the panel for so long that the bottom screen can go off, or somebody does again. */
+    val onUnusedChanged: (Boolean) -> Unit = {},
 )
 
 /** True while a game is in front on the top screen, so ring gauges snap instead of animating every 1.5 s. */
@@ -419,12 +427,15 @@ private fun PanelScreen(
         tileEditActive = editMode,
         setupCompanionActive = state.setupCompanion.active,
     )
-    val idleAutoDimActive = OledIdleAutoDim.isActive(
-        enabled = state.oledIdleAutoDim,
+    fun idleActive(enabled: Boolean) = OledIdleAutoDim.isActive(
+        enabled = enabled,
         tileEditActive = editMode,
         setupPreviewActive = state.setupPreviewActive,
         setupCompanionActive = state.setupCompanion.active,
     )
+    val idleAutoDimActive = idleActive(state.oledIdleAutoDim)
+    val idleOffActive = idleActive(state.bottomOffWhenIdle)
+    val watchesIdle = idleAutoDimActive || idleOffActive
 
     var shiftStep by remember { mutableIntStateOf(0) }
     LaunchedEffect(pixelShiftActive) {
@@ -446,25 +457,32 @@ private fun PanelScreen(
     }
     var isIdleDimmed by remember { mutableStateOf(false) }
     fun recordPanelInteraction() {
-        if (!idleAutoDimActive) return
+        if (!watchesIdle) return
         if (isIdleDimmed) isIdleDimmed = false
         interactionSignals.tryEmit(Unit)
     }
 
-    LaunchedEffect(idleAutoDimActive) {
-        if (!idleAutoDimActive) {
-            isIdleDimmed = false
-            return@LaunchedEffect
-        }
+    LaunchedEffect(idleAutoDimActive, idleOffActive) {
+        isIdleDimmed = false
+        if (!watchesIdle) return@LaunchedEffect
+        suspend fun touchedWithin(ms: Long) = withTimeoutOrNull(ms) {
+            interactionSignals.first()
+            true
+        } ?: false
         while (true) {
-            val interacted = withTimeoutOrNull(OledIdleAutoDim.IDLE_TIMEOUT_MS) {
-                interactionSignals.first()
-                true
-            } ?: false
-            if (!interacted) {
+            if (touchedWithin(OledIdleAutoDim.IDLE_TIMEOUT_MS)) continue
+            if (idleAutoDimActive) {
                 isIdleDimmed = true
                 PanelEvents.record("Dim when idle", "dimmed")
+            }
+            if (!idleOffActive) {
                 interactionSignals.first()
+            } else if (!touchedWithin(OledIdleAutoDim.OFF_AFTER_MS)) {
+                callbacks.onUnusedChanged(true)
+                interactionSignals.first()
+                callbacks.onUnusedChanged(false)
+            }
+            if (idleAutoDimActive) {
                 isIdleDimmed = false
                 PanelEvents.record("Dim when idle", "undimmed")
             }
@@ -505,8 +523,8 @@ private fun PanelScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(idleAutoDimActive) {
-                if (!idleAutoDimActive) return@pointerInput
+            .pointerInput(watchesIdle) {
+                if (!watchesIdle) return@pointerInput
                 awaitPointerEventScope {
                     var swallowUntilAllUp = false
                     while (true) {

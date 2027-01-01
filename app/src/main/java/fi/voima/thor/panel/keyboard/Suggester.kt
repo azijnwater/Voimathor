@@ -1,6 +1,5 @@
 package fi.voima.thor.panel.keyboard
 
-import android.app.LocaleManager
 import android.content.Context
 import android.view.textservice.SentenceSuggestionsInfo
 import android.view.textservice.SpellCheckerSession
@@ -20,7 +19,7 @@ internal class Suggester(
 ) : SpellCheckerSession.SpellCheckerSessionListener {
     private val session: SpellCheckerSession? = runCatching {
         val manager = context.getSystemService(TextServicesManager::class.java)?.takeIf { it.isSpellCheckerEnabled }
-        val locale = sessionLocale(layout, systemLocales(context))
+        val locale = sessionLocale(layout, TypeLayout.systemLocales(context))
         if (locale == null) {
             manager?.newSpellCheckerSession(null, null, this, true)
         } else {
@@ -63,17 +62,12 @@ internal class Suggester(
 
         /**
          * Locale for the spell checker, or null to follow Android's spell-checker language setting.
-         * Latin keeps Android's setting on Latin-script systems (e.g. Dutch, German), but asks for English explicitly
+         * Latin keeps Android's setting on Latin-script systems (e.g. Dutch, German), but asks for its own language
          * when the system's primary language has its own layout (e.g. Russian).
          */
         fun sessionLocale(layout: TypeLayout, systemLocales: List<Locale>): Locale? {
             if (layout == TypeLayout.RUSSIAN) return Locale.forLanguageTag("ru")
-            return if (systemLocales.firstOrNull()?.language == "ru") Locale.ENGLISH else null
-        }
-
-        private fun systemLocales(context: Context): List<Locale> {
-            val locales = context.getSystemService(LocaleManager::class.java)?.systemLocales ?: return emptyList()
-            return List(locales.size()) { locales[it] }
+            return if (systemLocales.firstOrNull()?.language == "ru") TypeLayout.latinLocale(layout, systemLocales) else null
         }
     }
 }

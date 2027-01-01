@@ -38,6 +38,7 @@ class WattLimitSimulationTest {
     private var busy = 98
     private var known = true
     private var cpuC = 60
+    private var gpuC = 60
     private var shown = 0.0
     private val levels = mutableListOf(0)
     private val level get() = levels.last()
@@ -51,7 +52,7 @@ class WattLimitSimulationTest {
         val rate = fps[level]
         io.window = { FrameWindow(rate.toLong(), rate.toDouble(), 0) }
         io.gpuBusy = "$busy %"
-        host.tick(Readings(cpuC = cpuC, gpuC = 60, wholeDrawW = shown.takeIf { known }))
+        host.tick(Readings(cpuC = cpuC, gpuC = gpuC, wholeDrawW = shown.takeIf { known }))
         clock += 1_000
         levels += host.last!!.gpuLevel
     }
@@ -119,10 +120,11 @@ class WattLimitSimulationTest {
         assertEquals("back on battery", 5, level)
     }
 
-    @Test fun theLimitNeverRaisesAHotThor() {
+    @Test fun theLimitNeverRaisesAHotGpu() {
         run(60)
         watts = watts.map { it / 2 }
         cpuC = 92
+        gpuC = 92
         run(120)
         assertEquals(5, level)
     }

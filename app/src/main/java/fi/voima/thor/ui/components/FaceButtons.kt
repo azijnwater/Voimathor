@@ -35,10 +35,13 @@ import kotlinx.coroutines.withContext
  * the player's Thor has the print or the stickers of [look] there.
  */
 data class FaceButtons(val look: ButtonLook = ButtonLook.NINTENDO, val style: ControllerStyle = ControllerStyle.ODIN) {
-    fun name(code: Int): String {
-        val place = (if (style == ControllerStyle.XBOX) XBOX_PLACES else NINTENDO_PLACES).indexOf(code)
-        return if (place >= 0) look.print[place].toString() else CaptureShortcuts.LABELS[code] ?: "$code"
-    }
+    fun name(code: Int): String = printed(look, code)?.toString() ?: CaptureShortcuts.LABELS[code] ?: "$code"
+
+    /** The letter on it, or null when it has none. PlayStation's signs count as Xbox's letters in the same places: ✕ is A. */
+    fun letter(code: Int): Char? = printed(if (look == ButtonLook.PLAYSTATION) ButtonLook.XBOX else look, code)
+
+    private fun printed(look: ButtonLook, code: Int): Char? =
+        look.print.getOrNull((if (style == ControllerStyle.XBOX) XBOX_PLACES else NINTENDO_PLACES).indexOf(code))
 
     /** "Select + Start", in chip order. */
     fun label(codes: Set<Int>): String = CaptureShortcuts.label(codes, ::name)

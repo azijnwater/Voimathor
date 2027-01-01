@@ -3,13 +3,9 @@ package fi.voima.thor.ui
 import fi.voima.thor.core.InLanguage
 import fi.voima.thor.panel.overlay.PanelOverlayHost
 import fi.voima.thor.panel.overlay.attachPreferringPrivilegedType
-import fi.voima.thor.panel.overlay.physicalSize
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
-import android.util.DisplayMetrics
-import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -76,13 +72,11 @@ class OverlayHost(
         if (view != null) return true
         val display = base.getSystemService(DisplayManager::class.java).getDisplay(displayId) ?: return false
         val wantPrivileged = installSession?.invoke() == true
-        val ctx = if (wantPrivileged) {
-            contextOf(display)
-        } else {
-            base.createDisplayContext(display)
-                .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
-        }
-        val manager = ctx.getSystemService(WindowManager::class.java)
+        val plain = base.createDisplayContext(display)
+        // Android cuts a window off at the bounds its view's context has. The plain one for the top screen can have the bottom screen's.
+        val ctx = plain.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        // Not the window context's own: that one takes no other type, such as the privileged one.
+        val manager = plain.getSystemService(WindowManager::class.java)
         var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
         if (!takesFocus) flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -125,22 +119,6 @@ class OverlayHost(
             o.stop()
             false
         }
-    }
-
-    /** Android makes no window context for the privileged type, and a plain one for the top screen can say the bottom screen's size. */
-    private fun contextOf(display: Display): Context {
-        val plain = base.createDisplayContext(display)
-        val (w, h) = physicalSize(display, 0 to 0)
-        @Suppress("DEPRECATION")
-        val dpi = DisplayMetrics().also(display::getRealMetrics).densityDpi
-        if (w <= 0 || h <= 0 || dpi <= 0) return plain
-        return plain.createConfigurationContext(Configuration().apply {
-            densityDpi = dpi
-            screenWidthDp = w * DisplayMetrics.DENSITY_DEFAULT / dpi
-            screenHeightDp = h * DisplayMetrics.DENSITY_DEFAULT / dpi
-            smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
-            orientation = if (w > h) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
-        })
     }
 
     fun move(x: Int, y: Int, width: Int? = null, height: Int? = null) {

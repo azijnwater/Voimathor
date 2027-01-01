@@ -190,8 +190,17 @@ class FanSpeedTest {
         assertTrue("slows down in the first second", hot.step(73.0, 78) < FanSpeed.MAX)
     }
 
-    @Test fun calibratedProfilesAreOrderedAndDefaultCurveMatchesBalanced() {
-        assertEquals(PowerSettings.cleanCurve(FanProfiles.BALANCED_CURVE), PowerSettings.DEFAULT_CURVE)
+    @Test fun theDefaultCurveFollowsBalancedAndKeepsItsSteepEnd() {
+        assertEquals(PowerSettings.DEFAULT_CURVE, PowerSettings.cleanCurve(PowerSettings.DEFAULT_CURVE))
+        for (t in 52..94) {
+            val balanced = FanSpeed.curve(FanProfiles.BALANCED_CURVE, t.toDouble(), 0)
+            val own = FanSpeed.curve(PowerSettings.DEFAULT_CURVE, t.toDouble(), 0)
+            assertTrue("$own against $balanced at $t C", kotlin.math.abs(own - balanced) <= 3)
+        }
+        assertEquals(70, FanSpeed.curve(PowerSettings.DEFAULT_CURVE, 95.0, 0))
+    }
+
+    @Test fun calibratedProfilesAreOrdered() {
         for (temp in listOf(48.0, 60.0, 70.0, 80.0, 90.0)) {
             val perf = FanSpeed.curve(FanProfiles.PERFORMANCE_CURVE, temp, 0)
             val bal = FanSpeed.curve(FanProfiles.BALANCED_CURVE, temp, 0)
@@ -209,8 +218,10 @@ class FanSpeedTest {
         for (t in 58..92) assertTrue(FanSpeed.curve(FanProfiles.QUIET_CURVE, t.toDouble(), 0) <= 36)
         assertEquals(38, FanSpeed.curve(FanProfiles.QUIET_CURVE, 94.0, 0))
         assertEquals(40, FanSpeed.curve(FanProfiles.QUIET_CURVE, 96.0, 0))
-        // RACIT's 94 C hotspot: Balanced 52 %, Performance 70 %, against Stock Smart's 66-67 %.
-        assertEquals(52, FanSpeed.curve(FanProfiles.BALANCED_CURVE, 94.0, 0))
+        // The fan's loudest step is from 45 to 50 %: Balanced stays under it up to 96 C, and still ramps up hard past that.
+        for (t in 52..96) assertTrue(FanSpeed.curve(FanProfiles.BALANCED_CURVE, t.toDouble(), 0) <= 45)
+        assertEquals(72, FanSpeed.curve(FanProfiles.BALANCED_CURVE, 98.0, 0))
+        // RACIT's 94 C hotspot: Performance 70 %, against Stock Smart's 66-67 %.
         assertEquals(70, FanSpeed.curve(FanProfiles.PERFORMANCE_CURVE, 94.0, 0))
         assertEquals(85, FanSpeed.curve(FanProfiles.PERFORMANCE_CURVE, 98.0, 0))
         assertEquals(70, FanSpeed.curve(FanProfiles.QUIET_CURVE, 100.0, 0))

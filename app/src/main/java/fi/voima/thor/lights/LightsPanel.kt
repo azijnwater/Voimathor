@@ -11,6 +11,7 @@ import fi.voima.thor.panel.host.LightDot
 import fi.voima.thor.panel.host.LightsPanelContract
 import fi.voima.thor.panel.host.LightsPanelDelegate
 import fi.voima.thor.panel.host.LightsPanelState
+import fi.voima.thor.panel.host.StickColours
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,11 +48,14 @@ class LightsPanel(
         }
     }
 
+    override fun setSticks(sticks: Sticks) = acted { core.setSticks(sticks, forThisGame = true) }
     override fun setSticks(on: Boolean) = acted { core.setSticks(on, forThisGame = true) }
     override fun setBrightness(percent: Int) = acted { core.setBrightness(percent, forThisGame = true) }
 
     /** Picking a preset turns Manage lights on; the Custom chip is the look already playing. */
     override fun pick(chipId: String) = acted { if (chipId != CUSTOM_ID) core.pick(chipId) }
+    override fun setSameColour(same: Boolean) = acted { core.setColours(same) }
+    override fun pickColour(right: Boolean, colour: Rgb) = acted { core.pickColour(right, colour) }
 
     override fun openApp(): Boolean {
         val cb = onOpenApp ?: return false
@@ -89,13 +93,14 @@ class LightsPanel(
                     else dot(e.look) to (selected?.name ?: str(R.string.custom))
             }
             return LightsPanelState(
-                sticksOn = st.sticksOn,
+                sticks = st.sticks,
                 brightness = st.brightness,
                 preview = preview,
                 title = title,
                 chips = chips(st.presets, selected, custom = st.manage && selected == null, st.look),
                 // With Manage lights off the Thor's own colours show, so no preset is marked.
                 selectedId = if (!st.manage) null else selected?.id ?: CUSTOM_ID,
+                colours = StickColours(st.look.same, st.look.left, st.look.right),
             )
         }
 

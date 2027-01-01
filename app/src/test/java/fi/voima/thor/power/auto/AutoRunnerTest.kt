@@ -30,6 +30,7 @@ import fi.voima.thor.power.engine.FakePort
 import fi.voima.thor.power.engine.FakeWakeLock
 import fi.voima.thor.power.engine.PowerEngine
 import fi.voima.thor.power.engine.Readings
+import fi.voima.thor.power.engine.Tuning
 import fi.voima.thor.power.store.FrameShare
 import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.GameSettings
@@ -38,6 +39,7 @@ import fi.voima.thor.power.store.PowerStore
 import fi.voima.thor.power.store.Priority
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -364,6 +366,91 @@ class AutoRunnerTest {
         assertNull(runner.status.value)
         assertEquals(1, io.stops)
         assertEquals(emptyMap<String, Int>(), engine.desired.value!!.frameCaps)
+    }
+
+    // ---- A game known for its jumping load: the GPU is ready from its first second ----
+
+    @Test fun theFloorOfAKnownGameEndsWithTheGameTheModeTheTargetAndTheSession() {
+        val auto = settings
+        fun known() {
+            settings = auto
+            memory.setLoadJumps(pkg, true)
+            host.game = pkg
+            tick()
+            assertTrue(host.last!!.holdForJumps)
+        }
+        known()
+        host.game = "com.studio.other"
+        tick()
+        assertEquals("another game", "com.studio.other" to false, host.last!!.let { it.pkg to it.holdForJumps })
+        known()
+        host.game = null
+        tick()
+        assertNull("no game", host.last)
+        known()
+        host.stop()
+        assertNull("screen off", host.last)
+        known()
+        settings = auto.copy(mode = PowerMode.MAX)
+        tick()
+        assertNull("another mode", host.last)
+        known()
+        settings = auto.copy(frameShare = FrameShare.HALF)
+        tick()
+        assertFalse("60 fps", host.last!!.holdForJumps)
+        assertTrue("and it is still known", memory.loadJumps(pkg))
+    }
+
+    @Test fun theFloorOfAKnownGameWaitsForACoolGpuAndFrames() {
+        memory.setLoadJumps(pkg, true)
+        host.game = pkg
+        fun held(cpuC: Int?, gpuC: Int?, thermal: Int = 0): Boolean {
+            host.tick(Readings(cpuC = cpuC, gpuC = gpuC, thermalStatus = thermal))
+            clock += 1_000
+            return host.last!!.holdForJumps
+        }
+        assertFalse("hot in the first second", held(60, 90))
+        assertTrue(held(60, 60))
+        assertFalse("can't be read, so as hot as the processor", held(90, null))
+        assertTrue(held(89, null))
+        assertFalse("critical", held(60, 60, thermal = 4))
+        io.window = { null }
+        assertFalse("no frames", held(60, 60))
+    }
+
+    @Test fun theFloorOfAKnownGameLeavesTheEngineAtOnce() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val store = PowerStore(context.getSharedPreferences(PowerStore.FILE, Context.MODE_PRIVATE))
+        val port = FakePort()
+        val loop = FakeLoop()
+        val engine = PowerEngine(store, port, port.fs, { Readings(cpuC = 60, gpuC = 60) }, loop, FakeWakeLock())
+        memory.setLoadJumps(pkg, true)
+        AutoRunner(EngineHost(engine), FakeIo(), { store.value }, { rates }, display, memory, { loop.now }).attach()
+        engine.start(run = true, screenOn = true)
+        loop.runReady()
+        port.up(1)
+        loop.runReady()
+        fun floor() = (engine.desired.value!!.tuning as Tuning.Tuned).gpuHeldAt
+        fun known() {
+            engine.setGame(pkg)
+            loop.advance(1_000)
+            loop.runReady()
+            assertNotNull(floor())
+        }
+        known()
+        engine.setGame(null)
+        loop.runReady()
+        assertNull("no game", floor())
+        known()
+        engine.setScreen(false)
+        loop.runReady()
+        assertNull("screen off", floor())
+        engine.setScreen(true)
+        known()
+        store.setMode(PowerMode.BALANCED)
+        engine.settingsChanged()
+        loop.runReady()
+        assertNull("another mode", floor())
     }
 
     // ---- Frame generation ----

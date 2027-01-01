@@ -1,9 +1,11 @@
 package fi.voima.thor.power.engine
 
 import fi.voima.thor.panel.controls.ControllerStyle
+import fi.voima.thor.power.device.CustomGovernor
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.FanPlans
 import fi.voima.thor.power.device.GpuTable
+import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerPlans
 import fi.voima.thor.power.device.Step
 import fi.voima.thor.power.device.SysFs
@@ -76,6 +78,7 @@ class PowerEngine(
     /** The last check left the fan running, and only a helper can stop it. */
     private var fanLeftOn = false
     private var previewFanPercent: Int? = null
+    private var lab: PowerLab? = null
     private var inTick = false
 
     /** Power is off, and goes on only until AYN can have the fan back: see [letGo]. */
@@ -151,6 +154,18 @@ class PowerEngine(
         if (connection != null) sync(fromTick = true)
     }
 
+    /**
+     * Holds [fan], [limits] and [governor] for [seconds] in place of the player's, for a measurement; 0 ends it. Not with the screen
+     * off: no tick would end it.
+     */
+    fun lab(fan: FanWant?, limits: Limits?, seconds: Int, governor: CustomGovernor? = null) = loop.post {
+        lab = if (seconds <= 0 || !screenOn) null else PowerLab(fan, limits, clock() + seconds.coerceAtMost(PowerLab.MAX_S) * 1_000L, governor)
+        update()
+    }
+
+    /** Whether a measurement holds something now. */
+    val labOn: Boolean get() = lab?.let { clock() < it.untilMs } == true
+
     /** The game in front on the top screen, or null. */
     fun setGame(pkg: String?) {
         if (inTick) {
@@ -195,6 +210,7 @@ class PowerEngine(
         if (connection != null) ledger.push()
         if (!on) {
             previewFanPercent = null
+            lab = null
             stopTicks()
             check { r -> fan.screenOff(fanWanted(), r) }
         } else {
@@ -382,7 +398,9 @@ class PowerEngine(
 
     private fun sync(fromTick: Boolean, readings: Readings = if (fromTick) sensors.read() else Readings()) {
         val t = tables ?: return
-        val base = desire(inputs(), t)
+        val held = lab?.takeIf { clock() < it.untilMs }
+        if (held == null) lab = null
+        val base = desire(inputs(), t)?.let { held?.over(it, t) ?: it }
         val preview = previewFanPercent
         val fanned = if (base != null && preview != null) {
             base.copy(

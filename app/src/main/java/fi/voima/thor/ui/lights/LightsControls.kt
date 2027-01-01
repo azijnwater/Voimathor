@@ -68,6 +68,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import fi.voima.thor.ui.components.ChoiceChips
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +86,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -114,6 +117,7 @@ import fi.voima.thor.lights.Scales
 import fi.voima.thor.lights.ScreenColours
 import fi.voima.thor.lights.ScreenSpot
 import fi.voima.thor.lights.StickPair
+import fi.voima.thor.lights.Sticks
 import fi.voima.thor.ui.components.ChipShape
 import fi.voima.thor.ui.components.FilledFocusOutset
 import fi.voima.thor.ui.components.FocusArea
@@ -147,10 +151,12 @@ fun Rgb.color(alpha: Float = 1f) = Color(r, g, b, (alpha * 255).roundToInt())
  * The two stick rings drawing the look in effect, with the function the helper plays: animated while it moves (only while
  * composed, so only while the page shows), dimmed by [brightness], sunken outlines while nothing lights them.
  * [startMs] is the playing look's start on `SystemClock.elapsedRealtime()`, so the rings run in phase with the
- * sticks; without one (nothing plays yet) they keep their own clock.
+ * sticks; without one (nothing plays yet) they keep their own clock. The ring of a stick that isn't among [sticks] stays dark.
  */
 @Composable
-fun StickRings(inEffect: InEffect, ownColours: StickPair?, brightness: Int, inputs: Inputs, startMs: Long?, modifier: Modifier = Modifier) {
+fun StickRings(
+    inEffect: InEffect, ownColours: StickPair?, brightness: Int, inputs: Inputs, startMs: Long?, modifier: Modifier = Modifier, sticks: Sticks = Sticks.BOTH,
+) {
     var elapsed by remember(inEffect, startMs) { mutableLongStateOf(startMs?.let { SystemClock.elapsedRealtime() - it } ?: 0L) }
     val playing = inEffect as? InEffect.Playing
     val animated = playing != null && Effects.animated(playing.look, inputs, 0, playing.beat)
@@ -173,8 +179,9 @@ fun StickRings(inEffect: InEffect, ownColours: StickPair?, brightness: Int, inpu
     // A ring at 10 % must still read as its colour on the page.
     val alpha = 0.35f + 0.65f * brightness.coerceIn(1, 100) / 100f
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-        Ring("L", moving ?: pair()?.left?.hex ?: str(R.string.ring_off), alpha) { pair()?.left }
-        Ring("R", moving ?: pair()?.right?.hex ?: str(R.string.ring_off), alpha) { pair()?.right }
+        val off = str(R.string.ring_off)
+        Ring("L", if (sticks.left) moving ?: pair()?.left?.hex ?: off else off, alpha) { if (sticks.left) pair()?.left else null }
+        Ring("R", if (sticks.right) moving ?: pair()?.right?.hex ?: off else off, alpha) { if (sticks.right) pair()?.right else null }
     }
 }
 
@@ -483,12 +490,6 @@ private fun ColourField(hsv: Hsv, colour: Rgb, forScreen: Boolean, modifier: Mod
     val focused by source.collectIsFocusedAsState()
     val current by rememberUpdatedState(hsv)
     val shape = remember { RoundedCornerShape(14.dp) }
-    val v = hsv.value.coerceAtLeast(MIN_FIELD_VALUE) / 100f
-    val hues = remember(v) { (0..6).map { Rgb.hsv(it * 60.0, 1.0, v.toDouble()).color() } }
-    val across = if (!forScreen) hues else remember(hsv.hue) { listOf(Color.White, Hsv(hsv.hue, 0, 100).rgb.color()) }
-    val down = remember(v, forScreen) { listOf(Color.Transparent, if (forScreen) Color.Black else Color(v, v, v)) }
-    val cursorX = if (forScreen) 1 - hsv.whiteness / 100f else hsv.hue / 359f
-    val cursorY = if (forScreen) 1 - hsv.value / 100f else hsv.whiteness / 100f
     Box(
         modifier.fillMaxWidth().height(FieldHeight)
             .semantics { contentDescription = str(R.string.colour_field); stateDescription = colour.hex }
@@ -527,38 +528,51 @@ private fun ColourField(hsv: Hsv, colour: Rgb, forScreen: Boolean, modifier: Mod
             }
             .focusMember()
             .focusable(interactionSource = source)
-            .pointerInput(forScreen) {
-                val inset = CursorInset.toPx()
-                fun at(p: Offset): Hsv {
-                    val x = ((p.x - inset) / (size.width - 2 * inset)).coerceIn(0f, 1f)
-                    val y = ((p.y - inset) / (size.height - 2 * inset)).coerceIn(0f, 1f)
-                    return if (forScreen) current.copy(whiteness = ((1 - x) * 100).roundToInt(), value = ((1 - y) * 100).roundToInt())
-                    else current.at(hue = x * 359f, whiteness = y * 100f)
-                }
-                awaitEachGesture {
-                    val down = awaitFirstDown().also { it.consume() }
-                    onMove(at(down.position))
-                    drag(down.id) { onMove(at(it.position)); it.consume() }
-                }
-            }
-            .drawWithCache {
-                val inset = CursorInset.toPx()
-                val outline = shape.createOutline(size, layoutDirection, this)
-                val hueBrush = Brush.horizontalGradient(across, startX = inset, endX = size.width - inset)
-                val shadeBrush = Brush.verticalGradient(down, startY = inset, endY = size.height - inset)
-                val rOuter = 12.dp.toPx()
-                val rMid = 10.dp.toPx()
-                val rInner = 8.dp.toPx()
-                onDrawBehind {
-                    drawOutline(outline, hueBrush)
-                    drawOutline(outline, shadeBrush)
-                    val c = Offset(inset + (size.width - 2 * inset) * cursorX, inset + (size.height - 2 * inset) * cursorY)
-                    drawCircle(Color.White, rOuter, c)
-                    drawCircle(colors.text, rMid, c)
-                    drawCircle(colour.color(), rInner, c)
-                }
-            },
+            .colourField(hsv, colour, shape, ring = colors.text, forScreen = forScreen, onMove = onMove),
     )
+}
+
+/** The field without the controller: its picture, the cursor, and touch. The panel, which is touch only, has just this. */
+@Composable
+internal fun Modifier.colourField(hsv: Hsv, colour: Rgb, shape: Shape, ring: Color, forScreen: Boolean = false, onMove: (Hsv) -> Unit): Modifier {
+    val current by rememberUpdatedState(hsv)
+    val v = hsv.value.coerceAtLeast(MIN_FIELD_VALUE) / 100f
+    val hues = remember(v) { (0..6).map { Rgb.hsv(it * 60.0, 1.0, v.toDouble()).color() } }
+    val across = if (!forScreen) hues else remember(hsv.hue) { listOf(Color.White, Hsv(hsv.hue, 0, 100).rgb.color()) }
+    val down = remember(v, forScreen) { listOf(Color.Transparent, if (forScreen) Color.Black else Color(v, v, v)) }
+    val cursorX = if (forScreen) 1 - hsv.whiteness / 100f else hsv.hue / 359f
+    val cursorY = if (forScreen) 1 - hsv.value / 100f else hsv.whiteness / 100f
+    return pointerInput(forScreen) {
+        val inset = CursorInset.toPx()
+        fun at(p: Offset): Hsv {
+            val x = ((p.x - inset) / (size.width - 2 * inset)).coerceIn(0f, 1f)
+            val y = ((p.y - inset) / (size.height - 2 * inset)).coerceIn(0f, 1f)
+            return if (forScreen) current.copy(whiteness = ((1 - x) * 100).roundToInt(), value = ((1 - y) * 100).roundToInt())
+            else current.at(hue = x * 359f, whiteness = y * 100f)
+        }
+        awaitEachGesture {
+            val down = awaitFirstDown().also { it.consume() }
+            onMove(at(down.position))
+            drag(down.id) { onMove(at(it.position)); it.consume() }
+        }
+    }
+        .drawWithCache {
+            val inset = CursorInset.toPx()
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val hueBrush = Brush.horizontalGradient(across, startX = inset, endX = size.width - inset)
+            val shadeBrush = Brush.verticalGradient(down, startY = inset, endY = size.height - inset)
+            val rOuter = 12.dp.toPx()
+            val rMid = 10.dp.toPx()
+            val rInner = 8.dp.toPx()
+            onDrawBehind {
+                drawOutline(outline, hueBrush)
+                drawOutline(outline, shadeBrush)
+                val c = Offset(inset + (size.width - 2 * inset) * cursorX, inset + (size.height - 2 * inset) * cursorY)
+                drawCircle(Color.White, rOuter, c)
+                drawCircle(ring, rMid, c)
+                drawCircle(colour.color(), rInner, c)
+            }
+        }
 }
 
 @Composable
@@ -596,7 +610,7 @@ private fun QuickPick(name: String, colour: Rgb, selected: Boolean, onClick: () 
     }
 }
 
-private val FieldHeight = 112.dp
+internal val FieldHeight = 112.dp
 private val CursorInset = 12.dp
 private val Rainbow = Brush.horizontalGradient((0..6).map { Hsv(it * 60 % 360, 0, 100).rgb.color() })
 private val QuickSize = 40.dp
@@ -830,18 +844,18 @@ fun ScreenSpotDialog(
     }
 
     // Drive the Thor's real sticks at 8 Hz (same cadence as real Screen lights) without recomposing the dialog.
-    LaunchedEffect(useLastGame, samplePicture, initialPhase) {
-        var lastSent: StickPair? = null
-        val firstPair = currentLedPair()
-        curOnPreview(firstPair)
-        lastSent = firstPair
-        if (initialPhase != null) return@LaunchedEffect
-        while (true) {
-            kotlinx.coroutines.delay(125L)
-            val nowPair = currentLedPair()
-            if (nowPair != lastSent) {
-                curOnPreview(nowPair)
-                lastSent = nowPair
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(useLastGame, samplePicture, initialPhase, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var lastSent = currentLedPair()
+            curOnPreview(lastSent)
+            while (initialPhase == null) {
+                kotlinx.coroutines.delay(125L)
+                val nowPair = currentLedPair()
+                if (nowPair != lastSent) {
+                    curOnPreview(nowPair)
+                    lastSent = nowPair
+                }
             }
         }
     }

@@ -31,6 +31,12 @@ class WordsTest {
         AppLanguage.entries.filter { it != AppLanguage.SYSTEM }.forEach { assertEquals(it.name, english, lines(it)) }
     }
 
+    @Test fun theSleepLogCallsDirectPowerSupplyByItsName() = AppLanguage.entries.filter { it != AppLanguage.SYSTEM }.forEach { language ->
+        val there = app.createConfigurationContext(Configuration(app.resources.configuration).apply { setLocale(Locale.forLanguageTag(language.tag)) }).resources
+        val name = there.getString(R.string.direct_power_supply)
+        assertEquals(language.name, 3, there.getStringArray(R.array.sleep_log).count { name in it })
+    }
+
     @Test fun textFollowsTheLanguageWithoutARestart() {
         val tile = PanelTile.SLEEP.defaultLabel
         val preset = Presets.BUILT_INS.first().name

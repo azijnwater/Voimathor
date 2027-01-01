@@ -14,33 +14,63 @@ fun interface ScreenReader {
     fun read(bottom: Boolean): ScreenPicture?
 }
 
-/** The two colours Screen draws, each on its way from the one before. [atMs] is on the frame's clock, as in [Heat]. */
-data class Glow(val from: StickPair, val to: StickPair, val atMs: Long) {
+/**
+ * The two colours Screen draws, each on its way from the one before. [atMs] is on the frame's clock, as in [Heat]. A stick that rises
+ * gets its brighter channels within [RISE_MS]; what gets darker, and the other stick, keep to the limit.
+ */
+data class Glow(
+    val from: StickPair,
+    val to: StickPair,
+    val atMs: Long,
+    private val leftRises: Boolean = false,
+    private val rightRises: Boolean = false,
+) {
     /** Adaptive fade length: snappy for small shifts, capped to at most [MAX_PER_100MS] per 0.1 s so flashes never strobe. */
-    val fadeMs: Long = max(MIN_FADE_MS, (delta(from, to) * 100L + MAX_PER_100MS - 1) / MAX_PER_100MS)
+    val fadeMs: Long = max(
+        MIN_FADE_MS,
+        (max(delta(from.left, to.left, leftRises), delta(from.right, to.right, rightRises)) * 100L + MAX_PER_100MS - 1) / MAX_PER_100MS,
+    )
 
-    fun at(elapsedMs: Long): StickPair {
-        val f = ((elapsedMs - atMs).toDouble() / fadeMs).coerceIn(0.0, 1.0)
-        return StickPair(Rgb.blend(from.left, to.left, f), Rgb.blend(from.right, to.right, f))
+    fun at(elapsedMs: Long): StickPair = StickPair(
+        stick(from.left, to.left, elapsedMs - atMs, leftRises),
+        stick(from.right, to.right, elapsedMs - atMs, rightRises),
+    )
+
+    private fun stick(from: Rgb, to: Rgb, ms: Long, rises: Boolean): Rgb {
+        val slow = Rgb.blend(from, to, ms.toDouble() / fadeMs)
+        if (!rises) return slow
+        val fast = Rgb.blend(from, to, ms.toDouble() / RISE_MS)
+        return Rgb(max(slow.r, fast.r), max(slow.g, fast.g), max(slow.b, fast.b))
     }
 
     fun moving(elapsedMs: Long): Boolean = from != to && elapsedMs - atMs < fadeMs
 
+    /** Whether each stick, left then right, changes so fast now that a frame left out would take the next one over the limit. */
+    fun steep(elapsedMs: Long): Pair<Boolean, Boolean> {
+        fun steep(a: Rgb, b: Rgb) = moving(elapsedMs) && delta(a, b) * 100L > (MAX_PER_100MS - StickChip.MOST_LEFT_OUT) * fadeMs
+        return steep(from.left, to.left) to steep(from.right, to.right)
+    }
+
     /**
-     * The next reading. It starts from what shows now, and its fade length keeps every channel within [MAX_PER_100MS]
-     * per 0.1 s, so a picture that flashes never strobes while normal scene changes keep up smoothly.
+     * The next reading. It starts from what [shows] now, and its fade length keeps every channel within [MAX_PER_100MS]
+     * per 0.1 s, so a picture that flashes never strobes while normal scene changes keep up smoothly. Only a rise is faster, and
+     * who asks for one has to count them.
      */
-    fun next(read: StickPair, atMs: Long): Glow = if (delta(read, to) < SAME) this else Glow(at(atMs), read, atMs)
+    fun next(read: StickPair, atMs: Long, leftRises: Boolean = false, rightRises: Boolean = false, shows: StickPair = at(atMs)): Glow =
+        if (max(delta(read.left, to.left), delta(read.right, to.right)) < SAME) this else Glow(shows, read, atMs, leftRises, rightRises)
 
     companion object {
         const val MIN_FADE_MS = 350L
         const val MAX_PER_100MS = 30
+
+        /** The time between two looks at the screen: the next look starts from here and would slow down the rest of a longer rise. */
+        const val RISE_MS = LightsPlayer.SCREEN_MS
         private const val SAME = 3
 
-        private fun delta(a: StickPair, b: StickPair): Int {
-            val l = max(max(kotlin.math.abs(a.left.r - b.left.r), kotlin.math.abs(a.left.g - b.left.g)), kotlin.math.abs(a.left.b - b.left.b))
-            val r = max(max(kotlin.math.abs(a.right.r - b.right.r), kotlin.math.abs(a.right.g - b.right.g)), kotlin.math.abs(a.right.b - b.right.b))
-            return max(l, r)
+        /** The largest change of a channel; of a stick that rises only of those that get darker. */
+        private fun delta(a: Rgb, b: Rgb, rises: Boolean = false): Int {
+            val darker = max(max(a.r - b.r, a.g - b.g), a.b - b.b)
+            return if (rises) max(0, darker) else max(darker, max(max(b.r - a.r, b.g - a.g), b.b - a.b))
         }
     }
 }
@@ -49,7 +79,7 @@ data class Glow(val from: StickPair, val to: StickPair, val atMs: Long) {
 object ScreenColours {
     /** What the sticks show for a protected video: a soft warm light, instead of going dark as if they were broken. */
     val PROTECTED = StickPair.both(Rgb(70, 48, 24))
-    private const val DARK = 24
+    internal const val DARK = 24
     private const val SPOT_RX = 3
     private const val SPOT_RY = 2
     private const val SATURATION = 1.5

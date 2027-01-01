@@ -33,7 +33,8 @@ fun interface SettingsWriter {
  * may be the colour it already has. The frames after that go to [chip] alone, because every settings write costs CPU in
  * `system_server` and AYN's app and a save of the settings file. AYN's app paints the setting's colour over them when the
  * brightness, the switch or the screen changes, so no moving frame is skipped: the next one is always there within
- * 1/[FPS] s.
+ * 1/[FPS] s. Only Screen, with three times the frames, leaves out one that looks like the one before ([StickChip]). A
+ * fade starts from what the stick got last, or it would fall faster than [Glow.MAX_PER_100MS]. Not in Dynamic, which draws every frame.
  *
  * AYN's app reads the brightness and then takes about 50 ms to switch the power, so what it paints is older than our last
  * frame, and a slider being dragged would flicker between the two. For [AYN_PAINTS_MS] after a change of brightness or the
@@ -72,6 +73,7 @@ class LightsPlayer(
     private var nextScreenAt = 0L
     private var screenStill = 0
     private var screenFails = 0
+    private val dynamic = DynamicColours()
     private var ledger = LightsLedger()
 
     /** The brightness key's factor; null until the app or a [put] says what it is, and the chip waits for that. */
@@ -140,6 +142,7 @@ class LightsPlayer(
             lookWrites = 0
         }
         chip.open()
+        chip.forget()
         ensureThread()
         lock.notifyAll()
     }
@@ -171,6 +174,7 @@ class LightsPlayer(
     }
 
     private fun letAynPaint() {
+        chip.forget()
         if (look == null || !wasAnimated) return
         aynPaintsUntil = now() + AYN_PAINTS_MS
         if (lastWrittenPair == null) {
@@ -247,7 +251,8 @@ class LightsPlayer(
         val started = !animated || lookWrites >= START_WRITES && now >= aynPaintsUntil
         if (dirty || reading || settling || looked || moving && now >= nextFrameAt) {
             val pair = Effects.frame(look, inputs, elapsed, beat)
-            if (!dirty && animated && started && show(pair)) {
+            val mayLeaveOut = onScreen && look.screenArea != ScreenArea.DYNAMIC
+            if (!dirty && animated && started && (if (mayLeaveOut) show(pair, now, glow.steep(elapsed)) else show(pair))) {
                 lastWrittenPair = null
                 lastWriteAt = now
             } else {
@@ -274,12 +279,15 @@ class LightsPlayer(
         heat = heat?.next(t, atMs) ?: Heat.steady(t)
     }
 
-    /** A picture that stands still is looked at less often. After [SCREEN_FAILS] that couldn't be read it is only tried now and then. */
+    /**
+     * Looks less often while the sticks stay the same, in Dynamic only when the picture stands still too: the next event would
+     * come up late. After [SCREEN_FAILS] that couldn't be read it is only tried now and then.
+     */
     private fun lookAtScreen(look: Look, now: Long) {
         val override = previewPair
         if (override != null) {
             screenFails = 0
-            val next = glow.next(override, now - startMs)
+            val next = fade(override, now)
             screenStill = if (next == glow) screenStill + 1 else 0
             glow = next
             nextScreenAt = now + SCREEN_MS
@@ -287,8 +295,9 @@ class LightsPlayer(
         }
         val picture = runCatching { screen.read(bottomOnly) }.getOrNull()
         screenFails = if (picture == null) screenFails + 1 else 0
-        val next = picture?.let { glow.next(ScreenColours.of(it, look.screenCustom, look.leftSpot, look.rightSpot), now - startMs) } ?: glow
-        screenStill = if (next == glow) screenStill + 1 else 0
+        val next = picture?.let { follow(it, look, now) } ?: glow
+        val moves = picture != null && look.screenArea == ScreenArea.DYNAMIC && dynamic.moves
+        screenStill = if (next == glow && !moves) screenStill + 1 else 0
         glow = next
         nextScreenAt = now + when {
             screenFails >= SCREEN_FAILS -> SCREEN_RETRY_MS
@@ -297,8 +306,18 @@ class LightsPlayer(
         }
     }
 
+    private fun follow(picture: ScreenPicture, look: Look, now: Long): Glow =
+        if (look.screenArea == ScreenArea.DYNAMIC) {
+            glow.next(dynamic.next(picture, now), now - startMs, dynamic.leftRises, dynamic.rightRises)
+        } else {
+            fade(ScreenColours.of(picture, look.screenArea == ScreenArea.CUSTOM, look.leftSpot, look.rightSpot), now)
+        }
+
+    private fun fade(to: StickPair, now: Long): Glow = (now - startMs).let { glow.next(to, it, shows = chip.shows(glow.at(it))) }
+
     /** On the chip alone. False when that isn't possible. */
-    private fun show(pair: StickPair): Boolean = brightness?.let { chip.show(pair, it) } ?: false
+    private fun show(pair: StickPair, movingAt: Long? = null, steep: Pair<Boolean, Boolean> = false to false): Boolean =
+        brightness?.let { chip.show(pair, it, movingAt, steep) } ?: false
 
     /**
      * Through the setting, and with [onChip] on the chip in case the setting already had this colour. False when the
@@ -314,6 +333,7 @@ class LightsPlayer(
             }
         }
         encode(pair)
+        chip.forget()
         val saved = settings.put(LightSettings.KEY_COLOR, String(frame))
         if (onChip) show(pair)
         if (!saved) {

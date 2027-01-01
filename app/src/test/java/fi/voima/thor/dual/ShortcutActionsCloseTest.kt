@@ -1,6 +1,9 @@
 package fi.voima.thor.dual
 
+import fi.voima.thor.core.Thor
 import fi.voima.thor.panel.root.OpenTask
+import fi.voima.thor.panel.root.RecentTasks
+import fi.voima.thor.recents.RootAnswer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -22,7 +25,7 @@ class ShortcutActionsCloseTest {
         val ok = ShortcutActions.closePackage(
             pkg = "com.example.game",
             listTasks = { tasks },
-            removeTask = { removed += it; true },
+            removeTask = { removed += it; RootAnswer(RecentTasks.DONE, -1) },
             forceStop = { stopped += it; true },
         )
 
@@ -36,7 +39,7 @@ class ShortcutActionsCloseTest {
         val ok = ShortcutActions.closePackage(
             pkg = "com.example.game",
             listTasks = { null },
-            removeTask = { false },
+            removeTask = { null },
             forceStop = { stopped += it; true },
         )
         assertTrue(ok)
@@ -47,10 +50,24 @@ class ShortcutActionsCloseTest {
         val ok = ShortcutActions.closePackage(
             pkg = "com.example.game",
             listTasks = { listOf(OpenTask(id = 5, app = "com.example.game", display = 0, running = true, visible = true)) },
-            removeTask = { false },
+            removeTask = { RootAnswer(RecentTasks.FAILED, -1) },
             forceStop = { false },
         )
         assertFalse(ok)
+    }
+
+    /** Also when the buttons still have to go to the home screen. */
+    @Test fun aScreenThatTheClosedAppLeftBareIsHandedOn() {
+        val bare = mutableListOf<Int>()
+        val emptied = mapOf(5 to RootAnswer(RecentTasks.DONE, -1), 6 to RootAnswer(RecentTasks.NEEDS_HOME, -1, emptied = Thor.TOP_DISPLAY), 7 to null)
+        ShortcutActions.closePackage(
+            pkg = "com.example.game",
+            listTasks = { emptied.keys.map { OpenTask(id = it, app = "com.example.game", display = 0, running = true, visible = true) } },
+            removeTask = { emptied[it] },
+            homeIfBare = { if (it >= 0) bare += it },
+            forceStop = { true },
+        )
+        assertEquals(listOf(Thor.TOP_DISPLAY), bare)
     }
 
     @Test fun clearAllTasksShortcutRoundTripsAndBelongsToAppsGroup() {

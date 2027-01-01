@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -70,6 +72,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -96,6 +99,7 @@ import fi.voima.thor.core.ButtonPress
 import fi.voima.thor.core.ShortcutAction
 import fi.voima.thor.core.ShortcutGroup
 import fi.voima.thor.core.ShortcutPick
+import fi.voima.thor.core.ShortcutScreen
 import fi.voima.thor.core.VendorFirmware
 import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
@@ -145,6 +149,7 @@ import fi.voima.thor.ui.components.compactWidth
 import fi.voima.thor.ui.components.faceButtons
 import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.components.holdsFocus
+import fi.voima.thor.ui.components.showAll
 import fi.voima.thor.ui.power.AppRows
 import fi.voima.thor.ui.power.InstalledApp
 import fi.voima.thor.ui.power.Notice
@@ -360,7 +365,7 @@ private fun ButtonRow(name: String, cells: @Composable RowScope.() -> Unit) {
         Txt(name, style = VoimaType.RowTitle)
         FocusStrip { Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = spaced, content = cells) }
     } else FocusStrip {
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spaced) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spaced) {
             Txt(name, Modifier.width(72.dp), style = VoimaType.RowTitle, maxLines = 1)
             cells()
         }
@@ -372,7 +377,7 @@ private fun ButtonRow(name: String, cells: @Composable RowScope.() -> Unit) {
 private fun RowScope.SlotCell(ctx: Context, slot: ShortcutSlot, leaves: (ShortcutSlot) -> Boolean, onClick: () -> Unit) {
     val narrow = compactWidth()
     Column(
-        Modifier.weight(1f).then(if (narrow) Modifier.fillMaxHeight() else Modifier).heightIn(min = 52.dp).focusClick(RowShape, onClick = onClick)
+        Modifier.weight(1f).fillMaxHeight().heightIn(min = 52.dp).focusClick(RowShape, onClick = onClick)
             .background(if (slot.pick != null) Voima.Accent.copy(alpha = 0.14f) else Voima.Sunken.copy(alpha = 0.6f), RowShape)
             .padding(horizontal = 14.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.Center,
@@ -391,7 +396,8 @@ private fun RowScope.SlotCell(ctx: Context, slot: ShortcutSlot, leaves: (Shortcu
                 else -> pickLabel(ctx, shown)
             },
             style = VoimaType.BodyStrong.copy(color = if (slot.pick != null) Voima.Accent else if (shown != null) Voima.Text else Voima.Muted),
-            maxLines = if (narrow) 3 else 1,
+            // The screen comes last, after a name that can be long.
+            maxLines = if (narrow) 3 else if (shown?.screen != null) 2 else 1,
         )
     }
 }
@@ -490,18 +496,30 @@ private val ShortcutAction.icon: ImageVector get() = when (this) {
     ShortcutAction.TAILSCALE -> Icons.Rounded.VpnKey
 }
 
-internal fun pickLabel(ctx: Context, pick: ShortcutPick): String =
-    pick.app?.let { str(R.string.open_x, ShortcutActions.appName(ctx, it)) } ?: pick.action.label
+internal fun pickLabel(ctx: Context, pick: ShortcutPick): String {
+    val label = pick.app?.let { str(R.string.open_x, ShortcutActions.appName(ctx, it)) } ?: pick.action.label
+    if (pick.action == ShortcutAction.SWITCH_CONTROLS) return when (pick.screen) {
+        ShortcutScreen.TOP -> str(R.string.controls_to_the_top_screen)
+        ShortcutScreen.BOTTOM -> str(R.string.controls_to_the_bottom_screen)
+        null -> label
+    }
+    return when (pick.screen) {
+        ShortcutScreen.TOP -> str(R.string.x_top, label)
+        ShortcutScreen.BOTTOM -> str(R.string.x_bottom, label)
+        null -> label
+    }
+}
 
 private fun pressLabel(press: ButtonPress, holdMs: Int): String =
     if (press == ButtonPress.HOLD) str(R.string.hold_x, CaptureShortcuts.holdLabel(holdMs)) else press.label
 
 /**
- * What [picking] does. A pick is saved at once and closes the card; the way to press it, for a combination or a new button,
+ * What [picking] does. A pick is saved at once and closes the card. Only an action with a screen to choose keeps it open: that
+ * choice shows under the action's group, and picking there closes the card. The way to press it, for a combination or a new button,
  * and how long to hold it are above the actions.
  */
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking) -> Unit, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val slot = book.slot(picking.buttons, picking.press)
@@ -510,10 +528,19 @@ internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking
     var choosingApp by remember { mutableStateOf(false) }
     val tailscale = remember { VoimaSleep.tailscaleInstalled(ctx) }
     val first = remember { FocusRequester() }
+    val screens = remember { FocusRequester() }
+    val screensInView = remember { BringIntoViewRequester() }
+    // How often a pick here asked for a screen.
+    var asked by remember { mutableIntStateOf(0) }
     fun pick(pick: ShortcutPick?) {
         book.set(slot, pick)
         if (pick?.action == ShortcutAction.QUICK_MENU) VoimaPower.of(ctx).setQuickMenu(true)
         onClose()
+    }
+    fun pickThenScreen(pick: ShortcutPick) {
+        book.set(slot, pick)
+        choosingApp = false
+        asked++
     }
     androidx.activity.compose.BackHandler(enabled = choosingApp) { choosingApp = false }
     WithFocusNavigation {
@@ -535,13 +562,15 @@ internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking
             }
         }
         if (choosingApp) {
-            AppChoice(rememberInstalledApps()) { app -> pick(ShortcutPick(ShortcutAction.OPEN_APP, app)) }
+            AppChoice(rememberInstalledApps()) { app ->
+                pickThenScreen(ShortcutPick(ShortcutAction.OPEN_APP, app, slot.pick?.takeIf { it.action == ShortcutAction.OPEN_APP }?.screen))
+            }
             return@Column
         }
         if (!picking.fixed) {
             ChoiceChips(if (single) ButtonPress.entries else listOf(ButtonPress.CLICK, ButtonPress.HOLD), picking.press, { it.label }) { press ->
-                // A combination keeps its action when it is pressed another way.
-                if (!single && slot.pick != null) book.move(slot, press)
+                // A combination keeps its action when it is pressed another way, unless that way has one already.
+                if (!single && slot.pick != null && book.slot(slot.buttons, press).pick == null) book.move(slot, press)
                 onChange(picking.copy(press = press))
             }
         }
@@ -567,16 +596,40 @@ internal fun PickerCard(book: ShortcutBook, picking: Picking, onChange: (Picking
                     it != slot.own?.action && (it != ShortcutAction.TAILSCALE || tailscale || it == slot.pick?.action)
                 }.forEach { action ->
                     val on = slot.pick?.action == action
-                    CheckChip(if (on) pickLabel(ctx, slot.pick!!) else action.label, on, action.icon) {
-                        if (action == ShortcutAction.OPEN_APP) choosingApp = true else pick(ShortcutPick(action))
+                    // "To the other screen" would contradict the picked one below it.
+                    val shown = slot.pick?.takeIf { on }?.let { if (action == ShortcutAction.SWITCH_CONTROLS) it else it.copy(screen = null) }
+                    CheckChip(shown?.let { pickLabel(ctx, it) } ?: action.label, on, action.icon) {
+                        when {
+                            action == ShortcutAction.OPEN_APP -> choosingApp = true
+                            action.screens.isEmpty() -> pick(ShortcutPick(action))
+                            on -> onClose()
+                            else -> pickThenScreen(ShortcutPick(action))
+                        }
                     }
+                }
+            }
+            slot.pick?.takeIf { it.action.group == group && it.action.screens.isNotEmpty() }?.let { now ->
+                val none = str(
+                    when (now.action) {
+                        ShortcutAction.OPEN_APP -> R.string.top_screen
+                        ShortcutAction.SWITCH_CONTROLS -> R.string.other_screen
+                        else -> R.string.as_on_the_panel
+                    },
+                )
+                // The room below it scrolls into view too, or it ends on the card's edge.
+                Box(Modifier.bringIntoViewRequester(screensInView).padding(bottom = 10.dp).focusRequester(screens)) {
+                    ChoiceChips(now.action.screens, now.screen, { it?.label ?: none }) { pick(now.copy(screen = it)) }
                 }
             }
         }
     }
     }
     }
-    LaunchedEffect(choosingApp) { if (!choosingApp) runCatching { first.requestFocus() } }
+    LaunchedEffect(choosingApp, asked) {
+        if (choosingApp) return@LaunchedEffect
+        if (asked > 0) screensInView.showAll()
+        runCatching { (if (asked > 0) screens else first).requestFocus() }
+    }
 }
 
 /** AYN's mapping service doesn't ask about these, so the game always gets them. */

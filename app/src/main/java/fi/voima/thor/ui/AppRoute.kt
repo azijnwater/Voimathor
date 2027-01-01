@@ -5,6 +5,7 @@ import fi.voima.thor.core.Feature
 import fi.voima.thor.core.str
 import androidx.annotation.StringRes
 import fi.voima.thor.R
+import fi.voima.thor.ui.search.Sought
 import androidx.compose.foundation.ScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
@@ -62,20 +63,29 @@ enum class Dest(@StringRes private val labelRes: Int, val icon: ImageVector) {
 
 /**
  * Where the shell is: a rail section, the child page open in it (a name the section defines) and an optional item.
- * [editing] is what is open in the page's place, such as a game of the Games tab.
+ * [editing] is what is open in the page's place, such as a game of the Games tab. [searchedAt] is only set in the
+ * history, on a route a search left: how far down the page was.
  */
-data class AppRoute(val dest: Dest, val child: String? = null, val key: String? = null, val editing: String? = null) {
+data class AppRoute(
+    val dest: Dest,
+    val child: String? = null,
+    val key: String? = null,
+    val editing: String? = null,
+    val searchedAt: Int? = null,
+) {
     /** Scroll positions are kept per route, so a child never opens scrolled and never moves its parent. */
     val scrollKey get() = "${dest.name}/${child.orEmpty()}" + if (editing != null) "/editing" else ""
 
-    private fun encode() = listOf(dest.name, child.orEmpty(), key.orEmpty(), editing.orEmpty()).joinToString("|")
+    private fun encode() = listOf(dest.name, child.orEmpty(), key.orEmpty(), editing.orEmpty(), searchedAt ?: "").joinToString("|")
 
     companion object {
         private fun decode(s: String): AppRoute? {
             val parts = s.split("|")
-            if (parts.size != 4 && parts.size != 3) return null
+            if (parts.size !in 3..5) return null
             val dest = Dest.entries.find { it.name == parts[0] } ?: return null
-            return AppRoute(dest, parts[1].ifEmpty { null }, parts[2].ifEmpty { null }, parts.getOrNull(3)?.ifEmpty { null })
+            return AppRoute(
+                dest, parts[1].ifEmpty { null }, parts[2].ifEmpty { null }, parts.getOrNull(3)?.ifEmpty { null }, parts.getOrNull(4)?.toIntOrNull(),
+            )
         }
         internal fun encodeAll(routes: List<AppRoute>) = ArrayList(routes.map { it.encode() })
         internal fun decodeAll(saved: List<String>) = saved.mapNotNull(::decode)
@@ -90,8 +100,13 @@ class PinnedHeader(val parent: String, val title: String, val onBack: () -> Unit
  * Edit panel returns to Home; from Bottom screen, to Bottom screen). The rail starts a fresh history.
  */
 class AppNav(start: AppRoute, history: List<AppRoute> = emptyList()) {
-    var route by mutableStateOf(start)
-        private set
+    private var shown by mutableStateOf(start)
+    var route: AppRoute
+        get() = shown
+        private set(next) {
+            shown = next
+            sought = null
+        }
     internal val stack = mutableStateListOf<AppRoute>().apply { addAll(history) }
 
     /** The child just left by Back, so its parent can put focus back on the row that opened it. */
@@ -100,6 +115,9 @@ class AppNav(start: AppRoute, history: List<AppRoute> = emptyList()) {
 
     /** The changelog line whose link was followed, so Back can return to it. */
     internal var followedChange: String? = null
+
+    /** What the search sent the player to, until it was shown or the page is left. */
+    internal var sought by mutableStateOf<Sought?>(null)
 
     var header by mutableStateOf<PinnedHeader?>(null)
         internal set
@@ -124,6 +142,13 @@ class AppNav(start: AppRoute, history: List<AppRoute> = emptyList()) {
         }
     }
 
+    /** Opens [next] and shows [what] there. Back returns to the place the search was opened from, also on the same page. */
+    internal fun seek(next: AppRoute, what: Sought?) = if (!next.dest.offered) Unit else gate.leave {
+        stack.add(route.copy(searchedAt = scrolls[route.scrollKey]?.value ?: 0))
+        route = next
+        sought = what
+    }
+
     /** Opens [child] of the current section; null goes back. */
     fun open(child: String?, key: String? = null) {
         if (child == null) back() else go(AppRoute(route.dest, child, key))
@@ -145,8 +170,11 @@ class AppNav(start: AppRoute, history: List<AppRoute> = emptyList()) {
 
     fun back() = gate.leave {
         val previous = stack.removeLastOrNull() ?: if (route.child != null) AppRoute(route.dest) else return@leave
-        returnedFrom = route.child
-        route = previous
+        // The row that opens a page the search went to can be far from where the player was.
+        returnedFrom = if (previous.searchedAt == null) route.child else null
+        route = previous.copy(searchedAt = null)
+        // A search on the page itself moved the position it shares.
+        previous.searchedAt?.let { down -> scrolls[route.scrollKey]?.let { it.dispatchRawDelta((down - it.value).toFloat()) } }
     }
 
     companion object {

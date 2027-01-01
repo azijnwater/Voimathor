@@ -14,6 +14,7 @@ import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.SavedSetup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DesiredTest {
@@ -40,6 +41,23 @@ class DesiredTest {
         val d = want(PowerSettings(), game, AutoOutput(game, 4, parkBig = true, frameFps = 60))
         assertEquals(Tuning.Tuned(tops, walt, 4, setOf(7)), d.tuning)
         assertEquals(mapOf(game to 60), d.frameCaps)
+    }
+
+    @Test fun aGameThatFallsShortKeepsTheGpuAtAynsFloor() {
+        fun held(level: Int, hold: Boolean) = (want(PowerSettings(), game, AutoOutput(game, level, false, 60, hold)).tuning as Tuning.Tuned).gpuHeldAt
+        val floor = tables.gpu!!.level(550_000)
+        assertEquals(floor, held(0, hold = true))
+        assertEquals("never above what Auto allows", 4, held(4, hold = true))
+        assertEquals(null, held(0, hold = false))
+    }
+
+    @Test fun aFastGameWhoseLoadJumpsKeepsTheGpuAtTheFloorOfStandard() {
+        fun held(level: Int, short: Boolean = false) =
+            (want(PowerSettings(), game, AutoOutput(game, level, false, null, short, holdForJumps = true)).tuning as Tuning.Tuned).gpuHeldAt
+        val gpu = tables.gpu!!
+        assertEquals(gpu.level(401_000), held(0))
+        assertEquals("the higher floor wins", gpu.level(550_000), held(0, short = true))
+        assertEquals("never above what Auto allows", gpu.floor, held(gpu.floor))
     }
 
     @Test fun autoOutputForAnotherPackageIsIgnored() {
@@ -115,6 +133,43 @@ class DesiredTest {
         assertEquals(Tuning.Tuned(saver.cpuKhz, walt, saver.gpuLevel), d.tuning)
         assertEquals(want(s).fan, d.fan)
         assertEquals(Source.ASLEEP, d.source)
+    }
+
+    @Test fun asleepIsNeverFasterThanAwake() {
+        val slow = Limits(mapOf(0 to FakeThor.SMALL.first(), 7 to FakeThor.BIG.first()), 220_000)
+        val saver = ModeCaps.of(PowerMode.BATTERY_SAVER, tables.policies, tables.gpu)
+        val custom = PowerSettings(mode = PowerMode.CUSTOM, customLimits = slow)
+        val limited = Tuning.Tuned(saver.cpuKhz + mapOf(0 to FakeThor.SMALL.first(), 7 to FakeThor.BIG.first()), walt, tables.gpu!!.level(220_000))
+        assertEquals("each limit on its own", limited, want(custom, asleep = true).tuning)
+
+        val setup = SavedSetup("s1", "Slow", slow.cpuKhz, slow.gpuKhz)
+        val own = PowerSettings(
+            mode = PowerMode.MAX, perGame = true, setups = listOf(setup),
+            games = mapOf(game to GameSettings(game, mode = GameMode.Setup("s1")), "stock" to GameSettings("stock", mode = GameMode.Stock)),
+        )
+        assertEquals("the game's own profile counts", limited, want(own, game, asleep = true).tuning)
+        assertEquals("stock has no limits", Tuning.Tuned(saver.cpuKhz, walt, saver.gpuLevel), want(own, "stock", asleep = true).tuning)
+
+        for (mode in PowerMode.entries) {
+            val awake = want(PowerSettings(mode = mode)).tuning as Tuning.Tuned
+            val asleep = want(PowerSettings(mode = mode), asleep = true).tuning as Tuning.Tuned
+            for ((cluster, khz) in asleep.cpuKhz) assertTrue("$mode, cpu$cluster", khz <= awake.cpuKhz.getValue(cluster))
+            assertTrue("$mode, GPU", asleep.gpuLevel!! >= awake.gpuLevel!!)
+        }
+    }
+
+    @Test fun maxRunsTheFanWhileOffIsPicked() {
+        val off = PowerSettings(mode = PowerMode.MAX, fanMode = FanMode.OFF)
+        assertEquals(FanWant.Auto(gaming = false), want(off).fan)
+        val stays = FanWant.Custom(FanProfiles.OFF_CURVE, 0, null, FanProfiles.BATTERY_GUARD, FanProfiles.SKIN_GUARD)
+        assertEquals("asleep it isn't Max", stays, want(off, asleep = true).fan)
+        for (mode in PowerMode.entries - PowerMode.MAX) assertEquals("$mode", stays, want(off.copy(mode = mode)).fan)
+
+        val own = PowerSettings(perGame = true, fanMode = FanMode.OFF, games = mapOf(game to GameSettings(game, mode = GameMode.Of(PowerMode.MAX))))
+        assertEquals("a game's own Max", FanWant.Auto(gaming = true), want(own, game).fan)
+        assertEquals(stays, want(own).fan)
+        val saver = own.copy(mode = PowerMode.MAX, games = mapOf(game to GameSettings(game, mode = GameMode.Of(PowerMode.BATTERY_SAVER))))
+        assertEquals("a game that leaves Max", stays, want(saver, game).fan)
     }
 
     @Test fun fanWants() {

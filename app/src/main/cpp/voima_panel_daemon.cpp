@@ -53,6 +53,10 @@ constexpr const char* kAllowedWritableProp = "sys.temp.disabled.touch";
 constexpr const char* kEqualizerProp = "sys.voima.equalizer";
 constexpr const char* kRecentsFocusLockProp = "sys.voima.recents_focus_lock";
 constexpr const char* kWallpaperDimProp = "sys.voima.wallpaper_dim";
+// The charging power level to put back while the charge limit holds Direct Power Supply on, "0" for none. Else empty.
+constexpr const char* kChargeLimitProp = "sys.voima.charge_limit";
+// "1" while AYN's 80 % box is ticked because of Voimathor's limit. Else empty.
+constexpr const char* kChargeBoxProp = "sys.voima.charge_box";
 constexpr const char* kEqualizerApp = "com.odin.settings";
 
 constexpr uint32_t kOpPing = 1;
@@ -1430,6 +1434,37 @@ void giveBackEqualizer(const std::string& appPkg) {
     }
 }
 
+/** One or two digits, as the app writes it. */
+bool isChargingPowerLevel(const std::string& s) {
+    return !s.empty() && s.size() <= 2 && s.find_first_not_of("0123456789") == std::string::npos;
+}
+
+/** After an uninstall nobody else turns off the Direct Power Supply that the charge limit turned on, and the battery never charges. */
+void giveBackCharging(const std::string& appPkg) {
+    char saved[PROP_VALUE_MAX] = {};
+    __system_property_get(kChargeLimitProp, saved);
+    const std::string level = saved;
+    if (!isChargingPowerLevel(level) || isPackageInstalledAndEnabled(appPkg)) return;
+    LOGI("Turning off the charge limit's Direct Power Supply (power level %s)", level.c_str());
+    runCommand({"/system/bin/setprop", kChargeLimitProp, ""}, 2'000);
+    runCommand({"/system/bin/settings", "put", "system", "is_charging_separation", "0"}, 3'000);
+    if (level == "0") return;
+    // Anything but 9 V, which is 0, was picked since and stays.
+    auto live = runCommand({"/system/bin/settings", "get", "system", "charging_limit_power_limit"}, 3'000);
+    if (!live.completed || live.exitCode != 0 || trimString(live.output) != "0") return;
+    runCommand({"/system/bin/settings", "put", "system", "charging_limit_power_limit", level}, 3'000);
+}
+
+/** After an uninstall the battery would stop at 80 % for a limit that is gone. */
+void giveBackChargeBox(const std::string& appPkg) {
+    char ours[PROP_VALUE_MAX] = {};
+    __system_property_get(kChargeBoxProp, ours);
+    if (strcmp(ours, "1") != 0 || isPackageInstalledAndEnabled(appPkg)) return;
+    LOGI("Unticking the 80 %% box of the charge limit");
+    runCommand({"/system/bin/setprop", kChargeBoxProp, ""}, 2'000);
+    runCommand({"/system/bin/settings", "put", "system", "percent_80_charge_limit", "0"}, 3'000);
+}
+
 void performStockRestore(DaemonContext& ctx, const char* reason) {
     std::string stockPkg;
     std::string appPkg;
@@ -1479,6 +1514,10 @@ void performStockRestore(DaemonContext& ctx, const char* reason) {
 
     // Step 5: Restore touch input.
     if (hasScreenModes) runCommand({"/system/bin/setprop", kAllowedWritableProp, "0,0"}, 2'000);
+
+    // Before the equalizer, which restarts the app of AYN's that acts on these settings.
+    giveBackChargeBox(appPkg);
+    giveBackCharging(appPkg);
 
     // Step 6: OS theme overlay dropped in Voimathor.
 
@@ -1980,7 +2019,8 @@ void handleRequest(DaemonContext& ctx, int fd, bool isControlFd, uint32_t op, ui
                 sendResponse(fd, reqId, kStatusBadRequest, reply);
                 return;
             }
-            if (key != kAllowedWritableProp && key != kEqualizerProp && key != kRecentsFocusLockProp && key != kWallpaperDimProp) {
+            if (key != kAllowedWritableProp && key != kEqualizerProp && key != kRecentsFocusLockProp && key != kWallpaperDimProp &&
+                key != kChargeLimitProp && key != kChargeBoxProp) {
                 sendResponse(fd, reqId, kStatusForbidden, reply);
                 return;
             }

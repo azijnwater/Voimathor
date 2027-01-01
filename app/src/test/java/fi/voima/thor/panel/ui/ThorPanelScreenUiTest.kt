@@ -114,7 +114,7 @@ class ThorPanelScreenUiTest {
     fun modePageStickLightsSliderUsesLightsPanelContractState() {
         val lights = LightsPanelState(
             title = "Aurora",
-            sticksOn = true,
+            sticks = fi.voima.thor.lights.Sticks.BOTH,
             brightness = 72,
             preview = LightDot(0x00FFAA, 0x0088FF),
             chips = emptyList(),
@@ -395,6 +395,53 @@ class ThorPanelScreenUiTest {
         rule.mainClock.advanceTimeBy(70_000)
         rule.waitForIdle()
         rule.onAllNodesWithTag(OLED_DIM_SCRIM_TAG).assertCountEquals(0)
+    }
+
+    private fun unusedCalls(state: ThorPanelUiState): List<Boolean> {
+        rule.mainClock.autoAdvance = false
+        val calls = mutableListOf<Boolean>()
+        rule.setContent { ThorPanelScreen(state = state, callbacks = ThorPanelCallbacks(onUnusedChanged = { calls += it })) }
+        rule.mainClock.advanceTimeBy(100)
+        return calls
+    }
+
+    @Test
+    fun twoMinutesWithoutATouchLeaveThePanelUnused() {
+        val calls = unusedCalls(ThorPanelUiState(activeTab = 0, bottomOffWhenIdle = true))
+        rule.mainClock.advanceTimeBy(90_000)
+        rule.onNodeWithText("Top Only").performTouchInput { click() }
+        rule.mainClock.advanceTimeBy(119_000)
+        rule.onAllNodesWithTag(OLED_DIM_SCRIM_TAG).assertCountEquals(0)
+        assertEquals("the touch starts the time again", emptyList<Boolean>(), calls)
+        rule.mainClock.advanceTimeBy(2_000)
+        assertEquals(listOf(true), calls)
+
+        rule.onNodeWithText("Top Only").performTouchInput { click() }
+        rule.mainClock.advanceTimeBy(100)
+        assertEquals(listOf(true, false), calls)
+    }
+
+    @Test
+    fun theDimmingComesAMinuteBeforeTheScreenGoesOff() {
+        val calls = unusedCalls(ThorPanelUiState(activeTab = 0, oledIdleAutoDim = true, bottomOffWhenIdle = true))
+        rule.mainClock.advanceTimeBy(61_000)
+        rule.waitForIdle()
+        rule.onNodeWithTag(OLED_DIM_SCRIM_TAG).assertIsDisplayed()
+        assertEquals(emptyList<Boolean>(), calls)
+        rule.mainClock.advanceTimeBy(60_000)
+        assertEquals(listOf(true), calls)
+    }
+
+    @Test
+    fun anUntouchedPanelIsLeftAloneByDefaultAndInSetup() {
+        var state by mutableStateOf(ThorPanelUiState(activeTab = 1, oledIdleAutoDim = true, quickTiles = sampleTiles(4)))
+        rule.mainClock.autoAdvance = false
+        val calls = mutableListOf<Boolean>()
+        rule.setContent { ThorPanelScreen(state = state, callbacks = ThorPanelCallbacks(onUnusedChanged = { calls += it })) }
+        rule.mainClock.advanceTimeBy(300_000)
+        state = state.copy(bottomOffWhenIdle = true, setupPreviewActive = true)
+        rule.mainClock.advanceTimeBy(300_000)
+        assertEquals(emptyList<Boolean>(), calls)
     }
 
     /** Setup's part stays below the player's panel, so it is there at once when that closes. */

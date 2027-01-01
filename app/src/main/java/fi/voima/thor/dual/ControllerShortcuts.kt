@@ -21,6 +21,7 @@ import fi.voima.thor.core.helper.HelperClient
 import fi.voima.thor.core.helper.HelperOwner
 import fi.voima.thor.core.helper.HelperPush
 import fi.voima.thor.core.helper.HelperStatus
+import fi.voima.thor.panel.keyboard.KeyboardHost
 import fi.voima.thor.panel.model.GateRules
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.power.facade.VoimaPower
@@ -104,6 +105,8 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
     }
     /** Per-button deadline until which an eagerly fired RECENT_APPS click is suppressed because a second press arrived. */
     private val suppressedEagerUntil = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+    /** What opened recent apps without waiting for a second press. Only their own second press takes it back. */
+    @Volatile private var eagerButtons = emptySet<Int>()
 
     /** Apart from [loop], so a call that hangs there doesn't hold up Home. */
     private val home = Executors.newSingleThreadExecutor { r -> Thread(r, "voima-home").apply { isDaemon = true } }
@@ -205,7 +208,7 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
             when {
                 secondPress -> {
                     suppressedEagerUntil[code] = android.os.SystemClock.elapsedRealtime() + EAGER_SUPPRESS_MS
-                    panel.recentApps.cancelEager()
+                    secondPress(setOf(code))
                 }
                 heldCount > 1 -> panel.recentApps.cancelPrewarm()
                 !panel.recentApps.isOpen.value -> {
@@ -216,7 +219,7 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
                             it.buttons.size == 1 &&
                             code in it.buttons
                     }
-                    if (opensRecents) panel.recentApps.buttonDown()
+                    if (opensRecents && !(playing.value && code in PLAY_BUTTONS)) panel.recentApps.buttonDown()
                 }
             }
         }
@@ -254,8 +257,9 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
                     is HelperPush.Held -> {
                         // What is left to other apps is the gate's to give on.
                         val shortcut = settings.value.shortcuts.firstOrNull { it.id == p.id }
-                        if (shortcut != null && shortcut.action.action != ShortcutAction.LEAVE) {
-                            val btns = buttonsOf(p.id)
+                        val btns = buttonsOf(p.id)
+                        val types = KeyboardHost.current?.typesWith(btns) == true
+                        if (shortcut != null && shortcut.action.action != ShortcutAction.LEAVE && !types) {
                             if (shortcut.press == ButtonPress.CLICK && shortcut.action.action == ShortcutAction.RECENT_APPS) {
                                 val now = android.os.SystemClock.elapsedRealtime()
                                 if (btns.any { (suppressedEagerUntil[it] ?: 0L) > now }) {
@@ -266,10 +270,11 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
                                         it.press == ButtonPress.TWICE && it.buttons == shortcut.buttons
                                     }
                                     if (settings.value.shortcutVibration) vibrate(app)
+                                    eagerButtons = if (hasTwice) btns.toSet() else emptySet()
                                     panel.openRecents(eager = hasTwice)
                                 }
                             } else {
-                                if (shortcut.press == ButtonPress.TWICE) panel.recentApps.cancelEager()
+                                if (shortcut.press == ButtonPress.TWICE) secondPress(btns)
                                 else panel.recentApps.cancelPrewarm()
                                 panel.buttonGate.claim(btns)
                                 fire(p.id)
@@ -285,6 +290,9 @@ class ControllerShortcuts @androidx.annotation.VisibleForTesting internal constr
             }
         }
     }
+
+    private fun secondPress(buttons: Collection<Int>) =
+        if (buttons.any { it in eagerButtons }) panel.recentApps.cancelEager() else panel.recentApps.cancelPrewarm()
 
     /** Said before AYN's setting goes off, so that isn't taken for the player's choice. */
     private fun keepHomeLock(keep: Boolean): Boolean {

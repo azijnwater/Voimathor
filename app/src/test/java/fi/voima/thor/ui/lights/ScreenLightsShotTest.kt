@@ -16,6 +16,7 @@ import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.ShotTheme
 import fi.voima.thor.lights.Effect
 import fi.voima.thor.lights.LightsUiFakes
+import fi.voima.thor.lights.ScreenArea
 import fi.voima.thor.lights.ScreenSpot
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.ui.theme.Voima
@@ -31,7 +32,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
-/** Renders the Screen Custom spots popup at 832x420 dp, with a game picture and without. Skipped unless VOIMA_SHOTS is set. */
+/** Renders the Lights page with Dynamic and the Custom spots popup at 832x420 dp, with a game picture and without. Skipped unless VOIMA_SHOTS is set. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [33], qualifiers = "w832dp-h420dp-land-369dpi")
@@ -45,7 +46,7 @@ class ScreenLightsShotTest {
         val lights = VoimaLights.of(ctx)
         lights.setManage(true)
         lights.setEffect(Effect.SCREEN)
-        lights.setScreenCustom(true)
+        lights.setScreenArea(ScreenArea.CUSTOM)
     }
 
     @After fun teardown() = LightsUiFakes.uninstall()
@@ -72,7 +73,7 @@ class ScreenLightsShotTest {
         return bmp
     }
 
-    private fun captureDialog(name: String, bitmap: Bitmap?, startOnLastGame: Boolean = false, phase: Float = 0.12f) {
+    private fun captureDialog(name: String, bitmap: Bitmap?, startOnLastGame: Boolean = false, phase: Float = 0.12f, popup: Boolean = true) {
         val shots = System.getenv("VOIMA_SHOTS")
         assumeTrue(shots != null)
         rule.mainClock.autoAdvance = false
@@ -80,7 +81,7 @@ class ScreenLightsShotTest {
             VoimaTheme {
                 Box(Modifier.fillMaxSize().background(Voima.Surface)) {
                     LightsPage()
-                    ScreenSpotDialog(
+                    if (popup) ScreenSpotDialog(
                         left = ScreenSpot(18, 12),
                         right = ScreenSpot(80, 50),
                         sampleBitmap = bitmap,
@@ -116,6 +117,11 @@ class ScreenLightsShotTest {
             }
         }
         File(dir, "$name-$theme.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun pageDynamic() {
+        VoimaLights.of(ApplicationProvider.getApplicationContext()).setScreenArea(ScreenArea.DYNAMIC)
+        captureDialog("305-page-dynamic", null, popup = false)
     }
 
     @Test fun popupPreview() = captureDialog("200-popup-preview", null, startOnLastGame = false, phase = 0.08f)

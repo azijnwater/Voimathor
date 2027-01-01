@@ -164,6 +164,7 @@ class PanelPrefs(
                 add(KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE)
                 add(KEY_SAVED_CHARGING_POWER_LIMIT)
             }
+            if (all[KEY_CHARGING_SEPARATION_INTERRUPTED] == true) add(KEY_CHARGING_SEPARATION_INTERRUPTED)
             if (all[KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE] == true) {
                 add(KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE)
                 add(KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK)
@@ -174,7 +175,7 @@ class PanelPrefs(
                 add(KEY_SAVED_RECENTS_FOCUS_LOCK)
                 add(KEY_SAVED_RECENTS_ENABLE_SYSTEM_KEY_FOCUS_LOCK)
             }
-            for (key in listOf(KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE, KEY_KEYGUARD_SAVED_IME_PIN_MODE)) {
+            for (key in listOf(KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE, KEY_SAVED_UNUSED_TOUCH_LOCK, KEY_KEYGUARD_SAVED_IME_PIN_MODE)) {
                 if ((all[key] as? Int ?: -1) >= 0) add(key)
             }
         }
@@ -259,6 +260,11 @@ class PanelPrefs(
         get() = getBoolean(KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE, false)
         set(value) = putBoolean(KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE, value)
 
+    /** The setting reads off for a moment, but Direct Power Supply counts as on. Stored, so an end in between is made up for. */
+    var chargingSeparationInterrupted: Boolean
+        get() = getBoolean(KEY_CHARGING_SEPARATION_INTERRUPTED, false)
+        set(value) = putBoolean(KEY_CHARGING_SEPARATION_INTERRUPTED, value)
+
     var savedChargingPowerLimit: Int
         get() = getInt(KEY_SAVED_CHARGING_POWER_LIMIT, 0)
         set(value) = putInt(KEY_SAVED_CHARGING_POWER_LIMIT, value)
@@ -271,6 +277,14 @@ class PanelPrefs(
     var savedDualScreenImePinMode: Int
         get() = getInt(KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE, -1)
         set(value) = putInt(KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE, value)
+
+    /**
+     * The touch lock (0 or 1) from before the bottom screen went off by itself, or -1 when it didn't. Stored, because
+     * Android keeps Top only when Voimathor ends.
+     */
+    var savedUnusedTouchLock: Int
+        get() = getInt(KEY_SAVED_UNUSED_TOUCH_LOCK, -1)
+        set(value) = putInt(KEY_SAVED_UNUSED_TOUCH_LOCK, value)
 
     var keyguardSavedImePinMode: Int
         get() = getInt(KEY_KEYGUARD_SAVED_IME_PIN_MODE, -1)
@@ -312,19 +326,21 @@ class PanelPrefs(
         get() = PanelFont.fromId(getInt(KEY_PANEL_FONT, PanelFont.DEFAULT.id))
         set(value) = putInt(KEY_PANEL_FONT, value.id)
 
-    /** The Custom theme's background, card and text colours. */
+    /** The Custom theme's background, card and text colours, and the one of One color. */
     var customThemeColors: CustomThemeColors
         get() = CustomThemeColors.DEFAULT.let { d ->
             CustomThemeColors(
                 background = getInt(KEY_CUSTOM_BACKGROUND_ARGB, d.background),
                 card = getInt(KEY_CUSTOM_CARD_ARGB, d.card),
                 text = getInt(KEY_CUSTOM_TEXT_ARGB, d.text),
+                tint = getInt(KEY_CUSTOM_TINT_ARGB, d.tint),
             )
         }
         set(value) {
             putInt(KEY_CUSTOM_BACKGROUND_ARGB, value.background)
             putInt(KEY_CUSTOM_CARD_ARGB, value.card)
             putInt(KEY_CUSTOM_TEXT_ARGB, value.text)
+            putInt(KEY_CUSTOM_TINT_ARGB, value.tint)
         }
 
     var screenshotCombineBoth: Boolean
@@ -338,6 +354,10 @@ class PanelPrefs(
     var oledIdleAutoDim: Boolean
         get() = getBoolean(KEY_OLED_IDLE_AUTO_DIM, false)
         set(value) = putBoolean(KEY_OLED_IDLE_AUTO_DIM, value)
+
+    var bottomOffWhenIdle: Boolean
+        get() = getBoolean(KEY_BOTTOM_OFF_WHEN_IDLE, false)
+        set(value) = putBoolean(KEY_BOTTOM_OFF_WHEN_IDLE, value)
 
     private fun activeReadPrefsLocked(): SharedPreferences {
         if (isUserUnlocked()) {
@@ -512,6 +532,10 @@ class PanelPrefs(
         const val KEY_HW_PRESS_ACTION = "hw_press_action"
         const val KEY_HW_HOLD_ACTION = "hw_hold_action"
         const val KEY_HW_DOUBLE_PRESS_ACTION = "hw_double_press_action"
+        /** The three actions once more, each with the screen picked for it. Empty without one. */
+        const val KEY_HW_PRESS_SCREEN = "hw_press_screen"
+        const val KEY_HW_HOLD_SCREEN = "hw_hold_screen"
+        const val KEY_HW_DOUBLE_PRESS_SCREEN = "hw_double_press_screen"
         const val KEY_REMEMBER_LAST_TAB = "remember_last_tab"
         const val KEY_REMEMBER_LAST_QUICK_TOGGLE_PAGE = "remember_last_quick_toggle_page"
         const val KEY_NO_MORE_CLOSE_TIP = "no_more_close_tip"
@@ -523,6 +547,17 @@ class PanelPrefs(
         const val KEY_REPLACE_ANDROIDS_RECENTS = "replace_androids_recents"
         const val KEY_KEYBOARD_FOR_TEXT_FIELDS = "keyboard_for_text_fields"
         const val KEY_KEYBOARD_LAYOUT = "keyboard_layout"
+        const val KEY_KEYBOARD_LATIN = "keyboard_latin"
+        const val KEY_KEYBOARD_RUSSIAN = "keyboard_russian"
+        const val KEY_KEYBOARD_PLACE = "keyboard_place"
+        const val KEY_KEYBOARD_THEME = "keyboard_theme"
+        const val KEY_KEYBOARD_ACCENT = "keyboard_accent"
+        const val KEY_KEYBOARD_MODES = "keyboard_modes"
+        const val KEY_KEYBOARD_VIBRATE = "keyboard_vibrate"
+        const val KEY_KEYBOARD_CONTROLLER = "keyboard_controller"
+        const val KEY_KEYBOARD_SWIPE = "keyboard_swipe"
+        const val KEY_TOUCHPAD_TOUCHES = "touchpad_touches"
+        const val KEY_TWO_TOUCHPADS = "two_touchpads"
         const val KEY_SHOW_EDIT_BUTTON = "show_edit_button"
         const val KEY_SHOW_TASKS_BUTTON = "show_tasks_button"
         const val KEY_SHOW_NETWORK_SPEED = "show_network_speed"
@@ -543,11 +578,13 @@ class PanelPrefs(
         const val KEY_CUSTOM_BACKGROUND_ARGB = "custom_background_argb"
         const val KEY_CUSTOM_CARD_ARGB = "custom_card_argb"
         const val KEY_CUSTOM_TEXT_ARGB = "custom_text_argb"
+        const val KEY_CUSTOM_TINT_ARGB = "custom_tint_argb"
         const val KEY_OVERLAY_TRANSPARENCY_PERCENT = "overlay_transparency_percent"
         const val KEY_OVERLAY_CARD_TRANSPARENCY_PERCENT = "overlay_card_transparency_percent"
         const val KEY_OVERLAY_BLUR_PERCENT = "overlay_blur_percent"
         const val KEY_OLED_PIXEL_SHIFT = "oled_pixel_shift"
         const val KEY_OLED_IDLE_AUTO_DIM = "oled_idle_auto_dim"
+        const val KEY_BOTTOM_OFF_WHEN_IDLE = "bottom_off_when_idle"
         const val KEY_DUAL_BRIGHTNESS_ACTIVE = "dual_brightness_active"
         const val KEY_DUAL_VOLUME_ACTIVE = "dual_volume_active"
         const val KEY_LINK_VOLUME = "link_volume"
@@ -564,7 +601,9 @@ class PanelPrefs(
         const val KEY_SAVED_WALLPAPER_DIM = "saved_wallpaper_dim"
         const val KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE = "charging_separation_9v_override_active"
         const val KEY_SAVED_CHARGING_POWER_LIMIT = "saved_charging_power_limit"
+        const val KEY_CHARGING_SEPARATION_INTERRUPTED = "charging_separation_interrupted"
         const val KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE = "saved_dual_screen_ime_pin_mode"
+        const val KEY_SAVED_UNUSED_TOUCH_LOCK = "saved_unused_touch_lock"
         const val KEY_KEYGUARD_SAVED_IME_PIN_MODE = "keyguard_saved_ime_pin_mode"
         const val KEY_LAST_UNLOCKED_IME_PIN_MODE = "last_unlocked_ime_pin_mode"
         const val KEY_LAST_IME_PIN_BOOT_COUNT = "last_ime_pin_boot_count"

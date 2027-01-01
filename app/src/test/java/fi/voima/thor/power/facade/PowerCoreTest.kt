@@ -19,6 +19,7 @@ import fi.voima.thor.core.helper.HelperStatus
 import fi.voima.thor.power.store.FrameShare
 import fi.voima.thor.power.store.GameMode
 import fi.voima.thor.power.store.GameSettings
+import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.PowerStore
 import fi.voima.thor.power.store.Priority
 import fi.voima.thor.dual.HostPanelTiles
@@ -74,7 +75,8 @@ class FakeEnv : PowerEnv {
         screenHzCalls++
         return hz
     }
-    override fun screenOn() = true
+    var screenOn = true
+    override fun screenOn() = screenOn
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -264,8 +266,9 @@ class PowerCoreTest {
         val st = core.state.await { it.blocked == null }
         assertEquals("Auto 120 fps", PowerTile.subtitle(st))
         assertEquals(Tile.STATE_ACTIVE, PowerTile.tileState(st))
+        assertEquals("the screen can't show more", "Auto 60 fps", PowerTile.subtitle(st.copy(screenHz = 60)))
         assertEquals(
-            "profile: expected AUTO, MAX, BALANCED, SAVER or CUSTOM, got FAST",
+            "profile: expected AUTO, MAX, BALANCED, SAVER, SMALL, MEDIUM, LARGE or CUSTOM, got FAST",
             PowerDebug.profile(core, "FAST"),
         )
         assertTrue(PowerDebug.profile(core, "saver").startsWith("mode=BATTERY_SAVER "))
@@ -276,8 +279,28 @@ class PowerCoreTest {
         assertEquals(Tile.STATE_INACTIVE, PowerTile.tileState(off))
     }
 
-    @Test fun tileCyclesTheFiveModes() {
-        val seen = generateSequence(PowerMode.AUTO) { PowerTile.next(it) }.take(6).toList()
+    @Test fun aMeasurementIsRefusedWithTheScreenOff() {
+        assertTrue(PowerDebug.lab(core, "60 QUIET").startsWith("lab=60 "))
+        env.screenOn = false
+        assertEquals("lab: the screen is off", PowerDebug.lab(core, "60 QUIET"))
+        assertTrue("ending one always works", PowerDebug.lab(core, "off").startsWith("lab=off "))
+    }
+
+    @Test fun theUnderclocksShowOnlyOnceThePlayerPicksThem() {
+        fun panel(s: PowerSettings) = PanelDelegate.visiblePowerModes(s, null)
+        val plain = PowerSettings()
+        assertEquals(listOf(PowerMode.AUTO, PowerMode.BATTERY_SAVER, PowerMode.BALANCED, PowerMode.MAX), panel(plain))
+        val picked = plain.copy(modesShown = setOf(PowerMode.AUTO, PowerMode.UNDERCLOCK_LARGE, PowerMode.UNDERCLOCK_SMALL)).normalized()
+        assertEquals(listOf(PowerMode.AUTO, PowerMode.UNDERCLOCK_SMALL, PowerMode.UNDERCLOCK_LARGE), panel(picked))
+        assertEquals("the one in use never hides", true, PowerMode.MAX in panel(picked.copy(mode = PowerMode.MAX)))
+        assertEquals("one always stays", PowerMode.PLAIN, plain.copy(modesShown = emptySet()).normalized().modesShown)
+        PowerMode.PICKABLE.forEach { assertEquals(it, PanelIds.mode(PanelIds.modeId(it))) }
+        assertEquals(PanelDelegate.OPTIONS.map { it.id }.toSet(), PowerMode.entries.map(PanelIds::modeId).toSet())
+    }
+
+    @Test fun tileCyclesTheModesThatShow() {
+        val s = PowerSettings()
+        val seen = generateSequence(PowerMode.AUTO) { PowerTile.next(s.copy(mode = it)) }.take(6).toList()
         assertEquals(
             listOf(PowerMode.AUTO, PowerMode.BATTERY_SAVER, PowerMode.BALANCED, PowerMode.MAX, PowerMode.CUSTOM, PowerMode.AUTO),
             seen,

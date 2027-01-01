@@ -67,10 +67,12 @@ data class GateRules(
  *   first one, and says so, and the second goes home.
  *
  * The press and the release get the same answer: with only the release kept, the button would stay down for everything that
- * reads the gamepad. Every press of a heard button also goes to [report], which times the shortcuts.
+ * reads the gamepad. Every press of a heard button also goes to [report], which times the shortcuts. One that types goes there only
+ * once a button that doesn't is down with it: on its own it is no shortcut, also not a moment later when the keyboard is gone. With a
+ * shortcut that has one of [UNHEARD] it goes there at once, and the app drops what the helper then makes of that press alone.
  */
 class ButtonGate(private val now: () -> Long, private val later: (Long, Runnable) -> Unit, private val cancel: (Runnable) -> Unit) {
-    private class Down(val code: Int, val at: Long, val kept: Boolean, val reported: Boolean, var claimed: Boolean) {
+    private class Down(val code: Int, val at: Long, val kept: Boolean, var reported: Boolean, var claimed: Boolean, val typed: Boolean = false) {
         /** The game was told after all, so it must be told of the release too. */
         var passed = false
         /** The second press of Home, where one does nothing. */
@@ -118,10 +120,24 @@ class ButtonGate(private val now: () -> Long, private val later: (Long, Runnable
     /** When a press of Home was let go that needs a second one. */
     private var homeOnceAt: Long? = null
 
-    /** True when the system must not get this press. [closesPanel]: it closes the panel, and does nothing else. */
-    @Synchronized fun down(code: Int, closesPanel: Boolean = false): Boolean {
+    /**
+     * True when the system must not get this press. [closesPanel]: it closes the panel, and does nothing else. [types]: the keyboard
+     * uses it, unless a button that doesn't type is down too.
+     */
+    @Synchronized fun down(code: Int, closesPanel: Boolean = false, types: Boolean = false): Boolean {
         val r = rules
         downs.remove(code)
+        if (types && !r.recording && downs.values.all { it.typed }) {
+            val withUnheard = r.shortcuts.any { s -> code in s.codes && s.codes.any { it in UNHEARD } }
+            downs[code] = Down(code, now(), kept = false, reported = withUnheard, claimed = false, typed = true)
+            if (withUnheard) report(code, true)
+            return false
+        }
+        // What typed until now can be the first part of a combination.
+        downs.values.filter { d -> d.typed && !d.reported && r.shortcuts.any { d.code in it.codes } }.forEach {
+            it.reported = true
+            report(it.code, true)
+        }
         val reported = r.recording || r.shortcuts.any { code in it.codes }
         val withBack = code == BACK || downs[BACK]?.kept == true
         val others = downs.values.filter { it.reported || !withBack }
@@ -182,7 +198,7 @@ class ButtonGate(private val now: () -> Long, private val later: (Long, Runnable
         // The combination ended before its time, so Back is the app's after all.
         downs[BACK]?.let { back -> if (d.reported && back.holdMs?.let { now() - back.at < it } == true) back.holdMs = null }
         val twice = r.alone(code, ButtonPress.TWICE)
-        if (twice != null && (!d.claimed || d.clicks) && lasted <= TAP_MS) tappedAt[code] = now()
+        if (twice != null && !d.typed && (!d.claimed || d.clicks) && lasted <= TAP_MS) tappedAt[code] = now()
         if (d.passed) pass(code, false, false)
         // The service lets go of it as well, so Back can't stay down when the helper is gone.
         if (d.passed && code == BACK) return false
@@ -321,6 +337,9 @@ class ButtonGate(private val now: () -> Long, private val later: (Long, Runnable
             "HOME" to HOME, "A" to 304, "B" to 305, "X" to 307, "Y" to 308, "L1" to 310, "R1" to 311, "SELECT" to 314, "START" to 315,
             "L3" to 317, "R3" to 318, "UP" to 544, "DOWN" to 545, "LEFT" to 546, "RIGHT" to 547, "BACK" to BACK,
         )
+
+        /** R2 and the AYN button: only the helper knows when they are down. L2 isn't here because it types. */
+        private val UNHEARD = setOf(313, InputDeviceList.KEY_F24)
 
         /** Buttons a game doesn't mind getting a little late. */
         private val STARTERS = setOf(314, 315, HOME, BACK)

@@ -13,6 +13,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
+import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
@@ -20,7 +21,9 @@ import android.view.animation.DecelerateInterpolator
 import fi.voima.thor.R
 import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
+import fi.voima.thor.core.TopScreen
 import fi.voima.thor.core.Words
+import fi.voima.thor.core.settings.VoimaSettings
 import fi.voima.thor.core.str
 import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.model.DisplayMode
@@ -37,7 +40,10 @@ import fi.voima.thor.panel.theme.ThorMetrics
 import fi.voima.thor.panel.ui.OledPixelShift
 import fi.voima.thor.panel.ui.ThorPanelUiState
 import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.replay.CaptureShortcuts
+import fi.voima.thor.ui.components.FaceButtons
 import fi.voima.thor.ui.onFirstPicture
+import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -79,7 +85,7 @@ class KeyboardHost internal constructor(
         .apply { allowCoreThreadTimeOut(true) }
     private val startedAt = SystemClock.elapsedRealtime()
 
-    private var view: KeyboardView? = null
+    @Volatile private var view: KeyboardView? = null
         set(value) {
             field = value
             runtime.keyboardOpen.value = value != null
@@ -93,7 +99,7 @@ class KeyboardHost internal constructor(
         }
 
     /** The keys in the input method's own window while they show, for a field on the bottom screen. Never along with [view]. */
-    private var lowKeys: KeyboardView? = null
+    @Volatile private var lowKeys: KeyboardView? = null
     private val shownKeys: KeyboardView? get() = view ?: lowKeys
     private var windowManager: WindowManager? = null
     private var leaving: KeyboardView? = null
@@ -111,7 +117,15 @@ class KeyboardHost internal constructor(
 
     /** Counts openings, so that nothing from an earlier one reaches a later one. */
     private var opening = 0
+
+    /** Both only while the touchpad is in touch mode. Without them it is a mouse. */
+    private var pointer: TouchPointer? = null
+    private var pointerWindow: PointerWindow? = null
     private var suggester: Suggester? = null
+    private var swiper: Swiper? = null
+
+    /** The Latin letters are for English, as far as the layout and the Thor's languages tell. */
+    private var english = false
     private var themeJob: Job? = null
     private var byPlayer = false
 
@@ -146,8 +160,25 @@ class KeyboardHost internal constructor(
 
     private var cursor = 0
     private var selecting = false
+    private var selectionStart = 0
     private val expectedCursors = ArrayDeque<Int>()
+
+    /**
+     * The selection the app told last in this field, also while closed: what Android keeps of the field is from when it was first
+     * tapped. Unlike [selecting] it stays after Backspace took what was selected.
+     */
+    private var told: Pair<Int, Int>? = null
     private var textRequest = 0
+
+    /** Types with the buttons and sticks: there from the first push until the keyboard closed and what it used is up. */
+    @Volatile private var controller: ControllerTyping? = null
+
+    /** The key code of the button that was used last, and when it went up. */
+    @Volatile private var letGo: Pair<Int, Long>? = null
+
+    /** What [close] still has to do once that is up, or [ControllerTyping.HELD_MS] later. */
+    private var giveBack: Runnable? = null
+    private val giveBackLater = Runnable { giveBackNow() }
 
     val isOpen: Boolean get() = view != null
 
@@ -213,20 +244,33 @@ class KeyboardHost internal constructor(
         }
 
         override fun key(scan: Int, down: Boolean) = send(KeyboardRecord.KEY, scan, if (down) 1 else 0)
+
+        // Only the virtual keyboard's key map has the Russian letters.
+        override fun hasKey(scan: Int) = lowKeys == null || KeyCodes.of(scan) != null
     }
 
     private val typist: Typist = Typist(
         sink,
-        initialLayout = runtime.keyboardLayout.resolve(context),
-        onLayoutChange = { runtime.keyboardLayout = it },
+        typingLayouts(runtime.keyboardRussian),
+        onSwitch = { russian -> runtime.keyboardRussian = russian.takeIf { it != typingLayouts(null).russian } },
     ) {
         shownKeys?.refresh()
+        controller?.follow()
         askForWords()
+        followSwiping()
     }.apply {
         onEmojiUsed = { glyph -> shownKeys?.recordEmoji(glyph) }
     }
 
-    private val touches = KeyTouches(
+    private val timer = object : KeyTimer {
+        override fun after(ms: Long, block: () -> Unit): KeyTimer.Cancel {
+            val run = Runnable(block)
+            main.postDelayed(run, ms)
+            return KeyTimer.Cancel { main.removeCallbacks(run) }
+        }
+    }
+
+    private val touches: KeyTouches = KeyTouches(
         typist,
         object : KeyActions {
             override fun mode(mode: KeyboardMode) {
@@ -237,31 +281,53 @@ class KeyboardHost internal constructor(
 
             override fun close() = this@KeyboardHost.close("closed with the arrow")
             override fun key(scan: Int, down: Boolean) = send(KeyboardRecord.KEY, scan, if (down) 1 else 0)
-            override fun button(button: Int, down: Boolean) = send(KeyboardRecord.BUTTON, button, if (down) 1 else 0)
+            override val repeatsKeys get() = lowKeys == null
+            override fun button(button: Int, down: Boolean) {
+                val p = pointer
+                if (p != null) p.button(button, down) else send(KeyboardRecord.BUTTON, button, if (down) 1 else 0)
+            }
             override fun cursor(step: Int) {
                 KeyboardIme.current?.sendDownUpKeyEvents(if (step < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
             }
             override fun emojiGroup(group: EmojiGroup) {
                 shownKeys?.showEmojiGroup(group)
             }
-        },
-        object : KeyTimer {
-            override fun after(ms: Long, block: () -> Unit): KeyTimer.Cancel {
-                val run = Runnable(block)
-                main.postDelayed(run, ms)
-                return KeyTimer.Cancel { main.removeCallbacks(run) }
+            override fun copy() {
+                // Android's own text field empties the clipboard when nothing is selected, and copies a password as dots.
+                if (typist.field.secret || !selecting && cursor >= 0) return
+                KeyboardIme.current?.currentInputConnection?.performContextMenuAction(android.R.id.copy)
+            }
+            override fun paste() {
+                offerClipboard(fresh = true)
+                typist.paste()
+            }
+            override fun swiped(path: SwipePath) {
+                followSwiping()
+                if (touches.swipeable) loadWords().match(path, typist.awaitSwiped())
             }
         },
-        onChange = { shownKeys?.refresh() },
+        timer,
+        onChange = {
+            shownKeys?.refresh()
+            // While the finger is still on its way, so the words are mostly there as it lifts.
+            if (touches.swiping) loadWords()
+        },
     )
 
+    private val surfaces by lazy { KeySurfaces() }
+
     private val pad = TouchpadGestures(object : PointerSink {
-        override fun move(dx: Int, dy: Int) = send(KeyboardRecord.MOVE, dx, dy)
+        override fun move(dx: Int, dy: Int) {
+            val p = pointer
+            if (p != null) p.move(dx.toFloat(), dy.toFloat()) else send(KeyboardRecord.MOVE, dx, dy)
+        }
         override fun button(button: Int, down: Boolean) = touches.padButton(button, down)
         override fun wheel(horizontal: Boolean, steps: Int) {
             touches.padWheel()
             send(KeyboardRecord.WHEEL, if (horizontal) 1 else 0, steps)
         }
+        override fun swipe(dx: Float, dy: Float) = pointer?.swipe(dx, dy, apart = view?.twoPads == true) ?: Unit
+        override fun swipeEnd() = pointer?.swipeEnd() ?: Unit
     })
 
     private val selectionObserver = object : ContentObserver(main) {
@@ -296,12 +362,13 @@ class KeyboardHost internal constructor(
         }
         // Ours stays selected with the toggle on, and still knows the last field after it is done.
         val field = KeyboardIme.current?.takeIf { it.currentInputStarted }?.currentInputEditorInfo
-        if (!open(KeyboardLayouts.startMode(TextFields.of(field).takesText, false, isGame(field?.packageName)), player = true)) {
+        if (!open(KeyboardLayouts.startMode(TextFields.of(field).takesText, false, isGame(field?.packageName), runtime.keyboardModes), player = true)) {
             runtime.emitToast(str(R.string.couldnt_open_the_keyboard))
         }
     }
 
     private fun open(mode: KeyboardMode, player: Boolean): Boolean {
+        giveBackNow()
         invalidateImeIdle()
         val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Thor.BOTTOM_DISPLAY) ?: return false
         lowKeys?.let(::onKeysGone)
@@ -309,7 +376,11 @@ class KeyboardHost internal constructor(
         Words.recheck()
         val on = context.applicationContext.createDisplayContext(display)
         val wm = on.getSystemService(WindowManager::class.java) ?: return false
-        val v = KeyboardView(on, lookOf(on, runtime.uiState.value), typist, { touches }, pad).apply {
+        val v = KeyboardView(on, lookOf(on, runtime.uiState.value), typist, { touches }, pad, surfaces = surfaces).apply {
+            modes = runtime.keyboardModes
+            vibrate = runtime.keyboardVibrate
+            place = runtime.keyboardPlace
+            twoPads = runtime.twoTouchpads
         }
         runtime.bridge.installWindowSessionProxy()
         liftTouchLock()
@@ -330,8 +401,7 @@ class KeyboardHost internal constructor(
         byPlayer = player
         choosing = player
         returnTo = null
-        if (choosing) main.postDelayed(chosen, CHOOSE_MS)
-        onFieldChanged(KeyboardIme.current)
+        takeField(KeyboardIme.current)
         startClipboard()
         show(mode, animate = false)
         slideIn(v)
@@ -342,19 +412,49 @@ class KeyboardHost internal constructor(
         return true
     }
 
-    private fun lookOf(on: Context, state: ThorPanelUiState) = KeyboardLook(on, state.palette, state.style, state.font)
+    private var look: Pair<Any, KeyboardLook>? = null
 
-    /** A new theme, style, font, layout or language shows at once; the keys that are down stay down. */
+    /** The last one while theme, accent, style and font are the same, so another opening has nothing to work out. */
+    private fun lookOf(on: Context, state: ThorPanelUiState): KeyboardLook {
+        val from = lookFrom(state) to runtime.keyboardColours
+        return look?.takeIf { it.first == from }?.second ?: keyboardLook(on, state, from.second).also { look = from to it }
+    }
+
+    /** What of the panel's state the keyboard's own colours can come from. */
+    private fun lookFrom(s: ThorPanelUiState) = listOf(s.palette, s.style, s.font, s.systemDark, s.customAccentArgb, s.customColors)
+
+    /** A new theme, style, font, layout, language or keyboard setting shows at once; the keys that are down stay down. */
     private fun followTheme(v: KeyboardView, onLook: (KeyboardLook) -> Unit = {}) {
         themeJob?.cancel()
         themeJob = runtime.scope.launch {
             combine(
-                runtime.uiState.distinctUntilChangedBy { Triple(it.palette, it.style, it.font) },
+                runtime.uiState.distinctUntilChangedBy(::lookFrom),
                 Words.language,
-            ) { state, _ -> state }
+                runtime.prefs.revision.map { Triple(runtime.keyboardModes, runtime.keyboardVibrate, runtime.touchpadTouches) }.distinctUntilChanged(),
+                runtime.prefs.revision.map { Triple(runtime.keyboardPlace, runtime.twoTouchpads, runtime.keyboardController) to runtime.keyboardSwipe }.distinctUntilChanged(),
+                runtime.prefs.revision.map { runtime.keyboardColours }.distinctUntilChanged(),
+            ) { state, _, keyboard, (places), _ -> Triple(state, keyboard, places) }
                 .drop(1)
-                .collect { state ->
+                .collect { (state, keyboard, places) ->
+                    val (modes, vibrate) = keyboard
+                    val (place, twoPads, controllerOn) = places
+                    if (!controllerOn) restController()
                     v.look = lookOf(v.context, state).also(onLook)
+                    v.vibrate = vibrate
+                    v.place = place
+                    v.twoPads = twoPads
+                    if (v.modes != modes) {
+                        v.modes = modes
+                        if (returnTo !in modes) returnTo = null
+                        // The mode it showed was just hidden.
+                        if (view === v && v.mode !in modes) {
+                            returnTo = null
+                            show(modes.first(), animate = false)
+                        }
+                        if (view === v) reconcile()
+                    }
+                    followTouchMode()
+                    followSwiping()
                 }
         }
     }
@@ -362,7 +462,9 @@ class KeyboardHost internal constructor(
     private fun connect(number: Int, giveFocus: Boolean) {
         invalidateImeIdle()
         val conditions = conditions()
-        val forFields = runtime.keyboardForTextFields
+        val forFields = runtime.keyboardTakesTextFields
+        val typeShown = typeShown
+        val askWhichApp = giveFocus && !typeShown && runtime.keyboardModes.size > 1
         io.execute {
             invalidateImeIdle()
             // A tap on an app on the bottom screen took the keyboard focus from the game; keys would go there.
@@ -386,9 +488,21 @@ class KeyboardHost internal constructor(
                 }
             }
             if (made != null) {
-                apply(KeyboardSelection.wantsOurs(true, forFields, conditions, false), keepOurs = true)
+                apply(KeyboardSelection.wantsOurs(typeShown, forFields, conditions, false), keepOurs = true)
                 // Ours may only have become the selected IME just now, which is when Android allows reading the clipboard.
-                main.post { if (number == opening && isOpen) offerClipboard(fresh = false) }
+                main.post {
+                    if (number != opening || !isOpen) return@post
+                    offerClipboard(fresh = false)
+                    // Only now Android tells ours about the field that was there already.
+                    main.postDelayed(chosen, CHOOSE_MS)
+                }
+            }
+            if (made != null && askWhichApp) {
+                // Without Type ours isn't selected, so Android doesn't tell it which app is on the top screen.
+                val pkg = TopScreen.app(context).getOrNull()
+                main.post {
+                    if (number == opening && isOpen && choosing) show(KeyboardLayouts.startMode(false, false, isGame(pkg), runtime.keyboardModes), animate = false)
+                }
             }
         }
     }
@@ -401,7 +515,9 @@ class KeyboardHost internal constructor(
         val v = view ?: return
         PanelEvents.record("Keyboard", why)
         v.release()
+        restController()
         view = null
+        followTouchMode()
         sizeWatch.stop()
         themeJob?.cancel()
         themeJob = null
@@ -414,23 +530,96 @@ class KeyboardHost internal constructor(
         typist.forget()
         suggester?.close()
         suggester = null
+        followSwiping()
         // Android would show the player's own keyboard for the field as soon as it is back.
         if (hideField) KeyboardIme.current?.requestHideSelf(0)
         val ended = link
         link = null
         waiting.clear()
         ended?.send(KeyboardRecord.RELEASE_ALL)
-        val forFields = runtime.keyboardForTextFields
+        val forFields = runtime.keyboardTakesTextFields
         val wanted = wantsOurs()
         invalidateImeIdle()
         val epoch = if (!wanted && !forFields) imeEpoch.get() else -1
-        io.execute {
-            // Also without a link: it may still have been in the making, and then ours is selected already.
-            val restored = apply(wanted, keepOurs = forFields, idleEpoch = epoch) || wanted
-            ended?.close(restored)
+        val end = Runnable {
+            io.execute {
+                // Also without a link: it may still have been in the making, and then ours is selected already.
+                val restored = apply(wanted, keepOurs = forFields, idleEpoch = epoch) || wanted
+                ended?.close(restored)
+            }
+        }
+        // The game would get the end of a press it never saw begin. In the dark nothing waits: Android may sleep first.
+        val waits = !wanted && controller != null && context.getSystemService(PowerManager::class.java)?.isInteractive != false
+        if (waits) {
+            giveBack = end
+            main.postDelayed(giveBackLater, ControllerTyping.HELD_MS)
+        } else {
+            end.run()
         }
         restoreTouchLock(panelOpens)
         if (animate) slideOut(v) else detach(v)
+    }
+
+    // ---- Typing with the controller ----
+
+    private fun giveBackNow() {
+        main.removeCallbacks(giveBackLater)
+        val run = giveBack ?: return
+        giveBack = null
+        // Without ours selected no release comes here any more.
+        controller = null
+        run.run()
+    }
+
+    /** Asked at each push instead of being switched on and off, so it can't be left on. */
+    private val controllerTypes: Boolean
+        get() = runtime.keyboardController && shownKeys?.mode == KeyboardMode.TYPE && typist.field.takesText && KeyboardIme.current?.currentInputStarted == true
+
+    /** By the layout of the app in front, because the buttons send its codes now. */
+    private fun buttonNames() = FaceButtons(VoimaSettings.get(context).value.buttonLook, runtime.controls.state.value.controllerStyle)
+
+    /** An event Android offers before the app gets it. True when it is used here, and the app must not get it. */
+    internal fun onController(event: InputEvent): Boolean {
+        // A new press counts for itself.
+        if (event is KeyEvent && event.action == KeyEvent.ACTION_DOWN && event.keyCode == letGo?.first) letGo = null
+        if (controller == null && !controllerTypes || !ControllerTyping.isController(event)) return false
+        val c = controller ?: ControllerTyping(
+            typist, touches, timer, ::buttonNames,
+            keys = { shownKeys?.keys },
+            typing = ::controllerTypes,
+            onMark = { mark ->
+                shownKeys?.let {
+                    it.padMark = mark
+                    it.marks = if (mark == null) KeyMarks() else KeyMarks(mark.key, signs = true)
+                }
+            },
+        ).also { controller = it }
+        val used = c.takes(event)
+        if (used && event is KeyEvent && event.action == KeyEvent.ACTION_UP) letGo = event.keyCode to SystemClock.uptimeMillis()
+        if (shownKeys == null && !c.holding) {
+            controller = null
+            giveBackNow()
+        }
+        return used
+    }
+
+    /** Whether a press of [code] types now. From any thread. */
+    fun typesNow(code: Int): Boolean = controllerTypes && ControllerTyping.types(listOf(code))
+
+    /** Whether [codes] type now, or did and are still down or only just up. Then they are no shortcut. From any thread. */
+    fun typesWith(codes: Collection<Int>): Boolean =
+        controller?.holds(codes) == true || (controllerTypes || justTyped(codes)) && ControllerTyping.types(codes)
+
+    /** A click is reported late when a second press could follow, and the button may have closed the keyboard meanwhile. */
+    private fun justTyped(codes: Collection<Int>): Boolean {
+        val (key, at) = letGo ?: return false
+        return SystemClock.uptimeMillis() - at < JUST_TYPED_MS && ControllerTyping.has(codes, key)
+    }
+
+    private fun restController() {
+        val c = controller ?: return
+        c.rest()
+        if (!c.holding) controller = null
     }
 
     private fun onLinkLost(number: Int) {
@@ -443,14 +632,42 @@ class KeyboardHost internal constructor(
             return
         }
         val l = link
-        if (l != null) l.send(type, a, b) else if (isOpen && waiting.size < WAITING_LIMIT) waiting.add(intArrayOf(type, a, b))
+        // A press must not stay without its release, so only movement is dropped.
+        val moves = type == KeyboardRecord.MOVE || type == KeyboardRecord.WHEEL || type == KeyboardRecord.TOUCH
+        if (l != null) l.send(type, a, b) else if (isOpen && (!moves || waiting.size < WAITING_LIMIT)) waiting.add(intArrayOf(type, a, b))
     }
 
     private fun show(mode: KeyboardMode, animate: Boolean) {
         val v = view ?: return
-        if (v.mode != mode) v.release()
+        if (v.mode != mode) {
+            v.release()
+            restController()
+        }
         v.show(mode, animate)
+        followTouchMode()
         askForWords()
+        followSwiping()
+    }
+
+    /** Makes or removes touch mode's pointer and touchscreen. When there can't be a pointer, the touchpad stays a mouse. */
+    private fun followTouchMode() {
+        val wanted = view?.mode == KeyboardMode.TOUCHPAD && runtime.touchpadTouches
+        if (wanted == (pointer != null)) return
+        // What is down belongs to the mouse or the finger it started with.
+        view?.release()
+        if (wanted) {
+            val window = PointerWindow.open(context) ?: return
+            pointerWindow = window
+            pointer = TouchPointer(window::screen, timer, ::send, window::moveTo)
+            send(KeyboardRecord.TOUCH_SCREEN, 1, 0)
+        } else {
+            pointer?.release()
+            pointer = null
+            send(KeyboardRecord.TOUCH_SCREEN, 0, 0)
+            pointerWindow?.close()
+            pointerWindow = null
+        }
+        pad.touchMode = wanted
     }
 
     // ---- What Android tells the input method ----
@@ -470,16 +687,21 @@ class KeyboardHost internal constructor(
             lend()
             return false
         }
+        if (isOpen && !typeShown) {
+            // The player hid Type: their own keyboard takes the field, and Game or Touchpad stays.
+            lend()
+            return false
+        }
         if (isOpen) {
             val now = view?.mode
             if (now != KeyboardMode.TYPE) {
-                returnTo = if (choosing) KeyboardLayouts.startMode(false, false, isGame(ime.currentInputEditorInfo?.packageName)) else now
+                returnTo = if (choosing) KeyboardLayouts.startMode(false, false, isGame(ime.currentInputEditorInfo?.packageName), runtime.keyboardModes) else now
                 show(KeyboardMode.TYPE, animate = true)
             }
             choosing = false
             return true
         }
-        if (runtime.keyboardForTextFields && conditions().ready && open(KeyboardMode.TYPE, player = false)) return true
+        if (runtime.keyboardTakesTextFields && conditions().ready && open(KeyboardMode.TYPE, player = false)) return true
         lend()
         return false
     }
@@ -487,7 +709,7 @@ class KeyboardHost internal constructor(
     /** Whether the keys can show for a field on the bottom screen. The window over the whole screen makes room for them. */
     internal fun takesBottomField(): Boolean {
         invalidateImeIdle()
-        if (!runtime.keyboardForTextFields || !conditions().ready) return false
+        if (!runtime.keyboardTakesTextFields || !conditions().ready) return false
         main.removeCallbacks(closeSoon)
         if (isOpen) close("closed: the text field is on the bottom screen", hideField = false)
         return true
@@ -502,8 +724,10 @@ class KeyboardHost internal constructor(
         lowKeys = v
         Words.recheck()
         v.look = lookOf(ime, runtime.uiState.value).also(ime::colorRowBelow)
+        v.vibrate = runtime.keyboardVibrate
+        v.place = runtime.keyboardPlace
         followTheme(v, ime::colorRowBelow)
-        onFieldChanged(ime)
+        takeField(ime)
         startClipboard()
         v.refresh()
         PanelEvents.record("Keyboard", "opened for a text field on the bottom screen" + if (ime.isFullscreenMode) ", in full screen" else "")
@@ -512,14 +736,18 @@ class KeyboardHost internal constructor(
     internal fun onKeysGone(v: KeyboardView) {
         if (lowKeys !== v) return
         v.release()
+        restController()
         lowKeys = null
         main.removeCallbacks(fieldGone)
         themeJob?.cancel()
         themeJob = null
         stopClipboard()
         typist.forget()
+        // Android keeps this view, with the line and the words it showed.
+        v.refresh()
         suggester?.close()
         suggester = null
+        followSwiping()
     }
 
     /** The player's own input method takes this field, and ours comes back when it is done. */
@@ -551,6 +779,11 @@ class KeyboardHost internal constructor(
 
     /** With [restarting] it is the same field, and the app set its text: some do that after each letter. */
     internal fun onFieldChanged(ime: KeyboardIme?, restarting: Boolean = false) {
+        told = null
+        takeField(ime, restarting)
+    }
+
+    private fun takeField(ime: KeyboardIme?, restarting: Boolean = false) {
         if (shownKeys == null) return
         main.removeCallbacks(fieldGone)
         val info = ime?.currentInputEditorInfo?.takeIf { ime.currentInputStarted }
@@ -559,17 +792,28 @@ class KeyboardHost internal constructor(
             main.postDelayed(fieldGone, FIELD_GONE_MS)
             return
         }
-        refreshTypingLayout()
+        if (!restarting) {
+            refreshTypingLayout()
+            // AYN's settings and the app in front can change the layout of the buttons without telling.
+            if (runtime.keyboardController) io.execute { runtime.controls.refreshControllerStyle() }
+        }
+        if (!restarting) typist.dropWaiting()
         val field = TextFields.of(info)
-        cursor = info.initialSelEnd
-        selecting = info.initialSelStart != info.initialSelEnd
+        val since = told
+        val (from, to) = since ?: (info.initialSelStart to info.initialSelEnd)
+        told = from to to
+        cursor = to
+        selecting = from != to
+        selectionStart = minOf(from, to)
         expectedCursors.clear()
+        if (selecting) typist.cursorMoved()
         textRequest++
         val before = if (field.secret) "" else info.getInitialTextBeforeCursor(TEXT_BEFORE, 0)?.toString().orEmpty()
         val after = if (field.secret) "" else info.getInitialTextAfterCursor(1, 0)?.toString().orEmpty()
         if (field == typist.field && field.takesText && (restarting || touches.active)) typist.textBefore(before, after) else typist.start(field, before, after)
+        if (since != null && !field.secret) readText()
         if (!restarting && field.takesText) offerClipboard(fresh = false)
-        if (choosing && byPlayer) show(KeyboardLayouts.startMode(field.takesText, false, isGame(info.packageName)), animate = false)
+        if (choosing && byPlayer) show(KeyboardLayouts.startMode(field.takesText, false, isGame(info.packageName), runtime.keyboardModes), animate = false)
     }
 
     private fun startClipboard() {
@@ -591,11 +835,17 @@ class KeyboardHost internal constructor(
         typist.offerPaste(ClipboardClip.read(KeyboardIme.current ?: context), fresh)
     }
 
-    private val fieldGone = Runnable { typist.start(TextFieldInfo(), "") }
+    private val fieldGone = Runnable {
+        restController()
+        typist.start(TextFieldInfo(), "")
+    }
 
     internal fun onCursorMoved(start: Int, end: Int) {
+        val last = told
+        told = start to end
         if (shownKeys == null) return
         selecting = start != end
+        selectionStart = minOf(start, end)
         if (typist.field.secret) {
             cursor = end
             return
@@ -604,9 +854,17 @@ class KeyboardHost internal constructor(
             while (expectedCursors.removeFirst() != end) Unit
             return
         }
-        if (start == end && end == cursor) return
+        // What was read in front of a selection ends where that starts.
+        val wasSelection = last != null && last.first != last.second
+        if (start == end && end == cursor && !wasSelection) return
+        // The first report of an app that hasn't told its cursor yet can be of what was just typed.
+        if (selecting || cursor >= 0) typist.cursorMoved()
         cursor = end
         expectedCursors.clear()
+        readText()
+    }
+
+    private fun readText() {
         val number = ++textRequest
         val connection = KeyboardIme.current?.currentInputConnection ?: return
         // The app answers this one, and it may take its time.
@@ -618,7 +876,8 @@ class KeyboardHost internal constructor(
     }
 
     private fun expectCursor(by: Int) {
-        // Typing over selected text ends the selection.
+        // Typing over selected text ends the selection and goes on from its start.
+        if (selecting) cursor = selectionStart
         selecting = false
         if (cursor < 0) return
         cursor = maxOf(0, cursor + by)
@@ -626,7 +885,15 @@ class KeyboardHost internal constructor(
         if (expectedCursors.size > EXPECTED_LIMIT) expectedCursors.removeFirst()
     }
 
-    internal fun refreshTypingLayout() = typist.useLayout(runtime.keyboardLayout.resolve(context))
+    internal fun refreshTypingLayout() {
+        val system = TypeLayout.systemLocales(context)
+        val layouts = typingLayouts(runtime.keyboardRussian, system)
+        english = Swiper.takes(layouts.latin, system)
+        typist.useLayouts(layouts)
+    }
+
+    private fun typingLayouts(lastRussian: Boolean?, system: List<Locale> = TypeLayout.systemLocales(context)) =
+        TypingLayouts.of(runtime.keyboardLayout, runtime.keyboardLatin, lastRussian, system)
 
     private fun askForWords() {
         if (shownKeys?.mode != KeyboardMode.TYPE || !typist.field.suggest) return
@@ -635,12 +902,28 @@ class KeyboardHost internal constructor(
             it.close()
             suggester = null
         }
-        val word = if (typist.insideWord) "" else typist.word
+        // A word that is picked while something is selected would replace that too.
+        val word = if (typist.insideWord || typist.swiped || selecting) "" else typist.word
         if (word.isEmpty() && suggester == null) return
         val s = suggester ?: Suggester(context, layout) { w, words ->
             if (shownKeys != null && typist.typingLayout == layout) typist.suggest(w, words)
         }.also { suggester = it }
         s.ask(word)
+    }
+
+    /** Lets a finger swipe while Type is open on a field that takes words, and drops the words as soon as it isn't. */
+    private fun followSwiping() {
+        touches.swipeable = shownKeys?.mode == KeyboardMode.TYPE && typist.field.swipes && english && typist.typingLayout != TypeLayout.RUSSIAN && runtime.keyboardSwipe
+        if (touches.swipeable) return
+        swiper?.close()
+        swiper = null
+    }
+
+    /** The words for the keys as they are now. The first swipe loads them: who never swipes has no use for them. */
+    private fun loadWords(): Swiper {
+        val letters = shownKeys?.keys.orEmpty().filter { it.isLetter }
+        swiper?.let { if (it.keys == letters) return it else it.close() }
+        return Swiper(context, letters).also { swiper = it }
     }
 
     // ---- Which input method Android uses ----
@@ -660,13 +943,17 @@ class KeyboardHost internal constructor(
         )
     }
 
+    /** Ours is only of use while Type can show: Game and Touchpad send their keys through the virtual keyboard. */
+    private val typeShown: Boolean get() = KeyboardMode.TYPE in runtime.keyboardModes
+
     private fun wantsOurs(): Boolean =
-        isOpen || (runtime.keyboardForTextFields && !handedOver && KeyboardSelection.wantsOurs(false, true, conditions(), false))
+        isOpen && typeShown || (runtime.keyboardTakesTextFields && !handedOver && KeyboardSelection.wantsOurs(false, true, conditions(), false))
 
     /** Call after anything in [conditions] or the setting changed. */
     fun reconcile() {
-        val keep = runtime.keyboardForTextFields
-        val open = isOpen
+        giveBackNow()
+        val keep = runtime.keyboardTakesTextFields
+        val open = isOpen && typeShown
         if (!open && !keep && !expectOurs && imeCleanlyInactive) return
         val wanted = if (open) true else if (!keep || handedOver) false else KeyboardSelection.wantsOurs(false, true, conditions(), false)
         val epoch = if (!wanted && !keep && !open) imeEpoch.get() else {
@@ -703,6 +990,7 @@ class KeyboardHost internal constructor(
     /** The screen goes dark or the Thor shuts down with ours selected: the next text field may be the lock screen's. */
     fun beforeShutdown() {
         close("closed: shutting down", animate = false)
+        giveBackNow()
         invalidateImeIdle()
         expectOurs = false
         inputMethods.usePlayers(keepOurs = true)
@@ -738,7 +1026,7 @@ class KeyboardHost internal constructor(
         override fun run() {
             if (!handedOver) return
             // Ours can't open for the next field either. Once it can, [reconcile] asks.
-            if (!runtime.keyboardForTextFields || !isOpen && !conditions().ready) {
+            if (!runtime.keyboardTakesTextFields || !isOpen && !conditions().ready) {
                 handedOver = false
                 reconcile()
                 return
@@ -747,7 +1035,7 @@ class KeyboardHost internal constructor(
             io.execute {
                 val showing = keyboardShowing()
                 main.post {
-                    if (!showing || !runtime.keyboardForTextFields) {
+                    if (!showing || !runtime.keyboardTakesTextFields) {
                         handedOver = false
                         reconcile()
                     } else {
@@ -783,6 +1071,8 @@ class KeyboardHost internal constructor(
     private fun slideOut(v: KeyboardView) {
         finishLeaving()
         leaving = v
+        // Its window can go with a finger still on it, and then nothing would tell that the finger lifted.
+        v.isEnabled = false
         v.animate().translationY(ThorMetrics.THOR_BOTTOM_HEIGHT_PX * PanelOverlayHost.SLIDE_FRACTION).alpha(0f)
             .setDuration(PanelOverlayHost.TRANSITION_DURATION_MS).setInterpolator(AccelerateInterpolator()).withLayer()
             .setListener(object : AnimatorListenerAdapter() {
@@ -839,6 +1129,7 @@ class KeyboardHost internal constructor(
 
     fun destroy() {
         close("closed: the panel service stopped", animate = false)
+        giveBackNow()
         lowKeys?.let(::onKeysGone)
         stopClipboard()
         finishLeaving()
@@ -859,6 +1150,9 @@ class KeyboardHost internal constructor(
         private const val CHOOSE_MS = 500L
         private const val CLOSE_AFTER_MS = 90L
         private const val FIELD_GONE_MS = 120L
+
+        /** [CaptureShortcuts.TWICE_MS], and the time a report takes to come. */
+        private const val JUST_TYPED_MS = CaptureShortcuts.TWICE_MS + 200
         private const val FIELD_CHECK_MS = 2_000L
 
         /** A keyboard that has been up this long most likely stays a while. */

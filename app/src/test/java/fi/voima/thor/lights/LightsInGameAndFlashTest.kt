@@ -509,6 +509,48 @@ class LightsInGameAndFlashTest {
         assertEquals(null, left.ledger.sticksOwed)
     }
 
+    private val sticks get() = sys.keys[LightSettings.KEY_ENABLED]
+
+    @Test
+    fun theOneStickThatWasOnIsTheOneThatComesBackAfterTheGame() {
+        sys.keys[LightSettings.KEY_ENABLED] = "1,0"
+        inGame(InGameLights.OFF)
+        assertEquals("0,0", sticks)
+        then { core.setGame(null) }
+        assertEquals("1,0", sticks)
+    }
+
+    @Test
+    fun theOneStickThatWasOnComesBackAfterVoimathorDiedInTheGame() {
+        sys.keys[LightSettings.KEY_ENABLED] = "0,1"
+        inGame(InGameLights.OFF)
+        val left = LightsStore(ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("lights_ingame_test", Context.MODE_PRIVATE))
+        val next = LightsCore(left, device, helper, { k, v -> sys.write("root", k, v); true }, loop, { now }, supported = true, setupDone = { true })
+        then { next.start() }
+        assertEquals("0,1", sticks)
+    }
+
+    /** As a shortcut does, which knows only on and off. */
+    @Test
+    fun offAndOnAgainLightsTheSameStick() {
+        sys.keys[LightSettings.KEY_ENABLED] = "1,0"
+        then { core.keyChanged(LightSettings.KEY_ENABLED) }
+        then { core.setSticks(false) }
+        assertEquals("0,0", sticks)
+        then { core.setSticks(true) }
+        assertEquals("1,0", sticks)
+    }
+
+    @Test
+    fun aStickTurnedOnWithAynsControlsInAGameStaysOnAfterIt() {
+        inGame(InGameLights.OFF)
+        sys.keys[LightSettings.KEY_ENABLED] = "0,1"
+        then { core.keyChanged(LightSettings.KEY_ENABLED) }
+        assertEquals("0,1", sticks)
+        then { core.setGame(null) }
+        assertEquals("0,1", sticks)
+    }
+
     private companion object {
         const val GAME = "com.studio.game"
         const val OTHER_GAME = "com.studio.other"

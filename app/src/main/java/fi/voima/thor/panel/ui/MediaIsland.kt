@@ -14,9 +14,7 @@ import android.media.session.MediaSession
 import android.os.SystemClock
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -274,6 +272,9 @@ internal fun BoxScope.MediaIsland(
     }
 }
 
+/** 25 steps a second. One for each of the screen's 120 frames takes most of a core for as long as music plays. */
+private const val WAVE_STEP_MS = 40
+
 @Composable
 internal fun Wave(playing: Boolean, modifier: Modifier) {
     val accent = LocalPanelPalette.current.accent
@@ -290,12 +291,14 @@ internal fun Wave(playing: Boolean, modifier: Modifier) {
                 target[i] = 0.08f + energy * Random.nextFloat() * 0.78f
             }
             progress = 0f
-            animate(0f, 1f, animationSpec = tween(Random.nextInt(180, 320), easing = FastOutSlowInEasing)) { value, _ ->
-                progress = value
+            val steps = Random.nextInt(180, 320) / WAVE_STEP_MS
+            for (step in 1..steps) {
+                delay(WAVE_STEP_MS.toLong())
+                progress = FastOutSlowInEasing.transform(step / steps.toFloat())
             }
         }
     }
-    // Its own layer: it moves on every frame while music plays, and the island's cover, text and buttons don't.
+    // Its own layer: it moves all the time while music plays, and the island's cover, text and buttons don't.
     Canvas(modifier.size(37.dp, 28.dp).graphicsLayer()) {
         target.forEachIndexed { index, peak ->
             val x = (index + 0.5f) * size.width / target.size

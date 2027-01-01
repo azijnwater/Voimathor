@@ -35,7 +35,7 @@ class TypistTest {
 
     @Test fun refreshesTheLayoutWithoutChangingTheFieldsPage() {
         typist.start(TextFieldInfo(FieldKind.NUMBER), "")
-        typist.useLayout(TypeLayout.RUSSIAN)
+        typist.useLayouts(TypingLayouts(switches = true, russian = true))
 
         assertEquals(TypeLayout.RUSSIAN, typist.letterLayout)
         assertEquals(TypePage.NUMBERS, typist.page)
@@ -175,10 +175,148 @@ class TypistTest {
         assertEquals(listOf("The", "Ten"), typist.suggestions)
         typist.pick(0)
         assertEquals("The ", out.toString())
+    }
+
+    @Test fun backspaceAfterAPickedWordTakesOnlyItsSpace() {
+        typist.start(sentences, "")
+        write("improv")
+        typist.suggest("Improv", listOf("Improvement"))
+        typist.pick(0)
         typist.backspace()
-        assertEquals("Teh", out.toString())
+        assertEquals("Improvement", out.toString())
+        assertEquals("Improvement", typist.word)
+        write("s")
+        assertEquals("Improvements", out.toString())
+    }
+
+    private fun swipe(vararg words: String) = typist.awaitSwiped()(words.toList())
+
+    @Test fun aSwipedWordGetsItsSpaceAndCapital() {
+        typist.start(sentences, "")
+        swipe("hello", "jello")
+        assertEquals("Hello", out.toString())
+        assertEquals(listOf("Jello"), typist.suggestions)
+        swipe("there")
+        write(".")
+        swipe("how")
+        write("s")
+        assertEquals("Hello there. How s", out.toString())
+        write(" ")
+        repeat(2) { typist.shiftDown(20_000L + it * 100); typist.shiftUp() }
+        swipe("now")
+        assertEquals("Hello there. How s NOW", out.toString())
+    }
+
+    @Test fun backspaceRightAfterASwipeTakesTheWholeWord() {
+        typist.start(sentences, "")
+        swipe("see"); swipe("knights")
         typist.backspace()
-        assertEquals("Te", out.toString())
+        assertEquals("See ", out.toString())
+        swipe("you")
+        assertEquals("See you", out.toString())
+        write(" "); typist.backspace(); typist.backspace()
+        assertEquals("after anything else it takes one letter", "See yo", out.toString())
+    }
+
+    @Test fun anotherWordForASwipeTakesItsPlace() {
+        typist.start(sentences, "")
+        swipe("hello", "jello")
+        typist.suggest("Hello", listOf("Help"))
+        assertEquals("the spell checker has no say", listOf("Jello"), typist.suggestions)
+        typist.pick(0)
+        swipe("there")
+        assertEquals("Jello there", out.toString())
+    }
+
+    @Test fun anApostropheInFrontOfASwipedWordIsNotPartOfIt() {
+        out.append("the dogs'")
+        typist.start(sentences, out.toString())
+        swipe("house")
+        assertEquals("the dogs' house", out.toString())
+        out.setLength(0)
+        out.append("he said '")
+        typist.start(sentences, out.toString())
+        swipe("hello", "jello")
+        assertEquals("he said 'hello", out.toString())
+        typist.pick(0)
+        assertEquals("he said 'jello", out.toString())
+        typist.backspace()
+        assertEquals("he said '", out.toString())
+    }
+
+    @Test fun keysWaitUntilThePickedWordIsIn() {
+        typist.start(TextFieldInfo(FieldKind.TEXT, suggest = true), "")
+        write("helo")
+        typist.suggest("helo", listOf("hello"))
+        slow = true
+        typist.pick(0)
+        write("w"); typist.backspace(); write("a")
+        while (waiting.isNotEmpty()) waiting.removeAt(0)()
+        assertEquals("hello a", out.toString())
+    }
+
+    @Test fun backspacesWaitUntilTheFieldToldAboutTheSwipedWord() {
+        typist.start(sentences, "")
+        swipe("see"); swipe("knights")
+        slow = true
+        repeat(3) { typist.backspace() }
+        while (waiting.isNotEmpty()) waiting.removeAt(0)()
+        assertEquals("Se", out.toString())
+    }
+
+    @Test fun aFieldInCapitalsGetsASwipedWordInCapitals() {
+        typist.start(TextFieldInfo(FieldKind.TEXT, capAll = true, suggest = true), "")
+        swipe("hello", "jello")
+        assertEquals("HELLO", out.toString())
+        assertEquals(listOf("JELLO"), typist.suggestions)
+    }
+
+    @Test fun keysTypedBeforeTheWordIsFoundComeAfterIt() {
+        typist.start(sentences, "")
+        val first = typist.awaitSwiped()
+        write(".")
+        val second = typist.awaitSwiped()
+        typist.shiftDown(30_000); typist.shiftUp()
+        write("a b"); typist.backspace(); typist.enter()
+        assertEquals("", out.toString())
+        first(listOf("hello"))
+        assertEquals("Hello.", out.toString())
+        second(listOf("there"))
+        assertEquals("Hello. There A \n", out.toString())
+        write("x")
+        assertEquals("Hello. There A \nX", out.toString())
+    }
+
+    @Test fun aPathWithoutAWordLosesNoKeys() {
+        typist.start(sentences, "")
+        val nothing = typist.awaitSwiped()
+        write("a")
+        nothing(emptyList())
+        assertEquals("A", out.toString())
+    }
+
+    @Test fun backspaceBeforeTheWordIsFoundTakesOnlyThatWord() {
+        typist.start(sentences, "")
+        swipe("hello")
+        val late = typist.awaitSwiped()
+        typist.backspace()
+        late(listOf("there"))
+        assertEquals("Hello", out.toString())
+        write(".")
+        assertEquals("Hello.", out.toString())
+    }
+
+    @Test fun aSwipedWordForAnotherFieldIsDropped() {
+        out.append("A")
+        typist.start(sentences, "A")
+        val forTheLastField = typist.awaitSwiped()
+        write("b")
+        typist.start(sentences, "A")
+        forTheLastField(listOf("hello"))
+        val closed = typist.awaitSwiped()
+        typist.forget()
+        closed(listOf("hello"))
+        assertEquals("A", out.toString())
     }
 
     @Test fun spaceNeverChangesTheWord() {
@@ -242,6 +380,7 @@ class TypistTest {
         val russian = Locale.forLanguageTag("ru-RU")
         assertEquals(Locale.forLanguageTag("ru"), Suggester.sessionLocale(TypeLayout.RUSSIAN, listOf(Locale.US)))
         assertEquals(Locale.ENGLISH, Suggester.sessionLocale(TypeLayout.QWERTY, listOf(russian, Locale.US)))
+        assertEquals(Locale.GERMANY, Suggester.sessionLocale(TypeLayout.QWERTZ, listOf(russian, Locale.GERMANY)))
         assertNull(Suggester.sessionLocale(TypeLayout.QWERTY, listOf(Locale.US, russian)))
         assertNull(Suggester.sessionLocale(TypeLayout.QWERTY, listOf(Locale.GERMAN, russian)))
     }

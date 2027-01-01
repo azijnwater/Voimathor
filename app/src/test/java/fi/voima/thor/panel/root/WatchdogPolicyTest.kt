@@ -28,6 +28,8 @@ class WatchdogPolicyTest {
         // Writable prop
         assertTrue(WatchdogPolicy.isAllowedWritableProp("sys.temp.disabled.touch"))
         assertTrue(WatchdogPolicy.isAllowedWritableProp("sys.voima.equalizer"))
+        assertTrue(WatchdogPolicy.isAllowedWritableProp("sys.voima.charge_limit"))
+        assertTrue(WatchdogPolicy.isAllowedWritableProp("sys.voima.charge_box"))
         assertFalse(WatchdogPolicy.isAllowedWritableProp("ro.debuggable"))
         assertFalse(WatchdogPolicy.isAllowedWritableProp("persist.sys.foo"))
 

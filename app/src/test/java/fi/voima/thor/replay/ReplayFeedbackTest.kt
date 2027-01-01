@@ -6,6 +6,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.dual.ControllerShortcuts
+import fi.voima.thor.waitUntil
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.take
@@ -72,7 +73,8 @@ class ReplayFeedbackTest {
         val lines = heard.await()
         assertEquals("Saving last 30 s…", lines[0])
         assertEquals("Couldn't save the clip. Free up some space and try again.", lines[1])
-        assertFalse(replay.status.value.saving)
+        // The message goes out just before the status changes.
+        waitUntil("saving to end") { !replay.status.value.saving }
     }
 
     @Test fun theSavingLineSaysHowMuchThereIsWhenLessWasBuffered() {

@@ -1,6 +1,7 @@
 package fi.voima.thor.sleep
 
 import android.content.Context
+import fi.voima.thor.core.Thor
 import java.util.Calendar
 import java.util.Locale
 
@@ -10,6 +11,8 @@ import java.util.Locale
  * Invariants:
  * - Every device mutation is durably committed to [record] *before* touching the device.
  * - Items the player already had off are never recorded and never turned on at wake.
+ * - A root call that fails can still do its work later, as a slow one runs on. What it was to change stays recorded until
+ *   the call that undoes it worked.
  * - Wake prioritizes thawing frozen apps and restoring Wi-Fi/Doze before slower steps (Bluetooth,
  *   location, Battery Saver, Tailscale, Wireless Debugging).
  */
@@ -38,11 +41,15 @@ internal class SleepCycleRunner(
     /** Applies all enabled sleep actions and returns the English log steps taken. */
     fun enterSleep(s: SleepSettings): List<String> {
         val steps = mutableListOf<String>()
+        val goesOn = record.active
         if (!record.setActive(true)) return steps
 
         // 1. Tailscale: always disconnect when sleep turns Wi-Fi off, or when Tailscale sleep toggle is on.
         if ((s.wifiOff || s.tailscale) && Tailscale.isInstalled(app)) {
-            if (Tailscale.isConnected(app) == true) {
+            // Waking asked it to connect and it hasn't yet: it would during this sleep. Not again in a sleep that goes on, where
+            // Tailscale itself may be paused and can't answer.
+            val connecting = !goesOn && Item.TAILSCALE in record.changes
+            if (connecting || Tailscale.isConnected(app) == true) {
                 if (record.put(Item.TAILSCALE, Change(Tailscale.CONNECTED, Tailscale.DISCONNECTED))) {
                     Tailscale.send(app, connect = false)
                     steps += "Tailscale disconnected"
@@ -59,16 +66,17 @@ internal class SleepCycleRunner(
 
         // 3. Battery Saver (blocking dark-theme switch while preserving custom constants).
         if (s.batterySaverOn && controls.isBatterySaverOn() == false) {
-            val prevConst = controls.readBatterySaverConstants()
+            // A charger ends Battery Saver in the middle of a sleep. Android then still has our constants, not the player's.
+            val recorded = record.changes[Item.BATTERY_SAVER_CONSTANTS]
+            val prevConst = if (recorded == null) controls.readBatterySaverConstants() else recorded.before.takeUnless { it == NULL_MARKER }
             if (record.put(Item.BATTERY_SAVER, Change(Change.OFF, Change.ON))) {
                 record.put(Item.BATTERY_SAVER_CONSTANTS, Change(prevConst ?: NULL_MARKER, "enable_night_mode=false"))
                 val (ok, _) = controls.enableBatterySaver()
                 if (ok) {
                     steps += "Battery Saver turned on"
                 } else {
-                    record.remove(Item.BATTERY_SAVER)
-                    // battery_saver_constants may already have been written before low_power failed; keep in ledger if restore fails.
-                    if (controls.restoreBatterySaverConstants(prevConst)) {
+                    if (controls.disableBatterySaver(prevConst)) {
+                        record.remove(Item.BATTERY_SAVER)
                         record.remove(Item.BATTERY_SAVER_CONSTANTS)
                     }
                     steps += "Battery Saver could not be turned on"
@@ -82,14 +90,14 @@ internal class SleepCycleRunner(
                 if (controls.setWifi(false)) {
                     steps += "Wi-Fi turned off"
                 } else {
-                    record.remove(Item.WIFI)
+                    if (controls.setWifi(true)) record.remove(Item.WIFI)
                     steps += "Wi-Fi could not be turned off"
                 }
             }
             if (controls.isWifiScanOn() == true && record.put(Item.WIFI_SCAN, Change(Change.ON, Change.OFF))) {
                 if (controls.setWifiScan(false)) {
                     steps += "Wi-Fi scanning turned off"
-                } else {
+                } else if (controls.setWifiScan(true)) {
                     record.remove(Item.WIFI_SCAN)
                 }
             }
@@ -101,14 +109,14 @@ internal class SleepCycleRunner(
                 if (controls.setBluetooth(false)) {
                     steps += "Bluetooth turned off"
                 } else {
-                    record.remove(Item.BLUETOOTH)
+                    if (controls.setBluetooth(true)) record.remove(Item.BLUETOOTH)
                     steps += "Bluetooth could not be turned off"
                 }
             }
             if (controls.isBleScanOn() == true && record.put(Item.BLE_SCAN, Change(Change.ON, Change.OFF))) {
                 if (controls.setBleScan(false)) {
                     steps += "Bluetooth scanning turned off"
-                } else {
+                } else if (controls.setBleScan(true)) {
                     record.remove(Item.BLE_SCAN)
                 }
             }
@@ -121,7 +129,7 @@ internal class SleepCycleRunner(
                 if (controls.setLocationMode(0)) {
                     steps += "Location turned off"
                 } else {
-                    record.remove(Item.LOCATION)
+                    if (controls.setLocationMode(loc)) record.remove(Item.LOCATION)
                     steps += "Location could not be turned off"
                 }
             }
@@ -129,23 +137,25 @@ internal class SleepCycleRunner(
 
         // 7. Deep Doze.
         if (s.deepDoze) {
-            val prevDoze = controls.readDozeConstants()
-            if (record.put(Item.DOZE_CONSTANTS, Change(prevDoze ?: NULL_MARKER, "held"))) {
-                val (held, _) = controls.holdDozeWindows()
-                if (held) steps += "Doze windows held off" else record.remove(Item.DOZE_CONSTANTS)
-            }
-            if (record.put(Item.DEEP_DOZE, Change(Change.OFF, Change.ON))) {
-                if (controls.forceDeepDoze()) {
-                    steps += "Deep Doze on"
-                } else {
-                    record.remove(Item.DEEP_DOZE)
-                    steps += "Deep Doze could not be turned on"
+            // The screen can go off twice in one sleep. What was there before is only there the first time.
+            if (Item.DOZE_CONSTANTS !in record.changes) controls.readDozeWindow().onSuccess { window ->
+                if (record.put(Item.DOZE_CONSTANTS, Change(window ?: NULL_MARKER, "held"))) {
+                    if (controls.holdDozeWindows()) steps += "Doze windows held off"
+                    else if (controls.restoreDozeWindows(window)) record.remove(Item.DOZE_CONSTANTS)
                 }
+            }
+            // Seen on the Thor's own firmware, not on the Lite's or the Duo's.
+            if (Item.IDLE_COMPILE !in record.changes && !Thor.underTest()) {
+                val compile = controls.readIdleCompile()
+                if (compile != null && record.put(Item.IDLE_COMPILE, Change(compile, "held"))) controls.holdIdleCompile()
+            }
+            if (Item.DEEP_DOZE in record.changes || startDoze()) {
+                steps += if (controls.forceDeepDoze()) "Deep Doze on" else "Deep Doze could not be turned on"
             }
         }
 
         // 8. Pause the foreground game (verify live PIDs before recording; safety-thaw on freeze failure).
-        if (s.pauseGame) {
+        if (s.pauseGame && !Thor.isDuo() && Item.GAME !in record.changes) {
             val gamePkg = freezer.foregroundPausableApp()
             val uid = gamePkg?.let { freezer.uidOf(it) }
             if (gamePkg == null || uid == null || !freezer.hasLiveProcesses(uid)) {
@@ -156,8 +166,7 @@ internal class SleepCycleRunner(
                     if (freezer.freezeUid(uid)) {
                         steps += "Game paused ($gamePkg)"
                     } else {
-                        freezer.thawToken(token)
-                        record.remove(Item.GAME)
+                        if (freezer.thawToken(token)) record.remove(Item.GAME)
                         steps += "No game in front"
                     }
                 }
@@ -165,8 +174,9 @@ internal class SleepCycleRunner(
         }
 
         // 9. Pause chosen apps (verify live PIDs before recording; safety-thaw on freeze failure).
-        if (s.pausedApps.isNotEmpty()) {
-            val frozenTokens = mutableListOf<String>()
+        if (s.pausedApps.isNotEmpty() && !Thor.isDuo()) {
+            // The screen can go off twice in one sleep. Until waking, every app paused before stays recorded.
+            val frozenTokens = tokensOf(Item.PAUSED_APPS).toMutableSet()
             for (pkg in s.pausedApps.sorted()) {
                 val uid = freezer.uidOf(pkg) ?: continue
                 if (!freezer.hasLiveProcesses(uid)) continue
@@ -175,8 +185,8 @@ internal class SleepCycleRunner(
                 if (!record.put(Item.PAUSED_APPS, Change(nextList, "frozen"))) break
                 if (freezer.freezeUid(uid)) {
                     frozenTokens += token
-                } else {
-                    freezer.thawToken(token)
+                } else if (token !in frozenTokens) {
+                    if (!freezer.thawToken(token)) frozenTokens += token
                     if (frozenTokens.isEmpty()) record.remove(Item.PAUSED_APPS)
                     else record.put(Item.PAUSED_APPS, Change(frozenTokens.joinToString(","), "frozen"))
                 }
@@ -187,6 +197,33 @@ internal class SleepCycleRunner(
         }
 
         return steps
+    }
+
+    /**
+     * Lets the paused apps among [uids] run again and returns them for [pauseAgain]. A frozen app can't let go of its wake lock,
+     * not even one with a time limit: that time is counted in the app itself.
+     */
+    fun resumeHolders(uids: Set<Int>): List<String> =
+        pausedApps().filter { uidOf(it) in uids }.onEach { freezer.thawToken(it) }
+
+    fun pauseAgain(tokens: List<String>) = tokens.forEach { token -> uidOf(token)?.let { freezer.freezeUid(it) } }
+
+    fun pausedUids(): Set<Int> = pausedApps().mapNotNull(::uidOf).toSet()
+
+    private fun pausedApps(): List<String> = tokensOf(Item.GAME) + tokensOf(Item.PAUSED_APPS)
+
+    private fun tokensOf(item: Item): List<String> = record.changes[item]?.before.orEmpty().split(',').filter { it.isNotBlank() }
+
+    private fun uidOf(token: String): Int? = token.substringAfterLast(':').toIntOrNull()
+
+    /** Motion, an alarm or another app can end Deep Doze during a sleep. True when it had to be forced again. */
+    fun keepDeepDoze(): Boolean = Item.DEEP_DOZE in record.changes && !controls.isDeepIdle() && controls.forceDeepDoze()
+
+    /** A Doze that was off stays recorded as [DOZE_WAS_OFF] until waking has switched it off again. */
+    private fun startDoze(): Boolean {
+        val wasOff = controls.isDozeEnabled() == false
+        if (!record.put(Item.DEEP_DOZE, Change(if (wasOff) DOZE_WAS_OFF else Change.OFF, Change.ON))) return false
+        return !wasOff || controls.setDozeEnabled(true)
     }
 
     /**
@@ -211,7 +248,7 @@ internal class SleepCycleRunner(
             }
         }
         changes[Item.PAUSED_APPS]?.let { ch ->
-            val allOk = ch.before.split(',').filter { it.isNotBlank() }.all { freezer.thawToken(it) }
+            val allOk = ch.before.split(',').filter { it.isNotBlank() }.map { freezer.thawToken(it) }.all { it }
             if (allOk) {
                 record.remove(Item.PAUSED_APPS)
                 steps += "Paused apps resumed"
@@ -227,8 +264,8 @@ internal class SleepCycleRunner(
         }
 
         // 3. End Deep Doze and restore maintenance window constants.
-        changes[Item.DEEP_DOZE]?.let {
-            if (controls.unforceDeepDoze()) {
+        changes[Item.DEEP_DOZE]?.let { ch ->
+            if (controls.unforceDeepDoze() && (ch.before != DOZE_WAS_OFF || controls.setDozeEnabled(false))) {
                 record.remove(Item.DEEP_DOZE)
                 steps += "Deep Doze off"
             }
@@ -239,6 +276,10 @@ internal class SleepCycleRunner(
                 record.remove(Item.DOZE_CONSTANTS)
                 steps += "Doze windows back"
             }
+        }
+
+        changes[Item.IDLE_COMPILE]?.let { ch ->
+            if (controls.restoreIdleCompile(ch.before)) record.remove(Item.IDLE_COMPILE)
         }
 
         // 4. Request Bluetooth after Wi-Fi and Doze so slow BT stacks never delay them.
@@ -301,39 +342,8 @@ internal class SleepCycleRunner(
         return steps
     }
 
-    /** Retries pending async-capable items (radios, Tailscale, Wireless Debugging) while awake. */
-    fun retryPendingAsync(): List<String> {
-        val steps = mutableListOf<String>()
-        val pending = record.changes.keys.filter { it in ASYNC_RETRY_ITEMS }
-        for (item in pending) {
-            when (item) {
-                Item.WIFI -> {
-                    if (controls.isWifiOn() == true || controls.setWifi(true)) {
-                        record.remove(Item.WIFI)
-                        steps += "Wi-Fi back on"
-                    }
-                }
-                Item.BLUETOOTH -> {
-                    if (controls.isBluetoothOn() == true || controls.setBluetooth(true)) {
-                        record.remove(Item.BLUETOOTH)
-                        steps += "Bluetooth back on"
-                    }
-                }
-                Item.TAILSCALE -> {
-                    Tailscale.send(app, connect = true)
-                    if (Tailscale.isConnected(app) == true) {
-                        record.remove(Item.TAILSCALE)
-                        steps += "Tailscale reconnected"
-                    }
-                }
-                Item.WIRELESS_DEBUGGING -> tryRestoreWirelessDebugging(steps)
-                else -> Unit
-            }
-        }
-        return steps
-    }
-
-    fun hasPendingAsyncRetries(): Boolean = record.changes.keys.any { it in ASYNC_RETRY_ITEMS }
+    /** The lid gives Direct Power Supply back itself. */
+    fun hasPendingAsyncRetries(): Boolean = record.changes.keys.any { it != Item.CHARGING_SEPARATION }
 
     private fun tryRestoreWirelessDebugging(steps: MutableList<String>) {
         val saved = record.changes[Item.WIRELESS_DEBUGGING]?.before
@@ -384,7 +394,7 @@ internal class SleepCycleRunner(
         Item.BLE_SCAN -> "Bluetooth scanning"
         Item.LOCATION -> "Location"
         Item.BATTERY_SAVER, Item.BATTERY_SAVER_CONSTANTS -> "Battery Saver"
-        Item.DEEP_DOZE, Item.DOZE_CONSTANTS -> "Deep Doze"
+        Item.DEEP_DOZE, Item.DOZE_CONSTANTS, Item.IDLE_COMPILE -> "Deep Doze"
         Item.CHARGING_SEPARATION -> "Direct Power Supply"
         Item.GAME -> "Game"
         Item.PAUSED_APPS -> "Paused apps"
@@ -397,7 +407,7 @@ internal class SleepCycleRunner(
 
     companion object {
         private const val NULL_MARKER = "__NULL__"
-        internal val ASYNC_RETRY_ITEMS = setOf(Item.WIFI, Item.BLUETOOTH, Item.TAILSCALE, Item.WIRELESS_DEBUGGING)
+        private const val DOZE_WAS_OFF = "disabled"
 
         internal fun isInTimeWindow(nowMin: Int, fromMin: Int, untilMin: Int): Boolean {
             if (fromMin == untilMin) return true

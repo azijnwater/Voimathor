@@ -1,5 +1,8 @@
 package fi.voima.thor.panel.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import android.app.Notification
 import android.content.Context
 import android.media.AudioDeviceInfo
@@ -316,6 +319,16 @@ class MediaIslandTest {
             PanelStatusBar(PanelStatusBarState(batteryMinutes = 425, batteryCharging = true), {})
         }
         rule.onNodeWithText("7 h 5 min left").assertDoesNotExist()
+    }
+
+    @Test fun directPowerShowsAPlugAndKeepsThePercentage() {
+        var state by mutableStateOf(PanelStatusBarState(clockText = "22:51", wifiConnected = true, batteryPercent = 82, batteryMinutes = 425, directPower = true))
+        rule.setContent { PanelStatusBar(state, {}) }
+        rule.onNodeWithContentDescription("Battery 82%, Direct Power Supply on").assertIsDisplayed()
+        rule.onNodeWithText("82%").assertIsDisplayed()
+        rule.onNodeWithText("7 h 5 min left").assertDoesNotExist()
+        state = state.copy(directPower = false, batteryCharging = true)
+        rule.onNodeWithContentDescription("Battery 82% charging").assertIsDisplayed()
     }
 
     @Test fun rejectedSwitchKeepsSpeakerAndExplainsFailureInPlace() {

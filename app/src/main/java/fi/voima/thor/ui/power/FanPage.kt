@@ -280,7 +280,7 @@ private fun PresetCurve(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (curve != null) {
                     SecondaryButton(str(R.string.customize_from_this)) {
-                        core.setFanCurve(curve)
+                        core.setFanCurve(if (curve == FanProfiles.BALANCED_CURVE) PowerSettings.DEFAULT_CURVE else curve)
                         core.setFanShift(0)
                         core.setFanStyle(FanStyle.CURVE)
                         core.setFanMode(FanMode.CUSTOM)
@@ -509,7 +509,7 @@ private fun InteractiveCurveEditor(
                     selected = 1
                 }
                 SmallButton(str(R.string.balanced)) {
-                    points = PowerSettings.cleanCurve(FanProfiles.BALANCED_CURVE)
+                    points = PowerSettings.DEFAULT_CURVE
                     selected = 1
                 }
                 SmallButton(str(R.string.quiet)) {

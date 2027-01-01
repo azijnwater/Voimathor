@@ -161,7 +161,8 @@ class ThorPanelService : Service() {
         Settings.System.getUriFor(ThorSystemControls.KEY_CHARGING_LIMIT_POWER_LIMIT)
     }
     private val displayModeUri: Uri by lazy {
-        Settings.System.getUriFor(ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE)
+        if (Thor.isLineageThor) Settings.Secure.getUriFor(ThorSystemControls.KEY_LINEAGE_SCREEN_MODE)
+        else Settings.System.getUriFor(ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE)
     }
     private val navigationModeUri: Uri by lazy {
         Settings.Secure.getUriFor("navigation_mode")
@@ -213,9 +214,12 @@ class ThorPanelService : Service() {
             bridge = runtime.bridge,
             onDisplaysOffChanged = { off ->
                 runtime.onDisplaysOffChanged(off)
-                if (!off) maybeRestorePanelOnWake()
+                // Falling asleep ends it too, before Android locks. Waking brings the panel back then.
+                if (!off && getSystemService(PowerManager::class.java)?.isInteractive != false) maybeRestorePanelOnWake()
             },
             isTouchLocked = { runtime.controls.state.value.touchLock },
+            isBottomUnused = { runtime.controls.run { state.value.bottomUnused && !touchLockComesBack } },
+            onCoverTapped = { turnUnusedBottomScreenOn("a touch") },
             onWokenByKey = { wakePress.wokenByKey(SystemClock.elapsedRealtime()) },
         )
         dimHost = ExtraDimHost(
@@ -259,7 +263,8 @@ class ThorPanelService : Service() {
             panelShowing = { overlayHost.isShowing },
             onOpened = { hideOverlay(immediate = true) },
         )
-        runtime.onRequestKeyboard = { keyboard?.toggle() }
+        runtime.onRequestKeyboard = ::toggleKeyboard
+        runtime.onRequestUnusedBottomScreen = { then -> useUnusedBottomScreen("a shortcut", then) }
 
         runtime.onRequestDismissOverlay = { immediate ->
             if (immediate) hideOverlay(immediate = true) else closePanel()
@@ -397,10 +402,11 @@ class ThorPanelService : Service() {
             fromRoot = { runtime.bridge.worker.runningService(MappingServiceBinder.ACTION_MAPPING_SERVICE, MappingServiceBinder.COMPONENT) },
             onButton = ::onButton,
         )
-        if (Thor.has(Feature.MAKER_BUTTON)) mappingBinder?.connect()
+        mappingBinder?.connect()
         if (Thor.has(Feature.RECENTS)) runtime.overviewProxyBinder.bind()
 
         bootstrapPrivilegedState()
+        turnUnusedBottomScreenOn("Voimathor started")
         startCollectors()
         registerDynamicReceivers()
         HelperRelay.onChange = { runtime.scope.launch { runtime.androidsRecents.sync() } }
@@ -412,9 +418,7 @@ class ThorPanelService : Service() {
         restoreOverlay = OverlayMemory.takeRestore(applicationContext)
         if (Thor.isLineageThor) {
             thorOsLights = ThorOsLights(serviceScope).also { it.start() }
-            thorOsPower = ThorOsPowerControls(serviceScope) {
-                mainHandler.post { runtime.emitToast(str(R.string.couldnt_change_performance_mode)) }
-            }.also { it.start() }
+            thorOsPower = ThorOsPowerControls(serviceScope, onError = runtime::emitToast).also { it.start() }
             thorOsButton = ThorOsButtonWatcher {
                 mainHandler.post {
                     val power = getSystemService(PowerManager::class.java)
@@ -512,6 +516,7 @@ class ThorPanelService : Service() {
             runtime.onRequestStopScreenRecord = null
             runtime.onRequestDisplaysOff = null
             runtime.onRequestKeyboard = null
+            runtime.onRequestUnusedBottomScreen = null
             runtime.onAynButtonClaimed = null
             runtime.onRequestTogglePanel = null
             runtime.onRequestShowForApp = null
@@ -608,8 +613,12 @@ class ThorPanelService : Service() {
         if (blankingHost.isDisplaysOff) {
             blankingHost.setDisplaysOff(false)
         }
+        // Asked in this order: the screen can come on in between, and then the lock is back already.
+        val touchLocked = runtime.controls.touchLockComesBack || isDualModeTouchLocked()
         // Explicit show wakes bottom screen first if blanked.
         if (runtime.controls.state.value.displayMode == DisplayMode.TOP_ONLY) {
+            // Before the screen comes on, or that would lock the open panel.
+            if (touchLocked) runtime.controls.touchLockBypassActive = true
             runtime.prefs.writeAsync {
                 runtime.controls.setDisplayMode(DisplayMode.DUAL)
             }
@@ -620,7 +629,7 @@ class ThorPanelService : Service() {
         overlayHost.show(
             blurPercent = runtime.overlayBlurPercent,
             backgroundTransparencyPercent = runtime.overlayTransparencyPercent,
-            dualModeTouchLocked = isDualModeTouchLocked(),
+            dualModeTouchLocked = touchLocked,
             immediate = immediate,
             onFailed = runtime::cancelPreparedOverlayOpen,
         )
@@ -650,6 +659,8 @@ class ThorPanelService : Service() {
     }
 
     private fun hideOverlay(immediate: Boolean) {
+        // Now, not once it has slid away: until then the bottom screen could still go off as unused.
+        runtime.onPanelUnusedChanged(false)
         overlayHost.hide(
             immediate = immediate,
             shouldRestoreTouchLock = { isDualModeTouchLocked() && keyboard?.liftsTouchLock != true },
@@ -705,7 +716,7 @@ class ThorPanelService : Service() {
         val closesPanel = code == ButtonGate.HOME && !runtime.buttonGate.rules.homeLeft && overlayHost.isShowing && !blankingHost.isBottomBlanked &&
             (!runtime.setupHasBottom || runtime.panelOverSetup.value)
         if (closesPanel) mainHandler.post { closePanel() }
-        val kept = runtime.buttonGate.down(code, closesPanel)
+        val kept = runtime.buttonGate.down(code, closesPanel, types = KeyboardHost.current?.typesNow(code) == true)
         // Whoever answers it, Android or another app, would open under the recent apps screen.
         if (code == ButtonGate.HOME && !kept) runtime.recentApps.dismiss()
         logBack(code, "down", kept)
@@ -801,6 +812,42 @@ class ThorPanelService : Service() {
         }
     }
 
+    /** Only when it went off by itself: one the player turned off stays off. */
+    private fun turnUnusedBottomScreenOn(why: String) {
+        if (!runtime.controls.state.value.bottomUnused) return
+        PanelEvents.record("Bottom screen", "on again: $why")
+        turnBottomScreenOn()
+    }
+
+    private fun turnBottomScreenOn(then: () -> Unit = {}) = runtime.prefs.writeAsync {
+        if (runtime.controls.setDisplayMode(DisplayMode.DUAL)) {
+            serviceScope.launch { then() }
+        } else {
+            runtime.emitToast(str(R.string.couldnt_turn_on_bottom_screen))
+        }
+    }
+
+    private val toggleKeyboardNow = Runnable { keyboard?.toggle() }
+
+    private fun toggleKeyboard() {
+        if (!runtime.controls.state.value.bottomUnused) {
+            // Android holds the controller's buttons back until the tap is over, and opening takes long. At the front, so that
+            // nothing already waiting, like a press of the AYN button, comes in between.
+            mainHandler.removeCallbacks(toggleKeyboardNow)
+            mainHandler.postAtFrontOfQueue(toggleKeyboardNow)
+            return
+        }
+        // Only once the screen is on: the touch lock is back by then, and the keyboard lifts it.
+        useUnusedBottomScreen("the keyboard") { keyboard?.toggle() }
+    }
+
+    private fun useUnusedBottomScreen(why: String, then: () -> Unit) {
+        // Or the panel that was open comes back with the screen, over the app or closing the keyboard.
+        wakeRestore.onManualChange()
+        PanelEvents.record("Bottom screen", "on again: $why")
+        turnBottomScreenOn(then)
+    }
+
     private fun runPicked(gesture: String, pick: ShortcutPick?) {
         if (pick == null) return
         PanelEvents.record("AYN button", "$gesture: ${pick.action.name.lowercase()}")
@@ -837,11 +884,7 @@ class ThorPanelService : Service() {
             }
             AynButtonAction.WAKE_BOTTOM_SCREEN -> {
                 PanelEvents.record("AYN button", "$gesture: turn the bottom screen on")
-                runtime.prefs.writeAsync {
-                    if (!runtime.controls.setDisplayMode(DisplayMode.DUAL)) {
-                        runtime.emitToast(str(R.string.couldnt_turn_on_bottom_screen))
-                    }
-                }
+                turnBottomScreenOn()
             }
             AynButtonAction.PRESS -> if (keyboard?.isOpen == true || runtime.hwPressAction?.action == ShortcutAction.PANEL) {
                 PanelEvents.record("AYN button", "$gesture: ${if (keyboard?.isOpen == true) "close the keyboard" else if (panelOpen) "close the panel" else "open the panel"}")
@@ -1031,7 +1074,7 @@ class ThorPanelService : Service() {
         // What decides whether the keyboard can open for a text field.
         serviceScope.launch {
             combine(
-                runtime.prefs.revision.map { runtime.keyboardForTextFields to runtime.takesOverStock },
+                runtime.prefs.revision.map { runtime.keyboardTakesTextFields to runtime.takesOverStock },
                 runtime.controls.state.map { it.displayMode },
                 runtime.displaysOff,
                 runtime.bridge.daemon.connection,
@@ -1107,6 +1150,8 @@ class ThorPanelService : Service() {
                 }
                 Intent.ACTION_SHUTDOWN, ACTION_REBOOT -> {
                     keyboard?.beforeShutdown()
+                    // The mode is stored in Android, and the Thor would start with the bottom screen off.
+                    if (runtime.controls.state.value.bottomUnused) runtime.controls.setDisplayMode(DisplayMode.DUAL)
                     runtime.controls.saveAndClearImePinForLockOrShutdown()
                     screenRecordCoordinator.stopIfActiveOrPending("shutdown")
                 }
@@ -1151,6 +1196,7 @@ class ThorPanelService : Service() {
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     if (intent.action == Intent.ACTION_SCREEN_ON) thorOsButton?.screenOn()
                     blankingHost.onScreenOn()
+                    turnUnusedBottomScreenOn("the Thor woke up")
                     keyboard?.reconcile()
                     runtime.prefs.writeAsync {
                         runtime.bridge.setInteractive(true)

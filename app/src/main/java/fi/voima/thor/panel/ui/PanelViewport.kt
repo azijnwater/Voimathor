@@ -99,7 +99,8 @@ fun PanelViewport(
         val maxContentWidthDp = ThorMetrics.maxContentWidthCanonicalDp(canonicalHeightDp).dp
 
         CompositionLocalProvider(
-            LocalDensity provides Density(density = normalizedDensity, fontScale = 1.0f),
+            // The pixel font is wide: at full size, words that fit in Roboto break on tiles and beside the sliders.
+            LocalDensity provides Density(density = normalizedDensity, fontScale = if (shown == PanelFont.PIXELIFY) 0.9f else 1.0f),
             LocalPanelPalette provides palette,
             LocalPanelStyle provides style,
             LocalPanelFont provides shown,

@@ -8,6 +8,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Opacity
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.ui.graphics.vector.ImageVector
 import fi.voima.thor.R
@@ -76,8 +77,8 @@ internal fun AppearancePage(panel: PanelSettings, s: PanelSettingsSnapshot) {
                 ThemeSwatchGrid(group, selected, s.customAccentArgb, s.customThemeColors) { id ->
                     panel.write { themeId = id }
                 }
-                if (selected in group.ids && PanelThemeId.supportsCustomAccent(selected)) {
-                    ThemeColours(panel, s, custom = selected == PanelThemeId.CUSTOM)
+                if (selected in group.ids && (PanelThemeId.supportsCustomAccent(selected) || selected == PanelThemeId.ONE_COLOUR)) {
+                    ThemeColours(panel, s, selected)
                 }
             }
         }
@@ -107,6 +108,12 @@ internal fun AppearancePage(panel: PanelSettings, s: PanelSettingsSnapshot) {
         }
         ToggleRow(str(R.string.dim_when_idle), s.oledIdleAutoDim, icon = Icons.Rounded.BrightnessLow) { v ->
             panel.write { oledIdleAutoDim = v }
+        }
+        // The AYN button is the way back, so this needs it.
+        if (s.replaceStock) {
+            ToggleRow(str(R.string.bottom_screen_off_when_idle), s.bottomOffWhenIdle, icon = Icons.Rounded.VisibilityOff) { v ->
+                panel.write { bottomOffWhenIdle = v }
+            }
         }
     }
 }
@@ -172,7 +179,7 @@ private fun PercentStepper(
 
 /** The colours a theme lets the player choose, each with the colour picker under its row. */
 @Composable
-private fun ThemeColours(panel: PanelSettings, s: PanelSettingsSnapshot, custom: Boolean) {
+private fun ThemeColours(panel: PanelSettings, s: PanelSettingsSnapshot, theme: Int) {
     var open by rememberSaveable { mutableStateOf<Int?>(null) }
 
     @Composable
@@ -196,11 +203,15 @@ private fun ThemeColours(panel: PanelSettings, s: PanelSettingsSnapshot, custom:
 
     val colours = s.customThemeColors
     Column(Modifier.padding(top = 10.dp)) {
-        if (custom) {
+        if (theme == PanelThemeId.CUSTOM) {
             row(R.string.background, colours.background) { panel.write { customThemeColors = customThemeColors.copy(background = it) } }
             row(R.string.cards, colours.card) { panel.write { customThemeColors = customThemeColors.copy(card = it) } }
             row(R.string.text, colours.text) { panel.write { customThemeColors = customThemeColors.copy(text = it) } }
         }
-        row(R.string.accent, s.customAccentArgb) { panel.write { customAccentArgb = it } }
+        if (theme == PanelThemeId.ONE_COLOUR) {
+            row(R.string.colour, colours.tint) { panel.write { customThemeColors = customThemeColors.copy(tint = it) } }
+        } else {
+            row(R.string.accent, s.customAccentArgb) { panel.write { customAccentArgb = it } }
+        }
     }
 }

@@ -1,9 +1,13 @@
 package fi.voima.thor.power.overlay
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsFocused
@@ -11,6 +15,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.facade.PowerSample
@@ -22,6 +28,7 @@ import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.Priority
 import fi.voima.thor.ui.theme.VoimaTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -62,6 +69,51 @@ class OverlayUiTest {
             }
             rule.onNodeWithText("1% low").assertExists()
         }
+    }
+
+    /** The window follows the outer size, and the background is as wide as the text. */
+    @Test fun digitsThatComeAndGoLeaveTheWindowItsSize() {
+        fun cells(busy: Int, vararg elements: OverlayElement) =
+            OverlayContent.cells(elements.toSet(), everything.copy(sample = PowerSample(gpuBusy = busy, coreBusy = mapOf(0 to 5))))
+        val both = arrayOf(OverlayElement.GPU_LOAD, OverlayElement.CPU_LOAD)
+        var cells by mutableStateOf(cells(100, *both))
+        var layout by mutableStateOf(OverlayLayout.ONE_LINE)
+        val windows = mutableListOf<IntSize>()
+        val texts = mutableListOf<IntSize>()
+        rule.setContent {
+            VoimaTheme { Box(Modifier.onSizeChanged { windows += it }) { OverlayPanel(cells, OverlayStyle(layout), onSize = { texts += it }) } }
+        }
+        for (l in OverlayLayout.entries) {
+            layout = l
+            cells = cells(100, *both)
+            rule.waitForIdle()
+            windows.clear()
+            texts.clear()
+            repeat(20) {
+                cells = cells(if (it % 2 == 0) 9 else 100, *both)
+                rule.waitForIdle()
+            }
+            assertEquals("new window sizes in $l", 0, windows.size)
+            assertEquals("new text sizes in $l", 20, texts.size)
+            cells = cells(100, OverlayElement.GPU_LOAD)
+            rule.waitForIdle()
+            assertEquals("the window with one element less in $l", texts.last(), windows.last())
+        }
+    }
+
+    /** The system measures the window a second time at exactly the size it got. */
+    @Test fun theBackgroundStaysAsWideAsTheTextInAWiderWindow() {
+        var text = IntSize.Zero
+        rule.setContent {
+            VoimaTheme {
+                Box(Modifier.requiredSize(600.dp, 200.dp), propagateMinConstraints = true) {
+                    OverlayPanel(OverlayContent.cells(setOf(OverlayElement.GPU_LOAD), everything), OverlayStyle(), onSize = { text = it })
+                }
+            }
+        }
+        rule.waitForIdle()
+        assertTrue("$text", text.width in 1 until with(rule.density) { 600.dp.roundToPx() })
+        assertTrue("$text", text.height in 1 until with(rule.density) { 200.dp.roundToPx() })
     }
 
     private var settings by mutableStateOf(PowerSettings(perGame = true))

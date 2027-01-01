@@ -192,22 +192,26 @@ class PanelPrefsTest {
         prefs.lastImePinBootCount = 5
         prefs.savedChargingPowerLimit = 18
         prefs.chargingSeparation9vOverrideActive = true
+        prefs.chargingSeparationInterrupted = true
         prefs.savedDualScreenFocusLock = 1
         prefs.savedEnableSystemKeyFocusLock = 1
         prefs.singleScreenFocusOverrideActive = true
         prefs.savedDualScreenImePinMode = 2
         prefs.keyguardSavedImePinMode = 1
+        prefs.savedUnusedTouchLock = 0
 
         prefs.clearAll()
 
         val owed = mapOf<String, Any?>(
             PanelPrefs.KEY_SAVED_CHARGING_POWER_LIMIT to 18,
             PanelPrefs.KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE to true,
+            PanelPrefs.KEY_CHARGING_SEPARATION_INTERRUPTED to true,
             PanelPrefs.KEY_SAVED_DUAL_SCREEN_FOCUS_LOCK to 1,
             PanelPrefs.KEY_SAVED_ENABLE_SYSTEM_KEY_FOCUS_LOCK to 1,
             PanelPrefs.KEY_SINGLE_SCREEN_FOCUS_OVERRIDE_ACTIVE to true,
             PanelPrefs.KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE to 2,
             PanelPrefs.KEY_KEYGUARD_SAVED_IME_PIN_MODE to 1,
+            PanelPrefs.KEY_SAVED_UNUSED_TOUCH_LOCK to 0,
         )
         assertEquals(owed, ce.all.toMap())
         assertEquals(owed, de.all.toMap())
@@ -220,11 +224,13 @@ class PanelPrefsTest {
         val prefs = PanelPrefs(ceProvider = { ce }, deProvider = { de }, isUserUnlocked = { true })
         prefs.savedChargingPowerLimit = 18
         prefs.chargingSeparation9vOverrideActive = false
+        prefs.chargingSeparationInterrupted = false
         prefs.savedDualScreenFocusLock = 1
         prefs.savedEnableSystemKeyFocusLock = 1
         prefs.singleScreenFocusOverrideActive = false
         prefs.savedDualScreenImePinMode = -1
         prefs.keyguardSavedImePinMode = -1
+        prefs.savedUnusedTouchLock = -1
 
         prefs.clearAll()
 

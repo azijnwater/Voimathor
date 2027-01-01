@@ -57,7 +57,6 @@ data class QuickRow(val id: QuickRowId, val label: String, val choices: List<Qui
  * Without a game ([game] null) or with Per-game settings off, the general settings show and change.
  */
 object QuickMenu {
-    private val MODES = PowerMode.entries
     private val FANS = FanMode.PROFILES
 
     /** [game]'s own entry, while Per-game settings are on: off, the globals are in effect. */
@@ -136,7 +135,7 @@ object QuickMenu {
 
     private fun modeChoices(s: PowerSettings, current: GameMode?): List<PowerMode> {
         val showCustom = s.hasCustomPower || current == GameMode.Of(PowerMode.CUSTOM) || current is GameMode.Setup
-        return MODES.filter { showCustom || it != PowerMode.CUSTOM }
+        return s.offeredModes((current as? GameMode.Of)?.mode, showCustom)
     }
 
     private fun fanChoices(s: PowerSettings, current: FanMode?): List<FanMode> {

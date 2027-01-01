@@ -10,10 +10,12 @@ import fi.voima.thor.lights.LightsSettings
 import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.Preset
 import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.ScreenArea
 import fi.voima.thor.lights.Speed
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.controls.ScreenshotTarget
+import fi.voima.thor.panel.keyboard.KeyboardColours
 import fi.voima.thor.panel.media.MediaAccess
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.Readouts
@@ -98,6 +100,7 @@ class AppConfigBackupCoverageTest {
         customLimits = Limits(mapOf(0 to 1_400_000), 450_000),
         customGovernor = CustomGovernor.POWER_SAVE,
         selectedSetup = setup.id,
+        maxGpuTop = true,
         lowerClocksAsleep = true,
         fanMode = FanMode.QUIET,
         fanStyle = FanStyle.HOLD,
@@ -109,6 +112,7 @@ class AppConfigBackupCoverageTest {
         fanSliderOn = true,
         fanSliderUsed = true,
         showThorsOwnFan = false,
+        modesShown = setOf(PowerMode.BALANCED, PowerMode.UNDERCLOCK_LARGE),
         perGame = true,
         banner = false,
         overlay = true,
@@ -154,13 +158,13 @@ class AppConfigBackupCoverageTest {
     private val look = Look(
         effect = Effect.BREATHE, same = false, left = Rgb(0x11, 0x22, 0x33), right = Rgb(0xAA, 0xBB, 0xCC),
         speed = Speed.FAST, whileCharging = ChargingRule.BEAT,
-        screenCustom = true, leftSpot = fi.voima.thor.lights.ScreenSpot(15, 25), rightSpot = fi.voima.thor.lights.ScreenSpot(85, 75),
+        screenArea = ScreenArea.DYNAMIC, leftSpot = fi.voima.thor.lights.ScreenSpot(15, 25), rightSpot = fi.voima.thor.lights.ScreenSpot(85, 75),
     )
 
     private val lights = LightsSettings(
         manage = true,
         look = look,
-        presets = listOf(Preset("mine", "Mine", look)),
+        presets = listOf(Preset("mine", "Mine", look), Preset("spots", "Spots", look.copy(screenArea = ScreenArea.CUSTOM))),
         inGame = InGameLights.DIM,
         flashOnReplaySave = false,
     )
@@ -188,6 +192,9 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_HW_PRESS_ACTION to "OPEN_APP com.example.app",
         PanelPrefs.KEY_HW_HOLD_ACTION to "SCREENSHOT",
         PanelPrefs.KEY_HW_DOUBLE_PRESS_ACTION to "SWAP_SCREENS",
+        PanelPrefs.KEY_HW_PRESS_SCREEN to "OPEN_APP com.example.app BOTTOM",
+        PanelPrefs.KEY_HW_HOLD_SCREEN to "VOLUME_UP BOTTOM",
+        PanelPrefs.KEY_HW_DOUBLE_PRESS_SCREEN to "DIMMER TOP",
         PanelPrefs.KEY_REMEMBER_LAST_TAB to false,
         PanelPrefs.KEY_REMEMBER_LAST_QUICK_TOGGLE_PAGE to false,
         PanelPrefs.KEY_NO_MORE_CLOSE_TIP to true,
@@ -201,6 +208,16 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_LINK_VOLUME to true,
         PanelPrefs.KEY_KEYBOARD_FOR_TEXT_FIELDS to true,
         PanelPrefs.KEY_KEYBOARD_LAYOUT to fi.voima.thor.panel.keyboard.TypeLayout.QWERTZ.id,
+        PanelPrefs.KEY_KEYBOARD_LATIN to fi.voima.thor.panel.keyboard.TypeLayout.AZERTY.id,
+        PanelPrefs.KEY_KEYBOARD_MODES to "type,touchpad",
+        PanelPrefs.KEY_KEYBOARD_VIBRATE to true,
+        PanelPrefs.KEY_KEYBOARD_CONTROLLER to true,
+        PanelPrefs.KEY_KEYBOARD_SWIPE to false,
+        PanelPrefs.KEY_KEYBOARD_PLACE to "full",
+        PanelPrefs.KEY_KEYBOARD_THEME to fi.voima.thor.panel.theme.PanelThemeId.SAKURA,
+        PanelPrefs.KEY_KEYBOARD_ACCENT to 0xFF66BB6A.toInt(),
+        PanelPrefs.KEY_TOUCHPAD_TOUCHES to true,
+        PanelPrefs.KEY_TWO_TOUCHPADS to true,
         PanelPrefs.KEY_SHOW_EDIT_BUTTON to false,
         PanelPrefs.KEY_SHOW_TASKS_BUTTON to false,
         PanelPrefs.KEY_SHOW_NETWORK_SPEED to false,
@@ -220,11 +237,13 @@ class AppConfigBackupCoverageTest {
         PanelPrefs.KEY_CUSTOM_BACKGROUND_ARGB to fi.voima.thor.panel.theme.CustomSwatches.BACKGROUNDS[5].argb,
         PanelPrefs.KEY_CUSTOM_CARD_ARGB to fi.voima.thor.panel.theme.CustomSwatches.CARDS[7].argb,
         PanelPrefs.KEY_CUSTOM_TEXT_ARGB to fi.voima.thor.panel.theme.CustomSwatches.TEXTS[4].argb,
+        PanelPrefs.KEY_CUSTOM_TINT_ARGB to 0xFF654321.toInt(),
         PanelPrefs.KEY_OVERLAY_TRANSPARENCY_PERCENT to 45,
         PanelPrefs.KEY_OVERLAY_CARD_TRANSPARENCY_PERCENT to 25,
         PanelPrefs.KEY_OVERLAY_BLUR_PERCENT to 65,
         PanelPrefs.KEY_OLED_PIXEL_SHIFT to false,
         PanelPrefs.KEY_OLED_IDLE_AUTO_DIM to true,
+        PanelPrefs.KEY_BOTTOM_OFF_WHEN_IDLE to true,
         PanelRuntime.KEY_RECORD_INTERNAL_AUDIO to false,
         PanelRuntime.KEY_RECORD_MIC_AUDIO to true,
         PanelRuntime.KEY_RECORD_FPS to 30,
@@ -323,6 +342,103 @@ class AppConfigBackupCoverageTest {
         assertEquals(AppTheme.LIGHT, VoimaSettings.get(ctx).value.appTheme)
         assertTrue(runtime.prefs.getBoolean(MediaAccess.ENABLED, false))
         assertEquals(ChargeCap.P80, ChargeLimiter.get(ctx).cap.value)
+    }
+
+    /** The settings new in 1.5.5. The screens of the AYN button's shortcuts are left out: they go with the action. */
+    @Test fun aBackupFrom154KeepsTheNewSettings() {
+        val inBackup = mapOf(
+            PanelPrefs.KEY_KEYBOARD_LATIN to "keyboardLatin",
+            PanelPrefs.KEY_KEYBOARD_MODES to "keyboardModes",
+            PanelPrefs.KEY_KEYBOARD_VIBRATE to "keyboardVibrate",
+            PanelPrefs.KEY_KEYBOARD_CONTROLLER to "keyboardController",
+            PanelPrefs.KEY_KEYBOARD_SWIPE to "keyboardSwipe",
+            PanelPrefs.KEY_KEYBOARD_PLACE to "keyboardPlace",
+            PanelPrefs.KEY_KEYBOARD_THEME to "keyboardTheme",
+            PanelPrefs.KEY_KEYBOARD_ACCENT to "keyboardAccent",
+            PanelPrefs.KEY_TOUCHPAD_TOUCHES to "touchpadTouches",
+            PanelPrefs.KEY_TWO_TOUCHPADS to "twoTouchpads",
+            PanelPrefs.KEY_BOTTOM_OFF_WHEN_IDLE to "bottomOffWhenIdle",
+        )
+        val new = inBackup.keys + PanelPrefs.KEY_CUSTOM_TINT_ARGB
+        val root = JSONObject(AppConfigBackup.exportJson(ctx))
+        val panel = root.getJSONObject("panel")
+        inBackup.values.forEach { assertTrue(it, panel.has(it)); panel.remove(it) }
+        panel.getJSONObject("customTheme").remove("tint")
+        new.forEach { put(it, panelValues.getValue(it)) }
+        val before = new.associateWith { read(it) }
+
+        load(root.toString())
+        assertEquals(before, new.associateWith { read(it) })
+
+        panel.remove("customTheme")
+        load(root.toString())
+        assertEquals("from before the Custom theme", before, new.associateWith { read(it) })
+    }
+
+    @Test fun aBackupFrom154KeepsTheNewPowerSettings() {
+        val root = JSONObject(AppConfigBackup.exportJson(ctx))
+        val inBackup = root.getJSONObject("power")
+        listOf("modesShown", "maxGpuTop").forEach { assertTrue(it, inBackup.has(it)); inBackup.remove(it) }
+        val now = VoimaPower.of(ctx)
+        now.replaceSettings(power)
+
+        load(root.toString())
+        assertEquals(power.modesShown, now.store.value.modesShown)
+        assertEquals(power.maxGpuTop, now.store.value.maxGpuTop)
+        assertEquals("the rest is the backup's", PowerSettings().priority, now.store.value.priority)
+    }
+
+    /** 1.5.4 wrote no limit also while AYN's own 80 % box was ticked. */
+    @Test fun noChargeLimitInABackupFrom154LeavesThePresentOne() {
+        val limiter = ChargeLimiter.get(ctx)
+        val root = JSONObject(AppConfigBackup.exportJson(ctx))
+        val inBackup = root.getJSONObject("power").put("chargeLimit", 0)
+        limiter.setCap(ChargeCap.P80)
+        load(root.toString())
+        assertEquals("from this version", ChargeCap.OFF, limiter.cap.value)
+
+        limiter.setCap(ChargeCap.P80)
+        inBackup.remove("modesShown")
+        load(root.toString())
+        assertEquals(ChargeCap.P80, limiter.cap.value)
+
+        inBackup.put("chargeLimit", 70)
+        load(root.toString())
+        assertEquals(ChargeCap.P70, limiter.cap.value)
+    }
+
+    @Test fun aKeyboardPositionFromANewerVersionLeavesThePresentOne() {
+        val root = JSONObject(AppConfigBackup.exportJson(ctx))
+        root.getJSONObject("panel").put("keyboardPlace", "from_a_newer_version")
+        runtime.prefs.putString(PanelPrefs.KEY_KEYBOARD_PLACE, "full")
+        load(root.toString())
+        assertEquals("full", runtime.prefs.getString(PanelPrefs.KEY_KEYBOARD_PLACE))
+    }
+
+    @Test fun aKeyboardThemeOrAccentFromANewerVersionLeavesThePresentOne() {
+        val before = runtime.keyboardColours
+        val mine = KeyboardColours(PanelThemeId.PAPER, 0xFFEC407A.toInt())
+        runtime.keyboardColours = mine
+        val root = JSONObject(AppConfigBackup.exportJson(ctx))
+        root.getJSONObject("panel").put("keyboardTheme", 9_000).put("keyboardAccent", 2)
+        load(root.toString())
+        assertEquals(mine, runtime.keyboardColours)
+        runtime.keyboardColours = before
+    }
+
+    /** Some Thors have 1 stored or in a backup: a rainbow, which the keyboard had for a while. */
+    @Test fun aRainbowKeyboardIsTheThemesOwnWhetherStoredOrLoaded() {
+        val before = runtime.keyboardColours
+        val plain = KeyboardColours(PanelThemeId.PAPER, KeyboardColours.THEMES_OWN)
+        runtime.keyboardColours = KeyboardColours(PanelThemeId.PAPER, 1)
+        assertEquals("stored", plain, runtime.keyboardColours)
+
+        val root = JSONObject(AppConfigBackup.exportJson(ctx))
+        root.getJSONObject("panel").put("keyboardAccent", 1)
+        runtime.keyboardColours = KeyboardColours(PanelThemeId.PAPER, 0xFFEC407A.toInt())
+        load(root.toString())
+        assertEquals("loaded", plain, runtime.keyboardColours)
+        runtime.keyboardColours = before
     }
 
     private var wallpaper: Long

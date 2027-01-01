@@ -64,10 +64,11 @@ data class DisplayBlankingState(
      * During temporary [displaysOff] mode, both displays MUST keep touch enabled (`"0,0"`) so
      * either screen's black cover overlay can receive tap-to-wake (the cover consumes all touches
      * to block accidental taps on underlying apps). Outside [displaysOff], single-screen modes
-     * disable touch on the blanked display and Dual mode respects [touchLock].
+     * disable touch on the blanked display and Dual mode respects [touchLock]. A bottom screen that went off
+     * because it was [bottomUnused] still feels a touch, unless the touch lock is on.
      */
-    fun expectedTouchProperty(touchLock: Boolean = false): String = when {
-        displaysOff -> ThorSystemControls.TOUCH_ENABLE_BOTH
+    fun expectedTouchProperty(touchLock: Boolean = false, bottomUnused: Boolean = false): String = when {
+        displaysOff || bottomUnused -> ThorSystemControls.TOUCH_ENABLE_BOTH
         displayMode == ThorSystemControls.DISPLAY_MODE_TOP_ONLY -> ThorSystemControls.TOUCH_DISABLE_BOTTOM
         displayMode == ThorSystemControls.DISPLAY_MODE_BOTTOM_ONLY -> ThorSystemControls.TOUCH_DISABLE_TOP
         touchLock -> ThorSystemControls.TOUCH_DISABLE_BOTTOM
@@ -102,6 +103,9 @@ class ScreenBlankingHost(
     private val ipcExecutor: Executor = defaultIpcExecutor(),
     private val onDisplaysOffChanged: ((Boolean) -> Unit)? = null,
     private val isTouchLocked: () -> Boolean = { false },
+    private val isBottomUnused: () -> Boolean = { false },
+    /** A tap on the cover of one screen that is off. Only a screen that still feels touches gets one. */
+    private val onCoverTapped: () -> Unit = {},
     private val onWokenByKey: () -> Unit = {},
     private val nowElapsedMs: () -> Long = SystemClock::elapsedRealtime,
 ) {
@@ -220,7 +224,7 @@ class ScreenBlankingHost(
         state = next
         if (prevOff != next.displaysOff) {
             PanelEvents.record("Displays", if (next.displaysOff) "off" else "on")
-            val touchProp = next.expectedTouchProperty(touchLock = isTouchLocked())
+            val touchProp = next.expectedTouchProperty(touchLock = isTouchLocked(), bottomUnused = isBottomUnused())
             val wakeOnKey = next.displaysOff
             ipcExecutor.execute {
                 bridge.setSystemProperty(ThorSystemControls.PROP_TEMP_DISABLED_TOUCH, touchProp)
@@ -274,7 +278,10 @@ class ScreenBlankingHost(
             buildBottomBlankingLayoutParams(w, h, TYPE_BOOT_PROGRESS)
         }
 
-        val view = createBlankingView(displayContext, w, h).apply {
+        // Only a window context always has its own screen's bounds, and the top cover takes its size from those. Android makes none
+        // for the privileged type.
+        val windowContext = displayContext.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        val view = createBlankingView(windowContext, w, h).apply {
             alpha = 0f
         }
 
@@ -376,8 +383,8 @@ class ScreenBlankingHost(
             isFocusable = false
             isFocusableInTouchMode = false
             setOnTouchListener { _, event ->
-                if (event.actionMasked == MotionEvent.ACTION_UP && state.shouldWakeOnInput(nowElapsedMs())) {
-                    setDisplaysOff(false)
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    if (!state.displaysOff) onCoverTapped() else if (state.shouldWakeOnInput(nowElapsedMs())) setDisplaysOff(false)
                 }
                 true
             }

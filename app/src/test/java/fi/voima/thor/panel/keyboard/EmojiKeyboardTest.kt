@@ -32,8 +32,9 @@ class EmojiKeyboardTest {
 
     @Test fun emojiKeyAppearsOnlyInTextFields() {
         for (kind in FieldKind.entries) {
-            val hasKey = KeyboardLayouts.type(TypePage.LETTERS, kind, suggest = true).keys.any { it.act == KeyAct.Page(TypePage.EMOJI) }
-            assertEquals("kind=$kind", kind == FieldKind.TEXT, hasKey)
+            val emoji = KeyAct.Page(TypePage.EMOJI)
+            assertEquals("kind=$kind", kind == FieldKind.TEXT, KeyboardLayouts.type(TypePage.LETTERS, kind, suggest = true).bar.any { it.act == emoji })
+            assertEquals("low, kind=$kind", kind == FieldKind.TEXT, KeyboardLayouts.low(TypePage.LETTERS, kind, suggest = true).keys.any { it.act == emoji })
         }
     }
 
@@ -136,6 +137,16 @@ class EmojiKeyboardTest {
         repeat(40) { i -> recents.record("e$i") }
         assertEquals(EmojiRecents.LIMIT, recents.list().size)
         assertEquals("e39", recents.list().first())
+    }
+
+    /** The low keys stay with the input method while the full keyboard is used. */
+    @Test fun theLastUsedEmojisOfBothKeyboardsAreKept() {
+        val low = EmojiRecents(app)
+        val full = EmojiRecents(app)
+        low.record("😀")
+        full.record("🦭")
+        low.record("👍")
+        assertEquals(listOf("👍", "🦭", "😀"), full.list())
     }
 
     @Test fun emojiCatalogLoadsLazilyOnlyWhenEmojiPageOpensAndSupportsTapHoldAndScroll() {

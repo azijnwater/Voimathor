@@ -1,4 +1,5 @@
-// The bottom screen's keyboard and touchpad: a virtual keyboard and mouse that exist only while it is open.
+// The bottom screen's keyboard and touchpad: a virtual keyboard and mouse that exist only while it is open, and a virtual
+// touchscreen while its touchpad is in touch mode.
 // Part of voima_panel_daemon.cpp, which includes it inside its anonymous namespace after its helpers.
 //
 // The connection that sent OPEN_KEYBOARD stays open and carries 5-byte records: a type, then two signed 16-bit values.
@@ -12,7 +13,13 @@ constexpr uint8_t kRecordButton = 3;     // 0 left, 1 right, 2 middle; 1 down or
 constexpr uint8_t kRecordWheel = 4;      // 0 vertical or 1 horizontal, steps.
 constexpr uint8_t kRecordReleaseAll = 5;
 constexpr uint8_t kRecordClosed = 6;
+constexpr uint8_t kRecordTouch = 7;        // The finger is at x, y, each 0 to kTouchMax over the upright screen.
+constexpr uint8_t kRecordTouchUp = 8;
+constexpr uint8_t kRecordTouchScreen = 10;  // 1 makes the touchscreen, 0 removes it. 9 was one with another name: see DaemonProtocol.kt.
 constexpr size_t kRecordSize = 5;
+
+// Not the size of either real touchscreen: the app finds the top one by its size.
+constexpr int kTouchMax = 32767;
 
 // A keyboard that has Linux's Q key makes Android report a full hardware keyboard, and that change restarts apps. The
 // Q key therefore sends this unused code, which the key map below turns back into Q.
@@ -24,6 +31,7 @@ constexpr const char* kKeyMapFile = "/data/system/devices/keychars/Vendor_1209_P
 constexpr uint16_t kVendor = 0x1209;
 constexpr uint16_t kKeyboardProduct = 0x5601;
 constexpr uint16_t kMouseProduct = 0x5602;
+constexpr uint16_t kTouchProduct = 0x5603;
 
 bool isKeyboardKey(int code) {
     if (code == KEY_Q) return false;
@@ -80,11 +88,16 @@ bool emitInput(int fd, uint16_t type, uint16_t code, int32_t value) {
     return write(fd, &e, sizeof(e)) == static_cast<ssize_t>(sizeof(e));
 }
 
-// The keys and buttons that are down, so that every one of them can be let go.
+enum class VirtualDevice { Keyboard, Mouse, Touchscreen };
+int createVirtualDevice(VirtualDevice kind);
+void destroyVirtualDevice(int& fd);
+
+// The keys, buttons and finger that are down, so that every one of them can be let go.
 class VirtualInput {
 public:
     int keyboard = -1;
     int mouse = -1;
+    int touch = -1;
 
     void apply(const InputRecord& r) {
         switch (r.type) {
@@ -108,6 +121,20 @@ public:
             case kRecordReleaseAll:
                 releaseAll();
                 break;
+            case kRecordTouch:
+                touchAt(r.a, r.b);
+                break;
+            case kRecordTouchUp:
+                liftFinger();
+                break;
+            case kRecordTouchScreen:
+                if (r.a != 0) {
+                    if (touch < 0) touch = createVirtualDevice(VirtualDevice::Touchscreen);
+                } else {
+                    liftFinger();
+                    destroyVirtualDevice(touch);
+                }
+                break;
             default:
                 break;
         }
@@ -116,13 +143,33 @@ public:
     void releaseAll() {
         releaseSet(keyboard, keysDown_);
         releaseSet(mouse, buttonsDown_);
+        liftFinger();
     }
 
-    size_t downCount() const { return keysDown_.size() + buttonsDown_.size(); }
+    size_t downCount() const { return keysDown_.size() + buttonsDown_.size() + (fingerDown_ ? 1 : 0); }
 
 private:
     std::vector<uint16_t> keysDown_;
     std::vector<uint16_t> buttonsDown_;
+    bool fingerDown_ = false;
+
+    void touchAt(int16_t x, int16_t y) {
+        if (touch < 0 || x < 0 || y < 0) return;
+        if (!fingerDown_) emitInput(touch, EV_ABS, ABS_MT_TRACKING_ID, 1);
+        emitInput(touch, EV_ABS, ABS_MT_POSITION_X, x);
+        emitInput(touch, EV_ABS, ABS_MT_POSITION_Y, y);
+        if (!fingerDown_) emitInput(touch, EV_KEY, BTN_TOUCH, 1);
+        emitInput(touch, EV_SYN, SYN_REPORT, 0);
+        fingerDown_ = true;
+    }
+
+    void liftFinger() {
+        if (!fingerDown_) return;
+        emitInput(touch, EV_ABS, ABS_MT_TRACKING_ID, -1);
+        emitInput(touch, EV_KEY, BTN_TOUCH, 0);
+        emitInput(touch, EV_SYN, SYN_REPORT, 0);
+        fingerDown_ = false;
+    }
 
     static void set(int fd, uint16_t code, bool down, std::vector<uint16_t>& held) {
         auto it = std::find(held.begin(), held.end(), code);
@@ -141,17 +188,70 @@ private:
     }
 };
 
-int createVirtualDevice(bool isMouse) {
+// The Thor's Android goes by the exact name of the touchscreen: only one called like the real top one covers the whole screen and is
+// turned along with it. With any other name it drops each touch past 1080 pixels to the right and never turns the rest. Ours is told
+// apart by its vendor, product and size.
+constexpr const char* kThorTouchName = "fts_ts";
+
+// By the long side of the top screen; the bottom one's is 1240. A touchscreen says one more or the last pixel. A virtual one is ours or
+// another app's, such as a key mapper's.
+bool isTopTouchscreen(const struct input_id& id, int maxX, int maxY) {
+    const int longSide = std::max(maxX, maxY);
+    return id.bustype != BUS_VIRTUAL && id.bustype != BUS_USB && id.bustype != BUS_BLUETOOTH && (longSide == 1919 || longSide == 1920);
+}
+
+// Other firmware can have another name for it, so it is asked for each time touch mode begins.
+std::string topTouchscreenName() {
+    std::string name;
+    DIR* dir = opendir("/dev/input");
+    if (!dir) return kThorTouchName;
+    while (name.empty()) {
+        const dirent* entry = readdir(dir);
+        if (!entry) break;
+        if (strncmp(entry->d_name, "event", 5) != 0) continue;
+        int fd = openat(dirfd(dir), entry->d_name, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        struct input_id id {};
+        struct input_absinfo x {}, y {};
+        char text[UINPUT_MAX_NAME_SIZE] = {};
+        if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &x) >= 0 && ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &y) >= 0 &&
+            ioctl(fd, EVIOCGID, &id) >= 0 && isTopTouchscreen(id, x.maximum, y.maximum) &&
+            ioctl(fd, EVIOCGNAME(sizeof(text) - 1), text) >= 0) name = text;
+        close(fd);
+    }
+    closedir(dir);
+    return name.empty() ? kThorTouchName : name;
+}
+
+// Android gives a touchscreen that isn't on USB or Bluetooth to display 0.
+void setUpTouchscreen(int fd) {
+    ioctl(fd, UI_SET_EVBIT, EV_ABS);
+    ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT);
+    ioctl(fd, UI_SET_KEYBIT, BTN_TOUCH);
+    // Android reads slots only from a touchscreen with more than one.
+    const std::pair<int, int> axes[] = {{ABS_MT_SLOT, 1}, {ABS_MT_TRACKING_ID, 65535}, {ABS_MT_POSITION_X, kTouchMax}, {ABS_MT_POSITION_Y, kTouchMax}};
+    for (const auto& [axis, max] : axes) {
+        struct uinput_abs_setup abs {};
+        abs.code = static_cast<uint16_t>(axis);
+        abs.absinfo.maximum = max;
+        ioctl(fd, UI_SET_ABSBIT, axis);
+        ioctl(fd, UI_ABS_SETUP, &abs);
+    }
+}
+
+int createVirtualDevice(VirtualDevice kind) {
     int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         LOGE("No uinput: %s", strerror(errno));
         return -1;
     }
     ioctl(fd, UI_SET_EVBIT, EV_KEY);
-    if (isMouse) {
+    if (kind == VirtualDevice::Mouse) {
         ioctl(fd, UI_SET_EVBIT, EV_REL);
         for (int rel : {REL_X, REL_Y, REL_WHEEL, REL_HWHEEL}) ioctl(fd, UI_SET_RELBIT, rel);
         for (int b = BTN_LEFT; b <= BTN_EXTRA; b++) ioctl(fd, UI_SET_KEYBIT, b);
+    } else if (kind == VirtualDevice::Touchscreen) {
+        setUpTouchscreen(fd);
     } else {
         for (int code = 0; code < KEY_CNT; code++) {
             if (isKeyboardKey(code)) ioctl(fd, UI_SET_KEYBIT, code);
@@ -160,9 +260,11 @@ int createVirtualDevice(bool isMouse) {
     struct uinput_setup setup {};
     setup.id.bustype = BUS_VIRTUAL;
     setup.id.vendor = kVendor;
-    setup.id.product = isMouse ? kMouseProduct : kKeyboardProduct;
+    setup.id.product = kind == VirtualDevice::Mouse ? kMouseProduct : kind == VirtualDevice::Touchscreen ? kTouchProduct : kKeyboardProduct;
     setup.id.version = 1;
-    strncpy(setup.name, isMouse ? "Voimathor Touchpad" : "Voimathor Keyboard", sizeof(setup.name) - 1);
+    const std::string name =
+        kind == VirtualDevice::Mouse ? "Voimathor Touchpad" : kind == VirtualDevice::Touchscreen ? topTouchscreenName() : "Voimathor Keyboard";
+    strncpy(setup.name, name.c_str(), sizeof(setup.name) - 1);
     if (ioctl(fd, UI_DEV_SETUP, &setup) != 0 || ioctl(fd, UI_DEV_CREATE) != 0) {
         LOGE("Could not create a virtual device: %s", strerror(errno));
         close(fd);
@@ -364,8 +466,8 @@ void runKeyboard(DaemonContext& ctx, int fd, uint32_t reqId, const std::vector<u
     }
     VirtualInput input;
     bool mapped = writeKeyMap();
-    input.keyboard = createVirtualDevice(false);
-    input.mouse = createVirtualDevice(true);
+    input.keyboard = createVirtualDevice(VirtualDevice::Keyboard);
+    input.mouse = createVirtualDevice(VirtualDevice::Mouse);
     bool ok = input.keyboard >= 0 && input.mouse >= 0;
     std::vector<uint8_t> reply;
     appendU8(reply, mapped ? 1 : 0);
@@ -373,6 +475,7 @@ void runKeyboard(DaemonContext& ctx, int fd, uint32_t reqId, const std::vector<u
     if (sendResponse(fd, reqId, ok ? kStatusOk : kStatusIoError, reply) && ok) closed = pumpRecords(fd, input);
     destroyVirtualDevice(input.keyboard);
     destroyVirtualDevice(input.mouse);
+    destroyVirtualDevice(input.touch);
     removeKeyMap();
     {
         std::lock_guard<std::mutex> lock(ctx.mu);

@@ -8,6 +8,7 @@ import android.os.ResultReceiver
 import android.os.SystemClock
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
@@ -109,6 +110,7 @@ class KeyboardIme : InputMethodService() {
         val meta = when (scan) {
             Scan.CTRL -> KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
             Scan.SHIFT -> KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+            Scan.ALT -> KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
             else -> 0
         }
         metaState = if (down) metaState or meta else metaState and meta.inv()
@@ -132,6 +134,7 @@ class KeyboardIme : InputMethodService() {
 
     /** Back closes a keyboard that opened by itself before it does anything in the app, as Android's own does. */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (KeyboardHost.current?.onController(event) == true) return true
         if (isInputViewShown) return super.onKeyDown(keyCode, event)
         if (keyCode == KeyEvent.KEYCODE_BACK && KeyboardHost.current?.takesBack == true) {
             event.startTracking()
@@ -141,6 +144,7 @@ class KeyboardIme : InputMethodService() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (KeyboardHost.current?.onController(event) == true) return true
         if (isInputViewShown) return super.onKeyUp(keyCode, event)
         if (keyCode == KeyEvent.KEYCODE_BACK && event.isTracking && !event.isCanceled && KeyboardHost.current?.takesBack == true) {
             requestHideSelf(0)
@@ -149,11 +153,32 @@ class KeyboardIme : InputMethodService() {
         return false
     }
 
+    /** The sticks, and the d-pad and triggers of controllers that have them as axes. */
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean =
+        KeyboardHost.current?.onController(event) == true || super.onGenericMotionEvent(event)
+
+    /** After another theme, font size or language Android makes the window's content again, and the keys were in the old one. */
+    override fun onInitializeInterface() {
+        putKeysAway()
+        keys = null
+    }
+
     override fun onCreateInputView(): View? = null
     override fun onEvaluateInputViewShown(): Boolean {
         super.onEvaluateInputViewShown()
         return showsKeys
     }
+
+    /** Keys over the whole screen leave the app under them as it is: pushed into no room at all, it could lose its field. */
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        if (keys?.coversApp != true) return
+        val height = window?.window?.decorView?.height ?: return
+        outInsets.contentTopInsets = height
+        outInsets.visibleTopInsets = height
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_FRAME
+    }
+
     override fun onEvaluateFullscreenMode(): Boolean = false
 
     /**
@@ -204,10 +229,18 @@ internal object KeyCodes {
         put(Scan.BACKSPACE, KeyEvent.KEYCODE_DEL)
         put(Scan.CTRL, KeyEvent.KEYCODE_CTRL_LEFT)
         put(Scan.SHIFT, KeyEvent.KEYCODE_SHIFT_LEFT)
+        put(Scan.ALT, KeyEvent.KEYCODE_ALT_LEFT)
         put(Scan.LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
         put(Scan.RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
         put(Scan.UP, KeyEvent.KEYCODE_DPAD_UP)
         put(Scan.DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
+        Scan.F.forEachIndexed { i, scan -> put(scan, KeyEvent.KEYCODE_F1 + i) }
+        put(Scan.LINE_START, KeyEvent.KEYCODE_MOVE_HOME)
+        put(Scan.LINE_END, KeyEvent.KEYCODE_MOVE_END)
+        put(Scan.PAGE_UP, KeyEvent.KEYCODE_PAGE_UP)
+        put(Scan.PAGE_DOWN, KeyEvent.KEYCODE_PAGE_DOWN)
+        put(Scan.INSERT, KeyEvent.KEYCODE_INSERT)
+        put(Scan.DELETE, KeyEvent.KEYCODE_FORWARD_DEL)
     }
 
     fun of(scan: Int): Int? = codes[scan]

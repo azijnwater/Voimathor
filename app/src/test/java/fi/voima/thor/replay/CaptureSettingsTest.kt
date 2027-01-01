@@ -3,6 +3,7 @@ package fi.voima.thor.replay
 import fi.voima.thor.core.ButtonPress
 import fi.voima.thor.core.ShortcutAction
 import fi.voima.thor.core.ShortcutPick
+import fi.voima.thor.core.ShortcutScreen
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.power.helper.HoldCombo
@@ -97,6 +98,23 @@ class CaptureShortcutsTest {
         val old = """[{"id":1,"action":"SETTINGS","buttons":[158],"holdMs":600,"twice":true},{"id":2,"action":"SAVE_CLIP","buttons":[158],"holdMs":600,"twice":false}]"""
         assertEquals(listOf(ButtonPress.TWICE, ButtonPress.HOLD), CaptureShortcuts.decode(old).map { it.press })
         assertEquals("an app is needed", emptyList<ControllerShortcut>(), CaptureShortcuts.decode("""[{"id":1,"action":"OPEN_APP","buttons":[158]}]"""))
+    }
+
+    /** Builds from before the choice take everything after OPEN_APP for the app. */
+    @Test fun theScreenIsStoredBesideTheAction() {
+        val list = listOf(
+            ControllerShortcut(1, ShortcutPick(ShortcutAction.OPEN_APP, "com.example.music", ShortcutScreen.BOTTOM), setOf(304), ButtonPress.CLICK),
+            ControllerShortcut(2, ShortcutPick(ShortcutAction.VOLUME_UP, screen = ShortcutScreen.TOP), setOf(305), ButtonPress.CLICK),
+            ControllerShortcut(3, ShortcutPick(ShortcutAction.DIMMER), setOf(307), ButtonPress.CLICK),
+        )
+        val json = CaptureShortcuts.encode(list)
+        assertEquals(list, CaptureShortcuts.decode(json))
+        val stored = org.json.JSONArray(json)
+        assertEquals(listOf("OPEN_APP com.example.music", "VOLUME_UP", "DIMMER"), List(3) { stored.getJSONObject(it).getString("action") })
+        assertEquals(
+            "only where it can be picked", ShortcutPick(ShortcutAction.SCREENSHOT),
+            CaptureShortcuts.decode("""[{"id":1,"action":"SCREENSHOT","screen":"TOP","buttons":[158]}]""").single().action,
+        )
     }
 
     @Test fun homeTwiceMayBeSlowerWhereTheThorAsksForTwo() {

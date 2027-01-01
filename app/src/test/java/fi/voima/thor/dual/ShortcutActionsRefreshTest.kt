@@ -11,6 +11,7 @@ import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.core.ShortcutAction
 import fi.voima.thor.core.ShortcutPick
+import fi.voima.thor.core.ShortcutScreen
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.root.RootTransport
@@ -453,6 +454,10 @@ class ShortcutActionsRefreshTest {
         assertEquals(70, controls.state.value.topBrightness)
         assertFalse(controls.state.value.isDualBrightnessActive)
         assertEquals(listOf(Thor.TOP_DISPLAY), backend.brightnessReads)
+
+        // A shortcut for the bottom screen steps from its real level.
+        ShortcutActions.refreshControlFor(controls, ShortcutAction.BRIGHTER, ShortcutScreen.BOTTOM)
+        assertEquals(70 to 20, controls.state.value.run { topBrightness to bottomBrightness })
 
         // 2. External switch to bottom-only mode: reads only bottom display.
         platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE] =

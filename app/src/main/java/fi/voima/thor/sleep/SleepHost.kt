@@ -17,6 +17,7 @@ import android.view.Display
 import androidx.core.content.ContextCompat
 import fi.voima.thor.R
 import fi.voima.thor.core.Conflict
+import fi.voima.thor.core.Feature
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.VendorFirmware
 import fi.voima.thor.core.str
@@ -83,6 +84,18 @@ class SleepHost(private val app: Context) {
     @Volatile private var activeCharged = false
     @Volatile private var activeFalseWakes = 0
 
+    private val keptAwakeBy = LinkedHashSet<KeptAwakeBy>()
+    private var awakeCheckFromElapsedMs = 0L
+    private var awakeCheckFromUptimeMs = 0L
+    private val awakeCheck = Runnable { checkAwake() }
+    private var resumedHolders = emptyList<String>()
+    private val playedInThisSleep = mutableSetOf<Int>()
+    private val pauseHoldersAgain = Runnable {
+        rememberSound(controls.heldLocks())
+        runner.pauseAgain(resumedHolders)
+        resumedHolders = emptyList()
+    }
+
     private var delayRunnable: Runnable? = null
     private var wakeRetryRunnable: Runnable? = null
     private var wakeRetryAttempts = 0
@@ -103,6 +116,8 @@ class SleepHost(private val app: Context) {
                 }
             }
         },
+        limitHoldsSeparation = { ChargeLimiter.get(app).holdsDirectPower },
+        onUsedDocked = { cycleHandler.post { if (record.active) handleScreenOn() } },
     )
 
     internal val lidMonitor = LidEventMonitor(
@@ -113,6 +128,7 @@ class SleepHost(private val app: Context) {
             lidHandler.post {
                 fi.voima.thor.core.DuoDiagnostics.recordLidEvent(if (closed) "closed" else "open", Thor.profile.lidSwitch)
                 lidGuard.lidChanged(closed)
+                if (closed) lidHandler.postDelayed(lidGuard::checkStillOn, LID_RECHECK_MS)
             }
         },
     )
@@ -130,7 +146,9 @@ class SleepHost(private val app: Context) {
                 Intent.ACTION_SCREEN_ON -> {
                     lidHandler.post {
                         val falseWake = lidGuard.onScreenOn()
-                        if (!falseWake) {
+                        if (falseWake) {
+                            lidHandler.postDelayed(lidGuard::checkStillOn, LID_RECHECK_MS)
+                        } else {
                             cycleHandler.post { handleScreenOn() }
                         }
                     }
@@ -162,6 +180,8 @@ class SleepHost(private val app: Context) {
     }
 
     fun start() {
+        // A backup can turn sleep on where it doesn't run.
+        if (!Thor.has(Feature.SLEEP)) return
         if (Conflict.SLEEP.installed(app)) {
             stopAndHandback()
             return
@@ -240,6 +260,7 @@ class SleepHost(private val app: Context) {
         val done = CountDownLatch(1)
         cycleHandler.post {
             try {
+                cancelAwakeCheck()
                 if (record.active || record.changes.isNotEmpty()) {
                     runner.restoreRecorded(isRecovery = true)
                 }
@@ -261,7 +282,8 @@ class SleepHost(private val app: Context) {
 
     fun forgetPendingRestore() {
         cancelWakeRetries()
-        record.clearAll()
+        // The lid still owes this one, and the page doesn't name it.
+        (record.changes.keys - Item.CHARGING_SEPARATION).forEach(record::remove)
     }
 
     fun forgetWirelessDebugging() {
@@ -324,14 +346,13 @@ class SleepHost(private val app: Context) {
     private fun handleBatteryUpdate(percent: Int?, plugged: Boolean) {
         val s = _settings.value
         if (!s.enabled || Conflict.SLEEP.installed(app)) return
-        if (conditionHeldBack && !isInteractive()) {
-            tryEnterSleep()
-            return
-        }
+        // First, as a rule can hold sleep back again after a wake with the lid closed, while this sleep goes on.
         if (record.active && s.powerOffAt > 0 && !plugged && percent != null && percent <= s.powerOffAt) {
             journal.add(LogKind.SLEEP, "Battery at $percent%, turning off")
             finishActiveSession(WokenBy(WakeCause.TURNED_OFF))
             controls.shutdown()
+        } else if (conditionHeldBack && !isInteractive()) {
+            tryEnterSleep()
         }
     }
 
@@ -344,28 +365,87 @@ class SleepHost(private val app: Context) {
             val snap = BatteryReader.read(app)
             val skipReason = runner.checkConditions(s, snap)
             if (skipReason != null) {
+                // Every battery reading asks again. Activity keeps only 40 groups.
+                if (!conditionHeldBack) journal.addAll(LogKind.SLEEP, listOf("Sleep skipped", skipReason))
                 conditionHeldBack = true
-                journal.addAll(LogKind.SLEEP, listOf("Sleep skipped", skipReason))
                 return
             }
             conditionHeldBack = false
 
-            activeStartWallMs = clock.wallMs()
-            activeStartElapsedMs = clock.elapsedMs()
-            activeStartUptimeMs = clock.uptimeMs()
-            activeStartBattery = snap
-            activeCharged = snap.plugged
-            activeFalseWakes = 0
+            // After a wake with the lid closed the same sleep goes on.
+            if (!record.active || activeStartBattery == null) {
+                activeStartWallMs = clock.wallMs()
+                activeStartElapsedMs = clock.elapsedMs()
+                activeStartUptimeMs = clock.uptimeMs()
+                activeStartBattery = snap
+                activeCharged = snap.plugged
+                activeFalseWakes = 0
+                keptAwakeBy.clear()
+                playedInThisSleep.clear()
+                // Paused before Voimathor restarted, so nobody knows any more which of them played.
+                playedInThisSleep += runner.pausedUids()
+            }
 
+            // Android can let go of a sound soon after its app is paused.
+            if (s.pauseGame || s.pausedApps.isNotEmpty()) rememberSound(controls.heldLocks())
             val steps = runner.enterSleep(s)
             if (steps.isNotEmpty()) journal.addAll(LogKind.SLEEP, steps)
             runCatching { VoimaSleep.onSleepStarted?.invoke(app) }
+            if (runner.pausedUids().isNotEmpty()) letHoldersFinish(controls.heldLocks())
+            scheduleAwakeCheck(FIRST_AWAKE_CHECK_MS)
         } finally {
             releaseWakeLock()
         }
     }
 
+    /** Waits in time that stands still while the Thor sleeps, so a Thor that sleeps well is never woken for it. */
+    private fun scheduleAwakeCheck(delayMs: Long) {
+        cycleHandler.removeCallbacks(awakeCheck)
+        awakeCheckFromElapsedMs = clock.elapsedMs()
+        awakeCheckFromUptimeMs = clock.uptimeMs()
+        cycleHandler.postDelayed(awakeCheck, delayMs)
+    }
+
+    private fun cancelAwakeCheck() {
+        cycleHandler.removeCallbacks(awakeCheck)
+        cycleHandler.removeCallbacks(pauseHoldersAgain)
+        resumedHolders = emptyList()
+    }
+
+    private fun checkAwake() {
+        if (!record.active || isInteractive()) return
+        val awakeMs = clock.uptimeMs() - awakeCheckFromUptimeMs
+        val mostlyAwake = awakeMs * 2 >= clock.elapsedMs() - awakeCheckFromElapsedMs
+        // On the charger the Thor may stay awake all it likes.
+        if (mostlyAwake && !BatteryReader.read(app).plugged) {
+            val locks = controls.heldLocks()
+            val paused = runner.pausedUids()
+            val holders = locks.map { KeptAwakeBy.lock(app, it, it.uid in paused) }
+                .ifEmpty { controls.activeKernelSources().map(KeptAwakeBy::kernel) }
+            for (h in holders.take(MAX_HOLDERS)) if (keptAwakeBy.add(h)) journal.add(LogKind.SLEEP, "Kept awake by ${h.shown}")
+            letHoldersFinish(locks)
+            if (runner.keepDeepDoze()) journal.add(LogKind.SLEEP, "Deep Doze on")
+        }
+        scheduleAwakeCheck(AWAKE_CHECK_MS)
+    }
+
+    /** Gives paused apps that hold a wake lock a moment to let go of it. One that doesn't gets another at the next check. */
+    private fun letHoldersFinish(locks: List<HeldLock>) {
+        rememberSound(locks)
+        // An app that played would play on, and be heard with the lid closed. That goes for its own wake lock too.
+        val resumed = runner.resumeHolders(locks.map { it.uid }.toSet() - playedInThisSleep)
+        if (resumed.isEmpty()) return
+        resumedHolders = (resumedHolders + resumed).distinct()
+        cycleHandler.removeCallbacks(pauseHoldersAgain)
+        cycleHandler.postDelayed(pauseHoldersAgain, HOLDERS_RUN_MS)
+    }
+
+    private fun rememberSound(locks: List<HeldLock>) {
+        locks.filter { it.sound }.mapTo(playedInThisSleep) { it.uid }
+    }
+
     private fun performWake(wokenByOverride: WokenBy?) {
+        cancelAwakeCheck()
         val wasActive = record.active
         val steps = runner.restoreRecorded(isRecovery = false)
         record.setActive(false)
@@ -402,7 +482,8 @@ class SleepHost(private val app: Context) {
                 if (!isInteractive()) return
                 if (!runner.hasPendingAsyncRetries()) return
                 wakeRetryAttempts++
-                val steps = runner.retryPendingAsync()
+                // Waking said already that it waits.
+                val steps = runner.restoreRecorded(isRecovery = true) - "Wireless debugging waits for Wi-Fi"
                 if (steps.isNotEmpty()) journal.addAll(LogKind.RECOVERY, steps)
                 if (runner.hasPendingAsyncRetries() && wakeRetryAttempts < MAX_WAKE_RETRIES) {
                     cycleHandler.postDelayed(this, WAKE_RETRY_INTERVAL_MS)
@@ -434,7 +515,7 @@ class SleepHost(private val app: Context) {
             wokenBy = wokenBy,
         )
         activeStartBattery = null
-        if (session != null) sessionStore.append(session)
+        if (session != null) sessionStore.append(session.copy(keptAwakeBy = keptAwakeBy.map { it.reported }.distinct()))
     }
 
     private fun scheduleDelay(delayMs: Long) {
@@ -540,10 +621,18 @@ class SleepHost(private val app: Context) {
                 if (nameOnlyPickedApps) "${s.pausedApps.size} selected" else s.pausedApps.sorted().joinToString(", ").ifEmpty { "none" },
             ).append('\n')
             append("Pending restore: ").append(record.changes.keys.joinToString(", ") { it.key }.ifEmpty { "none" }).append('\n')
-            st.battery.last?.let { last ->
-                append("Last sleep: ").append(last.durationMs / 60_000).append(" min, ")
-                    .append(last.startPercent).append("% -> ").append(last.endPercent).append('%')
-                    .append(", wokenBy=").append(last.wokenBy?.cause?.name ?: "unknown").append('\n')
+            append("Android's Doze when awake: ").append(when (controls.isDozeEnabled()) { true -> "on"; false -> "off"; null -> "unknown" })
+                .append(", first window ").append(controls.readDozeWindow().getOrNull()?.let { "$it ms" } ?: "as shipped").append('\n')
+            append("Frosty: ").append(if (controls.isFrostyInstalled()) "installed" else "not installed").append('\n')
+            append("Suspends since the start, worked, failed, last failed device: ").append(controls.suspendStats() ?: "unknown").append('\n')
+            sessionStore.loadHistory().take(REPORTED_SLEEPS).forEachIndexed { i, sleep ->
+                append(if (i == 0) "Last sleep: " else "Before that: ").append(sleep.durationMs / 60_000).append(" min, ")
+                    .append(sleep.startPercent).append("% -> ").append(sleep.endPercent).append('%')
+                    .append(", deep sleep ").append(sleep.deepSleepMs?.let { "${it / 60_000} min" } ?: "unknown")
+                    .append(if (sleep.charged) ", charged" else "")
+                    .append(", wakes with the lid closed ").append(sleep.falseWakes)
+                    .append(", wokenBy=").append(sleep.wokenBy?.cause?.name ?: "unknown")
+                    .append(", kept awake by ").append(sleep.keptAwakeBy.joinToString(", ").ifEmpty { "nothing found" }).append('\n')
             }
             val recent = journal.recent(logLimit)
             if (recent.isNotEmpty()) {
@@ -616,6 +705,12 @@ class SleepHost(private val app: Context) {
     }
 
     companion object {
+        private const val LID_RECHECK_MS = 2_000L
+        private const val FIRST_AWAKE_CHECK_MS = 3 * 60_000L
+        private const val AWAKE_CHECK_MS = 15 * 60_000L
+        private const val HOLDERS_RUN_MS = 5_000L
+        private const val MAX_HOLDERS = 5
+        private const val REPORTED_SLEEPS = 5
         const val LID_PREFS_FILE = "voima_sleep_lid"
         private const val KEY_LID_CLOSED = "closed"
         private const val ALARM_REQUEST_CODE = 4201
@@ -632,6 +727,6 @@ class SleepHost(private val app: Context) {
         )
 
         private fun scrubPackageNames(step: String): String =
-            step.replace(Regex("""Game paused \([^)]+\)"""), "Game paused")
+            step.replace(Regex("""Game paused \([^)]+\)"""), "Game paused").replace(Regex("""Kept awake by .*"""), "Kept awake")
     }
 }

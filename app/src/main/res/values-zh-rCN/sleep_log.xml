@@ -26,6 +26,7 @@
         <item>已开启深度休眠</item>
         <item>已关闭深度休眠</item>
         <item>无法开启深度休眠</item>
+        <item>被%1$s阻止休眠</item>
         <item>前台没有游戏</item>
         <item>已暂停游戏（%1$s）</item>
         <item>已恢复游戏</item>
@@ -39,8 +40,8 @@
         <item>无线调试保持关闭</item>
         <item>盖子已合上</item>
         <item>盖子已打开</item>
-        <item>合盖时已暂停直通供电</item>
-        <item>直通供电已重新开启</item>
+        <item>合盖时已暂停充电分离</item>
+        <item>充电分离已重新开启</item>
         <item>睡眠指令发送时间：%1$s</item>
         <item>睡眠指令发送失败</item>
         <item>电量为 %1$s%，正在关机</item>
@@ -52,7 +53,7 @@
         <item>位置信息</item>
         <item>省电模式</item>
         <item>深度休眠</item>
-        <item>直通供电</item>
+        <item>充电分离</item>
         <item>游戏</item>
         <item>暂停的应用</item>
         <item>Tailscale</item>

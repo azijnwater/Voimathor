@@ -1,8 +1,11 @@
 package fi.voima.thor.recents
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Looper
 import android.view.KeyEvent
@@ -15,8 +18,10 @@ import fi.voima.thor.panel.controls.FocusLockHold
 import fi.voima.thor.panel.controls.FocusLockOutcome
 import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.overlay.PoisonedConfiguration
+import fi.voima.thor.panel.overlay.boundsOf
 import fi.voima.thor.panel.overlay.realSize
 import fi.voima.thor.panel.overlay.setTopPanel
+import fi.voima.thor.panel.overlay.windowTitled
 import fi.voima.thor.panel.root.Finger
 import fi.voima.thor.panel.root.OpenTask
 import fi.voima.thor.panel.root.Overview
@@ -58,7 +63,11 @@ class RecentAppsTest {
         override fun list(): List<OpenTask>? { if (hangs) never.await(); onList(); return tasks }
         @Volatile var picture: Bitmap? = null
         @Volatile var slowMs = 0L
-        override fun picture(id: Int) = RootPicture(picture, if (picture == null) RecentTasks.PICTURE_NONE else RecentTasks.PICTURE_NEW)
+        @Volatile var pictureOf = 0
+        override fun picture(id: Int): RootPicture {
+            pictureOf = id
+            return RootPicture(picture, if (picture == null) RecentTasks.PICTURE_NONE else RecentTasks.PICTURE_NEW)
+        }
         @Volatile var overview: Overview? = Overview(true, 1, Finger.Up)
         override fun androidsShows(): Boolean = overview?.showing == true
         @Volatile var dismisses = 0
@@ -82,9 +91,15 @@ class RecentAppsTest {
         val watched = CopyOnWriteArrayList<Int>()
         @Volatile var heard: android.os.IBinder? = null
         override val helper: Any? get() = helpers
-        override fun setGestureMonitor(enabled: Boolean, callback: android.os.IBinder?): Boolean {
+        /** How long the helper takes to start or stop watching. */
+        @Volatile var watchTakesMs = 0L
+        @Volatile var watchesNow = false
+        /** One request after the other, as in the helper. */
+        @Synchronized override fun setGestureMonitor(enabled: Boolean, callback: android.os.IBinder?): Boolean {
+            if (watchTakesMs > 0) Thread.sleep(watchTakesMs)
+            if (enabled && refusals > 0) { refusals--; return false }
+            watchesNow = enabled
             if (!enabled) return true
-            if (refusals > 0) { refusals--; return false }
             watched += helpers
             heard = callback
             return true
@@ -95,8 +110,15 @@ class RecentAppsTest {
             if (hangs) never.await()
             if (slowMs > 0) Thread.sleep(slowMs)
             asked += "$op $id $display"
-            return if (dead) null else RootAnswer(result, inFront)
+            return if (dead) null else RootAnswer(result, inFront, emptied = if (op == RecentTasks.CLOSE && id == lastOne) emptied else -1)
         }
+        /** The screen that closing [lastOne] leaves bare. */
+        @Volatile var emptied = -1
+        @Volatile var lastOne = 1
+        @Volatile var bare: Boolean? = true
+        val looks = CopyOnWriteArrayList<Int>()
+        @Volatile var afterLook: () -> Unit = {}
+        override fun bare(display: Int): Boolean? { looks += display; return bare.also { afterLook() } }
     }
 
     private class FakeFocusLock : RecentsFocusLock {
@@ -105,7 +127,13 @@ class RecentAppsTest {
         val holds = mutableListOf<FocusLockHold>()
         val releases = mutableListOf<FocusLockOutcome>()
 
+        /** The write to the setting hangs until this opens. */
+        @Volatile var gate: CountDownLatch? = null
+        @Volatile var asking = false
+
         override fun acquire(): FocusLockHold {
+            asking = true
+            gate?.await(5, TimeUnit.SECONDS)
             val before = current
             val overridden = before.mode == ThorSystemControls.FOCUS_LOCK_BOTTOM
             val during = if (overridden) FocusLock(ThorSystemControls.FOCUS_LOCK_TOP, 1) else before
@@ -134,7 +162,7 @@ class RecentAppsTest {
     private var swapResult = 1
     private val recents = RecentApps(
         app, root, onBottomApp = { panelClosed++ }, say = { said += it }, bottomScreenOn = { bottomOn },
-        buttonsStayBelow = { lockedBelow }, focusLock = focusLock, swapStayApps = { stayOnSwap },
+        buttonsStayBelow = { lockedBelow }, homeApp = { picked[it] }, focusLock = focusLock, swapStayApps = { stayOnSwap },
         swapScreens = {
             swapCalls++
             if (swapResult == 1) {
@@ -148,11 +176,14 @@ class RecentAppsTest {
             }
             swapResult
         },
+        onClosed = { closed += it },
         buttons = { FaceButtons() },
     )
+    private val closed = CopyOnWriteArrayList<String>()
     private val said = mutableListOf<String>()
     private var bottomOn = true
     private var lockedBelow = false
+    private val picked = mutableMapOf<Int, String>()
 
     @Before fun allow() = ShadowSettings.setCanDrawOverlays(true)
 
@@ -162,11 +193,7 @@ class RecentAppsTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    private fun window(): View? {
-        val global = Class.forName("android.view.WindowManagerGlobal")
-        val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(global.getMethod("getInstance").invoke(null)) as List<*>
-        return views.map { it as View }.firstOrNull { (it.layoutParams as WindowManager.LayoutParams).title == "Voimathor recent apps" }
-    }
+    private fun window(): View? = windowTitled("Voimathor recent apps")
 
     /** Lets the main thread and the threads behind it work until [done]. */
     private fun until(what: String, done: () -> Boolean) {
@@ -230,6 +257,159 @@ class RecentAppsTest {
         shadowOf(Looper.getMainLooper()).idleFor(700, TimeUnit.MILLISECONDS)
         recents.dismiss()
         until("both are closed") { asked.containsAll(listOf("${RecentTasks.CLOSE} 1 -1", "${RecentTasks.CLOSE} 2 -1")) }
+    }
+
+    @Test fun onlyWhatRootClosedCountsAsClosed() {
+        fun closeAll(answer: Int) {
+            root.result = answer
+            open()
+            window()!!.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BUTTON_Y))
+            shadowOf(Looper.getMainLooper()).idleFor(700, TimeUnit.MILLISECONDS)
+            recents.dismiss()
+            until("both are asked for") { asked.count { it.startsWith("${RecentTasks.CLOSE} ") } == 2 }
+            pause(200)
+        }
+        closeAll(RecentTasks.FAILED)
+        assertEquals("refused", emptyList<String>(), closed)
+        closeAll(RecentTasks.DONE)
+        assertEquals(setOf("game", "music"), closed.toSet())
+    }
+
+    private val phone get() = shadowOf(app as android.app.Application)
+
+    /** The screens home was opened on, in order. */
+    private fun homes(): List<Int> = generateSequence { phone.nextStartedActivityForResult }
+        .filter { it.intent.hasCategory(Intent.CATEGORY_HOME) || it.intent.hasCategory(Intent.CATEGORY_SECONDARY_HOME) }
+        .map { screenOf(it.options) }.toList()
+
+    /** What `ActivityOptions.setLaunchDisplayId` wrote; reading it back is hidden. */
+    private fun screenOf(options: android.os.Bundle?): Int = options!!.getInt("android.activity.launchDisplayId", -1)
+
+    @Test fun homeOpensOnAScreenThatACloseLeftBare() {
+        root.emptied = Thor.TOP_DISPLAY
+        open()
+        press(KeyEvent.KEYCODE_BUTTON_Y)
+        until("Android's recents is put away") { root.dismisses == 1 }
+        pause(600)
+        assertEquals("one look, on that screen only", listOf(Thor.TOP_DISPLAY), root.looks)
+        assertEquals(listOf(Thor.TOP_DISPLAY), homes())
+    }
+
+    /** Without the row, whose animation runs the clock ahead. */
+    @Test fun aBareScreenIsLookedAtOnceItHasSettled() {
+        recents.homeIfBare(Thor.TOP_DISPLAY)
+        shadowOf(Looper.getMainLooper()).idleFor(240, TimeUnit.MILLISECONDS)
+        Thread.sleep(100)
+        assertEquals("Android may still bring something", emptyList<Int>(), root.looks)
+        until("the look") { root.looks.size == 1 }
+        until("home") { homes() == listOf(Thor.TOP_DISPLAY) }
+    }
+
+    @Test fun closeAllThatLeavesItBareOpensHomeOnce() {
+        root.emptied = Thor.TOP_DISPLAY
+        root.lastOne = 2
+        open()
+        window()!!.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BUTTON_Y))
+        shadowOf(Looper.getMainLooper()).idleFor(700, TimeUnit.MILLISECONDS)
+        until("Android's recents is put away") { root.dismisses == 1 }
+        pause(600)
+        assertEquals(listOf(Thor.TOP_DISPLAY), root.looks)
+        assertEquals(listOf(Thor.TOP_DISPLAY), homes())
+    }
+
+    /** The home app that is on the bottom screen too opens on the top one, and stays where it is below. */
+    @Test fun theHomeAppPickedForBothScreensOpensOnTheBareOne() {
+        val name = ComponentName("launcher", "launcher.Home")
+        shadowOf(app.packageManager).run {
+            installPackage(android.content.pm.PackageInfo().apply {
+                packageName = "launcher"
+                applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = "launcher" }
+            })
+            addActivityIfNotPresent(name)
+            addIntentFilterForActivity(name, IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER); addCategory(Intent.CATEGORY_DEFAULT) })
+        }
+        picked[Thor.TOP_DISPLAY] = "launcher"
+        picked[Thor.BOTTOM_DISPLAY] = "launcher"
+        recents.homeIfBare(Thor.TOP_DISPLAY)
+        until("Android's recents is put away") { root.dismisses == 1 }
+        val start = phone.nextStartedActivityForResult
+        assertEquals("launcher", start.intent.component?.packageName ?: start.intent.`package`)
+        assertEquals(Thor.TOP_DISPLAY, screenOf(start.options))
+        assertEquals(emptyList<Int>(), homes())
+    }
+
+    @Test fun homeOnTheBottomScreenLeavesTheTopOneItsButtons() {
+        recents.homeIfBare(Thor.BOTTOM_DISPLAY)
+        until("the buttons go back") { asked.contains("${RecentTasks.FOCUS_TOP} -1 -1") }
+        assertEquals(listOf(Thor.BOTTOM_DISPLAY), homes())
+        assertEquals("the top screen's recents is not touched", 0, root.dismisses)
+        root.looks.clear()
+        bottomOn = false
+        recents.homeIfBare(Thor.BOTTOM_DISPLAY)
+        pause(600)
+        assertEquals("a screen that is off", emptyList<Int>(), homes())
+    }
+
+    /** Something came to the front meanwhile, or root can't tell. */
+    @Test fun homeStaysAwayFromAScreenThatIsNotBareAnyMore() {
+        for (now in listOf(false, null)) {
+            root.looks.clear()
+            root.bare = now
+            recents.homeIfBare(Thor.TOP_DISPLAY)
+            until("the look") { root.looks.isNotEmpty() }
+            pause(300)
+            assertEquals("$now", emptyList<Int>(), homes())
+            assertEquals("$now", 0, root.dismisses)
+        }
+    }
+
+    @Test fun aCloseThatLeavesSomethingInFrontIsNotLookedAt() {
+        open()
+        press(KeyEvent.KEYCODE_BUTTON_Y)
+        until("it is closed") { closed.isNotEmpty() }
+        pause(600)
+        assertEquals(emptyList<Int>(), root.looks)
+        assertEquals(emptyList<Int>(), homes())
+    }
+
+    /** It is not closed by root, so what was there before is asked first. */
+    @Test fun voimathorsOwnWindowCanLeaveTheScreenBareToo() {
+        fun closeOwn(bareBefore: Boolean?) {
+            root.tasks = listOf(OpenTask(7, app.packageName, Thor.TOP_DISPLAY, true, true))
+            root.bare = bareBefore
+            root.afterLook = { root.bare = true }
+            open()
+            root.looks.clear()
+            press(KeyEvent.KEYCODE_BUTTON_Y)
+            until("the buttons come back") { asked.contains("${RecentTasks.FOCUS_TOP} -1 -1") }
+            pause(700)
+        }
+        for (before in listOf(true, null)) {
+            closeOwn(bareBefore = before)
+            assertEquals("$before before", 0, root.dismisses)
+        }
+        closeOwn(bareBefore = false)
+        assertEquals(1, root.dismisses)
+        assertEquals(listOf(Thor.TOP_DISPLAY, Thor.TOP_DISPLAY), root.looks)
+    }
+
+    @Test fun aCloseWithoutAnAnswerDoesNotCount() {
+        open()
+        root.dead = true
+        press(KeyEvent.KEYCODE_BUTTON_Y)
+        until("it is asked for") { asked.contains("${RecentTasks.CLOSE} 1 -1") }
+        pause(200)
+        assertEquals(emptyList<String>(), closed)
+    }
+
+    @Test fun oneClosedCardCountsAndAMovedOneDoesNot() {
+        open()
+        press(KeyEvent.KEYCODE_BUTTON_Y)
+        until("it is closed") { closed.isNotEmpty() }
+        press(KeyEvent.KEYCODE_BUTTON_X)
+        until("the move") { asked.any { it.startsWith("${RecentTasks.MOVE} ") } }
+        pause(100)
+        assertEquals(listOf("game"), closed)
     }
 
     @Test fun withoutAnAnswerAndroidsOwnOpens() {
@@ -337,6 +517,46 @@ class RecentAppsTest {
         until("home") { phone.nextStartedActivity?.hasCategory(Intent.CATEGORY_HOME) == true }
         until("it is gone") { window() == null }
         assertTrue("$asked", asked.isEmpty())
+    }
+
+    private fun installLauncher() {
+        val launcher = ComponentName("launcher", "launcher.Home")
+        shadowOf(app.packageManager).run {
+            addActivityIfNotPresent(launcher)
+            addIntentFilterForActivity(launcher, IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_HOME) })
+        }
+    }
+
+    /** Root doesn't know the picks. "music" has no home screen, so it is an app like any other. */
+    @Test fun aLauncherPickedAsHomeIsNoAppInTheRow() {
+        installLauncher()
+        root.tasks = root.tasks!! + OpenTask(3, "launcher", Thor.TOP_DISPLAY, true, false)
+        fun closedByCloseAll(): Set<String> {
+            open()
+            window()!!.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BUTTON_Y))
+            shadowOf(Looper.getMainLooper()).idleFor(700, TimeUnit.MILLISECONDS)
+            recents.dismiss()
+            until("the last one is closed") { asked.contains("${RecentTasks.CLOSE} 2 -1") }
+            pause(500)
+            return asked.filter { it.startsWith("${RecentTasks.CLOSE} ") }.toSet()
+        }
+        fun close(vararg ids: Int) = ids.map { "${RecentTasks.CLOSE} $it -1" }.toSet()
+        assertEquals(close(1, 2, 3), closedByCloseAll())
+        picked[Thor.TOP_DISPLAY] = "launcher"
+        picked[Thor.BOTTOM_DISPLAY] = "music"
+        assertEquals(close(1, 2), closedByCloseAll())
+    }
+
+    /** For the stick lights' screen area. "game" has no home screen, so it stays an app like any other. */
+    @Test fun theLastTopPictureIsNotThatOfALauncherPickedAsHome() {
+        installLauncher()
+        root.tasks = listOf(OpenTask(3, "launcher", Thor.TOP_DISPLAY, true, true)) + root.tasks!!
+        recents.lastTopPicture()
+        assertEquals(3, root.pictureOf)
+        picked[Thor.TOP_DISPLAY] = "launcher"
+        picked[Thor.BOTTOM_DISPLAY] = "game"
+        recents.lastTopPicture()
+        assertEquals(1, root.pictureOf)
     }
 
     /** Root is never asked to: that can end the process, with the panel in it. */
@@ -500,6 +720,8 @@ class RecentAppsTest {
             val shown = window()!!.context
             assertEquals(Thor.TOP_DISPLAY, shown.display!!.displayId)
             assertEquals(1920 to 1080, shown.resources.configuration.run { screenWidthDp to screenHeightDp })
+            assertEquals("the bottom screen's bounds cut the window off", Rect(0, 0, 1920, 1080), boundsOf(window()!!))
+            assertTrue(RecentsLog.text(), RecentsLog.text().contains("mBounds=Rect(0, 0 - 1920, 1080)"))
 
             recents.dismiss(top = false)
             until("closed") { window() == null }
@@ -789,6 +1011,37 @@ class RecentAppsTest {
         assertEquals(listOf(1), root.watched.toList())
     }
 
+    /** Else the helper takes a swipe up over some home screens, and nothing opens. */
+    @Test fun switchedOffWhileTheHelperStillStartsToWatch() {
+        root.watchTakesMs = 300
+        gestures = true
+        androidsRecents.sync()
+        pause(60)
+        replaces = false
+        androidsRecents.sync()
+        until("it watched after all") { root.watched.isNotEmpty() }
+        until("it stops") { !root.watchesNow }
+    }
+
+    @Test fun switchedOffAndLookedAtAgainAtOnceTheHelperStops() {
+        watches()
+        pause(100)
+        replaces = false
+        repeat(3) { androidsRecents.sync() }
+        until("it stops") { !root.watchesNow }
+    }
+
+    /** Another look at the settings while it waits to ask a busy helper again: it goes on asking. */
+    @Test fun lookedAtAgainWhileItWaitsToAsk() {
+        root.refusals = 1
+        gestures = true
+        androidsRecents.sync()
+        until("refused once") { root.refusals == 0 }
+        pause(100)
+        androidsRecents.sync()
+        until("it watches") { root.watchesNow }
+    }
+
     @Test fun aPauseOnlyAndroidSawStillOpensOurs() {
         root.canHold = true
         watches()
@@ -1049,6 +1302,64 @@ class RecentAppsTest {
         press(KeyEvent.KEYCODE_BUTTON_B)
         until("closed") { window() == null }
         androids.stop()
+    }
+
+    /** The lock is still being written when it closes: the player's own comes back all the same. */
+    @Test fun closedWhileTheFocusLockIsBeingTaken() {
+        focusLock.current = FocusLock(ThorSystemControls.FOCUS_LOCK_BOTTOM, 1)
+        val gate = CountDownLatch(1)
+        focusLock.gate = gate
+        recents.toggle { androids++ }
+        until("it asks for the lock") { focusLock.asking }
+        recents.dismiss()
+        pause(100)
+        gate.countDown()
+        until("released") { focusLock.releases.isNotEmpty() }
+        assertEquals(FocusLock(ThorSystemControls.FOCUS_LOCK_BOTTOM, 1), focusLock.current)
+    }
+
+    /** The same with a button whose second press comes right after the first opened it, and then it opens once more. */
+    @Test fun aSecondPressWhileTheFocusLockIsBeingTaken() {
+        focusLock.current = FocusLock(ThorSystemControls.FOCUS_LOCK_BOTTOM, 1)
+        val gate = CountDownLatch(1)
+        focusLock.gate = gate
+        recents.buttonDown()
+        until("the window is ready") { window() != null }
+        recents.toggle(eager = true) { androids++ }
+        until("it asks for the lock") { focusLock.asking }
+        recents.cancelEager()
+        until("it is gone") { window() == null }
+        recents.toggle { androids++ }
+        pause(100)
+        gate.countDown()
+        until("the lock is taken again") { focusLock.holds.size == 2 }
+        assertEquals("the first one was given back before", 1, focusLock.releases.size)
+        assertEquals("the buttons are on the top screen", ThorSystemControls.FOCUS_LOCK_TOP, focusLock.current.mode)
+        recents.dismiss()
+        until("released") { focusLock.releases.size == 2 }
+        assertEquals(FocusLock(ThorSystemControls.FOCUS_LOCK_BOTTOM, 1), focusLock.current)
+    }
+
+    /** A press that opens nothing comes between the last one's end and the next one. */
+    @Test fun aCancelledPressDoesntHideALockStillToBeReleased() {
+        focusLock.current = FocusLock(ThorSystemControls.FOCUS_LOCK_BOTTOM, 1)
+        open()
+        until("the lock is taken") { focusLock.holds.size == 1 }
+        val opening = CountDownLatch(1)
+        root.opens = opening
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        until("it is gone") { window() == null }
+        assertEquals("the app still opens", 0, focusLock.releases.size)
+        recents.buttonDown()
+        recents.cancelPrewarm()
+        recents.toggle { androids++ }
+        pause(300)
+        assertEquals("it waits for the release", 1, focusLock.holds.size)
+        opening.countDown()
+        until("the lock is taken again") { focusLock.holds.size == 2 }
+        assertEquals("the first one was given back before", 1, focusLock.releases.size)
+        assertEquals("the buttons stay on the top screen", ThorSystemControls.FOCUS_LOCK_TOP, focusLock.current.mode)
     }
 
     private companion object {

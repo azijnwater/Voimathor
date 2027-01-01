@@ -64,6 +64,19 @@ class LightsStoreTest {
         assertEquals(ChargingRule.KEEP, store().value.look.whileCharging)
     }
 
+    @Test fun dynamicStaysAndABuildFromBeforeItReadsAuto() {
+        val s = store()
+        s.setEffect(Effect.SCREEN)
+        s.setScreenArea(ScreenArea.DYNAMIC)
+        val saved = s.saveAsPreset()!!
+        assertEquals(ScreenArea.DYNAMIC, store().value.look.screenArea)
+        assertEquals(ScreenArea.DYNAMIC, store().value.presets.first { it.id == saved.id }.look.screenArea)
+        assertFalse(prefs().getBoolean("screen_custom", true))
+        // What that build writes when the player picks Custom there.
+        prefs().edit().putBoolean("screen_custom", true).commit()
+        assertEquals(ScreenArea.CUSTOM, store().value.look.screenArea)
+    }
+
     @Test fun aFreshStoreStaysUnwrittenSoPowersLightsCanMoveOver() {
         store()
         assertFalse(prefs().contains("schema"))

@@ -13,12 +13,24 @@ class ModeCapsTest {
 
     @Test fun maxAndAutoLeaveEverythingAtTheTop() {
         val top = Caps(mapOf(0 to 2016000, 3 to 2803200, 7 to 3187200), 0)
-        assertEquals("Max also keeps the GPU there", top.copy(gpuHeldAt = 0), ModeCaps.of(PowerMode.MAX, policies, gpu))
+        val held = gpu!!.level(ModeCaps.MAX_GPU_KHZ)
+        assertEquals("Max keeps the GPU at 615 MHz", 615_000, gpu!!.khz(held))
+        assertEquals(top.copy(gpuLevel = held, gpuHeldAt = held), ModeCaps.of(PowerMode.MAX, policies, gpu))
+        assertEquals("or at the top, when the player wants that", top.copy(gpuHeldAt = 0), ModeCaps.of(PowerMode.MAX, policies, gpu, gpuAtTop = true))
         assertEquals(top, ModeCaps.of(PowerMode.AUTO, policies, gpu))
     }
 
     @Test fun balancedCapsEveryClusterAt80PercentOnARealEntryAndLeavesTheGpu() {
         assertEquals(Caps(mapOf(0 to 1612800, 3 to 2304000, 7 to 2419200), 0), ModeCaps.of(PowerMode.BALANCED, policies, gpu))
+    }
+
+    @Test fun eachUnderclockIsSlowerThanTheOneBeforeAndSmallLeavesTheGpu() {
+        val steps = (listOf(PowerMode.BALANCED) + PowerMode.UNDERCLOCKS).map { ModeCaps.of(it, policies, gpu) }
+        steps.zipWithNext { a, b ->
+            for (id in a.cpuKhz.keys) assertTrue("policy $id: $a, $b", b.cpuKhz.getValue(id) < a.cpuKhz.getValue(id))
+        }
+        assertEquals(0, steps[1].gpuLevel)
+        assertTrue(steps[1].gpuLevel!! < steps[2].gpuLevel!! && steps[2].gpuLevel!! < steps[3].gpuLevel!!)
     }
 
     @Test fun batterySaverCaps55PercentAndGpu45Percent() {

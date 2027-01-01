@@ -17,8 +17,8 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
-/** [result] as [RecentTasks] gives it, and afterwards the task in front on the top screen and the screen the buttons go to, or -1. */
-internal class RootAnswer(val result: Int, val top: Int, val buttons: Int = -1)
+/** [result] as [RecentTasks] gives it, and afterwards the task in front on the top screen and the screen the buttons go to, or -1. [emptied]: see [RecentTasks.close]. */
+internal class RootAnswer(val result: Int, val top: Int, val buttons: Int = -1, val emptied: Int = -1)
 
 /** [how] as [RecentTasks] says it. No [bitmap] for an app without a picture. */
 internal class RootPicture(val bitmap: Bitmap?, val how: Int)
@@ -44,6 +44,12 @@ internal interface RecentsRoot {
     fun getWallpaperDim(): Float? = null
     fun setWallpaperDim(amount: Float): Boolean = false
     fun homeShowsWallpaper(homePkg: String): Boolean? = null
+    /** See [RecentTasks.bare]. */
+    fun bare(display: Int): Boolean? = null
+    /** See [RecentTasks.runsOn]. */
+    fun runsOn(app: String): List<Int>? = null
+    /** [op] is [RecentTasks.END_GAME] or [RecentTasks.FORCE_STOP]. */
+    fun stopGame(op: Int, app: String, processes: List<Int>): Boolean? = null
 }
 
 internal class WorkerRecentsRoot(private val worker: PanelWorkerClient) : RecentsRoot {
@@ -78,7 +84,12 @@ internal class WorkerRecentsRoot(private val worker: PanelWorkerClient) : Recent
     }
 
     override fun act(op: Int, id: Int, display: Int): RootAnswer? =
-        worker.recentTasks(op, id, display) { reply -> RootAnswer(reply.readInt(), reply.readInt(), reply.readInt()) }
+        // A helper from before the last number leaves it out, which reads as 0.
+        worker.recentTasks(op, id, display) { reply -> RootAnswer(reply.readInt(), reply.readInt(), reply.readInt(), reply.readInt() - 1) }
+
+    override fun bare(display: Int): Boolean? = worker.recentTasks(RecentTasks.BARE, display = display) { reply ->
+        when (reply.readInt()) { 1 -> true; 0 -> false; else -> null }
+    }
 
     override fun dismissOverview(): Boolean =
         worker.recentTasks(RecentTasks.DISMISS_OVERVIEW) { reply -> reply.readInt() > 0 } == true
@@ -112,6 +123,12 @@ internal class WorkerRecentsRoot(private val worker: PanelWorkerClient) : Recent
         worker.recentTasks(RecentTasks.HOME_SHOWS_WALLPAPER, extra = { data -> data.writeString(homePkg) }) { reply ->
             when (reply.readInt()) { 1 -> true; 0 -> false; else -> null }
         }
+
+    override fun runsOn(app: String): List<Int>? =
+        worker.recentTasks(RecentTasks.RUNS_ON, extra = { data -> data.writeString(app) }) { reply -> reply.createIntArray()?.toList() }
+
+    override fun stopGame(op: Int, app: String, processes: List<Int>): Boolean? =
+        worker.recentTasks(op, extra = { data -> data.writeString(app); data.writeIntArray(processes.toIntArray()) }) { reply -> reply.readInt() > 0 }
 }
 
 /**

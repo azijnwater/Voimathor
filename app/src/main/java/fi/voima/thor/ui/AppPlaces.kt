@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -50,7 +52,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.compose.ui.graphics.vector.ImageVector
+import fi.voima.thor.R
+import fi.voima.thor.core.str
 import fi.voima.thor.lights.VoimaLights
+import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.RowIcon
 import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.components.focusClick
@@ -285,7 +291,7 @@ internal fun rememberSectionMove(dest: Dest): SectionMove {
 
 /** The app bar: the place the section is in, with Voima standing in it, the name and Close. */
 @Composable
-internal fun AppBar(dest: Dest, move: SectionMove, compact: Boolean, close: () -> Unit) {
+internal fun AppBar(dest: Dest, move: SectionMove, compact: Boolean, search: () -> Unit, close: () -> Unit) {
     val dark = Voima.Dark
     val surface = Voima.Surface
     val sticks = stickColours(dest == Dest.LIGHTS)
@@ -295,7 +301,7 @@ internal fun AppBar(dest: Dest, move: SectionMove, compact: Boolean, close: () -
     Box(Modifier.fillMaxWidth().height(BAR_HEIGHT).clipToBounds()) {
         AppScenery(move.change, dark, { move.ground(surface, dark) }, Modifier.fillMaxSize()) {
             move.drawVoima(
-                this, Offset(size.width - 92.dp.toPx(), size.height * 0.90f - SEAL.toPx() * 0.33f), SEAL.toPx(),
+                this, Offset(size.width - 134.dp.toPx(), size.height * 0.90f - SEAL.toPx() * 0.33f), SEAL.toPx(),
                 sticks.first, sticks.second,
             )
         }
@@ -303,17 +309,23 @@ internal fun AppBar(dest: Dest, move: SectionMove, compact: Boolean, close: () -
             Row(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Txt(if (compact) dest.label else "Voimathor", style = VoimaType.Title.copy(fontSize = 20.sp, lineHeight = 26.sp), maxLines = 1)
                 Spacer(Modifier.weight(1f))
-                // Closes the window only; the services (panel, power, sleep) keep running.
-                val label = CloseLabel
-                Box(
-                    Modifier.size(30.dp).focusClick(CircleShape, onClick = close)
-                        .semantics { contentDescription = label },
-                    contentAlignment = Alignment.Center,
-                ) { RowIcon(Icons.Rounded.Close, size = 24.dp) }
+                FocusStrip {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        BarButton(Icons.Rounded.Search, str(R.string.search_settings), search)
+                        // Closes the window only; the services (panel, power, sleep) keep running.
+                        BarButton(Icons.Rounded.Close, CloseLabel, close)
+                    }
+                }
             }
         }
     }
 }
+
+@Composable
+private fun BarButton(icon: ImageVector, label: String, onClick: () -> Unit) = Box(
+    Modifier.size(30.dp).focusClick(CircleShape, onClick = onClick).semantics { contentDescription = label },
+    contentAlignment = Alignment.Center,
+) { RowIcon(icon, size = 24.dp) }
 
 /** Android's status bar goes on with the sky while the bar is there. */
 @Composable

@@ -122,6 +122,7 @@ class PanelRenderTest {
         modeId: Int? = null,
         fanId: Int? = null,
         fpsNoteOverride: String? = null,
+        underclocks: Boolean = false,
     ) {
         val dir = out()
         runtime.setLayout(layout)
@@ -170,7 +171,7 @@ class PanelRenderTest {
                         modeUsesGlobal = usesGlobal,
                         fanUsesGlobal = usesGlobal,
                     ) else null,
-                    performanceOptions = if (game || modeId != null) PanelDelegate.OPTIONS.filter { it.id != 4 } else state.performanceOptions,
+                    performanceOptions = if (game || modeId != null) PanelDelegate.OPTIONS.filter { if (underclocks) it.id != 4 else it.id < 4 } else state.performanceOptions,
                     fanOptions = if (game || fanId != null) PanelDelegate.FAN_OPTIONS.filter { it.id != 6 } else state.fanOptions,
                     replaySaveOptions = listOf(30, 60, 120, 300).map { ReplaySaveOption(it, "Save last ${fi.voima.thor.ui.seconds(it.toLong())}") },
                     replayDefaultOption = 60,
@@ -417,6 +418,7 @@ class PanelRenderTest {
     @Test fun gameFps() = render("game_fps", 1, dialog = PanelDialog.FpsTarget, game = true)
     // In a game with Per-game settings off: no "This game" and no "Use global".
     @Test fun gameOffMode() = render("game_off_mode", 1, dialog = PanelDialog.PerformanceMode, modeId = 2)
+    @Test fun underclocks() = render("underclocks", 1, dialog = PanelDialog.PerformanceMode, modeId = 6, game = true, underclocks = true)
     @Test fun gameOffFan() = render("game_off_fan", 1, dialog = PanelDialog.FanControl, theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA, fanId = 5)
     @Test fun gameOffFps() = render("game_off_fps", 1, dialog = PanelDialog.FpsTarget, fpsNoteOverride = "")
     @Test fun replay() = render("replay", 1, dialog = PanelDialog.InstantReplay, theme = PanelThemeId.AURORA)
@@ -462,6 +464,15 @@ class PanelRenderTest {
     @Test fun atkinsonThemes() = fontShot(PanelFont.ATKINSON, "themes", 1, dialog = PanelDialog.ThemeMode)
     @Test fun atkinsonAyn() = fontShot(PanelFont.ATKINSON, "settings_ayn", 1, playing = true, style = PanelStyle.AYN)
     @Test fun atkinsonAynMode() = fontShot(PanelFont.ATKINSON, "mode_ayn", 0, style = PanelStyle.AYN)
+    @Test fun pixelifyMode() = fontShot(PanelFont.PIXELIFY, "mode", 0)
+    @Test fun pixelifySettings() = fontShot(PanelFont.PIXELIFY, "settings", 1, playing = true)
+    @Test fun pixelifyAllToggles() = fontShot(PanelFont.PIXELIFY, "all_toggles", 1, PanelLayout(columns = 9, rows = 9, fpsCard = false, readouts = Readouts.OFF))
+    @Test fun pixelifyLine() = fontShot(PanelFont.PIXELIFY, "line", 1, PanelLayout(columns = 9, rows = 9, readouts = Readouts.LINE), playing = true)
+    @Test fun pixelifyFps() = fontShot(PanelFont.PIXELIFY, "fps_target", 1, dialog = PanelDialog.FpsTarget)
+    @Test fun pixelifyThemes() = fontShot(PanelFont.PIXELIFY, "themes", 1, dialog = PanelDialog.ThemeMode)
+    @Test fun pixelifyAyn() = fontShot(PanelFont.PIXELIFY, "settings_ayn", 1, playing = true, style = PanelStyle.AYN)
+    @Test fun pixelifyAynMode() = fontShot(PanelFont.PIXELIFY, "mode_ayn", 0, style = PanelStyle.AYN)
+    @Test @Config(sdk = [33], qualifiers = "+$SHOT_LANGUAGE") fun pixelifyOtherLanguage() = fontShot(PanelFont.PIXELIFY, "settings_other_language", 1, playing = true)
     @Test fun robotoVoima() = fontShot(PanelFont.ROBOTO, "settings", 1, playing = true)
     @Test fun nunitoAyn() = fontShot(PanelFont.NUNITO, "settings_ayn", 1, playing = true, style = PanelStyle.AYN)
 
@@ -481,6 +492,26 @@ class PanelRenderTest {
         customColors = CustomThemeColors(CustomSwatches.BACKGROUNDS[0].argb, CustomSwatches.CARDS[0].argb, CustomSwatches.TEXTS[2].argb),
     )
     @Test fun customThemes() = render("custom_themes", 1, dialog = PanelDialog.ThemeMode, theme = PanelThemeId.CUSTOM, style = PanelStyle.VOIMA)
+
+    // One color: the whole panel from it, light for a pale one.
+    private fun oneColour(name: String, argb: Long, tab: Int = 1, dialog: PanelDialog? = null, style: PanelStyle = PanelStyle.AYN) = render(
+        "one_colour_$name", tab, dialog = dialog, theme = PanelThemeId.ONE_COLOUR, style = style, playing = true,
+        customColors = CustomThemeColors.DEFAULT.copy(tint = argb.toInt()),
+    )
+    @Test fun oneColourBlue() = oneColour("dark_blue", 0xFF2F74D8)
+    @Test fun oneColourBlueVoima() = oneColour("dark_blue_voima", 0xFF2F74D8, style = PanelStyle.VOIMA)
+    @Test fun oneColourRed() = oneColour("dark_red", 0xFFE02020)
+    @Test fun oneColourRedMode() = oneColour("dark_red_mode", 0xFFE02020, tab = 0)
+    @Test fun oneColourGreen() = oneColour("dark_green", 0xFF20C060)
+    @Test fun oneColourYellow() = oneColour("dark_yellow", 0xFFFFD000)
+    @Test fun oneColourBlack() = oneColour("dark_black", 0xFF000000)
+    @Test fun oneColourPink() = oneColour("light_pink", 0xFFFFB8D8)
+    @Test fun oneColourPinkMode() = oneColour("light_pink_mode", 0xFFFFB8D8, tab = 0, style = PanelStyle.VOIMA)
+    @Test fun oneColourMint() = oneColour("light_mint", 0xFFB0F0D0)
+    @Test fun oneColourLavender() = oneColour("light_lavender", 0xFFC8C0FF)
+    @Test fun oneColourFanRed() = oneColour("dark_red_fan", 0xFFE02020, dialog = PanelDialog.FanControl)
+    @Test fun oneColourFanPink() = oneColour("light_pink_fan", 0xFFFFB8D8, dialog = PanelDialog.FanControl)
+    @Test fun oneColourThemes() = oneColour("themes", 0xFF2F74D8, dialog = PanelDialog.ThemeMode)
 
     @Test fun modeBrightnessOnly() = render("mode_brightness_only", 0, PanelLayout(displayModes = false, volume = false))
     @Test fun modeNoDisplayModes() = render("mode_sliders_only", 0, PanelLayout(displayModes = false))

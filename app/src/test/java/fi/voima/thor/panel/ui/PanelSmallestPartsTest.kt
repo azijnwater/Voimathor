@@ -150,6 +150,38 @@ class PanelSmallestPartsTest {
         assertEquals(emptyList<PanelFont>(), out)
     }
 
+    @Test fun noFontBreaksAWordBesideASlider() {
+        val broken = PanelFont.entries.flatMap { font ->
+            PanelStyle.entries.flatMap { style ->
+                show("brightness,0,0,5,6;volume,5,0,5,6", style, font)
+                val labels = (texts(PanelPart.BRIGHTNESS) + texts(PanelPart.VOLUME)).map { it.first }
+                assertEquals("$font $style", 2, labels.count { it.layoutInput.text.startsWith("Bottom") })
+                labels.filter { text ->
+                    val shown = text.layoutInput.text
+                    (1 until text.lineCount).any { shown[text.getLineStart(it) - 1].isLetter() }
+                }.map { "$font $style: ${it.layoutInput.text}" }
+            }
+        }
+        assertEquals(emptyList<String>(), broken.distinct())
+    }
+
+    @Test fun thePixelFontBreaksNoLabelThatRobotoKeepsWhole() {
+        for (parts in listOf("fps,0,0,4,7;tiles,4,0,6,7", "fps,0,0,4,5;tiles,4,0,6,5;temp,0,5,2,2;fan,2,5,2,2;gauges,4,5,6,2")) {
+            for (style in PanelStyle.entries) {
+                fun broken(font: PanelFont): Set<String> {
+                    show(parts, style, font, watts = 2.55f)
+                    picture("${font.name.lowercase()}_${style.name.lowercase()}_${parts.count { it == ';' }}")
+                    return PanelPart.entries.filter { it.key + "," in parts }.flatMap(::texts).map { it.first }.filter { text ->
+                        val shown = text.layoutInput.text
+                        text.multiParagraph.didExceedMaxLines || (0 until text.lineCount).any { text.isLineEllipsized(it) } ||
+                            (1 until text.lineCount).any { shown[text.getLineStart(it) - 1].isLetter() }
+                    }.map { it.layoutInput.text.text }.toSet()
+                }
+                assertEquals("$style, $parts", emptySet<String>(), broken(PanelFont.PIXELIFY) - broken(PanelFont.ROBOTO))
+            }
+        }
+    }
+
     @Test fun theOneLineReadingsKeepRoomBetweenThem() {
         for (width in listOf(6, 8, 10)) for (style in PanelStyle.entries) for (watts in listOf(12.5f, -25.5f)) {
             show("line,0,0,$width,1", style, watts = watts)

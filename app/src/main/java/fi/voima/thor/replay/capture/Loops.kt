@@ -4,6 +4,7 @@ import android.os.Process
 import android.util.Log
 import fi.voima.thor.replay.Track
 import fi.voima.thor.replay.TrackFormat
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -236,9 +237,11 @@ private inline fun runUntilStopped(running: () -> Boolean, step: () -> Unit): Th
     return null
 }
 
-/** A capture thread at background priority, so the game comes first. */
+/** A capture thread at background priority on the small cores, so the game comes first. */
 internal fun captureThread(name: String, body: () -> Unit): Thread = Thread({
     runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+    runCatching { File("/dev/cpuset/background/tasks").writeText("${Process.myTid()}") }
+        .onFailure { captureLog("$name is not on the small cores", it) }
     body()
 }, name).apply { start() }
 

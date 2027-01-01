@@ -55,9 +55,11 @@ class ShellUiTest {
         rule.mainClock.autoAdvance = false
         rule.setContent { VoimaTheme { AppShell(VoimaCore.get(LocalContext.current), start = Dest.SYSTEM) {} } }
         rule.mainClock.advanceTimeBy(500)
-        // From the rail, Up leaves the rail for the header, where the close button is the only target.
+        // From the rail, Up leaves the rail for the header: the search, and the close button to its right.
         rule.onNodeWithText("Home").requestFocus()
         rule.onNodeWithText("Home").performKeyInput { pressKey(Key.DirectionUp) }
+        rule.mainClock.advanceTimeBy(200)
+        rule.onNodeWithContentDescription("Search settings").assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
         rule.mainClock.advanceTimeBy(200)
         val close = rule.onNodeWithContentDescription(fi.voima.thor.ui.CloseLabel)
         close.assertIsFocused()
@@ -75,8 +77,6 @@ class ShellUiTest {
             }
         }
         rule.waitForIdle()
-        rule.onAllNodes(isFocused()).assertCountEquals(0)
-        assertTrue(press(KeyEvent.KEYCODE_BUTTON_Y))
         rule.onAllNodes(isFocused()).assertCountEquals(0)
         assertTrue(press(KeyEvent.KEYCODE_BUTTON_A))
         rule.onNodeWithContentDescription(fi.voima.thor.ui.CloseLabel).assertIsNotFocused()

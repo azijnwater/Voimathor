@@ -8,6 +8,7 @@ import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.Power
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
@@ -21,9 +22,15 @@ import fi.voima.thor.R
 import fi.voima.thor.core.plural
 import fi.voima.thor.core.str
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.core.helper.HelperStatus
+import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.power.auto.FrameTarget
 import fi.voima.thor.power.device.CpuPolicy
 import fi.voima.thor.power.device.CustomGovernor
@@ -50,13 +58,16 @@ import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.power.games.Banner
 import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.store.Priority
+import fi.voima.thor.sleep.VoimaSleep
 import fi.voima.thor.ui.EnglishLines
+import fi.voima.thor.ui.LocalNav
 import fi.voima.thor.ui.celsius
 import fi.voima.thor.ui.components.ActionPill
-import fi.voima.thor.ui.components.ChoiceChips
+import fi.voima.thor.ui.screens.underclockName
 import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.Metric
+import fi.voima.thor.ui.components.CheckChip
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.PrimaryButton
 import fi.voima.thor.ui.components.Section
@@ -90,7 +101,7 @@ internal fun PerformancePage(core: PowerCore, st: PowerState, openProfiles: () -
     }
     Attention(core, st)
     Section(str(R.string.mode)) {
-        ChoiceChips(fi.voima.thor.ui.screens.shownModes(s.mode, advanced), s.mode, Banner::modeName) { core.setMode(it) }
+        fi.voima.thor.ui.screens.ModePicker(s, advanced) { core.setMode(it) }
         val held = st.source == Source.GAME || st.source == Source.STOCK
         fi.voima.thor.ui.screens.powerReason(s.manage, held, if (s.perGame) s.games.size else 0)?.let {
             Txt(it, style = VoimaType.Muted)
@@ -102,10 +113,49 @@ internal fun PerformancePage(core: PowerCore, st: PowerState, openProfiles: () -
         PowerMode.CUSTOM -> ClockLimitsSection(core, st, tables, sample)
         else -> Section(str(R.string.system)) { ThorRefreshRow() }
     }
+    if (s.usesMax) MaxSection(core, s.maxGpuTop)
     LiveSection(st, sample)
+    ModesOnPanel(core, st)
     if (advanced) CpuGpuSection(st, tables, sample)
     ChargingSection()
     if (advanced) QuickSettingsSection()
+}
+
+/** Only for who uses Max, so the warning stands next to the one switch it is about. */
+@Composable
+internal fun MaxSection(core: PowerCore, gpuTop: Boolean) {
+    Section(str(R.string.max)) {
+        ToggleRow(str(R.string.gpu_at_680_mhz), gpuTop, str(R.string.gpu_at_680_mhz_warning), icon = Icons.Rounded.Thermostat) { core.setMaxGpuTop(it) }
+    }
+}
+
+/** Which modes the bottom panel offers, and with it the quick menu and the picker above. At least one stays, and the one in use always shows. */
+@Composable
+internal fun ModesOnPanel(core: PowerCore, st: PowerState) {
+    Section(str(R.string.modes_on_the_bottom_panel)) {
+        // Kept from the search, which means the Mode section above.
+        CompositionLocalProvider(LocalNav provides null) {
+            ShownModesRow(core, st, str(R.string.mode), Icons.Rounded.Bolt, PowerMode.PLAIN.toList(), Banner::modeName)
+        }
+        ShownModesRow(core, st, str(R.string.underclock), Icons.Rounded.Speed, PowerMode.UNDERCLOCKS, ::underclockName)
+    }
+}
+
+/** A chip keeps its width when it goes on or off, so the others stay where they are. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ShownModesRow(core: PowerCore, st: PowerState, title: String, icon: ImageVector, modes: List<PowerMode>, name: (PowerMode) -> String) {
+    val shown = st.settings.modesShown
+    SettingRow(title, icon = icon) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            modes.forEach { mode ->
+                val on = mode in shown
+                CheckChip(name(mode), on, if (on) Icons.Rounded.Check else Icons.Rounded.Add) {
+                    core.setModesShown(if (on) (shown - mode).ifEmpty { shown } else shown + mode)
+                }
+            }
+        }
+    }
 }
 
 /** The Saved profiles row: how many there are, and the one Custom runs. */
@@ -343,14 +393,16 @@ private fun CpuGpuSection(st: PowerState, tables: Tables?, sample: PowerSample) 
 
 internal val NO_CHARGE_LIMIT: String get() = str(R.string.a_charge_limit_isnt_available_voimathor)
 
-/** The charge limit, which also drives the panel's charge-limit tile. */
+/** The charge limit and Direct Power Supply, which are tiles on the panel too. */
 @Composable
 internal fun ChargingSection() {
     val ctx = LocalContext.current
     val limiter = remember { fi.voima.thor.power.charge.ChargeLimiter.get(ctx) }
     val cap by limiter.cap.collectAsStateWithLifecycle()
-    val controls = remember { fi.voima.thor.panel.service.PanelRuntime.get(ctx).controls }
-    val ctrl by controls.state.collectAsStateWithLifecycle()
+    val runtime = remember { fi.voima.thor.panel.service.PanelRuntime.get(ctx) }
+    val ctrl by runtime.thorSettings.collectAsStateWithLifecycle(runtime.controls.state.value)
+    val sleep by remember { VoimaSleep.settings(ctx) }.collectAsStateWithLifecycle()
+    val limited = cap != fi.voima.thor.power.charge.ChargeCap.OFF
     Section(str(R.string.charging_2)) {
         if (!limiter.supported) {
             Txt(NO_CHARGE_LIMIT, Modifier.padding(vertical = 12.dp), style = VoimaType.Muted)
@@ -359,7 +411,7 @@ internal fun ChargingSection() {
         ChoiceRow(
             str(R.string.charge_limit_2),
             detail = when {
-                cap != fi.voima.thor.power.charge.ChargeCap.OFF ->
+                limited ->
                     str(R.string.at_x_the_thor_stops_charging_and_runs_from, cap.label, (cap.percent ?: 0) - fi.voima.thor.power.charge.ChargeCap.RESUME_BELOW)
                 ctrl.chargeLimit80 -> str(R.string.the_thors_own_80_limit_is_on_choosing_a)
                 else -> null
@@ -369,6 +421,16 @@ internal fun ChargingSection() {
             optionLabel = { it.label },
             icon = Icons.Rounded.BatteryChargingFull,
         ) { limiter.setCap(it) }
+        ToggleRow(
+            str(R.string.direct_power_supply),
+            ctrl.chargingSeparation,
+            listOfNotNull(
+                str(if (limited) R.string.direct_power_with_a_charge_limit else R.string.direct_power_runs_from_the_charger),
+                if (!sleep.enabled || !sleep.lidCharge) null
+                else str(if (limited) R.string.direct_power_off_with_the_lid_below_the_limit else R.string.direct_power_off_with_the_lid),
+            ).joinToString("\n"),
+            icon = Icons.Rounded.Power,
+        ) { runtime.pressTile(PanelTile.CHARGING_SEPARATION) }
     }
 }
 

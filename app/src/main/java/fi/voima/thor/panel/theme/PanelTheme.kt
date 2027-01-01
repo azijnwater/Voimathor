@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import fi.voima.thor.R
 import fi.voima.thor.core.str
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -36,6 +37,8 @@ object PanelThemeId {
     const val SAND: Int = 115
     /** The player's own colours: [CustomThemeColors] plus the custom accent. */
     const val CUSTOM: Int = 116
+    /** Everything from one colour the player picked: [CustomThemeColors.tint]. */
+    const val ONE_COLOUR: Int = 117
 
     const val DEFAULT: Int = STOCK_DARK
 
@@ -69,8 +72,8 @@ data class AccentPreset(
     val argb: Int get() = color.toArgb()
 }
 
-/** The Custom theme's colours as ARGB, used as the player picked them. */
-data class CustomThemeColors(val background: Int, val card: Int, val text: Int) {
+/** The player's own colours as ARGB: the Custom theme's three, used as picked, and the [tint] One color makes a whole theme from. */
+data class CustomThemeColors(val background: Int, val card: Int, val text: Int, val tint: Int = 0xFF2F74D8.toInt()) {
     companion object {
         val DEFAULT = CustomThemeColors(
             background = 0xFF121214.toInt(),
@@ -382,6 +385,9 @@ object PanelThemes {
         return if (onWhite < MIN_TEXT_CONTRAST && contrast(darkBackground, accent) > onWhite) darkBackground else white
     }
 
+    /** [palette] with another accent, for the keyboard: only what the keyboard draws follows it. */
+    fun withAccent(palette: PanelPalette, accent: Color): PanelPalette = palette.copy(accent = accent, onAccent = onAccentFor(accent, INK))
+
     /**
      * Resolves a [PanelPalette] for [themeId] (migrated first, see [PanelThemeId.migrate]), Android night-mode state
      * [systemDark], and optional [customAccentArgb] (applied only where [PanelThemeId.supportsCustomAccent]).
@@ -399,6 +405,7 @@ object PanelThemes {
             PanelThemeId.STOCK_LIGHT -> STOCK_LIGHT
             PanelThemeId.VOIMATHOR -> VOIMATHOR_PALETTE
             PanelThemeId.CUSTOM -> customTheme(customColors, customAccent)
+            PanelThemeId.ONE_COLOUR -> oneColour(Color(customColors.tint))
             PanelThemeId.DARK -> customPalette(
                 id = PanelThemeId.DARK,
                 nameRes = R.string.dark,
@@ -611,7 +618,7 @@ object PanelThemes {
 
     /** Every theme the pickers offer, grouped, in display order. Both panel styles offer the same list. */
     val THEME_GROUPS: List<ThemeGroup> = listOf(
-        ThemeGroup(R.string.voimathor, listOf(PanelThemeId.VOIMATHOR, PanelThemeId.DARK, PanelThemeId.DARK_OLED, PanelThemeId.CUSTOM)),
+        ThemeGroup(R.string.voimathor, listOf(PanelThemeId.VOIMATHOR, PanelThemeId.DARK, PanelThemeId.DARK_OLED, PanelThemeId.ONE_COLOUR, PanelThemeId.CUSTOM)),
         ThemeGroup(
             R.string.palettes,
             listOf(
@@ -670,6 +677,74 @@ object PanelThemes {
         )
     }
 
+    /**
+     * The whole theme from one colour. A pale colour gives a light panel, any other a dark one, and a colour close to black a
+     * nearly black one without colour. The hue comes from [picked] and the lightness of every part is set here, so the text
+     * reads whatever the colour.
+     */
+    private fun oneColour(picked: Color): PanelPalette {
+        val strongest = maxOf(picked.red, picked.green, picked.blue)
+        // The same hue at full strength, so that a dark colour keeps it on the lighter parts.
+        val hue = picked.convert(ColorSpaces.LinearSrgb).let { c ->
+            val max = maxOf(c.red, c.green, c.blue)
+            if (max == 0f) Color.White.convert(ColorSpaces.LinearSrgb)
+            else Color(c.red / max, c.green / max, c.blue / max, colorSpace = ColorSpaces.LinearSrgb)
+        }
+        if ((strongest + minOf(picked.red, picked.green, picked.blue)) / 2 > PALE) {
+            // Its own white would make a dark shade of a pale colour grey.
+            val white = minOf(hue.red, hue.green, hue.blue) * 0.85f
+            val deep = Color(hue.red - white, hue.green - white, hue.blue - white, colorSpace = ColorSpaces.LinearSrgb)
+            return customPalette(
+                id = PanelThemeId.ONE_COLOUR,
+                nameRes = R.string.one_colour,
+                primaryBackground = shade(hue, 0.76f),
+                panelBackground = shade(hue, 0.92f),
+                fourth = shade(hue, 0.70f),
+                panelBackgroundSelected = shade(hue, 0.82f),
+                primary = shade(deep, 0.015f, grey = 0.5f),
+                secondary = shade(deep, 0.105f, grey = 0.6f),
+                accent = shade(deep, 0.105f),
+                error = Color(0xFFB3261E),
+                onAccentDark = Color.Black,
+            )
+        }
+        val grey = 1 - (strongest * 2).coerceAtMost(1f)
+        val cardGrey = 1 - 0.7f * (1 - grey)
+        val textGrey = 1 - 0.4f * (1 - grey)
+        val card = shade(hue, 0.006f + 0.014f * strongest, cardGrey)
+        // Without colour the accent has to stand out from the grey words by its lightness.
+        val accent = maxOf(picked.luminance(), 0.17f + 0.4f * grey)
+        return customPalette(
+            id = PanelThemeId.ONE_COLOUR,
+            nameRes = R.string.one_colour,
+            primaryBackground = shade(hue, 0.010f * strongest, cardGrey),
+            panelBackground = card,
+            fourth = shade(hue, 0.014f + 0.014f * strongest, cardGrey),
+            panelBackgroundSelected = shade(hue, 0.032f + 0.018f * strongest, cardGrey),
+            primary = shade(hue, 0.86f, textGrey),
+            secondary = shade(hue, 0.44f, textGrey),
+            accent = shade(hue, accent, grey),
+            accentInk = shade(hue, maxOf(accent, 0.43f), grey),
+            error = Color(0xFFFF6B7A),
+            // So that a slider's track shows in a dialog too.
+            dialogBackground = card,
+            onAccentDark = Color.Black,
+        )
+    }
+
+    /** HSL lightness above which [oneColour] makes a light panel. */
+    private const val PALE = 0.7f
+
+    /** [color], in linear light, mixed with black or white to exactly [luminance], and [grey] of the way to the grey as light as that. */
+    private fun shade(color: Color, luminance: Float, grey: Float = 0f): Color {
+        val own = 0.2126f * color.red + 0.7152f * color.green + 0.0722f * color.blue
+        fun channel(value: Float): Float {
+            val mixed = if (luminance < own) value * luminance / own else value + (1 - value) * (luminance - own) / (1 - own)
+            return (mixed + (luminance - mixed) * grey).coerceIn(0f, 1f)
+        }
+        return Color(channel(color.red), channel(color.green), channel(color.blue), colorSpace = ColorSpaces.LinearSrgb).convert(ColorSpaces.Srgb)
+    }
+
     private fun customPalette(
         id: Int,
         @StringRes nameRes: Int,
@@ -681,6 +756,7 @@ object PanelThemes {
         secondary: Color,
         accent: Color,
         error: Color,
+        accentInk: Color = accent,
         supportsCustomAccent: Boolean = false,
         dialogBackground: Color = fourth,
         cardBorder: Color? = null,
@@ -706,6 +782,7 @@ object PanelThemes {
             fifth = fourth,
             dialogBackground = if (isDark) dialogBackground else panelBackground,
             accent = accent,
+            accentInk = accentInk,
             onAccent = onAccent,
             sliderFill = accent,
             lightning = accent,

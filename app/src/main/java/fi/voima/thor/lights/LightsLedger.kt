@@ -16,6 +16,8 @@ data class LightsLedger(
     val sticksOffInGame: Boolean = false,
     /** The other way round: on for a game only, and off otherwise. */
     val sticksOnInGame: Boolean = false,
+    /** The sticks [sticksOffInGame] turns back on. An older version doesn't read this and turns both on. */
+    val sticksBefore: Sticks = Sticks.BOTH,
     /** The look's colour the key showed when putting [colourBefore] back failed; null when it showed a picked one. */
     val colourLeft: String? = null,
 ) {
@@ -28,8 +30,12 @@ data class LightsLedger(
     fun clearDim() = copy(brightnessBeforeDim = null, brightnessPickedInGame = false)
 
     /** What the switch goes back to after the game; null when it already stands there. */
-    val sticksOwed: Boolean? get() = if (sticksOffInGame) true else if (sticksOnInGame) false else null
-    fun oweSticks(on: Boolean?) = copy(sticksOffInGame = on == true, sticksOnInGame = on == false)
+    val sticksOwed: Sticks? get() = if (sticksOffInGame) sticksBefore else if (sticksOnInGame) Sticks.OFF else null
+    fun oweSticks(sticks: Sticks?) = copy(
+        sticksOffInGame = sticks != null && sticks != Sticks.OFF,
+        sticksOnInGame = sticks == Sticks.OFF,
+        sticksBefore = sticks?.takeIf { it != Sticks.OFF } ?: Sticks.BOTH,
+    )
 
     /** After a full hand-back: everything is put back. */
     fun handedBack() = LightsLedger()

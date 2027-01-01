@@ -19,14 +19,14 @@ class VendorFirmware(
     private val exists: (String) -> Boolean = { File(it).exists() },
     private val read: (String) -> String?,
 ) {
-    private val profile = if (model == ThorModel.THOR && Thor.isLineageThor) DeviceProfile.LINEAGE else DeviceProfile.of(model)
+    private val lineage = model == ThorModel.THOR && Thor.isLineageThor
+    private val profile = if (lineage) DeviceProfile.LINEAGE else DeviceProfile.of(model)
 
     /** The display driver makes this file, so not every Thor's firmware has it. */
     private val hasUltraBlack by lazy { exists(ThorSystemControls.NODE_ULTRA_BLACK) }
 
     /** True for every key off the Lite, and for every key that isn't AYN's. */
     fun has(key: String): Boolean = when {
-        Thor.isLineageThor && key in setOf(PowerPlans.PERF_MODE, FanPlans.KEY_MODE, ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE) -> true
         key !in KEYS -> true
         model != null && !HardwareGate.mayWrite(key, profile.hardware) -> false
         profile.vendorKeys != null -> key in profile.vendorKeys && read(key)?.trim()?.let { sameShape(key, it) } == true
@@ -35,8 +35,8 @@ class VendorFirmware(
         else -> read(key)?.trim()?.let { sameShape(key, it) } == true
     }
 
-    /** `sys.temp.disabled.touch` belongs to AYN's screen modes: used only where those exist. */
-    fun hasTouchSwitch(): Boolean = has(ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE)
+    /** `sys.temp.disabled.touch` belongs to AYN's screen modes: used only where those exist, and on LineageOS. */
+    fun hasTouchSwitch(): Boolean = lineage || has(ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE)
 
     fun hasLights(): Boolean = profile.has(Feature.LIGHTS) && LightSettings.SHARED.all(::has)
 
@@ -44,8 +44,8 @@ class VendorFirmware(
 
     /** Whether the panel can offer [tile] here. */
     fun offers(tile: PanelTile): Boolean =
-        if (Thor.isLineageThor && tile == PanelTile.AMBIENT_LIGHT) true
-        else if (profile.tiles?.contains(tile) == false) false
+        if (profile.tiles?.contains(tile) == false || tile in profile.missingTiles) false
+        else if (lineage && tile in LINEAGE_SERVICES) true
         else if (tile == PanelTile.ULTRA_BLACK) hasUltraBlack else TILE_KEYS[tile]?.all(::has) ?: true
 
     private fun sameShape(key: String, value: String): Boolean = when (key) {
@@ -62,6 +62,9 @@ class VendorFirmware(
 
         /** No Lite has been measured, so its clocks and fan are the firmware's alone. */
         val LEFT_TO_STOCK: Set<String> = setOf(PowerPlans.PERF_MODE, FanPlans.KEY_MODE, FanPlans.KEY_SPEED)
+
+        /** Without AYN's keys, through LineageOS's own services. */
+        private val LINEAGE_SERVICES = setOf(PanelTile.PERFORMANCE_MODE, PanelTile.FAN_CONTROL, PanelTile.AMBIENT_LIGHT)
 
         private val TILE_KEYS: Map<PanelTile, List<String>> = mapOf(
             PanelTile.PERFORMANCE_MODE to listOf(PowerPlans.PERF_MODE),

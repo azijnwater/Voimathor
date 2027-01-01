@@ -52,6 +52,9 @@ object Banner {
         PowerMode.MAX -> str(R.string.max)
         PowerMode.BALANCED -> str(R.string.balanced)
         PowerMode.BATTERY_SAVER -> str(R.string.battery_saver)
+        PowerMode.UNDERCLOCK_SMALL -> str(R.string.small_underclock)
+        PowerMode.UNDERCLOCK_MEDIUM -> str(R.string.medium_underclock)
+        PowerMode.UNDERCLOCK_LARGE -> str(R.string.large_underclock)
         PowerMode.CUSTOM -> str(R.string.custom)
     }
 

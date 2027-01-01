@@ -3,6 +3,8 @@ package fi.voima.thor.panel.root
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.PanelEvents
+import fi.voima.thor.core.Thor
+import fi.voima.thor.core.ThorModel
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.timeToGoWrong
 import fi.voima.thor.waitUntil
@@ -28,6 +30,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowBuild
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 
@@ -141,6 +144,28 @@ class PanelDaemonClientTest {
         assertFalse(DaemonOp.SHUTDOWN in own.ops)
         assertEquals(0, launches)
         c.disconnect()
+    }
+
+    @Test fun onlyLineageGetsItsOwnSocketAndLeavesTheStockPanel() {
+        fun script(): String {
+            running = null
+            client().apply { ensureConnected(); disconnect() }
+            return File(app.createDeviceProtectedStorageContext().filesDir, PanelDaemonClient.LAUNCHER_SCRIPT_NAME).readText()
+        }
+        ShadowBuild.setModel("AYN Thor")
+        ShadowBuild.setSystemOnChipModel(ThorModel.THOR.soc)
+        val stock = script()
+        assertFalse(stock, "--thor-os-socket" in stock || "--leave-stock-alone" in stock)
+
+        val own = Thor.lineage
+        ShadowBuild.setModel("Thor")
+        Thor.lineage = lazyOf(true)
+        try {
+            val lineage = script()
+            assertTrue(lineage, " --leave-stock-alone --thor-os-socket" in lineage)
+        } finally {
+            Thor.lineage = own
+        }
     }
 
     /** Never seen; without the limit every start of the service would end and start a daemon. */

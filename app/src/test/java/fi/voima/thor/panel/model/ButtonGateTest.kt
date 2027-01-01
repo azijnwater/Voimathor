@@ -6,8 +6,13 @@ import fi.voima.thor.core.ButtonPress.HOLD
 import fi.voima.thor.core.ButtonPress.TWICE
 import fi.voima.thor.core.ShortcutAction
 import fi.voima.thor.core.ShortcutPick
+import fi.voima.thor.core.helper.HelperPush
 import fi.voima.thor.dual.ShortcutsStatus
 import fi.voima.thor.dual.gateRules
+import fi.voima.thor.power.device.InputRecord
+import fi.voima.thor.power.helper.ComboHolds
+import fi.voima.thor.power.helper.HoldCombo
+import fi.voima.thor.replay.CaptureShortcuts
 import fi.voima.thor.replay.ControllerShortcut
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,6 +78,124 @@ class ButtonGateTest {
         assertEquals(kept, press(home))
         pass(5_000)
         assertEquals(listOf("heard 317 down", "heard 317 up", "heard 102 down", "heard 102 up"), log)
+    }
+
+    /** The shortcuts that ran or began, but for those of typing buttons only, the presses of Home, and a press that was left down or halved. */
+    private data class Ran(val held: List<Int>, val began: List<Int>, val homes: Int, val wrong: String?)
+
+    /**
+     * Each of [buttons] goes down, or up when it is down, with the helper's own timing. L1 and A type until step [end]. Of
+     * [unheard] only the helper hears.
+     */
+    private fun play(shortcuts: List<Pair<Set<Int>, ButtonPress>>, buttons: List<Int>, end: Int, unheard: Set<Int> = emptySet()): Ran {
+        val typing = setOf(304, 310)
+        val combos = shortcuts.mapIndexed { i, (codes, press) -> HoldCombo(i, codes, if (press == HOLD) 600 else 300, press) }
+        val holds = ComboHolds { ms }.apply { watch(combos) }
+        val held = mutableListOf<Int>()
+        val began = mutableListOf<Int>()
+        val told = mutableSetOf<Int>()
+        val inGame = mutableSetOf<Int>()
+        var wrong: String? = null
+        fun got(pushes: List<HelperPush>) = pushes.forEach { p ->
+            if (p is HelperPush.Began) {
+                began += p.id
+                gate.began(combos[p.id].codes)
+            } else if (p is HelperPush.Held && !typing.containsAll(combos[p.id].codes)) {
+                held += p.id
+                gate.claim(combos[p.id].codes)
+            }
+        }
+        log.clear()
+        rules(*shortcuts.toTypedArray())
+        gate.pass = { code, down, _ -> if (down) inGame += code else inGame -= code }
+        gate.report = { code, down ->
+            if (!(if (down) told.add(code) else told.remove(code))) wrong = "$code told twice"
+            got(holds.onRecord(InputRecord.key(code, down), ms))
+        }
+        val down = mutableMapOf<Int, Boolean>()
+        fun toggle(code: Int, step: Int) {
+            if (code in unheard) {
+                val goesDown = down.remove(code) == null
+                if (goesDown) down[code] = false
+                got(holds.onRecord(InputRecord.key(code, goesDown), ms))
+            } else if (code in down) {
+                if (gate.up(code) != down.remove(code)) wrong = "half a press of $code"
+            } else {
+                down[code] = gate.down(code, types = code in typing && step < end)
+            }
+            pass(250)
+            got(listOfNotNull(holds.tick()))
+        }
+        buttons.forEachIndexed { step, code -> toggle(code, step) }
+        down.keys.toList().forEachIndexed { i, code -> toggle(code, buttons.size + i) }
+        pass(5_000)
+        got(listOfNotNull(holds.tick()))
+        if (told.isNotEmpty()) wrong = "$told stays down for the helper"
+        if (inGame.isNotEmpty()) wrong = "$inGame stays down in the game"
+        return Ran(held, began, homes, wrong)
+    }
+
+    @Test fun typingChangesNothingForShortcutsWithAnotherButtonInAnyOrder() {
+        val length = 6
+        for ((buttons, shortcuts) in listOf(
+            listOf(310, 311, 304, 314) to listOf(setOf(310, 311) to CLICK, setOf(314, 304) to CLICK, setOf(304, 311) to HOLD),
+            listOf(home, 304, 310, 311) to listOf(setOf(home, 304) to CLICK, setOf(310, 311) to CLICK),
+        )) repeat(1 shl 2 * length) { nr ->
+            val order = List(length) { buttons[nr shr 2 * it and 3] }
+            val plain = play(shortcuts, order, 0)
+            for (end in 1..length + 4) assertEquals("$order, typing ends before step $end", plain, play(shortcuts, order, end))
+        }
+    }
+
+    @Test fun whatTypesIsHeardAtOnceForAShortcutWithAButtonTheGateNeverHears() {
+        for (other in listOf(313, CaptureShortcuts.KEY_AYN)) for (order in listOf(listOf(other, 304), listOf(304, other))) {
+            val shortcut = listOf(setOf(other, 304) to CLICK)
+            val typed = play(shortcut, order, 10, setOf(other))
+            assertEquals("$order", listOf(0), typed.held)
+            assertEquals("$order: a press of the AYN button is no plain one", play(shortcut, order, 0, setOf(other)), typed)
+        }
+    }
+
+    @Test fun whatTypesStillTypesWithSuchAShortcut() {
+        rules(setOf(313, 304) to CLICK, setOf(304) to CLICK, setOf(312, 310) to CLICK)
+        assertFalse(gate.down(304, types = true))
+        assertFalse(gate.up(304))
+        assertFalse(gate.down(310, types = true))
+        assertFalse(gate.up(310))
+        assertEquals("L2 types too", listOf("heard 304 down", "heard 304 up"), log)
+    }
+
+    @Test fun whatTypesIsHeardOnlyWithAButtonThatDoesNot() {
+        rules(setOf(315) to CLICK, setOf(310, 311) to CLICK, setOf(304) to TWICE)
+        assertFalse(gate.down(315, types = true))
+        assertFalse(gate.up(315))
+        assertFalse(gate.down(310, types = true))
+        assertFalse(gate.down(304, types = true))
+        assertFalse(gate.up(304))
+        assertEquals(emptyList<String>(), log)
+        assertFalse(gate.down(311))
+        assertFalse(gate.up(311))
+        assertFalse(gate.up(310))
+        assertEquals(listOf("heard 310 down", "heard 311 down", "heard 311 up", "heard 310 up"), log)
+        assertEquals("the one that typed is no first press", let, press(304))
+    }
+
+    @Test fun homeWithAButtonThatTypesIsNoPlainHome() {
+        rules(setOf(home, 304) to CLICK)
+        assertTrue(gate.down(home))
+        assertTrue("it completes the shortcut", gate.down(304, types = true))
+        assertTrue(gate.up(304))
+        assertTrue(gate.up(home))
+        pass(5_000)
+        assertEquals(0, homes)
+        assertEquals(listOf("heard 102 down", "heard 304 down", "heard 304 up", "heard 102 up"), log)
+
+        log.clear()
+        assertFalse(gate.down(304, types = true))
+        assertTrue(gate.down(home))
+        assertEquals("the letter went first", listOf("heard 304 down", "heard 102 down"), log)
+        gate.reset()
+        assertEquals(listOf("heard 304 up", "heard 102 up"), log.drop(2))
     }
 
     @Test fun aShortPressOfAButtonToHoldReachesTheGameAndAHoldDoesNot() {

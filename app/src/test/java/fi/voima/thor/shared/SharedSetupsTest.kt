@@ -262,6 +262,11 @@ class SharedSetupsTest {
         assertEquals(own.copy(rows = 2), runtime.layout.value)
         assertTrue(SharedSetupUse.use(ctx, panelSetup("""{"themeId":${PanelThemeId.CUSTOM},"customTheme":{"background":${0xFF445566.toInt()}}}""")))
         assertEquals(CustomThemeColors(0xFF445566.toInt(), 0xFF202020.toInt(), 0xFF303030.toInt()), runtime.customThemeColors)
+        assertTrue(SharedSetupUse.use(ctx, panelSetup("""{"themeId":${PanelThemeId.ONE_COLOUR},"customTheme":{"card":1,"tint":${0x00778899}}}""")))
+        assertEquals(
+            CustomThemeColors(0xFF445566.toInt(), 0xFF202020.toInt(), 0xFF303030.toInt(), tint = 0xFF778899.toInt()),
+            runtime.customThemeColors,
+        )
 
         assertTrue(SharedSetupUse.goBack(ctx))
         assertEquals(look, AppConfigBackup.exportLook(ctx).toString())

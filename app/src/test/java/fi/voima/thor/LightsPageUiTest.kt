@@ -16,6 +16,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
@@ -38,6 +40,7 @@ import fi.voima.thor.lights.Effect
 import fi.voima.thor.lights.LightSettings
 import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.Preset
+import fi.voima.thor.lights.ScreenArea
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -81,10 +84,13 @@ class LightsPageUiTest {
     private fun left() = rule.runOnIdle { lights.settings.look.left }
     private lateinit var lights: LightsUiFakes.Installed
 
+    /** The Sticks row, further up, has the same words. */
+    private fun colourRow(name: String) = rule.onAllNodesWithText(name).onLast()
+
     private fun open(row: String) {
         lights = LightsUiFakes.install(ctx)
         show()
-        rule.onNodeWithText(row).requestFocus()
+        colourRow(row).requestFocus()
         key(Key.DirectionCenter)
     }
 
@@ -102,7 +108,7 @@ class LightsPageUiTest {
 
         key(Key.DirectionCenter)
         field().assertDoesNotExist()
-        rule.onNodeWithText("Left").assertIsFocused()
+        colourRow("Left").assertIsFocused()
         assertEquals(Rgb.hsv(196.0, 0.95, 1.0), left())
         // The right stick was never touched.
         rule.runOnIdle { assertEquals(LightsUiFakes.MINE.right, lights.settings.look.right) }
@@ -114,7 +120,7 @@ class LightsPageUiTest {
         rule.runOnIdle { assertTrue(lights.settings.look.right != LightsUiFakes.MINE.right) }
         key(Key.ButtonB)
         field().assertDoesNotExist()
-        rule.onNodeWithText("Right").assertIsFocused()
+        colourRow("Right").assertIsFocused()
         rule.runOnIdle { assertEquals(LightsUiFakes.MINE.right, lights.settings.look.right) }
     }
 
@@ -199,6 +205,16 @@ class LightsPageUiTest {
         rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
     }
 
+    @Test fun eachStickTurnsOffByItselfAndItsRingGoesDark() {
+        val lights = LightsUiFakes.install(ctx)
+        show()
+        rule.onAllNodesWithText("Right").onFirst().requestFocus()
+        key(Key.DirectionCenter)
+        rule.runOnIdle { assertEquals("0,1", lights.sys.keys[LightSettings.KEY_ENABLED]) }
+        rule.onNodeWithContentDescription("L stick off").assertExists()
+        rule.onNodeWithContentDescription("R stick #3F6BFF").assertExists()
+    }
+
     @Test fun theBrightnessSliderStepsByFiveAndTheSticksFollow() {
         val lights = LightsUiFakes.install(ctx)
         show()
@@ -257,6 +273,23 @@ class LightsPageUiTest {
         rule.onNodeWithText("Ice").assertIsNotSelected()
     }
 
+    /** Left open, the picker's Cancel would put its old colour back over the preset. */
+    @Test fun pickingAPresetClosesTheColourPicker() {
+        val lights = LightsUiFakes.install(ctx)
+        show()
+        rule.onNodeWithText("Ice").requestFocus()
+        key(Key.DirectionCenter)
+        rule.onNodeWithText("Color").requestFocus()
+        key(Key.DirectionCenter)
+        key(Key.DirectionRight)
+        rule.onNodeWithText("Cancel").assertExists()
+        rule.onNodeWithText("Thor blue").requestFocus()
+        key(Key.DirectionCenter)
+        rule.onNodeWithText("Cancel").assertDoesNotExist()
+        rule.onNodeWithText("Thor blue").assertIsFocused()
+        rule.runOnIdle { assertEquals(Presets.BUILT_INS.first { it.name == "Thor blue" }.look, lights.settings.look) }
+    }
+
     @Test fun saveAsPresetAddsAChipAndPresetsSubPageRenamesAndDeletes() {
         val lights = LightsUiFakes.install(ctx)
         // A static look no preset has (an animated one would keep the clock from ever idling here).
@@ -302,6 +335,18 @@ class LightsPageUiTest {
         // In the preview card, above the presets.
         assertTrue(top("Effect") < top("Presets"))
         assertTrue(top("Brightness") < top("Effect"))
+    }
+
+    @Test fun screenAreaOffersDynamicBesideAutoAndCustom() {
+        val lights = LightsUiFakes.install(ctx)
+        lights.core.setEffect(Effect.SCREEN)
+        rule.mainClock.autoAdvance = false
+        rule.setContent { VoimaTheme { Column(Modifier.verticalScroll(rememberScrollState())) { LightsPage() } } }
+        rule.mainClock.advanceTimeBy(200)
+        rule.onNodeWithText("Screen area").assertExists()
+        rule.onNodeWithText("Dynamic").performClick()
+        rule.mainClock.advanceTimeBy(200)
+        assertEquals(ScreenArea.DYNAMIC, lights.settings.look.screenArea)
     }
 
     @Test fun theOpenLightsExtraSelectsTheLightsPage() {

@@ -50,6 +50,12 @@ interface PowerPanelDelegate {
     fun setPerformanceMode(mode: Int)
     fun setFanMode(mode: Int)
 
+    /**
+     * A shortcut's step to the next fan or performance mode, for a host that has to read the one in force first; [say]
+     * gets the name of the new one. False where [fanMode] and [performanceMode] are live: the panel steps from those.
+     */
+    fun readAndStep(ofFan: Boolean, say: (String) -> Unit): Boolean = false
+
     /** A drag's steps are [temporary]: the fan follows them, and the last one comes again to be saved. */
     fun setCustomFanSpeed(speed: Int, temporary: Boolean)
 

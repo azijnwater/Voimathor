@@ -127,6 +127,8 @@ import fi.voima.thor.ui.rememberChild
 import fi.voima.thor.ui.setValue
 import fi.voima.thor.ui.setup.AccessRows
 import fi.voima.thor.ui.setup.REQUIRED
+import fi.voima.thor.ui.setup.accessTitle
+import fi.voima.thor.ui.LocalNav
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.Dispatchers
@@ -245,7 +247,7 @@ internal fun UltraBlackRow(runtime: PanelRuntime) {
 private fun LinkVolumeRow(runtime: PanelRuntime) {
     val revision by runtime.prefs.revision.collectAsStateWithLifecycle()
     val linked = remember(revision) { runtime.linkVolume }
-    ToggleRow(str(R.string.same_volume_on_both_screens), linked, icon = Icons.Rounded.Link, modifier = Modifier.changeTarget("link-volume")) { on -> runtime.linkVolume = on }
+    ToggleRow(str(R.string.volume_buttons_change_both_screens), linked, icon = Icons.Rounded.Link, modifier = Modifier.changeTarget("link-volume")) { on -> runtime.linkVolume = on }
 }
 
 @Composable
@@ -546,6 +548,8 @@ internal fun AccessContent(status: Map<Grant, Boolean>, onStatus: (Map<Grant, Bo
     if (order.second.any { status[it] != true }) order = accessOrder(status)
     val (missing, allowed) = order
     var showAllowed by rememberSaveable { mutableStateOf(false) }
+    val sought = LocalNav.current?.sought
+    LaunchedEffect(sought) { if (sought != null && allowed.any { accessTitle(it) in sought.names }) showAllowed = true }
     if (missing.isEmpty()) {
         Section(str(R.string.access)) { SettingRow(str(R.string.everything_is_allowed), icon = Icons.Rounded.CheckCircle) { StatusDot(Status.OK) } }
     } else {
@@ -604,6 +608,7 @@ private fun CreditsPage() {
             "Voimathor" to str(R.string.free_software_under_the_gnu_gpl_version_2),
             "Nunito, Fredoka and JetBrains Mono" to "via Nori-Oppi/brand · SIL OFL 1.1",
             "Atkinson Hyperlegible Next" to "Braille Institute and Applied Design Works · SIL OFL 1.1",
+            "Pixelify Sans" to "The Pixelify Sans Project Authors · SIL OFL 1.1",
         ).forEach { (n, d) -> SettingRow(n, d) }
         Txt(
             str(R.string.inspired_by_earlier_apps_for_the_bottom),

@@ -3,6 +3,7 @@ package fi.voima.thor.panel.service
 import fi.voima.thor.core.Feature
 import fi.voima.thor.core.ShortcutAction
 import fi.voima.thor.core.ShortcutPick
+import fi.voima.thor.core.ShortcutScreen
 import fi.voima.thor.core.Words
 import fi.voima.thor.R
 import fi.voima.thor.core.plural
@@ -31,7 +32,10 @@ import android.text.format.DateFormat
 import androidx.compose.ui.graphics.toArgb
 import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
+import fi.voima.thor.core.TopScreen
 import fi.voima.thor.core.VendorFirmware
+import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.lights.Sticks
 import fi.voima.thor.panel.controls.AndroidRefreshRateSettingsIo
 import fi.voima.thor.panel.controls.AndroidTelemetryDataSource
 import fi.voima.thor.panel.controls.AndroidThorPlatformGateway
@@ -96,9 +100,12 @@ import fi.voima.thor.panel.ui.SetupCompanionState
 import fi.voima.thor.panel.ui.ThorPanelCallbacks
 import fi.voima.thor.panel.ui.ThorPanelUiState
 import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.facade.VoimaPower
+import fi.voima.thor.power.games.AndroidAppFacts
 import fi.voima.thor.sound.OwnAudioCapture
 import fi.voima.thor.sound.VoimaSpeakers
 import fi.voima.thor.recents.AndroidsRecents
+import fi.voima.thor.recents.ClosedGames
 import fi.voima.thor.recents.WallpaperDim
 import fi.voima.thor.recents.RecentApps
 import fi.voima.thor.recents.RecentsFocusLock
@@ -176,6 +183,9 @@ class PanelRuntime internal constructor(
     val fanControlBinder: FanControlBinder = FanControlBinder()
     val overviewProxyBinder: OverviewProxyBinder = OverviewProxyBinder(appContext, bridge)
     internal val recentsRoot = WorkerRecentsRoot(bridge.worker)
+    private val appFacts by lazy { AndroidAppFacts(appContext) }
+    /** In Your games or with Android's own mark for games, which most emulators leave out. */
+    private val closedGames = ClosedGames(recentsRoot, scope) { it in VoimaPower.of(appContext).store.value.games || appFacts.isGame(it) }
     internal val recentApps = RecentApps(
         appContext, recentsRoot, onBottomApp = { onRequestDismissOverlay?.invoke(false) }, say = ::emitToast,
         bottomScreenOn = { controls.state.value.displayMode != DisplayMode.TOP_ONLY },
@@ -193,6 +203,7 @@ class PanelRuntime internal constructor(
             result
         },
         installSession = { bridge.installWindowSessionProxy() },
+        onClosed = closedGames::closed,
     )
     internal val wallpaperDim by lazy {
         WallpaperDim(
@@ -289,6 +300,7 @@ class PanelRuntime internal constructor(
     @Volatile
     private var overlayVisible: Boolean = false
     private var overlayIdleDimmed: Boolean = false
+    @Volatile private var panelUnused: Boolean = false
     private val _gameInFront = MutableStateFlow(false)
     private var statusPollJob: Job? = null
     private var lastRxBytes: Long = -1L
@@ -334,14 +346,16 @@ class PanelRuntime internal constructor(
         _keepsHomeLock.value = keeps
     }
 
-    /** The player wants one press of Home to do nothing, and two to go home: AYN's own setting, whoever keeps to it now. */
+    /** The player wants one press of Home to do nothing, and two to go home: AYN's own setting, whoever keeps to it now. Never without that setting. */
     val homeNeedsTwo: Flow<Boolean> by lazy {
-        combine(watchSystemInt(KEY_HOME_LOCK, MutableStateFlow(1)), keepsHomeLock) { lock, kept -> kept || lock == 1 }.distinctUntilChanged()
+        combine(watchSystemInt(KEY_HOME_LOCK, MutableStateFlow(1)), keepsHomeLock) { lock, kept -> firmware.has(KEY_HOME_LOCK) && (kept || lock == 1) }.distinctUntilChanged()
     }
     /** Runs what the player picked for the AYN button. */
     @Volatile var onShortcutAction: ((ShortcutPick) -> Unit)? = null
     /** Opens the keyboard and touchpad over the panel. */
     @Volatile var onRequestKeyboard: (() -> Unit)? = null
+    /** Turns a bottom screen on that went off by itself, without the panel, and then runs the shortcut that needs it. */
+    @Volatile var onRequestUnusedBottomScreen: ((then: () -> Unit) -> Unit)? = null
     /**
      * Opens the bottom panel on its Settings page for the app, which then leaves it open: only the player closes it. With
      * [always] an open panel goes to that page too. On the lock screen it waits for the unlock: Android starts the app's
@@ -624,13 +638,13 @@ class PanelRuntime internal constructor(
         onReplayEnabledChange = { enabled ->
             ReplayPanelContract.delegate?.setEnabled(enabled)
         },
-        onLightsSetSticks = { on ->
+        onLightsSetSticks = { sticks ->
             val lights = LightsPanelContract.delegate
             if (lights != null) {
-                lights.setSticks(on)
+                lights.setSticks(sticks)
             } else {
                 prefs.writeAsync {
-                    if (!controls.setStockLightsEnabled(on)) {
+                    if (!controls.setStockLightsEnabled(sticks != Sticks.OFF)) {
                         emitToast(str(R.string.couldnt_change_stick_lights))
                     }
                 }
@@ -647,6 +661,8 @@ class PanelRuntime internal constructor(
         onLightsPickChip = { chipId ->
             LightsPanelContract.delegate?.pick(chipId)
         },
+        onLightsSetSameColour = { same -> LightsPanelContract.delegate?.setSameColour(same) },
+        onLightsPickColour = { right, colour -> LightsPanelContract.delegate?.pickColour(right, colour) },
         onLightsOpenInApp = {
             val lights = LightsPanelContract.delegate
             if (lights != null && lights.openApp()) {
@@ -662,6 +678,7 @@ class PanelRuntime internal constructor(
         onIdleDimChanged = { dimmed ->
             onOverlayIdleDimChanged(dimmed)
         },
+        onUnusedChanged = ::onPanelUnusedChanged,
     )
 
     private val linkedVolume = LinkedVolumeListener(appContext) { prefs.writeAsync { controls.onExternalVolumeChanged() } }
@@ -800,6 +817,10 @@ class PanelRuntime internal constructor(
         get() = prefs.oledIdleAutoDim
         set(value) { prefs.oledIdleAutoDim = value }
 
+    var bottomOffWhenIdle: Boolean
+        get() = prefs.bottomOffWhenIdle
+        set(value) { prefs.bottomOffWhenIdle = value }
+
     var hwShortPressEnabled: Boolean
         get() = prefs.getBoolean(PanelPrefs.KEY_HW_SHORT_PRESS_ENABLED, true)
         set(value) = prefs.putBoolean(PanelPrefs.KEY_HW_SHORT_PRESS_ENABLED, value)
@@ -813,24 +834,35 @@ class PanelRuntime internal constructor(
      * the press and the hold stay apart from their actions, for builds from before the choice.
      */
     var hwPressAction: ShortcutPick?
-        get() = if (hwShortPressEnabled) ShortcutPick.decode(prefs.getString(PanelPrefs.KEY_HW_PRESS_ACTION)) ?: ShortcutPick(ShortcutAction.PANEL) else null
+        get() = if (hwShortPressEnabled) aynPick(PanelPrefs.KEY_HW_PRESS_ACTION, PanelPrefs.KEY_HW_PRESS_SCREEN) ?: ShortcutPick(ShortcutAction.PANEL) else null
         set(value) {
-            prefs.putString(PanelPrefs.KEY_HW_PRESS_ACTION, value?.encode().orEmpty())
+            putAynPick(PanelPrefs.KEY_HW_PRESS_ACTION, PanelPrefs.KEY_HW_PRESS_SCREEN, value)
             hwShortPressEnabled = value != null
         }
 
     /** What a hold of the AYN button does, or null for nothing; the bottom screen off unless something else was picked. */
     var hwHoldAction: ShortcutPick?
-        get() = if (hwLongPressEnabled) ShortcutPick.decode(prefs.getString(PanelPrefs.KEY_HW_HOLD_ACTION)) ?: ShortcutPick(ShortcutAction.BOTTOM_SCREEN) else null
+        get() = if (hwLongPressEnabled) aynPick(PanelPrefs.KEY_HW_HOLD_ACTION, PanelPrefs.KEY_HW_HOLD_SCREEN) ?: ShortcutPick(ShortcutAction.BOTTOM_SCREEN) else null
         set(value) {
-            prefs.putString(PanelPrefs.KEY_HW_HOLD_ACTION, value?.encode().orEmpty())
+            putAynPick(PanelPrefs.KEY_HW_HOLD_ACTION, PanelPrefs.KEY_HW_HOLD_SCREEN, value)
             hwLongPressEnabled = value != null
         }
 
     /** What two quick presses of the AYN button do, or null for nothing. */
     var hwDoublePressAction: ShortcutPick?
-        get() = ShortcutPick.decode(prefs.getString(PanelPrefs.KEY_HW_DOUBLE_PRESS_ACTION))
-        set(value) = prefs.putString(PanelPrefs.KEY_HW_DOUBLE_PRESS_ACTION, value?.encode().orEmpty())
+        get() = aynPick(PanelPrefs.KEY_HW_DOUBLE_PRESS_ACTION, PanelPrefs.KEY_HW_DOUBLE_PRESS_SCREEN)
+        set(value) = putAynPick(PanelPrefs.KEY_HW_DOUBLE_PRESS_ACTION, PanelPrefs.KEY_HW_DOUBLE_PRESS_SCREEN, value)
+
+    /** An older build changes only the action, so the screen is kept with the action it was picked for and counts for no other. */
+    private fun aynPick(actionKey: String, screenKey: String): ShortcutPick? {
+        val action = prefs.getString(actionKey)
+        return ShortcutPick.decode(action, prefs.getString(screenKey)?.substringAfter("$action ", ""))
+    }
+
+    private fun putAynPick(actionKey: String, screenKey: String, pick: ShortcutPick?) {
+        prefs.putString(actionKey, pick?.encode().orEmpty())
+        prefs.putString(screenKey, pick?.screen?.let { "${pick.encode()} ${it.name}" }.orEmpty())
+    }
 
     var rememberLastTab: Boolean
         get() = prefs.getBoolean(PanelPrefs.KEY_REMEMBER_LAST_TAB, true)
@@ -894,7 +926,71 @@ class PanelRuntime internal constructor(
     /** Letter order for Type; [fi.voima.thor.panel.keyboard.TypeLayout.AUTO] follows the Thor's language. */
     var keyboardLayout: fi.voima.thor.panel.keyboard.TypeLayout
         get() = fi.voima.thor.panel.keyboard.TypeLayout.fromId(prefs.getString(PanelPrefs.KEY_KEYBOARD_LAYOUT))
-        set(value) = prefs.putString(PanelPrefs.KEY_KEYBOARD_LAYOUT, value.id)
+        set(value) {
+            val before = keyboardLayout
+            if (value == fi.voima.thor.panel.keyboard.TypeLayout.RUSSIAN && before != value) keyboardLatin = before
+            keyboardRussian = null
+            prefs.putString(PanelPrefs.KEY_KEYBOARD_LAYOUT, value.id)
+        }
+
+    /** What [keyboardLayout] was before Russian was chosen: the letters its language key goes back to. */
+    var keyboardLatin: fi.voima.thor.panel.keyboard.TypeLayout
+        get() = fi.voima.thor.panel.keyboard.TypeLayout.fromId(prefs.getString(PanelPrefs.KEY_KEYBOARD_LATIN))
+        set(value) = prefs.putString(PanelPrefs.KEY_KEYBOARD_LATIN, value.id)
+
+    /** Where Type's language key left it: Russian or not. Null when that is what [keyboardLayout] starts with. */
+    var keyboardRussian: Boolean?
+        get() = if (prefs.contains(PanelPrefs.KEY_KEYBOARD_RUSSIAN)) prefs.getBoolean(PanelPrefs.KEY_KEYBOARD_RUSSIAN, false) else null
+        set(value) = if (value == null) prefs.remove(PanelPrefs.KEY_KEYBOARD_RUSSIAN) else prefs.putBoolean(PanelPrefs.KEY_KEYBOARD_RUSSIAN, value)
+
+    var keyboardPlace: fi.voima.thor.panel.keyboard.KeyPlace
+        get() = fi.voima.thor.panel.keyboard.KeyPlace.fromId(prefs.getString(PanelPrefs.KEY_KEYBOARD_PLACE))
+        set(value) = prefs.putString(PanelPrefs.KEY_KEYBOARD_PLACE, value.id)
+
+    /** The keyboard's own theme and accent. */
+    var keyboardColours: fi.voima.thor.panel.keyboard.KeyboardColours
+        get() = fi.voima.thor.panel.keyboard.KeyboardColours(
+            fi.voima.thor.panel.keyboard.KeyboardColours.knownTheme(prefs.getInt(PanelPrefs.KEY_KEYBOARD_THEME, 0)) ?: 0,
+            fi.voima.thor.panel.keyboard.KeyboardColours.knownAccent(prefs.getInt(PanelPrefs.KEY_KEYBOARD_ACCENT, 0)) ?: 0,
+        )
+        set(value) {
+            prefs.putInt(PanelPrefs.KEY_KEYBOARD_THEME, value.theme)
+            prefs.putInt(PanelPrefs.KEY_KEYBOARD_ACCENT, value.accent)
+        }
+
+    /** Which of Type, Game and Touchpad the keyboard shows, in the bar's order. Never empty. */
+    var keyboardModes: List<fi.voima.thor.panel.keyboard.KeyboardMode>
+        get() = fi.voima.thor.panel.keyboard.KeyboardMode.parse(prefs.getString(PanelPrefs.KEY_KEYBOARD_MODES))
+        set(value) = prefs.putString(PanelPrefs.KEY_KEYBOARD_MODES, fi.voima.thor.panel.keyboard.KeyboardMode.store(value))
+
+    /** Type opens for text fields only while it is shown; otherwise they get the player's own keyboard. */
+    val keyboardTakesTextFields: Boolean
+        get() = keyboardForTextFields && fi.voima.thor.panel.keyboard.KeyboardMode.TYPE in keyboardModes
+
+    /** A short tick of the motor as a key of Type goes down. */
+    var keyboardVibrate: Boolean
+        get() = prefs.getBoolean(PanelPrefs.KEY_KEYBOARD_VIBRATE, false)
+        set(value) = prefs.putBoolean(PanelPrefs.KEY_KEYBOARD_VIBRATE, value)
+
+    /** The controller types while Type is open for a text field. */
+    var keyboardController: Boolean
+        get() = prefs.getBoolean(PanelPrefs.KEY_KEYBOARD_CONTROLLER, false)
+        set(value) = prefs.putBoolean(PanelPrefs.KEY_KEYBOARD_CONTROLLER, value)
+
+    /** A finger can draw a word over the letters of Type. */
+    var keyboardSwipe: Boolean
+        get() = prefs.getBoolean(PanelPrefs.KEY_KEYBOARD_SWIPE, true)
+        set(value) = prefs.putBoolean(PanelPrefs.KEY_KEYBOARD_SWIPE, value)
+
+    /** The touchpad touches the top screen instead of being a mouse, for games that take none. */
+    var touchpadTouches: Boolean
+        get() = prefs.getBoolean(PanelPrefs.KEY_TOUCHPAD_TOUCHES, false)
+        set(value) = prefs.putBoolean(PanelPrefs.KEY_TOUCHPAD_TOUCHES, value)
+
+    /** The Touchpad page has one for scrolling under the left thumb, beside the one for the pointer. */
+    var twoTouchpads: Boolean
+        get() = prefs.getBoolean(PanelPrefs.KEY_TWO_TOUCHPADS, false)
+        set(value) = prefs.putBoolean(PanelPrefs.KEY_TWO_TOUCHPADS, value)
 
     var showEditButton: Boolean
         get() = prefs.getBoolean(PanelPrefs.KEY_SHOW_EDIT_BUTTON, true)
@@ -1283,6 +1379,7 @@ class PanelRuntime internal constructor(
 
     fun onOverlayVisibilityChanged(visible: Boolean) {
         overlayVisible = visible
+        panelUnused = false
         if (visible) {
             overlayIdleDimmed = false
             outsideChanges.start()
@@ -1317,6 +1414,39 @@ class PanelRuntime internal constructor(
             startStatusBarPolling()
         }
         updateTelemetryLifecycle()
+    }
+
+    /** Bottom screen off when idle: nobody touches the open panel, or somebody does again. */
+    fun onPanelUnusedChanged(unused: Boolean) {
+        panelUnused = unused
+        if (unused) scope.launch(Dispatchers.IO) { turnOffUnusedBottomScreen() }
+    }
+
+    private fun turnOffUnusedBottomScreen() {
+        // Without the AYN button there is no sure way back.
+        if (!takesOverStock) return
+        val recording = _recordingState.value
+        if (recording.recording && recording.targetMode != ScreenRecordState.RECORD_TARGET_TOP) return
+        // The panel can be open over a game or a video. When root doesn't answer, there may be one.
+        val app = TopScreen.app(appContext, Thor.BOTTOM_DISPLAY)
+        if (app.isFailure || app.getOrNull() != null) {
+            PanelEvents.record("Bottom screen", if (app.isFailure) "not used, stays on: root doesn't answer" else "not used, stays on: an app is open")
+            return
+        }
+        // A game on the top screen can draw a second picture here without a task.
+        val pictures = RootClient.shared.run(
+            "dumpsys window windows | grep -A3 'mDisplayId=${Thor.BOTTOM_DISPLAY} ' | grep 'ty=PRESENTATION' | wc -l",
+        )?.trim()
+        if (pictures != "0") {
+            PanelEvents.record("Bottom screen", if (pictures == null) "not used, stays on: root doesn't answer" else "not used, stays on: a second picture is open")
+            return
+        }
+        prefs.writeAsync {
+            // Root takes a moment, and a touch, the keyboard or closing the panel ends it meanwhile.
+            if (!panelUnused || !bottomOffWhenIdle || controls.state.value.displayMode != DisplayMode.DUAL) return@writeAsync
+            val off = controls.setDisplayMode(DisplayMode.TOP_ONLY, unused = true)
+            PanelEvents.record("Bottom screen", if (off) "off, not used" else "not used, couldn't turn off")
+        }
     }
 
     fun setRecordingStarting(starting: Boolean) {
@@ -1391,11 +1521,11 @@ class PanelRuntime internal constructor(
     // Internal state aggregation & actions
     // -------------------------------------------------------------------------
 
-    /** Also after a reset or a restored backup. At the start it catches up with what changed while the app wasn't there. */
+    /** Also after a reset or a restored backup. */
     private fun followLinkedVolume() = scope.launch {
         prefs.revision.map { controls.volumesLinked }.distinctUntilChanged().collect { linked ->
             linkedVolume.listen(linked)
-            if (linked) controls.matchVolumes()
+            if (linked) controls.learnVolumes()
         }
     }
 
@@ -1635,6 +1765,7 @@ class PanelRuntime internal constructor(
             font = panelFont,
             customAccentArgb = accentArgb,
             customColors = customColors,
+            systemDark = systemDark,
             mediaEnabled = prefs.getBoolean(MediaAccess.ENABLED, false),
             wallpaperVersion = prefs.getLong(PanelWallpaper.VERSION, 0),
             backgroundBlurPercent = overlayBlurPercent,
@@ -1643,6 +1774,7 @@ class PanelRuntime internal constructor(
             cardTransparencyPercent = overlayCardTransparencyPercent,
             oledPixelShift = oledPixelShift,
             oledIdleAutoDim = oledIdleAutoDim,
+            bottomOffWhenIdle = bottomOffWhenIdle,
             gameInFront = _gameInFront.value,
             layout = core.layout,
             showSwapScreensButton = showSwapScreensButton,
@@ -1675,7 +1807,8 @@ class PanelRuntime internal constructor(
             fanMode = delegates.power.fanMode,
             fanOptions = delegates.power.run {
                 val menu = fanMenu
-                if (hostOwned) fanOptions.filter { it.id in menu || it.id == fanMode } else fanOptions
+                // LineageOS has modes of its own under the same numbers, and no page to pick them on.
+                if (hostOwned && Thor.has(Feature.POWER)) fanOptions.filter { it.id in menu || it.id == fanMode } else fanOptions
             },
             fanCurveActive = delegates.power.fanCurveActive,
             fpsTarget = delegates.hostTiles[HostTileId.FPS_TARGET]?.takeIf { it.options.isNotEmpty() },
@@ -2139,7 +2272,7 @@ class PanelRuntime internal constructor(
                 }
             }
             is LongPressAction.OpenAppExtra -> {
-                launchTopScreenApp(action.extraKey, action.destinationName, dismissDialogOnSuccess = true)
+                if (action.offered) launchTopScreenApp(action.extraKey, action.destinationName, dismissDialogOnSuccess = true)
             }
             is LongPressAction.OpenApp -> {
                 if (startApp(appContext.packageManager.getLaunchIntentForPackage(action.packageName))) {
@@ -2234,10 +2367,16 @@ class PanelRuntime internal constructor(
     }
 
     /** The next power mode in the panel's list, whose name shows as it is picked. */
-    fun nextPerformanceMode() = next(_uiState.value.performanceOptions, _uiState.value.performanceMode, callbacks.onSelectPerformanceMode)
+    fun nextPerformanceMode() {
+        if (PowerPanelContract.delegate?.readAndStep(ofFan = false, say = ::emitToast) == true) return
+        next(_uiState.value.performanceOptions, _uiState.value.performanceMode, callbacks.onSelectPerformanceMode)
+    }
 
     /** Never Off: that would stop the fan in the middle of a game. */
-    fun nextFanMode() = next(_uiState.value.fanOptions.filter { it.id != FanMode.OFF.value }, _uiState.value.fanMode, callbacks.onSelectFanMode)
+    fun nextFanMode() {
+        if (PowerPanelContract.delegate?.readAndStep(ofFan = true, say = ::emitToast) == true) return
+        next(_uiState.value.fanOptions.filter { it.id != FanMode.OFF.value }, _uiState.value.fanMode, callbacks.onSelectFanMode)
+    }
 
     private fun next(options: List<PerformanceOption>, now: Int, select: (Int) -> Unit) {
         val pick = options.getOrNull((options.indexOfFirst { it.id == now } + 1) % options.size.coerceAtLeast(1)) ?: return
@@ -2245,10 +2384,12 @@ class PanelRuntime internal constructor(
         emitToast(pick.label)
     }
 
-    /** The screens' brightness together while they go together, else the one with the game. */
-    fun stepBrightness(by: Int) {
+    /** The brightness of [screen], or the screens' together while they go together, else the one with the game. */
+    fun stepBrightness(by: Int, screen: ShortcutScreen? = null) {
         val c = controls.state.value
         when {
+            screen == ShortcutScreen.TOP -> controls.setTopBrightness(c.topBrightness + by)
+            screen == ShortcutScreen.BOTTOM -> controls.setBottomBrightness(c.bottomBrightness + by)
             c.displayMode == DisplayMode.BOTTOM_ONLY -> controls.setBottomBrightness(c.bottomBrightness + by)
             c.isDualBrightnessActive -> controls.setDualBrightness(c.dualBrightness + by)
             else -> controls.setTopBrightness(c.topBrightness + by)
@@ -2501,6 +2642,8 @@ class PanelRuntime internal constructor(
         val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
+        val directPower = (batteryIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0 &&
+            Settings.System.getInt(appContext.contentResolver, ThorSystemControls.KEY_IS_CHARGING_SEPARATION, 0) == 1
 
         // What is switched off is not read at all (Bottom screen > Show on the panel).
         val speedShown = showNetworkSpeed
@@ -2559,8 +2702,9 @@ class PanelRuntime internal constructor(
             wifiLevel = wifiLevel,
             batteryPercent = batteryPct,
             batteryCharging = charging,
+            directPower = directPower,
             batteryMinutes = when {
-                status != BatteryManager.BATTERY_STATUS_DISCHARGING -> {
+                directPower || status != BatteryManager.BATTERY_STATUS_DISCHARGING -> {
                     discharge.clear()
                     null
                 }

@@ -6,6 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EffectsTest {
+    @Test fun dynamicsPreviewBurnsOnTheRightAndIsCalmBetweenEvents() {
+        val inputs = Inputs(100, false, Heat.steady(0.0))
+        fun at(ms: Long) = Effects.frame(Look(Effect.SCREEN, screenArea = ScreenArea.DYNAMIC), inputs, ms)
+        assertTrue("${at(0)}", at(0).right.r > 150 && at(0).left.b < 90)
+        assertTrue("${at(4_800)}", at(4_800).left.b > 200 && at(4_800).right.b < 90)
+        assertEquals(at(3_200).left, at(3_200).right)
+    }
+
     private val blue = Rgb(0x3F, 0x6B, 0xFF)
     private val ice = Rgb(0, 0xE6, 0xFF)
     private val inputs = Inputs(batteryPercent = 80, charging = false, heat = Heat.steady(40.0))

@@ -50,6 +50,14 @@ class TextFieldsTest {
         )
     }
 
+    @Test fun emailPasswordsAndAsciiFieldsStartInLatinAndWebAddressesDoNot() {
+        for (v in listOf(T.TYPE_TEXT_VARIATION_PASSWORD, T.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)) assertTrue(text(v).startsLatin)
+        assertTrue(TextFields.of(T.TYPE_CLASS_TEXT, EditorInfo.IME_FLAG_FORCE_ASCII).startsLatin)
+        assertFalse(text(T.TYPE_TEXT_VARIATION_URI).startsLatin)
+        assertFalse(text().startsLatin)
+        assertFalse(TextFields.of(null).startsLatin)
+    }
+
     @Test fun somethingThatIsNoTextFieldTakesNoText() {
         assertFalse(TextFields.of(null).takesText)
         assertFalse(TextFields.of(T.TYPE_NULL, 0).takesText)

@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.os.Looper
 import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.Thor
+import fi.voima.thor.core.ThorModel
 import fi.voima.thor.panel.host.HostTileId
 import fi.voima.thor.panel.host.HostTileState
 import fi.voima.thor.panel.host.HostTilesContract
@@ -38,6 +39,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowBuild
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -281,6 +283,32 @@ class ThorSystemControlsTest {
     }
 
     @Test
+    fun `only LineageOS has its own key for the screens`() {
+        val key = SettingsNamespace.SECURE to ThorSystemControls.KEY_LINEAGE_SCREEN_MODE
+        val aynKey = SettingsNamespace.SYSTEM to ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE
+        val (stock, stockPlatform) = newFixture()
+        assertTrue(stock.setDisplayMode(ThorSystemControls.DISPLAY_MODE_TOP_ONLY))
+        assertFalse(key in stockPlatform.settings)
+        assertEquals("1", stockPlatform.settings[aynKey])
+
+        val own = Thor.lineage
+        ShadowBuild.setModel("Thor")
+        ShadowBuild.setSystemOnChipModel(ThorModel.THOR.soc)
+        Thor.lineage = lazyOf(true)
+        try {
+            val (controls, platform) = newFixture()
+            for ((mode, value) in listOf(ThorSystemControls.DISPLAY_MODE_TOP_ONLY to "2", ThorSystemControls.DISPLAY_MODE_BOTTOM_ONLY to "1", ThorSystemControls.DISPLAY_MODE_DUAL to "0")) {
+                assertTrue(controls.setDisplayMode(mode))
+                assertEquals(value, platform.settings[key])
+                assertEquals(mode, controls.state.value.displayMode)
+            }
+            assertFalse(aynKey in platform.settings)
+        } finally {
+            Thor.lineage = own
+        }
+    }
+
+    @Test
     fun `display mode transitions save and restore focus lock, key focus, touch lock, and IME pin mode`() {
         val platform = FakePlatform()
         val backend = FakeBackend().apply { currentImePinMode = 2 }
@@ -353,6 +381,56 @@ class ThorSystemControlsTest {
         backend.refused = emptySet()
         assertTrue(controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_DUAL))
         assertEquals(listOf("mode", "pin 2"), order)
+    }
+
+    @Test
+    fun `a bottom screen that went off unused feels a touch and gives back everything`() {
+        val (controls, _, backend) = newFixture()
+        fun touch() = backend.props[ThorSystemControls.PROP_TEMP_DISABLED_TOUCH]
+        controls.setFocusLock(ThorSystemControls.FOCUS_LOCK_BOTTOM)
+
+        assertTrue(controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_TOP_ONLY, unused = true))
+        assertTrue(controls.state.value.bottomUnused)
+        assertEquals(ThorSystemControls.TOUCH_ENABLE_BOTH, touch())
+
+        assertTrue(controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_DUAL))
+        assertFalse(controls.state.value.bottomUnused)
+        assertEquals(ThorSystemControls.FOCUS_LOCK_BOTTOM, controls.state.value.focusLock)
+
+        assertTrue(controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_TOP_ONLY))
+        assertFalse("the player turned it off", controls.state.value.bottomUnused)
+        assertEquals(ThorSystemControls.TOUCH_DISABLE_BOTTOM, touch())
+    }
+
+    @Test
+    fun `the touch lock outlives a bottom screen that went off unused`() {
+        val (controls, _, backend) = newFixture()
+        fun touch() = backend.props[ThorSystemControls.PROP_TEMP_DISABLED_TOUCH]
+        controls.setTouchLock(true)
+        // The open panel lifts it.
+        controls.touchLockBypassActive = true
+        backend.props[ThorSystemControls.PROP_TEMP_DISABLED_TOUCH] = ThorSystemControls.TOUCH_ENABLE_BOTH
+
+        assertTrue(controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_TOP_ONLY, unused = true))
+        controls.touchLockBypassActive = false
+        assertEquals(ThorSystemControls.TOUCH_DISABLE_BOTTOM, touch())
+        // Voimathor hears of its own change too.
+        controls.onExternalDisplayModeChanged()
+        controls.refreshAll()
+        assertTrue(controls.state.value.bottomUnused)
+
+        assertTrue(controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_DUAL))
+        assertTrue(controls.state.value.touchLock)
+        assertEquals(ThorSystemControls.TOUCH_DISABLE_BOTTOM, touch())
+    }
+
+    @Test
+    fun `both screens turned on elsewhere end the unused bottom screen`() {
+        val (controls, platform, _) = newFixture()
+        controls.setDisplayMode(ThorSystemControls.DISPLAY_MODE_TOP_ONLY, unused = true)
+        platform.settings[SettingsNamespace.SYSTEM to ThorSystemControls.KEY_DUAL_SCREEN_DISPLAY_MODE] = "0"
+        controls.onExternalDisplayModeChanged()
+        assertFalse(controls.state.value.bottomUnused)
     }
 
     @Test
@@ -678,15 +756,45 @@ class ThorSystemControlsTest {
         platform.putIntSettingDirect(SettingsNamespace.SYSTEM, ThorSystemControls.KEY_SECONDARY_SCREEN_VOLUME_LEVEL, 12)
         controls.onExternalVolumeChanged()
         assertEquals("the bottom screen, by another app", 12 to 12, platform.steps())
-        controls.setPrimaryVolume(40)
-        assertEquals("the top slider", 6 to 6, platform.steps())
-        controls.setSecondaryVolume(20)
-        assertEquals("the bottom slider", 3 to 3, platform.steps())
 
         controls.linkVolumes(false)
         platform.currentMusicVolume = 10
         controls.onExternalVolumeChanged()
-        assertEquals(10 to 3, platform.steps())
+        assertEquals(10 to 12, platform.steps())
+    }
+
+    @Test
+    fun `a slider moves only its own linked screen, and the next volume key lines them up`() {
+        val platform = FakePlatform()
+        val prefs = newPrefs()
+        var now = 1_000L
+        fun controls() = ThorSystemControls(platform, FakeBackend(), prefs, clockMs = { now }, brightnessExecutor = Executor { it.run() })
+        var controls = controls()
+        platform.currentMusicVolume = 9
+        controls.linkVolumes(true)
+        assertEquals(9 to 9, platform.steps())
+        controls.setSecondaryVolume(20)
+        controls.onExternalVolumeChanged()
+        assertEquals("the bottom slider", 9 to 3, platform.steps())
+        controls.setPrimaryVolume(40)
+        controls.onExternalVolumeChanged()
+        assertEquals("the top slider", 6 to 3, platform.steps())
+        platform.currentMusicVolume = 7
+        controls.onExternalVolumeChanged()
+        assertEquals("AYN's answer to the slider", 7 to 3, platform.steps())
+
+        now += 1_000
+        controls = controls()
+        controls.learnVolumes()
+        controls.onExternalVolumeChanged()
+        assertEquals("a new process leaves them apart", 7 to 3, platform.steps())
+        platform.currentMusicVolume = 8
+        controls.onExternalVolumeChanged()
+        assertEquals("a volume key", 8 to 8, platform.steps())
+
+        controls.setSecondaryVolume(20)
+        controls.stepVolume(1) { _, _ -> }
+        assertEquals("a shortcut", 9 to 9, platform.steps())
     }
 
     @Test
@@ -717,10 +825,10 @@ class ThorSystemControlsTest {
         controls.toggleMuteAll()
         controls.onExternalVolumeChanged()
         assertEquals(9 to 9, platform.steps())
-        for (speaker in VolumeStep.entries) {
+        for ((speaker, silent) in listOf(VolumeStep.TOP to (0 to 9), VolumeStep.BOTTOM to (9 to 0), VolumeStep.BOTH to (0 to 0))) {
             controls.toggleMute(speaker)
             controls.onExternalVolumeChanged()
-            assertEquals("$speaker", 0 to 0, platform.steps())
+            assertEquals("$speaker", silent, platform.steps())
             controls.toggleMute(speaker)
             controls.onExternalVolumeChanged()
             assertEquals("$speaker", 9 to 9, platform.steps())
@@ -818,6 +926,21 @@ class ThorSystemControlsTest {
         controls.setChargingSeparation(true)
         controls.setChargingSeparation(false)
         assertEquals("0", platform.settings[powerLevelKey])
+    }
+
+    @Test
+    fun `turning it on raises the power level also after it went off outside with the panel closed`() {
+        val (controls, platform, _) = newFixture()
+        platform.settings[powerLevelKey] = "1"
+        controls.setChargingSeparation(true)
+        platform.settings[directPowerKey] = "0"
+        platform.settings[powerLevelKey] = "1"
+        controls.onExternalChargingPowerLimitChanged()
+
+        controls.setChargingSeparation(true)
+        assertEquals("0", platform.settings[powerLevelKey])
+        controls.setChargingSeparation(false)
+        assertEquals("1", platform.settings[powerLevelKey])
     }
 
     @Test

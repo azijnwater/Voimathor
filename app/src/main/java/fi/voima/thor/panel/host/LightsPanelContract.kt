@@ -1,5 +1,7 @@
 package fi.voima.thor.panel.host
 
+import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.Sticks
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,18 +26,25 @@ data class LightChip(
     val dot: LightDot,
 )
 
+/** The colours the player picks from, as on the Lights page: with [same] the left one is on both sticks. */
+data class StickColours(val same: Boolean, val left: Rgb, val right: Rgb)
+
 /**
  * Full UI state exposed by the Lights host delegate to the panel tile, Mode-page slider,
  * and Lights picker dialog.
  */
 data class LightsPanelState(
     val title: String,
-    val sticksOn: Boolean,
+    val sticks: Sticks,
     val brightness: Int,
     val preview: LightDot,
     val chips: List<LightChip>,
     val selectedId: String?,
-)
+    /** Null without Voimathor's own lights: then only the Thor's on, off and brightness are there. */
+    val colours: StickColours? = null,
+) {
+    val sticksOn: Boolean get() = sticks != Sticks.OFF
+}
 
 /**
  * In-process host delegate contract for Voimathor's stick/ambient lights controller.
@@ -44,9 +53,22 @@ interface LightsPanelDelegate {
     val state: StateFlow<LightsPanelState>
     val messages: Flow<String>
 
+    fun setSticks(sticks: Sticks)
+
+    /** On lights the sticks that were lit last. */
     fun setSticks(on: Boolean)
+
+    /** The Lights shortcut, which works with the panel closed. [say] gets what they change to. */
+    fun toggleSticks(say: (Boolean) -> Unit) {
+        val on = !state.value.sticksOn
+        setSticks(on)
+        say(on)
+    }
+
     fun setBrightness(percent: Int)
     fun pick(chipId: String)
+    fun setSameColour(same: Boolean)
+    fun pickColour(right: Boolean, colour: Rgb)
     /** Optional host override for opening Lights in the app; returns false to use PanelRuntime's top-screen launcher. */
     fun openApp(): Boolean = false
     fun refresh()

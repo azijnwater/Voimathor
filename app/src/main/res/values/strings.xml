@@ -1,5 +1,6 @@
 <resources>
     <string name="a_button_or_a_combination">A button or a combination</string>
+    <string name="allow_voimathor_in_your_root_app">Allow Voimathor in your root app</string>
     <string name="android_settings">Android settings</string>
     <string name="another_bottom_screen_app_is_installed_let">Another bottom-screen app is installed. Let only one of them use the AYN button.</string>
     <string name="app_name" translatable="false">Voimathor</string>
@@ -64,6 +65,7 @@
     <string name="apps_and_home">Apps</string>
     <string name="apps_that_stay_where_they_are">Apps that stay where they are</string>
     <string name="arcade">Arcade</string>
+    <string name="as_on_the_panel">As on the panel</string>
     <string name="ask_every_time">Ask every time</string>
     <string name="asks_before_installing">Asks before installing.</string>
     <string name="at_x_the_thor_stops_charging_and_runs_from">At %1$s the Thor stops charging and runs from the charger. Charging starts again at %2$s%% or lower, or after you unplug.</string>
@@ -122,6 +124,7 @@
     <string name="battery_time_left">Battery time left</string>
     <string name="battery_x">Battery %1$s%%</string>
     <string name="battery_x_charging">Battery %1$s%% charging</string>
+    <string name="battery_x_direct_power">Battery %1$s%%, Direct Power Supply on</string>
     <string name="before">Before</string>
     <string name="best_and_worst">Best and worst</string>
     <string name="big_cores">Big cores</string>
@@ -136,6 +139,7 @@
     <string name="bluetooth_toggle">Bluetooth toggle</string>
     <string name="board_2">Board</string>
     <string name="both">Both</string>
+    <string name="both_sticks">Both</string>
     <string name="both_analog_digital">Both (Analog + Digital)</string>
     <string name="both_screens">Both screens</string>
     <string name="both_screens_off">Both screens off</string>
@@ -256,7 +260,9 @@
     <string name="controller">Controller</string>
     <string name="controller_layout">Controller Layout</string>
     <string name="controller_shortcuts_work_on_the_ayn_thor">Controller shortcuts work on the AYN Thor only.</string>
+    <string name="controls_to_the_bottom_screen">Controls to the bottom screen</string>
     <string name="controls_to_the_other_screen">Controls to the other screen</string>
+    <string name="controls_to_the_top_screen">Controls to the top screen</string>
     <string name="controls_x">Controls: %1$s</string>
     <string name="cooling">Cooling</string>
     <string name="cooling_2">Cooling</string>
@@ -369,7 +375,12 @@
     <string name="dim">Dim</string>
     <string name="dim_and_blur">Dim and blur</string>
     <string name="dim_when_idle">Dim when idle</string>
+    <string name="bottom_screen_off_when_idle">Bottom screen off when idle</string>
+    <string name="direct_power_off_with_the_lid">Paused while the lid is closed.</string>
+    <string name="direct_power_off_with_the_lid_below_the_limit">Below it, a closed lid pauses it.</string>
+    <string name="direct_power_runs_from_the_charger">Runs without charging the battery.</string>
     <string name="direct_power_supply">Direct Power Supply</string>
+    <string name="direct_power_with_a_charge_limit">Also turned on by the charge limit.</string>
     <string name="disabled">Disabled</string>
     <string name="discard">Discard</string>
     <string name="disconnected">Disconnected</string>
@@ -409,6 +420,7 @@
     <string name="empty_page_drag_a_tile_here_or_pick_one">Empty page. Drag a tile here, or pick one.</string>
     <string name="enable_battery_saver">Turn on Battery Saver</string>
     <string name="end">End</string>
+    <string name="english_for_now">English for now</string>
     <string name="enter_done">Done</string>
     <string name="enter_go">Go</string>
     <string name="enter_next">Next</string>
@@ -451,6 +463,7 @@
     <string name="focus_bottom">Focus: Bottom</string>
     <string name="focus_mode">Focus Mode</string>
     <string name="focus_top">Focus: Top</string>
+    <string name="follow_panel">Follow panel</string>
     <string name="follow_system">Follow system</string>
     <string name="follow_touch">Follow touch</string>
     <string name="follows_what_you_play_cool_without_the_noise">Follows what you play: cool without the noise.</string>
@@ -566,6 +579,9 @@
     <string name="keyboard_tile">Keyboard tile</string>
     <string name="keyboard_touchpad">Touchpad</string>
     <string name="keyboard_type">Type</string>
+    <string name="keys_at_the_bottom">Bottom</string>
+    <string name="keys_in_the_middle">Middle</string>
+    <string name="keys_on_the_whole_screen">Whole screen</string>
     <string name="l2_r2_trigger_mode">L2 / R2 Trigger Mode</string>
     <string name="language">Language</string>
     <string name="last_page">Last page</string>
@@ -650,6 +666,7 @@
     <string name="nearby_devices">Nearby devices</string>
     <string name="need_a_hand_grant_all_includes_usage_access">Need a hand? Grant all includes usage access and nearby devices.</string>
     <string name="needs_attention">Needs attention</string>
+    <string name="needs_english_as_the_thors_language">Needs English as the Thor\'s language</string>
     <string name="needs_manage_power">Needs Manage power</string>
     <string name="needs_root">Needs root</string>
     <string name="needs_system_access_see_system_permissions">Needs system access, see System &gt; Permissions</string>
@@ -732,6 +749,7 @@
     <string name="on_shows_while_music_plays_only_spotifys">Shows while music plays. Of your notices, only Spotify\'s is read, to name the speaker.</string>
     <string name="on_the_charger">On the charger</string>
     <string name="on_the_panel">On the panel</string>
+    <string name="one_colour">One color</string>
     <string name="one_image_instead_of_two_when_capturing">One image instead of two when capturing both screens.</string>
     <string name="one_line">One line</string>
     <string name="one_little_nap_ill_put_things_back_when_you">I\'ll put everything back when you wake me up.</string>
@@ -756,6 +774,7 @@
     <string name="orange">Orange</string>
     <string name="original">Original</string>
     <string name="other_device">Other device</string>
+    <string name="other_screen">Other screen</string>
     <string name="outside_x_to_x">Outside %1$s to %2$s</string>
     <string name="overlay">Overlay</string>
     <string name="overlay_hidden">Overlay hidden</string>
@@ -793,6 +812,7 @@
     <string name="picked_folder">Picked folder</string>
     <string name="pink">Pink</string>
     <string name="pixel_shift">Prevent burn-in</string>
+    <string name="pixelify_sans">Pixelify Sans</string>
     <string name="play">Play</string>
     <string name="play_or_pause">Play or pause</string>
     <string name="playing_on_x">Playing on %1$s</string>
@@ -998,7 +1018,6 @@
     <string name="small_cores">Small cores</string>
     <string name="smart_mode">Smart Mode</string>
     <string name="smooth">Smooth</string>
-    <string name="smooth_balanced">Smooth balanced</string>
     <string name="some_games_may_have_trouble_resuming">Some games may have trouble resuming.</string>
     <string name="some_settings_were_not_restored_after_wake">Some things weren\'t put back after waking</string>
     <string name="some_wear">Some wear</string>
@@ -1029,6 +1048,7 @@
     <string name="stay_asleep_with_the_lid_closed">Go back to sleep if it wakes while closed</string>
     <string name="steady_airflow_for_everyday_games">Steady airflow for everyday games.</string>
     <string name="steel">Steel</string>
+    <string name="stick">Stick</string>
     <string name="stick_lights">Stick Lights</string>
     <string name="stick_lights_2">Stick lights</string>
     <string name="stick_lights_are_not_supported_on_this">Stick lights are not supported on this device.</string>
@@ -1055,6 +1075,7 @@
     <string name="swap_screens_needs_both_screens">Swap screens needs both screens</string>
     <string name="swap_the_screens">Swap the screens</string>
     <string name="swapped_screens">Swapped screens</string>
+    <string name="swipe_typing">Swipe typing</string>
     <string name="switch_60_120_hz">Switch 60 / 120 Hz</string>
     <string name="switch_to_stable_x">Switch to Stable %1$s?</string>
     <string name="switching_needs_system_access">Switching needs system access</string>
@@ -1108,6 +1129,7 @@
     <string name="temp_2">Temp</string>
     <string name="screen_colors">Screen</string>
     <string name="screen_area">Screen area</string>
+    <string name="dynamic">Dynamic</string>
     <string name="screen_spots">Screen spots</string>
     <string name="preview">Preview</string>
     <string name="last_game">Last game</string>
@@ -1143,6 +1165,7 @@
     <string name="the_tile_was_not_added">The tile was not added</string>
     <string name="theme">Theme</string>
     <string name="theme_mode">Theme Mode</string>
+    <string name="themes_own">Theme\'s own</string>
     <string name="these_settings_arent_available_on_this_thor">These settings aren\'t available on this Thor</string>
     <string name="these_setups_are_for_another_chip_x">These profiles are for another chip (%1$s)</string>
     <string name="this_app_cant_move_playback_from_here">This app can\'t move playback from here. Switch it in the app.</string>
@@ -1181,6 +1204,7 @@
     <string name="top_display_x_bottom_display_x_bottom_x_x_x">Top display %1$s, bottom display %2$s; bottom %3$sx%4$s at %5$s dpi</string>
     <string name="top_only">Top Only</string>
     <string name="top_screen">Top screen</string>
+    <string name="top_screen_x">Top screen: %1$s</string>
     <string name="top_screen_2">Top Screen</string>
     <string name="touch_lock">Touch Lock</string>
     <string name="touch_lock_needs_both_screens">Touch lock needs both screens</string>
@@ -1188,6 +1212,11 @@
     <string name="touch_locked">Touch Locked</string>
     <string name="touch_locked_2">Touch locked</string>
     <string name="touch_unlocked">Touch unlocked</string>
+    <string name="touchpad_mouse">Mouse</string>
+    <string name="touchpad_touch">Touch</string>
+    <string name="number_of_touchpads">Number of touchpads</string>
+    <string name="touchpads_one">One</string>
+    <string name="touchpads_two">Two</string>
     <string name="translation">Translation</string>
     <string name="transparency_and_blur">Transparency and blur</string>
     <string name="trigger_analog">Trigger: Analog</string>
@@ -1221,6 +1250,7 @@
     <string name="two_screens_two_flippers">Two screens, two flippers!</string>
     <string name="type_on_the_bottom_screen">Type on the bottom screen</string>
     <string name="type_on_the_bottom_screen_or_use_it_as_a">Type on the bottom screen, or use it as a touchpad</string>
+    <string name="type_with_the_controller">Type with the controller</string>
     <string name="ultra_black">Ultra Black</string>
     <string name="unavailable">Unavailable</string>
     <string name="undo">Undo</string>
@@ -1252,6 +1282,7 @@
     <string name="version_x_ready">Version %1$s ready</string>
     <string name="vibrant_orange">Vibrant Orange</string>
     <string name="vibrate">Vibrate when a shortcut works</string>
+    <string name="vibrate_on_key_press">Vibrate on key press</string>
     <string name="violet_2">Violet</string>
     <string name="voima_style">Voima Style</string>
     <string name="voimathor">Voimathor</string>
@@ -1266,7 +1297,7 @@
     <string name="voimathor_running">Voimathor running</string>
     <string name="voimathor_will_stop_trying_to_restore_these">You\'ll need to put these back yourself.</string>
     <string name="voimathor_x_is_ready">Voimathor %1$s is ready</string>
-    <string name="same_volume_on_both_screens">Same volume on both screens</string>
+    <string name="volume_buttons_change_both_screens">Volume buttons change both screens</string>
     <string name="volume">Volume</string>
     <string name="volume_down">Volume down</string>
     <string name="volume_up">Volume up</string>
@@ -1326,6 +1357,7 @@
     <string name="x_an_hour">%1$s an hour</string>
     <string name="x_an_hour_not_in_the_7_day_average">%1$s an hour · not in the 7-day average</string>
     <string name="x_and_x">%1$s and %2$s</string>
+    <string name="x_bottom">%1$s, bottom</string>
     <string name="x_curve">%1$s curve</string>
     <string name="x_d_x_h">%1$s d %2$s h</string>
     <string name="x_dropped">%1$s dropped</string>
@@ -1366,6 +1398,7 @@
     <string name="x_to_x_used_x">%1$s to %2$s, used %3$s</string>
     <string name="x_to_x_used_x_x_mah">%1$s to %2$s, used %3$s (%4$s mAh)</string>
     <string name="x_to_x_x_mah">%1$s to %2$s (%3$s mAh)</string>
+    <string name="x_top">%1$s, top</string>
     <string name="x_used">%1$s used</string>
     <string name="xbox_abxy">Xbox (ABXY)</string>
     <string name="yellow">Yellow</string>
@@ -1507,4 +1540,15 @@
     <string name="untested_on_this_device">Untested on this device</string>
     <string name="not_on_this_device">Not on this device</string>
     <string name="only_for_the_built_in_speakers">Only for the built-in speakers</string>
+    <string name="search_settings">Search settings</string>
+    <string name="no_setting_called_x">No setting called \"%1$s\".</string>
+    <string name="small_underclock">Small underclock</string>
+    <string name="medium_underclock">Medium underclock</string>
+    <string name="large_underclock">Large underclock</string>
+    <string name="gpu_at_680_mhz">GPU at 680 MHz</string>
+    <string name="gpu_at_680_mhz_warning">Instead of 615. In heavy games the Thor gets much hotter and louder.</string>
+    <string name="modes_on_the_bottom_panel">Modes on the bottom panel</string>
+    <string name="underclock">Underclock</string>
+    <string name="small">Small</string>
+    <string name="large">Large</string>
 </resources>

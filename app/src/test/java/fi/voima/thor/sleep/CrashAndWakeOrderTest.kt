@@ -71,7 +71,9 @@ class CrashAndWakeOrderTest {
         var batterySaver: Boolean,
         var batterySaverConst: String? = "gps_mode=2",
         var deepDoze: Boolean = false,
-        var dozeConst: String? = null,
+        var dozeEnabled: Boolean = false,
+        var idleTo: String? = null,
+        var idleCompile: String = "speed-profile|2",
         var frozenUids: MutableSet<Int> = mutableSetOf(),
     ) {
         val commands = mutableListOf<String>()
@@ -99,11 +101,19 @@ class CrashAndWakeOrderTest {
                     Result.success("")
                 }
                 cmd == "settings delete global battery_saver_constants" -> { batterySaverConst = null; Result.success("") }
-                cmd.startsWith("settings put global device_idle_constants ") -> {
-                    dozeConst = cmd.substringAfter("'").substringBefore("'")
+                cmd.startsWith("device_config put device_idle idle_to ") -> { idleTo = cmd.substringAfterLast(' '); Result.success("") }
+                cmd == "device_config delete device_idle idle_to" -> { idleTo = null; Result.success("") }
+                cmd == "device_config get device_idle idle_to" -> Result.success(idleTo)
+                cmd.startsWith("echo \"$(getprop pm.dexopt.bg-dexopt)") -> Result.success(idleCompile)
+                cmd == "setprop dalvik.vm.dexopt.thermal-cutoff 0; setprop pm.dexopt.bg-dexopt speed" -> { idleCompile = "speed|0"; Result.success("") }
+                cmd == "setprop pm.dexopt.bg-dexopt 'speed-profile'; setprop dalvik.vm.dexopt.thermal-cutoff '2'" -> {
+                    idleCompile = "speed-profile|2"
                     Result.success("")
                 }
-                cmd == "settings delete global device_idle_constants" -> { dozeConst = null; Result.success("") }
+                cmd == "dumpsys deviceidle enabled deep" -> Result.success(if (dozeEnabled) "1" else "0")
+                cmd == "dumpsys deviceidle enable deep" -> { dozeEnabled = true; Result.success("") }
+                cmd == "dumpsys deviceidle disable deep" -> { dozeEnabled = false; deepDoze = false; Result.success("") }
+                cmd == "dumpsys deviceidle force-idle deep" && !dozeEnabled -> Result.success("Unable to go deep idle; not enabled")
                 cmd == "dumpsys deviceidle force-idle deep" -> { deepDoze = true; Result.success("Now forced in to deep idle mode") }
                 cmd == "dumpsys deviceidle unforce" -> { deepDoze = false; Result.success("") }
                 "cgroup.procs" in cmd -> {
@@ -148,7 +158,7 @@ class CrashAndWakeOrderTest {
         )
 
         // Player had Wi-Fi ON, Location 3, Battery Saver OFF, Bluetooth OFF (player-off must stay OFF!).
-        for (killAt in 1..20) {
+        for (killAt in 1..30) {
             val dev = FakeDevice(
                 wifi = true,
                 wifiScan = true,
@@ -186,7 +196,9 @@ class CrashAndWakeOrderTest {
             assertFalse("killAt=$killAt: Battery Saver must be back off", dev.batterySaver)
             assertEquals("killAt=$killAt: custom battery_saver_constants preserved", "gps_mode=2", dev.batterySaverConst)
             assertFalse("killAt=$killAt: Deep Doze must be unforced", dev.deepDoze)
-            assertEquals("killAt=$killAt: doze constants restored", null, dev.dozeConst)
+            assertEquals("killAt=$killAt: Doze windows restored", null, dev.idleTo)
+            assertFalse("killAt=$killAt: Doze is off again, as AYN ships it", dev.dozeEnabled)
+            assertEquals("killAt=$killAt: Android compiles as before", "speed-profile|2", dev.idleCompile)
             assertTrue("killAt=$killAt: no frozen apps left", dev.frozenUids.isEmpty())
             assertTrue("killAt=$killAt: ledger must be empty after recovery", recoveredRecord.changes.isEmpty())
         }
@@ -204,7 +216,7 @@ class CrashAndWakeOrderTest {
             pausedApps = setOf("com.example.chat"),
         )
 
-        for (killAt in 1..12) {
+        for (killAt in 1..20) {
             val dev = FakeDevice(
                 wifi = true,
                 wifiScan = true,
@@ -267,6 +279,72 @@ class CrashAndWakeOrderTest {
         assertTrue("game thawed first: $thawIdx < $wifiIdx", thawIdx in 0 until wifiIdx)
         assertTrue("Wi-Fi requested before Doze ends: $wifiIdx < $dozeIdx", wifiIdx < dozeIdx)
         assertTrue("Doze ends before Bluetooth: $dozeIdx < $btIdx", dozeIdx < btIdx)
+    }
+
+    @Test fun dozeIsSwitchedOnForTheSleepAndOffAgainOnAStockThor() {
+        val dev = FakeDevice(wifi = false, wifiScan = false, bt = false, bleScan = false, location = 0, batterySaver = false)
+        val record = CycleRecord(MemoryStore())
+        val runner = SleepCycleRunner(app, record, DeviceControls(app, dev.exec()), ProcessFreezer(app, dev.exec()))
+
+        assertTrue("Deep Doze on" in runner.enterSleep(SleepSettings(deepDoze = true, locationOff = false)))
+        assertTrue(dev.deepDoze)
+        assertEquals("86400000", dev.idleTo)
+        assertEquals("speed|0", dev.idleCompile)
+
+        runner.restoreRecorded(isRecovery = false)
+        assertFalse(dev.deepDoze)
+        assertFalse(dev.dozeEnabled)
+        assertEquals(null, dev.idleTo)
+        assertEquals("speed-profile|2", dev.idleCompile)
+    }
+
+    @Test fun dozeThatAnotherAppSwitchedOnStaysOn() {
+        val dev = FakeDevice(
+            wifi = false, wifiScan = false, bt = false, bleScan = false, location = 0, batterySaver = false,
+            dozeEnabled = true, idleTo = "21600000",
+        )
+        val record = CycleRecord(MemoryStore())
+        val runner = SleepCycleRunner(app, record, DeviceControls(app, dev.exec()), ProcessFreezer(app, dev.exec()))
+        runner.enterSleep(SleepSettings(deepDoze = true, locationOff = false))
+        runner.restoreRecorded(isRecovery = false)
+        assertTrue(dev.dozeEnabled)
+        assertEquals("21600000", dev.idleTo)
+    }
+
+    @Test fun aSecondScreenOffInTheSameSleepKeepsWhatWasThereBefore() {
+        val dev = FakeDevice(
+            wifi = false, wifiScan = false, bt = false, bleScan = false, location = 0, batterySaver = false, idleTo = "21600000",
+        )
+        val record = CycleRecord(MemoryStore())
+        val runner = SleepCycleRunner(app, record, DeviceControls(app, dev.exec()), ProcessFreezer(app, dev.exec()))
+        repeat(2) { runner.enterSleep(SleepSettings(deepDoze = true, locationOff = false)) }
+        assertTrue(dev.deepDoze)
+        runner.restoreRecorded(isRecovery = false)
+        assertEquals("21600000", dev.idleTo)
+        assertFalse(dev.dozeEnabled)
+    }
+
+    @Test fun aSecondScreenOffThatFailsHalfwayLeavesNoAppFrozen() {
+        installFakeApp("com.example.chat", 10201)
+        installFakeApp("com.example.mail", 10202)
+        installFakeApp("com.example.sync", 10203)
+        val settings = SleepSettings(locationOff = false, pausedApps = setOf("com.example.chat", "com.example.mail", "com.example.sync"))
+        for (killAt in 0..8) {
+            val dev = FakeDevice(wifi = false, wifiScan = false, bt = false, bleScan = false, location = 0, batterySaver = false)
+            val store = MemoryStore()
+            val runner = SleepCycleRunner(app, CycleRecord(store), DeviceControls(app, dev.exec()), ProcessFreezer(app, dev.exec()))
+            runner.enterSleep(settings)
+            assertEquals(setOf(10201, 10202, 10203), dev.frozenUids)
+
+            dev.failAfter = dev.commands.size + killAt
+            runner.enterSleep(settings)
+
+            dev.failAfter = Int.MAX_VALUE
+            val recovered = CycleRecord(store)
+            SleepCycleRunner(app, recovered, DeviceControls(app, dev.exec()), ProcessFreezer(app, dev.exec())).restoreRecorded(isRecovery = true)
+            assertEquals("killAt=$killAt", emptySet<Int>(), dev.frozenUids)
+            assertTrue("killAt=$killAt", recovered.changes.isEmpty())
+        }
     }
 
     @Test fun conditionHeldBackReChecksWhenUnpluggedWhileScreenOff() {
@@ -361,13 +439,13 @@ class CrashAndWakeOrderTest {
         // 1. Unreadable XML must NEVER drop WIRELESS_DEBUGGING from the ledger.
         Settings.Global.putInt(app.contentResolver, "adb_wifi_enabled", 0)
         rec.put(Item.WIRELESS_DEBUGGING, Change(Change.ON, Change.OFF))
-        val step1 = runner.retryPendingAsync()
+        val step1 = runner.restoreRecorded(isRecovery = true)
         assertTrue("unreadable XML keeps item for retry", Item.WIRELESS_DEBUGGING in rec.changes)
         assertEquals(listOf("Wireless debugging waits for Wi-Fi"), step1)
 
         // 2. Readable XML with matching BSSID restores wireless debugging and verifies port.
         xmlReply = "<?xml version='1.0'?><keyStore version=\"1\"><wifiAP bssid=\"AA:BB:CC:DD:EE:01\" /></keyStore>"
-        val step2 = runner.retryPendingAsync()
+        val step2 = runner.restoreRecorded(isRecovery = true)
         assertFalse("restored item cleared", Item.WIRELESS_DEBUGGING in rec.changes)
         assertEquals(listOf("Wireless debugging back on"), step2)
         assertEquals(1, Settings.Global.getInt(app.contentResolver, "adb_wifi_enabled", 0))
@@ -377,7 +455,7 @@ class CrashAndWakeOrderTest {
         Settings.Global.putInt(app.contentResolver, "adb_wifi_enabled", 0)
         xmlReply = "<?xml version='1.0'?><keyStore version=\"1\"></keyStore>"
         rec.put(Item.WIRELESS_DEBUGGING, Change(homeBssid, Change.OFF))
-        val step3 = runner.retryPendingAsync()
+        val step3 = runner.restoreRecorded(isRecovery = true)
         assertFalse(Item.WIRELESS_DEBUGGING in rec.changes)
         assertEquals(listOf("Wireless debugging back on"), step3)
 
@@ -385,7 +463,7 @@ class CrashAndWakeOrderTest {
         Settings.Global.putInt(app.contentResolver, "adb_wifi_enabled", 0)
         currentBssid = otherBssid
         rec.put(Item.WIRELESS_DEBUGGING, Change(homeBssid, Change.OFF))
-        val step4 = runner.retryPendingAsync()
+        val step4 = runner.restoreRecorded(isRecovery = true)
         assertFalse(Item.WIRELESS_DEBUGGING in rec.changes)
         assertEquals(listOf("Wireless debugging stays off"), step4)
         assertEquals(0, Settings.Global.getInt(app.contentResolver, "adb_wifi_enabled", 0))

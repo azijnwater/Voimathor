@@ -43,17 +43,21 @@ class KeyTouchesTest {
     private val field = Field()
     private val timer = Timer()
     private val closed = mutableListOf<String>()
-    private val savedLayouts = mutableListOf<TypeLayout>()
-    private val typist = Typist(field, onLayoutChange = { savedLayouts += it })
+    private val switched = mutableListOf<Boolean>()
+    private val typist = Typist(field, TypingLayouts(switches = true), onSwitch = { switched += it })
     private val touches = KeyTouches(typist, object : KeyActions {
         override fun mode(mode: KeyboardMode) { closed += mode.name }
         override fun close() { closed += "close" }
         override fun key(scan: Int, down: Boolean) = field.key(scan, down)
         override fun button(button: Int, down: Boolean) { field.keys += "b$button${if (down) "+" else "-"}" }
         override fun cursor(step: Int) { field.keys += "cursor$step" }
+        override fun swiped(path: SwipePath) { late += typist.awaitSwiped() }
     }, timer)
+
+    /** Take the words of the swipes so far. */
+    private val late = mutableListOf<(List<String>) -> Unit>()
     private var mode = KeyboardMode.TYPE
-    private val layout get() = KeyboardLayouts.of(mode, typist.page, typist.field.kind, typist.field.suggest, keyLayout = typist.letterLayout)
+    private val layout get() = KeyboardLayouts.of(mode, typist.page, typist.field.kind, typist.field.suggest, keyLayout = typist.letterLayout, language = typist.languageLabel, extras = Extras(typist.pcKeys, typist.fn, typist.selecting))
 
     private fun start(info: TextFieldInfo = TextFieldInfo(FieldKind.TEXT), before: String = "") = typist.start(info, before)
     private fun key(label: String) = layout.keys.first { it.label == label || (it.act as? KeyAct.Text)?.text == label }
@@ -79,7 +83,7 @@ class KeyTouchesTest {
         tap("a")
 
         assertEquals("Ёъa", field.text.toString())
-        assertEquals(listOf(TypeLayout.RUSSIAN, TypeLayout.QWERTY), savedLayouts)
+        assertEquals(listOf(true, false), switched)
 
         tap("EN")
         start()
@@ -89,14 +93,41 @@ class KeyTouchesTest {
 
     @Test fun switchesBackToAzertyAfterTypingRussian() {
         start()
-        typist.useLayout(TypeLayout.AZERTY)
+        typist.useLayouts(TypingLayouts(TypeLayout.AZERTY, switches = true))
         tap("EN")
         tap("я")
         tap("RU")
 
         assertEquals("я", field.text.toString())
         assertEquals(TypeLayout.AZERTY, typist.letterLayout)
-        assertEquals(listOf(TypeLayout.RUSSIAN, TypeLayout.AZERTY), savedLayouts)
+        assertEquals(listOf(true, false), switched)
+    }
+
+    @Test fun aPasswordStartsInLatinAndItsSwitchIsForThatFieldOnly() {
+        start()
+        tap("EN")
+        for (kind in listOf(FieldKind.PASSWORD, FieldKind.EMAIL)) {
+            start(TextFieldInfo(kind))
+            assertEquals("$kind", TypeLayout.QWERTY, typist.typingLayout)
+            tap("EN")
+            assertEquals("$kind", TypeLayout.RUSSIAN, typist.typingLayout)
+            tap("RU")
+        }
+        assertEquals("what is remembered", listOf(true), switched)
+        start()
+        assertEquals(TypeLayout.RUSSIAN, typist.typingLayout)
+    }
+
+    @Test fun aWebAddressKeepsTheLanguageTypedLastAndItsSwitchIsRemembered() {
+        start()
+        tap("EN")
+        start(TextFieldInfo(FieldKind.URL))
+        tap("я")
+        assertEquals("я", field.text.toString())
+        tap("RU")
+        assertEquals(listOf(true, false), switched)
+        start()
+        assertEquals(TypeLayout.QWERTY, typist.typingLayout)
     }
 
     @Test fun ctrlUsesVirtualKeyboardLettersAfterSwitchingToRussian() {
@@ -109,7 +140,7 @@ class KeyTouchesTest {
 
         assertEquals(listOf("29+", "30+", "30-", "29-"), field.keys)
         assertEquals("ф", field.text.toString())
-        assertEquals(listOf(TypeLayout.RUSSIAN), savedLayouts)
+        assertEquals(listOf(true), switched)
     }
 
     @Test fun anotherThumbTypesInTheNewLayoutBeforeTheSwitchKeyLifts() {
@@ -120,7 +151,19 @@ class KeyTouchesTest {
         up(1)
 
         assertEquals("й", field.text.toString())
-        assertEquals(listOf(TypeLayout.RUSSIAN), savedLayouts)
+        assertEquals(listOf(true), switched)
+    }
+
+    @Test fun aSignUnderTheOtherThumbStaysThatSignThroughASwitch() {
+        start()
+        tap("?123")
+        down(0, key("EN"))
+        down(1, key("!"))
+        up(0)
+        up(1)
+
+        assertEquals("!", field.text.toString())
+        assertEquals(TypeLayout.RUSSIAN, typist.typingLayout)
     }
 
     @Test fun anotherThumbResumesRussianTypingAfterACtrlChord() {
@@ -150,7 +193,7 @@ class KeyTouchesTest {
         assertEquals("", field.text.toString())
         assertEquals(listOf("56+", "72+", "72-", "56-", "42+", "56+", "82+", "82-", "56-", "42-"), field.keys)
         assertFalse(typist.upper)
-        assertEquals(listOf(TypeLayout.RUSSIAN), savedLayouts)
+        assertEquals(listOf(true), switched)
     }
 
     @Test fun overlappingRussianLettersOnTheVirtualKeyboardKeepBothLetters() {
@@ -244,8 +287,8 @@ class KeyTouchesTest {
         }
         // Further away a thumb only rests.
         for (x in 0..1240 step 20) {
-            assertNull(layout.keyAt(x.toFloat(), KeyboardLayouts.BAR_BOTTOM + 10f))
-            assertNull(layout.keyAt(x.toFloat(), KeyboardLayouts.HEIGHT - 10f))
+            assertNull(layout.keyAt(x.toFloat(), top - KeyboardLayouts.REACH - 10f))
+            assertNull(layout.keyAt(x.toFloat(), KeyboardLayouts.BAR_TOP - 10f))
         }
     }
 
@@ -269,6 +312,17 @@ class KeyTouchesTest {
         touches.move(0, KeyTouches.alternatesLeft(e) + 1.5f * KeyTouches.ALTERNATE_WIDTH, e.y, layout)
         up(0)
         assertEquals("3é", field.text.toString())
+    }
+
+    @Test fun aHoldGivesTheSymbolAndSlidingPicksAnAccent() {
+        start()
+        val a = key("a")
+        down(0, a); timer.pass(KeyTouches.HOLD_MS); up(0)
+        down(0, a); timer.pass(KeyTouches.HOLD_MS)
+        touches.move(0, a.centerX + KeyTouches.ALTERNATE_WIDTH, a.y, layout)
+        up(0)
+        down(0, key("m")); timer.pass(KeyTouches.HOLD_MS); up(0)
+        assertEquals("@ä?", field.text.toString())
     }
 
     @Test fun aHoldThatTremblesGivesTheFirstSignOnEveryKey() {
@@ -332,6 +386,18 @@ class KeyTouchesTest {
         up(0)
         assertEquals(listOf("cursor-1", "cursor-1"), field.keys)
         assertEquals("", field.text.toString())
+    }
+
+    @Test fun aThumbThatSlipsOnSpaceStillTypesIt() {
+        start()
+        val s = key(KeyAct.Space)
+        for (dx in listOf(31f, -38f, 55f)) {
+            down(0, s)
+            touches.move(0, s.centerX + dx, s.y, layout)
+            up(0)
+        }
+        assertEquals(emptyList<String>(), field.keys)
+        assertEquals("   ", field.text.toString())
     }
 
     @Test fun shiftHeldOverSeveralLettersEndsWithTheFinger() {
@@ -402,10 +468,29 @@ class KeyTouchesTest {
             val l = KeyboardLayouts.of(KeyboardMode.GAME, TypePage.LETTERS, FieldKind.NONE, false, fn)
             val boxes = l.keys.map { listOf(it.x, it.y, it.right, it.bottom) } + l.pads.map { listOf(it.x, it.y, it.x + it.w, it.y + it.h) }
             for ((i, a) in boxes.withIndex()) {
-                assertTrue("$a", a[0] >= 0 && a[1] >= KeyboardLayouts.BAR_BOTTOM && a[2] <= KeyboardLayouts.WIDTH && a[3] <= KeyboardLayouts.HEIGHT)
-                for (b in boxes.drop(i + 1)) assertTrue("$a $b", a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1])
+                assertTrue("$a", a[0] >= 0 && a[1] >= 0 && a[2] <= KeyboardLayouts.WIDTH && a[3] <= KeyboardLayouts.BAR_TOP)
+                for (b in boxes.drop(i + 1)) assertTrue("$a $b", a[2] <= b[0] + 0.1f || b[2] <= a[0] + 0.1f || a[3] <= b[1] + 0.1f || b[3] <= a[1] + 0.1f)
             }
         }
+    }
+
+    @Test fun oneOrTwoTouchpadsHaveOnlyAMouseButtonUnderEachThumb() {
+        val pages = listOf(false, true).map { KeyboardLayouts.of(KeyboardMode.TOUCHPAD, TypePage.LETTERS, FieldKind.NONE, false, twoPads = it) }
+        for (page in pages) {
+            assertEquals(listOf<KeyAct>(KeyAct.Mouse(0), KeyAct.Mouse(1)), page.keys.map { it.act })
+            assertEquals("the buttons stay where they are", pages[0].keys, page.keys)
+            val lowest = page.pads.maxOf { it.y + it.h }
+            assertTrue(page.keys.all { it.y > lowest && it.bottom <= KeyboardLayouts.BAR_TOP })
+            assertEquals("the arrow closes it", KeyAct.Close, page.keyAt(76f, 1040f)?.act)
+        }
+        val (left, strip, right) = pages[1].pads
+        assertTrue("both move the arrow, each by itself", !left.scroll && !right.scroll && left.apart != right.apart)
+        assertEquals(left.w, right.w, 0.1f)
+        assertTrue("the strip that scrolls is between them", strip.scroll && strip.apart && left.x + left.w < strip.x && strip.x + strip.w < right.x)
+        assertEquals("in the middle", KeyboardLayouts.WIDTH / 2, strip.x + strip.w / 2, 0.1f)
+        assertEquals(strip, pages[1].padAt(620f, 400f))
+        assertEquals(right, pages[1].padAt(900f, 400f))
+        assertEquals(left, pages[1].padAt(300f, 400f))
     }
 
     @Test fun arrowsStayDownWithTheFingerAndSlidingChangesDirection() {
@@ -495,7 +580,7 @@ class KeyTouchesTest {
     @Test fun theBarNeedsATouchOnItAndActsOnce() {
         start()
         val close = layout.bar.last()
-        assertNull(layout.keyAt(close.centerX, KeyboardLayouts.BAR_BOTTOM + 1f))
+        assertNull(layout.keyAt(close.centerX, KeyboardLayouts.BAR_TOP - 1f))
         touches.down(0, close, close.centerX, 0); touches.down(1, key("a"), 0f, 0); touches.up(0, 0); touches.up(1, 0)
         assertEquals(listOf("close"), closed)
         assertEquals("a", field.text.toString())
@@ -509,5 +594,253 @@ class KeyTouchesTest {
         tap("a"); tap("b")
         assertEquals(listOf("29+", "30+", "30-", "29-"), field.keys)
         assertEquals("b", field.text.toString())
+    }
+
+    @Test fun ctrlGoesWithTheLetterHoweverLongItIsHeld() {
+        start()
+        for ((letter, scan) in listOf("v" to 47, "x" to 45, "a" to 30, "q" to Scan.Q)) {
+            field.keys.clear()
+            tap("?123")
+            tap(key(KeyAct.StickyCtrl))
+            down(0, key(letter)); timer.pass(KeyTouches.HOLD_MS); up(0)
+            assertEquals(letter, listOf("29+", "$scan+", "$scan-", "29-"), field.keys)
+        }
+        assertEquals("", field.text.toString())
+        down(0, key("v")); timer.pass(KeyTouches.HOLD_MS); up(0)
+        assertEquals("the next letter has its sign again", ":", field.text.toString())
+    }
+
+    /** Keys without a place: what they do doesn't depend on where a layout puts them. */
+    private fun loose(act: KeyAct) = Key(act, "", 0f, 0f, 100f, 100f)
+    private val ctrl = loose(KeyAct.StickyCtrl)
+    private val alt = loose(KeyAct.StickyAlt)
+    private fun code(scan: Int) = loose(KeyAct.Code(scan))
+    private fun press(id: Int, k: Key) = touches.down(id, k, k.centerX, timer.now)
+    private fun tapLoose(k: Key) { press(0, k); timer.pass(40); up(0); timer.pass(40) }
+
+    @Test fun ctrlAndAltGoWithTheNextKeyOnly() {
+        for (kind in listOf(FieldKind.TEXT, FieldKind.PASSWORD, FieldKind.NONE)) {
+            start(TextFieldInfo(kind))
+            assertEquals("$kind", listOf("29+", "46+", "46-", "29-"), sent { tapLoose(ctrl); tap("c") })
+            assertEquals("$kind", listOf("56+", "33+", "33-", "56-"), sent { tapLoose(alt); tap("f") })
+            assertEquals("$kind", listOf("56+", "62+", "62-", "56-", "62+", "62-"), sent { tapLoose(alt); tapLoose(code(62)); tapLoose(code(62)) })
+            assertEquals("$kind", listOf("29+", "56+", "111+", "111-", "56-", "29-"), sent { tapLoose(ctrl); tapLoose(alt); tapLoose(code(Scan.DELETE)) })
+            for ((act, scan) in listOf(KeyAct.Enter to Scan.ENTER, KeyAct.Backspace to Scan.BACKSPACE, KeyAct.Space to Scan.SPACE)) {
+                assertEquals("$kind $act", listOf("29+", "$scan+", "$scan-", "29-"), sent { tapLoose(ctrl); tap(key(act)) })
+            }
+            assertEquals("$kind, a second tap takes it back", emptyList<String>(), sent { tapLoose(ctrl); tapLoose(ctrl) })
+            assertFalse(typist.chord)
+        }
+        assertEquals("", field.text.toString())
+        assertEquals("nothing to suggest words for", "", typist.word)
+    }
+
+    @Test fun ctrlHeldGoesWithEveryKeyUntilTheFingerLifts() {
+        for (kind in listOf(FieldKind.TEXT, FieldKind.NONE)) {
+            start(TextFieldInfo(kind))
+            assertEquals("$kind", listOf("29+", "46+", "46-", "29-", "29+", "47+", "47-", "29-"), sent { press(5, ctrl); tap("c"); tap("v"); up(5) })
+            assertFalse("$kind", typist.ctrl)
+        }
+    }
+
+    @Test fun theNextKeyDoesntGetTheCtrlOrAltOfTheLast() {
+        start(TextFieldInfo())
+        assertEquals(listOf("56+", "62+", "56-", "63+", "62-", "63-"), sent { tapLoose(alt); press(0, code(62)); press(1, code(63)); up(0); up(1) })
+        typist.show(TypePage.SYMBOLS)
+        val left = key(KeyAct.Code(Scan.LEFT)); val up = key(KeyAct.Code(Scan.UP)); val symbols = layout
+        assertEquals("a slide to another arrow", listOf("29+", "105+", "29-", "103+", "105-", "103-"), sent {
+            tapLoose(ctrl); press(0, left); touches.move(0, up.centerX, up.y + 10f, symbols); up(0)
+        })
+    }
+
+    @Test fun ctrlAndAltEndWithThePageTheFieldAndTheKeyboard() {
+        val ways = listOf<Pair<String, () -> Unit>>(
+            "page" to { tap("?123") }, "language" to { tap(key(KeyAct.SwitchLayout)) }, "field" to { start(TextFieldInfo()) },
+            "close" to { typist.forget() }, "another mode" to { touches.cancel() },
+        )
+        for ((name, leave) in ways) {
+            start(TextFieldInfo())
+            tapLoose(ctrl); tapLoose(alt)
+            assertTrue(name, typist.ctrl && typist.alt)
+            leave()
+            assertFalse(name, typist.chord)
+        }
+        start(TextFieldInfo())
+        tapLoose(ctrl); tap(key(KeyAct.Shift)); touches.cancel()
+        mode = KeyboardMode.GAME
+        assertEquals("Game doesn't get them", listOf("17+", "17-"), sent { tap("W") })
+    }
+
+    @Test fun shiftGoesWithAPcKeyButTheAutomaticCapitalDoesnt() {
+        start(TextFieldInfo(FieldKind.TEXT, capSentences = true))
+        assertTrue(typist.upper)
+        assertEquals(listOf("105+", "105-"), sent { tapLoose(code(Scan.LEFT)) })
+        assertEquals("held, it selects", listOf("42+", "105+", "105-", "42-"), sent { down(5, key(KeyAct.Shift)); tapLoose(code(Scan.LEFT)); up(5) })
+        start(TextFieldInfo())
+        timer.pass(1_000)
+        assertEquals(listOf("42+", "15+", "15-", "42-", "15+", "15-"), sent { tap(key(KeyAct.Shift)); tapLoose(code(Scan.TAB)); tapLoose(code(Scan.TAB)) })
+    }
+
+    @Test fun thePcKeysAreOneTapAwayInEveryTextFieldAndAlwaysThereWithoutOne() {
+        start(TextFieldInfo())
+        assertEquals("two taps", listOf("29+", "46+", "46-", "29-"), sent { tap(key(KeyAct.StickyCtrl)); tap("c") })
+        for (kind in listOf(FieldKind.TEXT, FieldKind.PASSWORD, FieldKind.URL)) {
+            start(TextFieldInfo(kind))
+            assertTrue("$kind", layout.keys.none { it.act == KeyAct.StickyCtrl })
+            tap(key(KeyAct.PcKeys))
+            assertEquals("$kind", listOf("29+", "46+", "46-", "29-", "29+", "47+", "47-", "29-"), sent {
+                tap(key(KeyAct.StickyCtrl)); tap("c"); tap(key(KeyAct.StickyCtrl)); tap("v")
+            })
+            tap(key(KeyAct.StickyCtrl)); tap(key(KeyAct.StickyFn))
+            tap(key(KeyAct.PcKeys))
+            assertFalse("$kind, put away with what was on", typist.chord || typist.fn || typist.pcKeys)
+            tap(key(KeyAct.PcKeys)); start(TextFieldInfo(kind))
+            assertFalse("$kind, another field", typist.pcKeys)
+        }
+        // From the symbols it is lit over the letters too, until it is used.
+        start()
+        tap("?123"); tap(key(KeyAct.StickyCtrl))
+        assertTrue(layout.keys.any { it.act == KeyAct.StickyCtrl })
+        tap("c")
+        assertTrue(layout.keys.none { it.act == KeyAct.StickyCtrl })
+    }
+
+    @Test fun fnGivesTheNextKeyOnlyAndFitsWithCtrlAndAlt() {
+        for (kind in listOf(FieldKind.NONE, FieldKind.TEXT, FieldKind.PASSWORD)) {
+            start(TextFieldInfo(kind))
+            if (kind != FieldKind.NONE) tap(key(KeyAct.PcKeys))
+            assertEquals("$kind", listOf("56+", "62+", "62-", "56-"), sent { tap(key(KeyAct.StickyAlt)); tap(key(KeyAct.StickyFn)); tap("F4") })
+            assertTrue("$kind", layout.keys.any { it.label == "q" })
+            assertEquals("$kind, held it stays", listOf("63+", "63-", "111+", "111-"), sent { down(5, key(KeyAct.StickyFn)); tap("F5"); tap("Del"); up(5) })
+            assertFalse(typist.fn)
+            assertEquals("$kind", Scan.F + listOf(Scan.LINE_START, Scan.LINE_END, Scan.PAGE_UP, Scan.PAGE_DOWN, Scan.INSERT, Scan.DELETE), run {
+                tap(key(KeyAct.StickyFn))
+                layout.keys.filter { it.role == KeyRole.KEY }.mapNotNull { (it.act as? KeyAct.Code)?.scan }
+            })
+            tap("m")
+            assertFalse("$kind, a letter it has nothing for", typist.fn)
+        }
+    }
+
+    @Test fun theArrowsSelectUntilSomethingIsTyped() {
+        start(before = "knight")
+        val left = KeyAct.Code(Scan.LEFT)
+        assertEquals(listOf("42+", "105+", "105-", "42-", "42+", "105+", "105-", "42-"), sent { tap(key(KeyAct.Select)); tap(key(left)); tap(key(left)) })
+        assertTrue("what is selected can be copied", layout.keys.any { it.act == KeyAct.Copy })
+        tap("a")
+        assertEquals(listOf("105+", "105-"), sent { tap(key(left)) })
+        assertTrue(layout.keys.any { it.act == KeyAct.PasteNow })
+        for (leave in listOf<() -> Unit>({ tap(key(KeyAct.Copy)) }, { tap("?123") }, { start() }, { touches.cancel() })) {
+            start(); tap(key(KeyAct.Select)); leave()
+            assertFalse(typist.selecting)
+        }
+    }
+
+    @Test fun holdsSlidesAndRepeatsStayWithSwipingOn() {
+        touches.swipeable = true
+        start(before = "abcdef")
+        field.text.append("abcdef")
+        val e = key("e")
+        down(0, e); timer.pass(KeyTouches.HOLD_MS)
+        assertEquals("a still hold opens the signs", 0, touches.pressOf(0)!!.alternate)
+        touches.move(0, e.centerX + 500f, e.centerY, layout)
+        assertFalse("and stays a hold", touches.swiping)
+        up(0)
+        assertEquals("abcdef".length + 1, field.text.length)
+
+        val space = key(KeyAct.Space)
+        assertEquals(listOf("cursor1", "cursor1"), sent { down(0, space); for (dx in listOf(40f, 100f)) touches.move(0, space.centerX + dx, space.centerY, layout); up(0) })
+
+        down(0, key(KeyAct.Backspace)); timer.pass(KeyTouches.REPEAT_AFTER_MS + 2 * KeyTouches.REPEAT_EVERY_MS)
+        touches.move(0, e.centerX, e.centerY, layout)
+        assertFalse(touches.swiping)
+        up(0)
+        assertEquals("abc", field.text.toString())
+    }
+
+    @Test fun aFingerOnBackspaceDuringASwipeTakesOnlyThatSwipe() {
+        touches.swipeable = true
+        start()
+        val g = key("g")
+        fun swipe() {
+            down(0, g)
+            for (dx in 1..9) touches.move(0, g.centerX + dx * 40f, g.centerY, layout)
+        }
+        swipe(); up(0)
+        late[0](listOf("hello"))
+        swipe()
+        down(1, key(KeyAct.Backspace))
+        up(1); up(0)
+        late[1](listOf("there"))
+        assertEquals("hello", field.text.toString())
+        swipe(); up(0)
+        late[2](listOf("you"))
+        assertEquals("hello you", field.text.toString())
+    }
+
+    @Test fun arrowsAndTheCursorOnSpaceWaitForTheWordOfASwipe() {
+        start(TextFieldInfo(FieldKind.TEXT, suggest = true), "to you")
+        val found = typist.awaitSwiped()
+        tap(key(KeyAct.Code(Scan.LEFT)))
+        val space = key(KeyAct.Space)
+        down(0, space); touches.move(0, space.centerX + 40f, space.centerY, layout); touches.move(0, space.centerX + 75f, space.centerY, layout); up(0)
+        assertEquals("before the word", emptyList<String>(), field.keys)
+        found(listOf("hello"))
+        assertEquals(listOf("105+", "105-", "cursor1"), field.keys)
+        assertFalse(touches.isHeld(KeyAct.Code(Scan.LEFT)))
+    }
+
+    @Test fun nothingStaysOfASwipeOnceSwipingGoesOff() {
+        touches.swipeable = true
+        start()
+        val g = key("g")
+        down(0, g)
+        for (dx in 1..9) touches.move(0, g.centerX + dx * 40f, g.centerY, layout)
+        assertTrue(touches.swiping)
+        touches.swipeable = false
+        assertFalse("the field went under the finger", touches.swiping)
+        touches.move(0, g.centerX, g.centerY, layout)
+        up(0)
+        assertEquals("", field.text.toString())
+
+        touches.swipeable = true
+        down(0, g)
+        for (dx in 1..9) touches.move(0, g.centerX + dx * 40f, g.centerY, layout)
+        up(0)
+        touches.swipeable = false
+        assertTrue((touches.path.x + touches.path.y).all { it == 0f })
+    }
+
+    @Test fun copyEndsSelectingAlsoWhenALetterCameInBetween() {
+        start(before = "knight")
+        tap(key(KeyAct.Select))
+        down(1, key(KeyAct.Copy)); down(2, key("a")); up(2); up(1)
+        assertFalse(typist.selecting)
+    }
+
+    @Test fun ctrlAltAndFnEndAfterSpaceEnterAndBackspaceToo() {
+        for (kind in listOf(FieldKind.NONE, FieldKind.TEXT, FieldKind.PASSWORD)) for (act in listOf(KeyAct.Space, KeyAct.Enter, KeyAct.Backspace)) {
+            for (on in listOf(KeyAct.StickyCtrl, KeyAct.StickyAlt, KeyAct.StickyFn)) {
+                start(TextFieldInfo(kind))
+                if (kind != FieldKind.NONE) tap(key(KeyAct.PcKeys))
+                tap(key(on)); tap(key(act))
+                assertFalse("$kind, $on and $act", typist.chord || typist.fn)
+            }
+            start(TextFieldInfo(kind))
+            if (kind != FieldKind.NONE) tap(key(KeyAct.PcKeys))
+            down(5, key(KeyAct.StickyFn)); tap(key(act))
+            assertTrue("$kind, held it stays for $act", typist.fn)
+            up(5)
+            assertFalse(typist.fn)
+        }
+    }
+
+    @Test fun altSendsTheLatinLetterOfTheKeyInRussian() {
+        typist.useLayouts(TypingLayouts(switches = true, russian = true))
+        for (kind in listOf(FieldKind.TEXT, FieldKind.NONE)) {
+            start(TextFieldInfo(kind))
+            assertEquals("$kind", listOf("56+", "46+", "46-", "56-"), sent { tapLoose(alt); tap("c") })
+            assertEquals("and Russian again", TypeLayout.RUSSIAN, typist.letterLayout)
+        }
     }
 }

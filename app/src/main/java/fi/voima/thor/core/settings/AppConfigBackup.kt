@@ -3,6 +3,8 @@ package fi.voima.thor.core.settings
 import fi.voima.thor.display.ScreenColors
 import fi.voima.thor.core.AppLanguage
 import fi.voima.thor.R
+import fi.voima.thor.core.Feature
+import fi.voima.thor.core.Thor
 import fi.voima.thor.core.str
 import android.content.Context
 import fi.voima.thor.core.WifiDebugLog
@@ -14,6 +16,7 @@ import fi.voima.thor.lights.LightsStore
 import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.Preset
 import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.ScreenArea
 import fi.voima.thor.lights.ScreenSpot
 import fi.voima.thor.lights.Speed
 import fi.voima.thor.lights.VoimaLights
@@ -104,6 +107,7 @@ object AppConfigBackup {
         "clipTree" to "Save folder: its access grant belongs to this install",
         "shotTree" to "Save folder: its access grant belongs to this install",
         Changelog.LAST_SEEN to "Which changelog this install showed last; restoring it would hide or repeat What's new",
+        PanelPrefs.KEY_KEYBOARD_RUSSIAN to "Which language was typed last; the Layout setting is the choice",
         PanelPrefs.KEY_DUAL_BRIGHTNESS_ACTIVE to "Follows the Thor's displays, not a choice",
         PanelPrefs.KEY_DUAL_VOLUME_ACTIVE to "Follows the Thor's speakers, not a choice",
         PanelPrefs.KEY_DUAL_VOLUME_PERCENT to "Follows the Thor's speakers, not a choice",
@@ -119,7 +123,9 @@ object AppConfigBackup {
         PanelPrefs.KEY_SAVED_WALLPAPER_DIM to "Saved to put the Thor back; belongs to this boot",
         PanelPrefs.KEY_CHARGING_SEPARATION_9V_OVERRIDE_ACTIVE to "Saved to put the Thor back; belongs to this boot",
         PanelPrefs.KEY_SAVED_CHARGING_POWER_LIMIT to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_CHARGING_SEPARATION_INTERRUPTED to "Saved to put the Thor back; belongs to this boot",
         PanelPrefs.KEY_SAVED_DUAL_SCREEN_IME_PIN_MODE to "Saved to put the Thor back; belongs to this boot",
+        PanelPrefs.KEY_SAVED_UNUSED_TOUCH_LOCK to "Saved to put the Thor back; belongs to the bottom screen as it is now",
         PanelPrefs.KEY_KEYGUARD_SAVED_IME_PIN_MODE to "Saved to put the Thor back; belongs to this boot",
         PanelPrefs.KEY_LAST_UNLOCKED_IME_PIN_MODE to "Saved to put the Thor back; belongs to this boot",
         PanelPrefs.KEY_LAST_IME_PIN_BOOT_COUNT to "Saved to put the Thor back; belongs to this boot",
@@ -211,7 +217,10 @@ object AppConfigBackup {
 
         // 5. Power. Targets from a backup written before they were fixed rates keep the fps they ran at.
         val power = if (parsed.fixedTargets) parsed.power else fixTargets(parsed.power, VoimaPower.of(app).state.value.screenHz)
-        VoimaPower.of(app).replaceSettings(power)
+        val own = VoimaPower.of(app).store.value
+        VoimaPower.of(app).replaceSettings(
+            power.copy(maxGpuTop = parsed.maxGpuTop ?: own.maxGpuTop, modesShown = parsed.modesShown ?: own.modesShown),
+        )
         VoimaPower.of(app).store.markTargetsFixed()
         parsed.chargeLimit?.let { ChargeLimiter.get(app).setCap(it) }
 
@@ -318,10 +327,9 @@ object AppConfigBackup {
     }
 
     private fun exportPanel(runtime: PanelRuntime): JSONObject {
-        val layout = runtime.layout.value
         val prefs = runtime.prefs
         return JSONObject().apply {
-            put("layout", exportLayout(layout))
+            put("layout", exportLayout(runtime.layoutStore.stored))
             put("tiles", JSONObject().apply {
                 prefs.getString(PanelPrefs.KEY_QUICK_TILE_ORDER)?.let { put("order", it) }
                 prefs.getString(PanelPrefs.KEY_DISABLED_QUICK_TILES)?.let { put("disabled", it) }
@@ -337,6 +345,7 @@ object AppConfigBackup {
                     put("background", c.background)
                     put("card", c.card)
                     put("text", c.text)
+                    put("tint", c.tint)
                 })
             }
             put("overlayTransparencyPercent", runtime.overlayTransparencyPercent)
@@ -344,12 +353,17 @@ object AppConfigBackup {
             put("overlayBlurPercent", runtime.overlayBlurPercent)
             put("oledPixelShift", runtime.oledPixelShift)
             put("oledIdleAutoDim", runtime.oledIdleAutoDim)
-            put("replaceStockPreferred", runtime.replaceStockPreferred)
+            put("bottomOffWhenIdle", runtime.bottomOffWhenIdle)
+            // Without AYN's panel it reads as off, which isn't the player's choice.
+            if (Thor.has(Feature.STOCK_TAKEOVER)) put("replaceStockPreferred", runtime.replaceStockPreferred)
             put("hwShortPressEnabled", runtime.hwShortPressEnabled)
             put("hwLongPressEnabled", runtime.hwLongPressEnabled)
             put("hwPressAction", prefs.getString(PanelPrefs.KEY_HW_PRESS_ACTION).orEmpty())
             put("hwHoldAction", prefs.getString(PanelPrefs.KEY_HW_HOLD_ACTION).orEmpty())
             put("hwDoublePressAction", prefs.getString(PanelPrefs.KEY_HW_DOUBLE_PRESS_ACTION).orEmpty())
+            put("hwPressScreen", prefs.getString(PanelPrefs.KEY_HW_PRESS_SCREEN).orEmpty())
+            put("hwHoldScreen", prefs.getString(PanelPrefs.KEY_HW_HOLD_SCREEN).orEmpty())
+            put("hwDoublePressScreen", prefs.getString(PanelPrefs.KEY_HW_DOUBLE_PRESS_SCREEN).orEmpty())
             put("rememberLastTab", runtime.rememberLastTab)
             put("rememberLastQuickTogglePage", runtime.rememberLastQuickTogglePage)
             put("noMoreCloseTip", runtime.noMoreCloseTip)
@@ -362,6 +376,16 @@ object AppConfigBackup {
             put("linkVolume", runtime.linkVolume)
             put("keyboardForTextFields", runtime.keyboardForTextFields)
             put("keyboardLayout", runtime.keyboardLayout.id)
+            put("keyboardLatin", runtime.keyboardLatin.id)
+            put("keyboardPlace", runtime.keyboardPlace.id)
+            put("keyboardTheme", runtime.keyboardColours.theme)
+            put("keyboardAccent", runtime.keyboardColours.accent)
+            put("keyboardModes", fi.voima.thor.panel.keyboard.KeyboardMode.store(runtime.keyboardModes))
+            put("keyboardVibrate", runtime.keyboardVibrate)
+            put("keyboardController", runtime.keyboardController)
+            put("keyboardSwipe", runtime.keyboardSwipe)
+            put("touchpadTouches", runtime.touchpadTouches)
+            put("twoTouchpads", runtime.twoTouchpads)
             put("showEditButton", runtime.showEditButton)
             put("showTasksButton", runtime.showTasksButton)
             put("fanMenu", JSONArray(runtime.fanMenu.sorted()))
@@ -401,6 +425,7 @@ object AppConfigBackup {
         s.customLimits.gpuKhz?.let { put("customGpu", it) }
         put("customGovernor", s.customGovernor.name)
         s.selectedSetup?.let { put("selectedSetup", it) }
+        put("maxGpuTop", s.maxGpuTop)
         put("lowerClocksAsleep", s.lowerClocksAsleep)
         s.fanMode?.let { put("fanMode", it.value) }
         put("fanStyle", s.fanStyle.name)
@@ -414,6 +439,7 @@ object AppConfigBackup {
         put("fanSliderOn", s.fanSliderOn)
         put("fanSliderUsed", s.fanSliderUsed)
         put("showThorsOwnFan", s.showThorsOwnFan)
+        put("modesShown", JSONArray(s.modesShown.sorted().map { it.name }))
         put("perGame", s.perGame)
         put("banner", s.banner)
         put("overlay", s.overlay)
@@ -461,7 +487,8 @@ object AppConfigBackup {
             put("right", s.look.right.hex)
             put("speed", s.look.speed.name)
             put("whileCharging", s.look.whileCharging.name)
-            put("screenCustom", s.look.screenCustom)
+            put("screenCustom", s.look.screenArea == ScreenArea.CUSTOM)
+            put("screenDynamic", s.look.screenArea == ScreenArea.DYNAMIC)
             put("leftSpot", s.look.leftSpot.encoded)
             put("rightSpot", s.look.rightSpot.encoded)
         })
@@ -495,17 +522,24 @@ object AppConfigBackup {
         val customAccentArgb: Int,
         val panelFont: PanelFont = PanelFont.DEFAULT,
         val customThemeColors: CustomThemeColors = CustomThemeColors.DEFAULT,
+        /** Null in a backup from before it existed: the choice on this Thor stays. */
+        val customTint: Int?,
         val overlayTransparencyPercent: Int,
         val overlayCardTransparencyPercent: Int,
         val overlayBlurPercent: Int,
         val oledPixelShift: Boolean,
         val oledIdleAutoDim: Boolean,
-        val replaceStockPreferred: Boolean,
+        /** Null in a backup from before it existed: the choice on this Thor stays. */
+        val bottomOffWhenIdle: Boolean?,
+        val replaceStockPreferred: Boolean?,
         val hwShortPressEnabled: Boolean,
         val hwLongPressEnabled: Boolean,
         val hwPressAction: String,
         val hwHoldAction: String,
         val hwDoublePressAction: String,
+        val hwPressScreen: String,
+        val hwHoldScreen: String,
+        val hwDoublePressScreen: String,
         val rememberLastTab: Boolean,
         val rememberLastQuickTogglePage: Boolean,
         val noMoreCloseTip: Boolean,
@@ -520,6 +554,17 @@ object AppConfigBackup {
         val linkVolume: Boolean,
         val keyboardForTextFields: Boolean?,
         val keyboardLayout: fi.voima.thor.panel.keyboard.TypeLayout?,
+        val keyboardLatin: fi.voima.thor.panel.keyboard.TypeLayout?,
+        /** Null in a backup from before it existed: the choice on this Thor stays. */
+        val keyboardModes: List<fi.voima.thor.panel.keyboard.KeyboardMode>?,
+        val keyboardVibrate: Boolean?,
+        val keyboardController: Boolean?,
+        val keyboardSwipe: Boolean?,
+        val keyboardPlace: fi.voima.thor.panel.keyboard.KeyPlace?,
+        val keyboardTheme: Int?,
+        val keyboardAccent: Int?,
+        val touchpadTouches: Boolean?,
+        val twoTouchpads: Boolean?,
         val showEditButton: Boolean,
         val showTasksButton: Boolean,
         /** Null in a backup from before it existed: the choice on this Thor stays. */
@@ -567,6 +612,10 @@ object AppConfigBackup {
         val power: PowerSettings,
         /** False for backups whose frame targets are shares of the screen's rate. */
         val fixedTargets: Boolean,
+        /** Null in a backup from before it existed: the choice on this Thor stays. */
+        val maxGpuTop: Boolean?,
+        /** Null in a backup from before it existed: the choice on this Thor stays. */
+        val modesShown: Set<PowerMode>?,
         /** Null in backups written before the charge limit was backed up. */
         val chargeLimit: ChargeCap?,
         val sleep: SleepSettings,
@@ -615,7 +664,10 @@ object AppConfigBackup {
             panel = parsePanel(panelObj),
             power = parsePower(powerObj),
             fixedTargets = powerObj.optString("frameTargets") == FIXED_TARGETS,
-            chargeLimit = if (powerObj.has("chargeLimit")) ChargeCap.of(powerObj.optInt("chargeLimit").takeIf { it > 0 }) else null,
+            maxGpuTop = if (powerObj.has("maxGpuTop")) powerObj.optBoolean("maxGpuTop") else null,
+            modesShown = powerObj.optJSONArray("modesShown")?.let { a -> (0 until a.length()).mapNotNull { enumOrNull<PowerMode>(a.optString(it)) }.toSet() },
+            // 1.5.4 wrote 0 also while AYN's own 80 % box was ticked, which is this limit now. It never wrote modesShown.
+            chargeLimit = powerObj.optInt("chargeLimit", -1).takeIf { it > 0 || it == 0 && powerObj.has("modesShown") }?.let { ChargeCap.of(it) },
             sleep = parseSleep(sleepObj),
             lights = parseLights(lightsObj),
             replay = parseReplay(replayObj),
@@ -655,17 +707,22 @@ object AppConfigBackup {
                 val d = CustomThemeColors.DEFAULT
                 CustomThemeColors(c.optInt("background", d.background), c.optInt("card", d.card), c.optInt("text", d.text))
             } ?: CustomThemeColors.DEFAULT,
+            customTint = o.optJSONObject("customTheme")?.let { if (it.has("tint")) it.getInt("tint") else null },
             overlayTransparencyPercent = o.optInt("overlayTransparencyPercent", 0).coerceIn(0, 100),
             overlayCardTransparencyPercent = o.optInt("overlayCardTransparencyPercent", 0).coerceIn(0, 100),
             overlayBlurPercent = o.optInt("overlayBlurPercent", PanelRuntime.DEFAULT_BLUR_PERCENT).coerceIn(0, 100),
             oledPixelShift = o.optBoolean("oledPixelShift", true),
             oledIdleAutoDim = o.optBoolean("oledIdleAutoDim", false),
-            replaceStockPreferred = o.optBoolean("replaceStockPreferred", true),
+            bottomOffWhenIdle = if (o.has("bottomOffWhenIdle")) o.getBoolean("bottomOffWhenIdle") else null,
+            replaceStockPreferred = if (o.has("replaceStockPreferred")) o.getBoolean("replaceStockPreferred") else null,
             hwShortPressEnabled = o.optBoolean("hwShortPressEnabled", true),
             hwLongPressEnabled = o.optBoolean("hwLongPressEnabled", true),
             hwPressAction = o.optString("hwPressAction"),
             hwHoldAction = o.optString("hwHoldAction"),
             hwDoublePressAction = o.optString("hwDoublePressAction"),
+            hwPressScreen = o.optString("hwPressScreen"),
+            hwHoldScreen = o.optString("hwHoldScreen"),
+            hwDoublePressScreen = o.optString("hwDoublePressScreen"),
             rememberLastTab = o.optBoolean("rememberLastTab", true),
             rememberLastQuickTogglePage = o.optBoolean("rememberLastQuickTogglePage", true),
             noMoreCloseTip = o.optBoolean("noMoreCloseTip", false),
@@ -677,7 +734,18 @@ object AppConfigBackup {
             replaceAndroidsRecents = if (o.has("replaceAndroidsRecents")) o.getBoolean("replaceAndroidsRecents") else null,
             linkVolume = o.optBoolean("linkVolume", false),
             keyboardForTextFields = if (o.has("keyboardForTextFields")) o.getBoolean("keyboardForTextFields") else null,
-            keyboardLayout = if (o.has("keyboardLayout")) fi.voima.thor.panel.keyboard.TypeLayout.fromId(o.optString("keyboardLayout")) else null,
+            // One from a newer version may name a layout this one doesn't have: the choice on this Thor stays.
+            keyboardLayout = fi.voima.thor.panel.keyboard.TypeLayout.known(o.optString("keyboardLayout")),
+            keyboardLatin = fi.voima.thor.panel.keyboard.TypeLayout.known(o.optString("keyboardLatin")),
+            keyboardModes = if (o.has("keyboardModes")) fi.voima.thor.panel.keyboard.KeyboardMode.parse(o.optString("keyboardModes")) else null,
+            keyboardPlace = fi.voima.thor.panel.keyboard.KeyPlace.entries.find { it.id == o.optString("keyboardPlace") },
+            keyboardTheme = if (o.has("keyboardTheme")) fi.voima.thor.panel.keyboard.KeyboardColours.knownTheme(o.getInt("keyboardTheme")) else null,
+            keyboardAccent = if (o.has("keyboardAccent")) fi.voima.thor.panel.keyboard.KeyboardColours.knownAccent(o.getInt("keyboardAccent")) else null,
+            keyboardVibrate = if (o.has("keyboardVibrate")) o.getBoolean("keyboardVibrate") else null,
+            keyboardController = if (o.has("keyboardController")) o.getBoolean("keyboardController") else null,
+            keyboardSwipe = if (o.has("keyboardSwipe")) o.getBoolean("keyboardSwipe") else null,
+            touchpadTouches = if (o.has("touchpadTouches")) o.getBoolean("touchpadTouches") else null,
+            twoTouchpads = if (o.has("twoTouchpads")) o.getBoolean("twoTouchpads") else null,
             showEditButton = o.optBoolean("showEditButton", true),
             showTasksButton = o.optBoolean("showTasksButton", true),
             fanMenu = o.optJSONArray("fanMenu")?.let { a -> (0 until a.length()).mapTo(mutableSetOf()) { a.getInt(it) } },
@@ -809,7 +877,7 @@ object AppConfigBackup {
                 right = Rgb.parse(lo.optStringOrNull("right")) ?: dl.right,
                 speed = lo.optStringOrNull("speed")?.let { enumOrNull<Speed>(it) } ?: dl.speed,
                 whileCharging = lo.optStringOrNull("whileCharging")?.let { enumOrNull<ChargingRule>(it) } ?: dl.whileCharging,
-                screenCustom = lo.optBoolean("screenCustom", dl.screenCustom),
+                screenArea = ScreenArea.of(lo.optBoolean("screenCustom"), lo.optBoolean("screenDynamic")),
                 leftSpot = ScreenSpot.parse(lo.optStringOrNull("leftSpot")) ?: dl.leftSpot,
                 rightSpot = ScreenSpot.parse(lo.optStringOrNull("rightSpot")) ?: dl.rightSpot,
             )
@@ -850,7 +918,7 @@ object AppConfigBackup {
         p.panelStyle?.let { runtime.panelStyle = it }
         runtime.customAccentArgb = p.customAccentArgb
         runtime.panelFont = p.panelFont
-        runtime.customThemeColors = p.customThemeColors
+        runtime.customThemeColors = p.customThemeColors.copy(tint = p.customTint ?: runtime.customThemeColors.tint)
         runtime.overlayTransparencyPercent = p.overlayTransparencyPercent
         runtime.overlayCardTransparencyPercent = p.overlayCardTransparencyPercent
         runtime.overlayBlurPercent = p.overlayBlurPercent
@@ -865,13 +933,19 @@ object AppConfigBackup {
         val prefs = runtime.prefs
         runtime.oledPixelShift = p.oledPixelShift
         runtime.oledIdleAutoDim = p.oledIdleAutoDim
-        runtime.replaceStockPreferred = p.replaceStockPreferred
-        runtime.prefs.writeAsync { runtime.applyReplaceStock(p.replaceStockPreferred) }
+        p.bottomOffWhenIdle?.let { runtime.bottomOffWhenIdle = it }
+        p.replaceStockPreferred?.let { replace ->
+            runtime.replaceStockPreferred = replace
+            runtime.prefs.writeAsync { runtime.applyReplaceStock(replace) }
+        }
         runtime.hwShortPressEnabled = p.hwShortPressEnabled
         runtime.hwLongPressEnabled = p.hwLongPressEnabled
         prefs.putString(PanelPrefs.KEY_HW_PRESS_ACTION, p.hwPressAction)
         prefs.putString(PanelPrefs.KEY_HW_HOLD_ACTION, p.hwHoldAction)
         prefs.putString(PanelPrefs.KEY_HW_DOUBLE_PRESS_ACTION, p.hwDoublePressAction)
+        prefs.putString(PanelPrefs.KEY_HW_PRESS_SCREEN, p.hwPressScreen)
+        prefs.putString(PanelPrefs.KEY_HW_HOLD_SCREEN, p.hwHoldScreen)
+        prefs.putString(PanelPrefs.KEY_HW_DOUBLE_PRESS_SCREEN, p.hwDoublePressScreen)
         runtime.rememberLastTab = p.rememberLastTab
         runtime.rememberLastQuickTogglePage = p.rememberLastQuickTogglePage
         runtime.noMoreCloseTip = p.noMoreCloseTip
@@ -884,6 +958,15 @@ object AppConfigBackup {
         runtime.linkVolume = p.linkVolume
         p.keyboardForTextFields?.let { runtime.keyboardForTextFields = it }
         p.keyboardLayout?.let { runtime.keyboardLayout = it }
+        p.keyboardLatin?.let { runtime.keyboardLatin = it }
+        p.keyboardModes?.let { runtime.keyboardModes = it }
+        p.keyboardPlace?.let { runtime.keyboardPlace = it }
+        runtime.keyboardColours = runtime.keyboardColours.let { it.copy(theme = p.keyboardTheme ?: it.theme, accent = p.keyboardAccent ?: it.accent) }
+        p.keyboardVibrate?.let { runtime.keyboardVibrate = it }
+        p.keyboardController?.let { runtime.keyboardController = it }
+        p.keyboardSwipe?.let { runtime.keyboardSwipe = it }
+        p.touchpadTouches?.let { runtime.touchpadTouches = it }
+        p.twoTouchpads?.let { runtime.twoTouchpads = it }
         runtime.showEditButton = p.showEditButton
         runtime.showTasksButton = p.showTasksButton
         p.fanMenu?.let { runtime.fanMenu = it }

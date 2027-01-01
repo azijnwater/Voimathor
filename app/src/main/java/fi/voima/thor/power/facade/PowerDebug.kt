@@ -1,7 +1,10 @@
 package fi.voima.thor.power.facade
 
+import fi.voima.thor.power.device.CustomGovernor
 import fi.voima.thor.power.device.FanMode
+import fi.voima.thor.power.device.Limits
 import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.engine.PowerLab
 import fi.voima.thor.power.games.Banner
 
 /** What the debug receiver's `profile` and `power` ops do. */
@@ -13,8 +16,11 @@ object PowerDebug {
             "MAX" -> PowerMode.MAX
             "BALANCED" -> PowerMode.BALANCED
             "SAVER", "BATTERY_SAVER" -> PowerMode.BATTERY_SAVER
+            "SMALL", "UNDERCLOCK_SMALL" -> PowerMode.UNDERCLOCK_SMALL
+            "MEDIUM", "UNDERCLOCK_MEDIUM" -> PowerMode.UNDERCLOCK_MEDIUM
+            "LARGE", "UNDERCLOCK_LARGE" -> PowerMode.UNDERCLOCK_LARGE
             "CUSTOM" -> PowerMode.CUSTOM
-            else -> return "profile: expected AUTO, MAX, BALANCED, SAVER or CUSTOM, got $arg"
+            else -> return "profile: expected AUTO, MAX, BALANCED, SAVER, SMALL, MEDIUM, LARGE or CUSTOM, got $arg"
         }
         core.setMode(mode)
         return stateLine(core.state.value)
@@ -28,10 +34,35 @@ object PowerDebug {
         return stateLine(core.state.value)
     }
 
+    /**
+     * `lab <seconds> <fan> [cpu0,cpu3,cpu7,gpu in kHz] [governor]`: holds a fan, limits and a [CustomGovernor] for a measurement
+     * ([PowerLab]); `-` leaves that part the player's. `FIXED 45` is written `FIXED:45`. `lab off` ends it.
+     * Refused while the screen is off.
+     */
+    fun lab(core: PowerCore, arg: String?): String {
+        val words = arg.orEmpty().trim().split(' ').filter { it.isNotEmpty() }
+        if (words == listOf("off")) {
+            core.lab(null, null, 0)
+            return "lab=off ${stateLine(core.state.value)}"
+        }
+        if (!core.screenOn) return "lab: the screen is off"
+        val seconds = words.getOrNull(0)?.toIntOrNull()?.takeIf { it in 1..PowerLab.MAX_S } ?: return "lab: expected 1..${PowerLab.MAX_S} seconds"
+        val name = words.getOrNull(1) ?: return "lab: expected a fan"
+        val fan = if (name == "-") null else PowerLab.fan(name.replaceFirst("FIXED:", "FIXED "), core.state.value.game != null)
+            ?: return "lab: $name can't be read, or is slower than Quiet"
+        val khz = words.getOrNull(2)?.takeIf { it != "-" }?.split(',')?.map { it.toIntOrNull() ?: return "lab: expected four clocks in kHz" }
+        if (khz != null && khz.size != 4) return "lab: expected four clocks in kHz"
+        val governor = words.getOrNull(3)?.takeIf { it != "-" }?.let { g ->
+            CustomGovernor.entries.firstOrNull { it.name == g.uppercase() } ?: return "lab: expected a governor of ${CustomGovernor.entries}"
+        }
+        core.lab(fan, khz?.let { Limits(mapOf(0 to it[0], 3 to it[1], 7 to it[2]), it[3]) }, seconds, governor)
+        return "lab=$seconds ${stateLine(core.state.value)}"
+    }
+
     /** `power`: mode, manage, helper up, game in front, target, GPU level, parked, fan mode, duty. `power <on|off>` switches Manage power first. */
     fun power(core: PowerCore, arg: String? = null): String {
         if (arg == "on" || arg == "off") core.setManage(arg == "on")
-        return stateLine(core.state.value)
+        return "lab=${core.labOn} ${stateLine(core.state.value)}"
     }
 
     fun stateLine(st: PowerState): String {

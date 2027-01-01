@@ -253,7 +253,7 @@ internal fun panelControls(runtime: fi.voima.thor.panel.service.PanelRuntime): M
         put("theme") { c.onSelectTheme(fi.voima.thor.panel.theme.PanelThemeId.STOCK_DARK) }
         put("fps target") { c.onSelectFpsTarget(1) }
         put("screenshot") { c.onCaptureScreenshot(0, false) }
-        put("sticks on") { c.onLightsSetSticks(true) }
+        put("sticks on") { c.onLightsSetSticks(fi.voima.thor.lights.Sticks.BOTH) }
         put("close bottom") { c.onConfirmCloseBottomScreen(false) }
         put("panel shown") { runtime.onOverlayVisibilityChanged(true) }
         put("panel prepared") { runtime.prepareForOverlayOpen() }

@@ -7,12 +7,22 @@ import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.overlay.PanelOverlayHost
 import fi.voima.thor.panel.ui.PanelDialog
 import fi.voima.thor.sleep.Tailscale
+import fi.voima.thor.ui.Dest
 
 /** Where holding a panel tile leads. */
 internal sealed interface LongPressAction {
     data class Dialog(val dialog: PanelDialog) : LongPressAction
     data class SystemSettings(val actions: List<String>, val destinationName: String) : LongPressAction
-    data class OpenAppExtra(val extraKey: String, val destinationName: String) : LongPressAction
+    data class OpenAppExtra(val extraKey: String, val destinationName: String) : LongPressAction {
+        /** Whether this device has the page. */
+        val offered: Boolean
+            get() = when (extraKey) {
+                PanelOverlayHost.EXTRA_OPEN_LIGHTS -> Dest.LIGHTS.offered
+                PanelOverlayHost.EXTRA_OPEN_SLEEP -> Dest.SLEEP.offered
+                PanelOverlayHost.EXTRA_OPEN_FAN, PanelOverlayHost.EXTRA_OPEN_OVERLAY, PanelOverlayHost.EXTRA_OPEN_POWER_TUNE -> Dest.POWER.offered
+                else -> true
+            }
+    }
     data class OpenApp(val packageName: String, val name: String) : LongPressAction
     data object None : LongPressAction
 }

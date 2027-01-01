@@ -5,7 +5,7 @@ import fi.voima.thor.core.Feature
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clip
@@ -53,11 +53,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
+import fi.voima.thor.panel.keyboard.KeyboardColours
 import fi.voima.thor.panel.theme.CustomThemeColors
 import fi.voima.thor.panel.theme.PanelFont
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
+import fi.voima.thor.ui.components.ColorSwatch
 import fi.voima.thor.ui.components.FocusFlowRow
 import fi.voima.thor.ui.components.FocusStrip
 import fi.voima.thor.ui.components.focusClick
@@ -147,22 +149,25 @@ internal fun ThemeSwatchGrid(
 }
 
 /**
- * Every panel theme in one row that scrolls sideways, for setup: Left and Right on the D-pad walk through them all,
- * and the row starts at the picked one. Custom shows only once picked: its colours are set in Appearance.
+ * Every panel theme in one row that scrolls sideways, for setup and the keyboard: Left and Right on the D-pad walk through them all,
+ * and focus starts at the picked one. Custom and One color show only once picked: their colours are set in Appearance.
+ * With [panelTheme] the first choice is to look like the panel, which has that theme.
  */
 @Composable
 internal fun ThemeStrip(
     selected: Int,
     customAccentArgb: Int,
     customColors: CustomThemeColors = CustomThemeColors.DEFAULT,
+    panelTheme: Int? = null,
     onSelect: (Int) -> Unit,
 ) {
     val scroll = rememberScrollState()
     val density = LocalDensity.current
-    val ids = PanelThemes.ALL_THEME_IDS.filter { it != PanelThemeId.CUSTOM || it == selected }
-    var seen by remember { mutableIntStateOf(selected) }
-    // It opens at its left end. After that a picked theme stays in view, one swatch in from the edge, whoever picks it (a tap
-    // here or the panel).
+    val ids = listOfNotNull(KeyboardColours.FOLLOW_PANEL.takeIf { panelTheme != null }) +
+        PanelThemes.ALL_THEME_IDS.filter { it != PanelThemeId.CUSTOM && it != PanelThemeId.ONE_COLOUR || it == selected }
+    var seen by remember { mutableStateOf(selected.takeIf { panelTheme == null }) }
+    // In setup it opens at its left end, as a new panel has the last theme. Otherwise the picked theme is in view, one swatch in
+    // from the edge, whoever picks it (a tap here or the panel).
     LaunchedEffect(selected) {
         if (selected == seen) return@LaunchedEffect
         seen = selected
@@ -183,9 +188,42 @@ internal fun ThemeStrip(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ids.forEach { id ->
-                ThemeSwatch(id, id == selected, customAccentArgb, customColors, STRIP_SWATCH) { onSelect(id) }
+                val follows = id == KeyboardColours.FOLLOW_PANEL
+                ThemeSwatch(
+                    panelTheme.takeIf { follows } ?: id, id == selected, customAccentArgb, customColors, STRIP_SWATCH,
+                    name = if (follows) str(R.string.follow_panel) else PanelThemes.name(id),
+                ) { onSelect(id) }
             }
         }
+    }
+}
+
+/** The keyboard's accent: the theme's own or one of the panel's. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun KeyboardAccentPicker(selected: Int, onSelect: (Int) -> Unit) {
+    FocusFlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        AccentCard(str(R.string.themes_own), selected == KeyboardColours.THEMES_OWN) { onSelect(KeyboardColours.THEMES_OWN) }
+        PanelThemes.ACCENT_PRESETS.forEach { preset ->
+            val name = preset.name
+            ColorSwatch(preset.color, preset.argb == selected, Modifier.semantics { contentDescription = name }) { onSelect(preset.argb) }
+        }
+    }
+}
+
+@Composable
+private fun AccentCard(title: String, picked: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.height(44.dp)
+            .semantics { this.selected = picked }
+            .focusClick(PickShape, role = Role.RadioButton, selected = picked, onClick = onClick)
+            .background(Voima.Raised, PickShape)
+            .pickBorder(picked)
+            .padding(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Txt(title, style = if (picked) VoimaType.BodyStrong else VoimaType.Body, maxLines = 1)
     }
 }
 
@@ -199,6 +237,7 @@ private fun ThemeSwatch(
     customColors: CustomThemeColors,
     width: Dp,
     modifier: Modifier = Modifier,
+    name: String = PanelThemes.name(themeId),
     onClick: () -> Unit,
 ) {
     val dark = PanelThemes.resolve(themeId, systemDark = true, customAccentArgb = customAccentArgb, customColors = customColors)
@@ -236,7 +275,7 @@ private fun ThemeSwatch(
                 ) { Box(Modifier.size(12.dp).background(dark.accent, RoundedCornerShape(4.dp))) }
             }
         }
-        Txt(PanelThemes.name(themeId), style = (if (picked) VoimaType.BodyStrong else VoimaType.Body).copy(fontSize = 14.sp), maxLines = 1)
+        Txt(name, style = (if (picked) VoimaType.BodyStrong else VoimaType.Body).copy(fontSize = 14.sp), maxLines = 1)
     }
 }
 

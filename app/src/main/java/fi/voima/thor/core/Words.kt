@@ -97,9 +97,15 @@ object Words {
     internal fun pairs(@ArrayRes id: Int): List<Pair<String, String>> = english.getStringArray(id).zip(resources.getStringArray(id))
 
     /** Runs [block] with English text on this thread: a bug report has to be readable whatever the player's language. */
-    fun <T> inEnglish(block: () -> T): T {
+    fun <T> inEnglish(block: () -> T): T = within(english, block)
+
+    /** Runs [block] on this thread with the text of [language], whatever the player's is. */
+    fun <T> inLanguage(language: AppLanguage, block: () -> T): T =
+        within(app.createConfigurationContext(Configuration().apply { setLocale(Locale.forLanguageTag(language.tag)) }).resources, block)
+
+    private fun <T> within(from: Resources, block: () -> T): T {
         val before = forced.get()
-        forced.set(english)
+        forced.set(from)
         try {
             return block()
         } finally {

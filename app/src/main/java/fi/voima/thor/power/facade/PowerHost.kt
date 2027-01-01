@@ -223,7 +223,7 @@ class PowerHost(context: Context, private val client: HelperClient = HelperClien
     @Volatile private var forSetup = false
 
     private val env = object : PowerEnv {
-        override fun blocked() = PowerGate.check(
+        override fun blocked() = if (Thor.isLineageThor) Blocked.LITE else PowerGate.check(
             model = Thor.model(),
             standalone = standaloneInstalled(app),
             setupDone = forSetup || VoimaSettings.get(app).value.onboardingDone,

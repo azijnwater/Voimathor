@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import androidx.compose.ui.graphics.Color
+import androidx.core.graphics.ColorUtils
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.panel.keyboard.EnterAction
 import fi.voima.thor.panel.keyboard.KeyActions
@@ -19,6 +20,7 @@ import fi.voima.thor.panel.keyboard.Typist
 import fi.voima.thor.panel.keyboard.TypingSink
 import fi.voima.thor.panel.theme.CustomThemeColors
 import fi.voima.thor.panel.theme.PanelFont
+import fi.voima.thor.panel.theme.PanelPalette
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
@@ -76,21 +78,41 @@ class KeyboardThemeAndStateTest {
         assertEquals(down, touches.pressed.map { it.key })
     }
 
-    @Test fun everyThemeKeepsItsTextReadableAndItsKeysVisible() {
-        val palettes = PanelThemes.ALL_THEME_IDS.map { PanelThemes.resolve(it) } +
-            custom(0xFF101820, 0xFF101820, 0xFFF2AA4C, 0xFFF2AA4C) +
-            custom(0xFFFFFFFF, 0xFFFFF3D6, 0xFF3B2F2F, 0xFF00796B) +
-            custom(0xFF000000, 0xFFFFFFFF, 0xFF111111, 0xFFFFCA28)
-        for (p in palettes) {
+    private val palettes = PanelThemes.ALL_THEME_IDS.map { PanelThemes.resolve(it) } +
+        custom(0xFF101820, 0xFF101820, 0xFFF2AA4C, 0xFFF2AA4C) +
+        custom(0xFFFFFFFF, 0xFFFFF3D6, 0xFF3B2F2F, 0xFF00796B) +
+        custom(0xFF000000, 0xFFFFFFFF, 0xFF111111, 0xFFFFCA28) +
+        custom(0xFFFFFFFF, 0xFF202020, 0xFFEEEEEE, 0xFF1565C0)
+
+    @Test fun everyThemeKeepsItsTextReadableAndItsKeysVisible() = readable(palettes)
+
+    @Test fun everyThemeIsReadableWithEveryAccentOfTheKeyboardsOwn() =
+        readable(palettes.flatMap { p -> PanelThemes.ACCENT_PRESETS.map { PanelThemes.withAccent(p, it.color) } })
+
+    private fun readable(palettes: List<PanelPalette>) {
+        val weak = mutableListOf<String>()
+        for ((i, p) in palettes.withIndex()) {
             val look = KeyboardLook(ctx, p, PanelStyle.VOIMA, PanelFont.STYLE)
             fun ratio(a: Int, b: Int) = PanelThemes.contrast(Color(a), Color(b))
-            for ((text, on) in listOf(
-                look.text to look.key, look.onFunction to look.function, look.onPopup to look.popup,
-                look.onSurface to look.surface, look.onBackground to look.background,
-            )) assertTrue("${p.id}: ${ratio(text, on)}", ratio(text, on) >= 4.5f)
-            if (look.border == null) for (c in listOf(look.key, look.function)) {
-                assertTrue("${p.id}: edge ${ratio(c, look.background)}", ratio(c, look.background) >= 1.12f)
+            fun reads(what: String, ink: Int, on: Int, least: Float = 4.5f) {
+                if (ratio(ink, on) < least) weak += "theme ${p.id} ($i), $what: ${ratio(ink, on)}"
             }
+            reads("letter", look.text, look.surface)
+            reads("letter at the lower edge", look.text, look.surfaceEnd)
+            reads("sign", look.sign, look.function)
+            reads("sign at the lower edge", look.sign, ColorUtils.compositeColors(look.tint, look.surfaceEnd), 3.5f)
+            for (on in listOf(look.surfaceTop, look.surface, look.surfaceEnd)) reads("lit key", look.onLit, ColorUtils.compositeColors(look.lit, on), 4f)
+            reads("sign of a hold", look.onPopup, look.popup)
+            reads("sign beside the letter over a finger", look.hint, look.popup)
+            reads("picked sign of a hold", look.onAccent, look.accent, 4f)
+            reads("digit or word", look.quiet, look.background)
+            reads("first word", look.onBackground, look.background)
+            reads("copied text", look.onBackground, ColorUtils.compositeColors(look.tint, look.background))
+            reads("lit key on the background", look.onLitBackground, ColorUtils.compositeColors(look.lit, look.background), 3.5f)
+            reads("sign along the edge", look.faint, look.background, 2.8f)
+            reads("chosen sign along the edge", look.signOnBackground, look.background, 3.5f)
+            if (look.border == null) reads("edge", look.surface, look.background, 1.12f)
         }
+        assertEquals("too weak", emptyList<String>(), weak)
     }
 }

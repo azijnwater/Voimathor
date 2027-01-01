@@ -51,6 +51,9 @@ object OledIdleAutoDim {
     /** Idle duration without touch or key interaction before dimming engages. */
     const val IDLE_TIMEOUT_MS: Long = 60_000L
 
+    /** From there on, how much longer until Bottom screen off when idle. The dimming before it is a warning. */
+    const val OFF_AFTER_MS: Long = 60_000L
+
     /** Target black scrim alpha when dimmed (~70% OLED luminance reduction). */
     const val DIM_SCRIM_ALPHA: Float = 0.70f
 

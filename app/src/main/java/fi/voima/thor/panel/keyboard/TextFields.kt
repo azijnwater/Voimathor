@@ -33,6 +33,7 @@ internal object TextFields {
             suggest = text && !flag(InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) && variation != InputType.TYPE_TEXT_VARIATION_FILTER,
             enter = enterOf(imeOptions),
             lines = flag(InputType.TYPE_TEXT_FLAG_MULTI_LINE) || flag(InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE),
+            asciiOnly = imeOptions and EditorInfo.IME_FLAG_FORCE_ASCII != 0,
         )
     }
 

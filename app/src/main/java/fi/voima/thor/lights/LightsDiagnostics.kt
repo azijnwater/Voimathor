@@ -71,7 +71,7 @@ object LightsDiagnostics {
         if (d.ledger.isEmpty) append("empty\n")
         if (d.ledger.colourRecorded) line("Color before", d.ledger.colourBefore ?: "absent")
         d.ledger.brightnessBeforeDim?.let { line("Brightness before", it) }
-        d.ledger.sticksOwed?.let { line("Sticks before", onOff(it)) }
+        d.ledger.sticksOwed?.let { line("Sticks before", if (it == Sticks.BOTH) "on" else it.name.lowercase()) }
 
         section("Problems")
         if (d.problems.isEmpty()) append("none\n")

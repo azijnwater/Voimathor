@@ -10,13 +10,18 @@ import android.provider.Settings
 import android.view.inputmethod.InputMethodInfo
 import android.view.inputmethod.InputMethodManager
 import androidx.test.core.app.ApplicationProvider
+import fi.voima.thor.core.ShortcutAction
+import fi.voima.thor.core.ShortcutPick
+import fi.voima.thor.core.ShortcutScreen
 import fi.voima.thor.core.Thor
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.root.RootTransport
+import fi.voima.thor.dual.ShortcutActions
 import fi.voima.thor.panel.controls.RootShellControlBackend
 import fi.voima.thor.panel.controls.ThorSystemControls
 import fi.voima.thor.panel.keyboard.InputMethodSwitch
 import fi.voima.thor.panel.keyboard.KeyboardHost
+import fi.voima.thor.panel.model.DisplayMode
 import fi.voima.thor.panel.overlay.PanelOverlayHost
 import fi.voima.thor.panel.root.DaemonConnection
 import fi.voima.thor.panel.root.PanelDaemonClient
@@ -24,10 +29,16 @@ import fi.voima.thor.panel.root.PanelPrivilegedBridge
 import fi.voima.thor.panel.ui.ThorPanelCallbacks
 import fi.voima.thor.panel.ui.ThorPanelUiState
 import fi.voima.thor.waitUntil
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -100,8 +111,9 @@ class KeyboardWithPanelTest {
 
     @After fun stop() {
         answer.countDown()
+        runtime.controls.setDisplayMode(DisplayMode.DUAL)
         runtime.controls.setTouchLock(false)
-        controller.destroy()
+        if (KeyboardHost.current != null) controller.destroy()
         pass(100)
         connect.set(runtime.bridge.daemon, realConnect)
         RootClient.shared.transport = transport
@@ -113,14 +125,54 @@ class KeyboardWithPanelTest {
 
     private fun awake(on: Boolean) = shadowOf(ctx.getSystemService(PowerManager::class.java)).setIsInteractive(on)
 
+    private fun tapTile() {
+        runtime.onRequestKeyboard!!()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
     private fun screenOffMessage() {
         ctx.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
         shadowOf(Looper.getMainLooper()).idle()
     }
 
+    @Test fun theTapOnTheTileEndsBeforeTheKeyboardOpens() {
+        runtime.onRequestKeyboard!!()
+        assertFalse("a controller button waits for the tap", keyboard.isOpen)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(keyboard.isOpen)
+        tapTile()
+        assertFalse("and the shortcut closes it again", keyboard.isOpen)
+    }
+
+    @Test fun aSecondTapInTheSameMomentOpensItOnce() {
+        runtime.onRequestKeyboard!!()
+        runtime.onRequestKeyboard!!()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(keyboard.isOpen)
+    }
+
+    @Test fun thePanelsButtonPressedMeanwhileStillClosesIt() {
+        runtime.onRequestShowForApp!!(false)
+        pass(1_000)
+        assertTrue(panelUp)
+        runtime.onRequestTogglePanel!!()
+        runtime.onRequestKeyboard!!()
+        pass(1_000)
+        assertFalse("not late, over the app", keyboard.isOpen)
+    }
+
+    @Test fun aServiceThatEndsOpensNoKeyboard() {
+        val host = keyboard
+        runtime.onRequestKeyboard!!()
+        controller.destroy()
+        pass(1_000)
+        assertFalse(host.isOpen)
+        assertNull(KeyboardHost.current)
+    }
+
     @Test fun thePanelTheAppOpensOverTheKeyboardCanBeTouched() {
         assertTrue(runtime.controls.setTouchLock(true))
-        runtime.onRequestKeyboard!!()
+        tapTile()
         assertTrue(keyboard.isOpen)
         waitUntil("the keyboard to lift the lock") { touch.writes.lastOrNull() == ThorSystemControls.TOUCH_ENABLE_BOTH }
         val before = touch.writes.size
@@ -141,8 +193,91 @@ class KeyboardWithPanelTest {
         assertTrue(runtime.controls.state.value.touchLock)
     }
 
-    @Test fun aLateScreenOffLeavesAKeyboardOpenedAfterTheWake() {
+    private fun bottomScreenOff(unused: Boolean) {
+        assertTrue(runtime.controls.setTouchLock(true))
+        runtime.onRequestShowForApp!!(false)
+        pass(1_000)
+        assertTrue(panelUp)
+        assertTrue(runtime.controls.setDisplayMode(DisplayMode.TOP_ONLY, unused = unused))
+        pass(1_000)
+        assertFalse(panelUp)
+    }
+
+    @Test fun anUnusedBottomScreenComesOnForTheKeyboard() {
+        bottomScreenOff(unused = true)
         runtime.onRequestKeyboard!!()
+        waitUntil("the keyboard", between = { pass(50) }) { keyboard.isOpen }
+        pass(1_000)
+        assertEquals(DisplayMode.DUAL, runtime.controls.state.value.displayMode)
+        assertTrue("the panel that was open doesn't take its place", keyboard.isOpen)
+        assertFalse(panelUp)
+        waitUntil("the keyboard to lift the lock") { touch.writes.last() == ThorSystemControls.TOUCH_ENABLE_BOTH }
+        assertTrue(runtime.controls.state.value.touchLock)
+
+        tapTile()
+        assertFalse(keyboard.isOpen)
+        answer.countDown()
+        waitUntil("the lock to come back") { touch.writes.last() == ThorSystemControls.TOUCH_DISABLE_BOTTOM }
+    }
+
+    @Test fun aBottomScreenThePlayerTurnedOffStaysOffForTheKeyboard() {
+        bottomScreenOff(unused = false)
+        runtime.onRequestKeyboard!!()
+        Thread.sleep(300)
+        pass(1_000)
+        assertEquals(DisplayMode.TOP_ONLY, runtime.controls.state.value.displayMode)
+        assertFalse(keyboard.isOpen)
+    }
+
+    private fun startedOn(): Int? =
+        shadowOf(ctx as Application).nextStartedActivityForResult?.options?.getInt("android.activity.launchDisplayId", -1)
+
+    private fun opensOnAnUnusedBottomScreen(pick: ShortcutPick) {
+        bottomScreenOff(unused = true)
+        while (shadowOf(ctx as Application).nextStartedActivityForResult != null) Unit
+        ShortcutActions.run(ctx, pick)
+        var display: Int? = null
+        waitUntil("something to open", between = { pass(50) }) { startedOn()?.also { display = it } != null }
+        pass(1_000)
+        assertEquals(Thor.BOTTOM_DISPLAY, display)
+        assertEquals(DisplayMode.DUAL, runtime.controls.state.value.displayMode)
+        assertFalse("the panel that was open doesn't cover it", panelUp)
+    }
+
+    @Test fun anUnusedBottomScreenComesOnForAnAppOpenedThere() =
+        opensOnAnUnusedBottomScreen(ShortcutPick(ShortcutAction.OPEN_APP, ctx.packageName, ShortcutScreen.BOTTOM))
+
+    @Test fun anUnusedBottomScreenComesOnForHomeThere() = opensOnAnUnusedBottomScreen(ShortcutPick(ShortcutAction.HOME_BOTTOM))
+
+    private fun staysOff(vararg picks: ShortcutPick) {
+        while (shadowOf(ctx as Application).nextStartedActivityForResult != null) Unit
+        val said = CopyOnWriteArrayList<String>()
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { runtime.toasts.collect { said += it } }
+        try {
+            picks.forEach { ShortcutActions.run(ctx, it) }
+            Thread.sleep(300)
+            pass(1_000)
+        } finally {
+            scope.cancel()
+        }
+        assertEquals(List(picks.size) { "Bottom screen: off" }, said.toList())
+        assertEquals(DisplayMode.TOP_ONLY, runtime.controls.state.value.displayMode)
+        assertNull(startedOn())
+    }
+
+    @Test fun anUnusedBottomScreenStaysOffForVolumeAndBrightness() {
+        bottomScreenOff(unused = true)
+        staysOff(ShortcutPick(ShortcutAction.VOLUME_UP, screen = ShortcutScreen.BOTTOM), ShortcutPick(ShortcutAction.DIMMER, screen = ShortcutScreen.BOTTOM))
+    }
+
+    @Test fun aBottomScreenThePlayerTurnedOffStaysOffForAnAppAndHome() {
+        bottomScreenOff(unused = false)
+        staysOff(ShortcutPick(ShortcutAction.OPEN_APP, ctx.packageName, ShortcutScreen.BOTTOM), ShortcutPick(ShortcutAction.HOME_BOTTOM))
+    }
+
+    @Test fun aLateScreenOffLeavesAKeyboardOpenedAfterTheWake() {
+        tapTile()
         assertTrue(keyboard.isOpen)
         screenOffMessage()
         assertTrue("awake again", keyboard.isOpen)

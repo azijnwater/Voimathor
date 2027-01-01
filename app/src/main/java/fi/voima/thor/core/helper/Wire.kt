@@ -6,6 +6,7 @@ import fi.voima.thor.lights.LightsLedger
 import fi.voima.thor.lights.PlayerStats
 import fi.voima.thor.lights.Look
 import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.ScreenArea
 import fi.voima.thor.lights.ScreenSpot
 import fi.voima.thor.lights.Speed
 import fi.voima.thor.panel.controls.ControllerStyle
@@ -521,7 +522,7 @@ internal object LightsCodec {
         l.right.hex,
         l.speed.name,
         l.whileCharging.name,
-        Request.flag(l.screenCustom),
+        l.screenArea.name,
         l.leftSpot.encoded,
         l.rightSpot.encoded,
     )
@@ -537,7 +538,7 @@ internal object LightsCodec {
             right = colour(3),
             speed = enum<Speed>(f[4]),
             whileCharging = enum<ChargingRule>(f[5]),
-            screenCustom = flag(f[6]),
+            screenArea = enum<ScreenArea>(f[6]),
             leftSpot = spot(7),
             rightSpot = spot(8),
         )

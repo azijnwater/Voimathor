@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import fi.voima.thor.lights.Sticks
 import fi.voima.thor.panel.host.HostTileOption
 import fi.voima.thor.panel.host.HostTileState
 import fi.voima.thor.panel.host.LightChip
@@ -45,14 +46,14 @@ class PanelDialogsUiTest {
 
     @Test
     fun lightsDialogShowsPreviewSticksBrightnessChipsAndMoreInVoimathor() {
-        var sticksChanged: Boolean? = null
+        var sticksChanged: Sticks? = null
         var pickedChip: String? = null
         var openInAppCalled = false
         var dismissed = false
 
         val lights = LightsPanelState(
             title = "Aurora Glow",
-            sticksOn = true,
+            sticks = Sticks.BOTH,
             brightness = 80,
             preview = LightDot(0xFF8800, 0x00CCFF),
             chips = listOf(
@@ -82,9 +83,10 @@ class PanelDialogsUiTest {
         rule.onNodeWithText("Aurora Glow").assertIsDisplayed()
         rule.onNodeWithText("80%").assertIsDisplayed()
 
-        // Toggle Sticks switch
+        // Without Voimathor's own lights there are no colours to pick, and one switch for both sticks
+        rule.onNodeWithText("Colors").assertDoesNotExist()
         rule.onNodeWithText("Sticks").assertIsDisplayed().performClick()
-        assertEquals(false, sticksChanged)
+        assertEquals(Sticks.OFF, sticksChanged)
 
         // Pick a preset chip — must NOT dismiss dialog
         rule.onNodeWithText("Cycle").assertIsDisplayed().performClick()

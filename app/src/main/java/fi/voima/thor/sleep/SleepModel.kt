@@ -164,6 +164,8 @@ data class SleepSession(
     val endChargeUah: Long? = null,
     val wokenBy: WokenBy? = null,
     val notCountedReason: String? = null,
+    /** What held the Thor awake, as [KeptAwakeBy.reported]. */
+    val keptAwakeBy: List<String> = emptyList(),
 ) {
     val drainPercent: Double
         get() = preciseDrainPercent ?: (startPercent - endPercent).coerceAtLeast(0).toDouble()

@@ -40,6 +40,7 @@
     <string name="analog">模拟</string>
     <string name="analog_only">仅模拟</string>
     <string name="android_only_installs_updates_signed_with">Android 只安装与现有应用签名密钥相同的更新。请在“系统 &gt; 备份与重置”中备份设置，卸载此应用，然后安装新版本。</string>
+    <string name="allow_voimathor_in_your_root_app">请在你的 Root 管理应用中允许 Voimathor</string>
     <string name="android_settings">Android 设置</string>
     <string name="androids_files_app_is_missing_or_turned_off">Android 的“文件”应用缺失或已停用。请启用后再选择文件或文件夹。</string>
     <string name="androids_own">Android 默认</string>
@@ -64,6 +65,7 @@
     <string name="apps_and_home">应用</string>
     <string name="apps_that_stay_where_they_are">留在原屏幕的应用</string>
     <string name="arcade">街机</string>
+    <string name="as_on_the_panel">与面板一致</string>
     <string name="ask_every_time">每次询问</string>
     <string name="asks_before_installing">安装前会先询问。</string>
     <string name="at_x_the_thor_stops_charging_and_runs_from">达到 %1$s 时，Thor 停止充电并直接使用充电器供电。电量降到 %2$s%% 或以下，或拔下充电器后再接上时，才会重新充电。</string>
@@ -122,6 +124,7 @@
     <string name="battery_time_left">电池剩余时间</string>
     <string name="battery_x">电量 %1$s%%</string>
     <string name="battery_x_charging">电量 %1$s%%，正在充电</string>
+    <string name="battery_x_direct_power">电量 %1$s%%，充电分离已开启</string>
     <string name="before">之前</string>
     <string name="best_and_worst">最低和最高</string>
     <string name="big_cores">大核</string>
@@ -136,6 +139,7 @@
     <string name="bluetooth_toggle">蓝牙开关</string>
     <string name="board_2">主板</string>
     <string name="both">双屏</string>
+    <string name="both_sticks">两侧</string>
     <string name="both_analog_digital">双模（模拟 + 数字）</string>
     <string name="both_screens">双屏</string>
     <string name="both_screens_off">关闭两个屏幕</string>
@@ -256,7 +260,9 @@
     <string name="controller">手柄</string>
     <string name="controller_layout">手柄风格</string>
     <string name="controller_shortcuts_work_on_the_ayn_thor">手柄快捷键只能在 AYN Thor 上使用。</string>
+    <string name="controls_to_the_bottom_screen">操控切换到下屏</string>
     <string name="controls_to_the_other_screen">操控切换到另一块屏幕</string>
+    <string name="controls_to_the_top_screen">操控切换到上屏</string>
     <string name="controls_x">操控：%1$s</string>
     <string name="cooling">降温中</string>
     <string name="cooling_2">散热</string>
@@ -368,7 +374,12 @@
     <string name="dim">变暗</string>
     <string name="dim_and_blur">变暗和模糊</string>
     <string name="dim_when_idle">闲置时变暗</string>
+    <string name="bottom_screen_off_when_idle">闲置时关闭下屏</string>
+    <string name="direct_power_off_with_the_lid">合盖时暂停。</string>
+    <string name="direct_power_off_with_the_lid_below_the_limit">未达到限制时，合盖会暂停。</string>
+    <string name="direct_power_runs_from_the_charger">直接使用充电器供电，不给电池充电。</string>
     <string name="direct_power_supply">充电分离</string>
+    <string name="direct_power_with_a_charge_limit">达到充电限制时也会开启。</string>
     <string name="disabled">停用</string>
     <string name="discard">放弃</string>
     <string name="disconnected">未连接</string>
@@ -408,6 +419,7 @@
     <string name="empty_page_drag_a_tile_here_or_pick_one">空白页。把磁贴拖到这里，或选择一个。</string>
     <string name="enable_battery_saver">开启省电模式</string>
     <string name="end">结束</string>
+    <string name="english_for_now">目前仅支持英语</string>
     <string name="enter_done">完成</string>
     <string name="enter_go">前往</string>
     <string name="enter_next">下一项</string>
@@ -450,6 +462,7 @@
     <string name="focus_bottom">焦点：下屏</string>
     <string name="focus_mode">焦点模式</string>
     <string name="focus_top">焦点：上屏</string>
+    <string name="follow_panel">跟随面板</string>
     <string name="follow_system">跟随系统</string>
     <string name="follow_touch">跟随触摸</string>
     <string name="follows_what_you_play_cool_without_the_noise">随游戏调整：凉爽又不吵。</string>
@@ -564,6 +577,9 @@
     <string name="keyboard_tile">键盘磁贴</string>
     <string name="keyboard_touchpad">触控板</string>
     <string name="keyboard_type">打字</string>
+    <string name="keys_at_the_bottom">底部</string>
+    <string name="keys_in_the_middle">中间</string>
+    <string name="keys_on_the_whole_screen">整个屏幕</string>
     <string name="l2_r2_trigger_mode">L2 / R2 扳机模式</string>
     <string name="language">语言</string>
     <string name="last_page">上次的页面</string>
@@ -648,6 +664,7 @@
     <string name="nearby_devices">附近设备</string>
     <string name="need_a_hand_grant_all_includes_usage_access">需要帮忙吗？“全部授权”包含使用情况访问和附近设备权限。</string>
     <string name="needs_attention">需要处理</string>
+    <string name="needs_english_as_the_thors_language">需要将 Thor 的系统语言设为英语</string>
     <string name="needs_manage_power">需要开启“管理电源”</string>
     <string name="needs_root">需要 root</string>
     <string name="needs_system_access_see_system_permissions">需要系统权限，见“系统 &gt; 权限”</string>
@@ -730,6 +747,7 @@
     <string name="on_shows_while_music_plays_only_spotifys">播放音乐时显示。通知中只会读取 Spotify 的，用于显示播放设备名称。</string>
     <string name="on_the_charger">已连接充电器</string>
     <string name="on_the_panel">已在面板上</string>
+    <string name="one_colour">单一颜色</string>
     <string name="one_image_instead_of_two_when_capturing">截取两块屏幕时保存为一张图片，而不是两张。</string>
     <string name="one_line">单行</string>
     <string name="one_little_nap_ill_put_things_back_when_you">叫醒我时，我会把一切恢复原样。</string>
@@ -754,6 +772,7 @@
     <string name="orange">橙</string>
     <string name="original">原始</string>
     <string name="other_device">其他设备</string>
+    <string name="other_screen">另一块屏幕</string>
     <string name="outside_x_to_x">不在 %1$s 至 %2$s 之间</string>
     <string name="overlay">悬浮窗</string>
     <string name="overlay_hidden">隐藏悬浮窗</string>
@@ -791,6 +810,7 @@
     <string name="picked_folder">所选文件夹</string>
     <string name="pink">粉</string>
     <string name="pixel_shift">防止烧屏</string>
+    <string name="pixelify_sans">Pixelify Sans</string>
     <string name="play">播放</string>
     <string name="play_or_pause">播放或暂停</string>
     <string name="playing_on_x">正在 %1$s 上播放</string>
@@ -1025,6 +1045,7 @@
     <string name="stay_asleep_with_the_lid_closed">合盖时被唤醒则重新睡眠</string>
     <string name="steady_airflow_for_everyday_games">风力平稳，适合日常游戏。</string>
     <string name="steel">钢铁</string>
+    <string name="stick">摇杆</string>
     <string name="stick_lights">摇杆灯</string>
     <string name="stick_lights_2">摇杆灯</string>
     <string name="stick_lights_are_not_supported_on_this">此设备不支持摇杆灯。</string>
@@ -1051,6 +1072,7 @@
     <string name="swap_screens_needs_both_screens">交换屏幕需要两块屏幕都开启</string>
     <string name="swap_the_screens">交换屏幕</string>
     <string name="swapped_screens">已交换屏幕</string>
+    <string name="swipe_typing">滑行输入</string>
     <string name="switch_60_120_hz">切换 60 / 120 Hz</string>
     <string name="switch_to_stable_x">切换到稳定版 %1$s？</string>
     <string name="switching_needs_system_access">切换需要系统权限</string>
@@ -1104,6 +1126,7 @@
     <string name="temp_2">温度</string>
     <string name="screen_colors">屏幕</string>
     <string name="screen_area">取色区域</string>
+    <string name="dynamic">动态</string>
     <string name="screen_spots">屏幕取色点</string>
     <string name="preview">预览</string>
     <string name="last_game">上次游戏</string>
@@ -1139,6 +1162,7 @@
     <string name="the_tile_was_not_added">未能添加磁贴</string>
     <string name="theme">主题</string>
     <string name="theme_mode">主题模式</string>
+    <string name="themes_own">随主题</string>
     <string name="these_settings_arent_available_on_this_thor">这台 Thor 上没有这些设置</string>
     <string name="these_setups_are_for_another_chip_x">这些配置适用于其他芯片（%1$s）</string>
     <string name="this_app_cant_move_playback_from_here">无法从这里切换此应用的播放设备，请在应用中切换。</string>
@@ -1177,6 +1201,7 @@
     <string name="top_display_x_bottom_display_x_bottom_x_x_x">上屏 %1$s，下屏 %2$s；下屏 %3$sx%4$s，%5$s dpi</string>
     <string name="top_only">仅上屏</string>
     <string name="top_screen">上屏</string>
+    <string name="top_screen_x">上屏：%1$s</string>
     <string name="top_screen_2">上屏</string>
     <string name="touch_lock">触摸锁定</string>
     <string name="touch_lock_needs_both_screens">触摸锁定需要两块屏幕都开启</string>
@@ -1184,6 +1209,11 @@
     <string name="touch_locked">触摸已锁定</string>
     <string name="touch_locked_2">触摸已锁定</string>
     <string name="touch_unlocked">触摸已解锁</string>
+    <string name="touchpad_mouse">鼠标</string>
+    <string name="touchpad_touch">触摸</string>
+    <string name="number_of_touchpads">触控板数量</string>
+    <string name="touchpads_one">一个</string>
+    <string name="touchpads_two">两个</string>
     <string name="translation">翻译</string>
     <string name="transparency_and_blur">透明度和模糊</string>
     <string name="trigger_analog">扳机：模拟</string>
@@ -1217,6 +1247,7 @@
     <string name="two_screens_two_flippers">两块屏幕，两只鳍！</string>
     <string name="type_on_the_bottom_screen">在下屏打字</string>
     <string name="type_on_the_bottom_screen_or_use_it_as_a">在下屏打字，或把它当触控板用</string>
+    <string name="type_with_the_controller">用手柄打字</string>
     <string name="ultra_black">极黑模式</string>
     <string name="unavailable">不可用</string>
     <string name="undo">撤销</string>
@@ -1248,6 +1279,7 @@
     <string name="version_x_ready">版本 %1$s 已就绪</string>
     <string name="vibrant_orange">亮橙</string>
     <string name="vibrate">快捷方式生效时振动</string>
+    <string name="vibrate_on_key_press">按键时振动</string>
     <string name="violet_2">紫</string>
     <string name="voima_style">Voima 样式</string>
     <string name="voimathor">Voimathor</string>
@@ -1262,7 +1294,7 @@
     <string name="voimathor_running">Voimathor 正在运行</string>
     <string name="voimathor_will_stop_trying_to_restore_these">你需要自己恢复这些设置。</string>
     <string name="voimathor_x_is_ready">Voimathor %1$s 已就绪</string>
-    <string name="same_volume_on_both_screens">两个屏幕音量相同</string>
+    <string name="volume_buttons_change_both_screens">音量键同时调节两个屏幕</string>
     <string name="volume">音量</string>
     <string name="volume_down">降低音量</string>
     <string name="volume_up">提高音量</string>
@@ -1321,6 +1353,7 @@
     <string name="x_an_hour">每小时 %1$s</string>
     <string name="x_an_hour_not_in_the_7_day_average">每小时 %1$s · 未计入 7 天平均值</string>
     <string name="x_and_x">%1$s和%2$s</string>
+    <string name="x_bottom">%1$s（下屏）</string>
     <string name="x_curve">%1$s曲线</string>
     <string name="x_d_x_h">%1$s 天 %2$s 小时</string>
     <string name="x_dropped">丢弃 %1$s</string>
@@ -1361,6 +1394,7 @@
     <string name="x_to_x_used_x">%1$s 至 %2$s，消耗 %3$s</string>
     <string name="x_to_x_used_x_x_mah">%1$s 至 %2$s，消耗 %3$s（%4$s mAh）</string>
     <string name="x_to_x_x_mah">%1$s 至 %2$s（%3$s mAh）</string>
+    <string name="x_top">%1$s（上屏）</string>
     <string name="x_used">耗电 %1$s</string>
     <string name="xbox_abxy">Xbox（ABXY）</string>
     <string name="yellow">黄</string>
@@ -1481,4 +1515,15 @@
     <string name="untested_on_this_device">未在此设备上实测</string>
     <string name="not_on_this_device">此设备不支持</string>
     <string name="only_for_the_built_in_speakers">仅用于内置扬声器</string>
+    <string name="search_settings">搜索设置</string>
+    <string name="no_setting_called_x">没有名为“%1$s”的设置。</string>
+    <string name="small_underclock">小幅降频</string>
+    <string name="medium_underclock">中幅降频</string>
+    <string name="large_underclock">大幅降频</string>
+    <string name="gpu_at_680_mhz">GPU 以 680 MHz 运行</string>
+    <string name="gpu_at_680_mhz_warning">默认为 615 MHz。玩大型游戏时，Thor 会明显更热、风扇更响。</string>
+    <string name="modes_on_the_bottom_panel">下屏面板中显示的模式</string>
+    <string name="underclock">降频</string>
+    <string name="small">小</string>
+    <string name="large">大</string>
 </resources>

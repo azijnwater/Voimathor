@@ -1,6 +1,7 @@
 package fi.voima.thor.panel.media
 
 import fi.voima.thor.R
+import fi.voima.thor.core.PanelEvents
 import fi.voima.thor.core.str
 import android.app.Notification
 import android.app.NotificationManager
@@ -17,7 +18,9 @@ import android.media.session.PlaybackState
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
+import android.view.KeyEvent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -33,6 +36,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 internal const val SPOTIFY = "com.spotify.music"
+private const val APPLE_MUSIC = "com.apple.android.music"
 
 internal fun Notification.spotifyDevice(token: MediaSession.Token): String? {
     if (extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java) != token) return null
@@ -113,6 +117,14 @@ internal data class MediaButtons(val previous: Boolean, val next: Boolean) {
 
 enum class MediaCommand { PREVIOUS, PLAY_PAUSE, NEXT, VOLUME_DOWN, VOLUME_UP }
 
+/** A button on the island: the action a player names for it, its media key and its player control. */
+private enum class PlayerButton(val action: Long, val key: Int, val control: MediaController.TransportControls.() -> Unit) {
+    PREVIOUS(PlaybackState.ACTION_SKIP_TO_PREVIOUS, KeyEvent.KEYCODE_MEDIA_PREVIOUS, { skipToPrevious() }),
+    PLAY(PlaybackState.ACTION_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY, { play() }),
+    PAUSE(PlaybackState.ACTION_PAUSE, KeyEvent.KEYCODE_MEDIA_PAUSE, { pause() }),
+    NEXT(PlaybackState.ACTION_SKIP_TO_NEXT, KeyEvent.KEYCODE_MEDIA_NEXT, { skipToNext() }),
+}
+
 private fun remotePlayback(
     info: MediaController.PlaybackInfo?,
     metadata: MediaMetadata?,
@@ -174,6 +186,8 @@ internal class PanelMedia(
             private set
         var extras: Lazy<Bundle?> = lazy { controller.extras }
             private set
+        /** The next state is the first since a tap. */
+        var tapped = false
 
         private fun readMetadata(): Lazy<MediaMetadata?> = lazy { controller.metadata }
 
@@ -195,6 +209,10 @@ internal class PanelMedia(
 
         override fun onPlaybackStateChanged(new: PlaybackState?) {
             state = new
+            if (tapped) {
+                tapped = false
+                PanelEvents.record(EVENTS, "first state after the tap: ${new?.state}")
+            }
             refresh()
         }
 
@@ -313,6 +331,7 @@ internal class PanelMedia(
 
     internal companion object {
         const val HIDE_DELAY_MS = 2_000L
+        private const val EVENTS = "Music"
         val TRANSITIONS = setOf(
             PlaybackState.STATE_BUFFERING,
             PlaybackState.STATE_CONNECTING,
@@ -343,10 +362,9 @@ internal class PanelMedia(
     }
 
     fun command(command: MediaCommand) {
-        val controller = current?.controller ?: return
-        val controls = controller.transportControls
         when (command) {
             MediaCommand.VOLUME_DOWN, MediaCommand.VOLUME_UP -> {
+                val controller = current?.controller ?: return
                 val info = controller.playbackInfo ?: return
                 if (info.playbackType != MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE) return
                 val direction = if (command == MediaCommand.VOLUME_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
@@ -356,9 +374,36 @@ internal class PanelMedia(
                     VolumeProvider.VOLUME_CONTROL_RELATIVE -> controller.adjustVolume(direction, 0)
                 }
             }
-            MediaCommand.PREVIOUS -> controls.skipToPrevious()
-            MediaCommand.NEXT -> controls.skipToNext()
-            MediaCommand.PLAY_PAUSE -> if (track?.playing == true) controls.pause() else controls.play()
+            MediaCommand.PREVIOUS -> press(PlayerButton.PREVIOUS)
+            MediaCommand.NEXT -> press(PlayerButton.NEXT)
+            MediaCommand.PLAY_PAUSE -> press(if (track?.playing == true) PlayerButton.PAUSE else PlayerButton.PLAY)
+        }
+    }
+
+    /**
+     * Android never says whether a player acted, and a skip can take seconds. So a tap goes out by one path and is not
+     * tried again by the other, which could skip twice.
+     */
+    private fun press(button: PlayerButton) {
+        val name = button.name.lowercase()
+        val player = current ?: return PanelEvents.record(EVENTS, "$name not sent, no session")
+        val controller = player.controller
+        val actions = player.state?.actions ?: 0
+        // Apple Music is reported to ignore the controls. Android drops the key of an action the player doesn't name.
+        val byKey = controller.packageName == APPLE_MUSIC && actions and button.action != 0L
+        val sessions = players.filter { it.controller.packageName == controller.packageName }
+        PanelEvents.record(
+            EVENTS,
+            "$name sent as ${if (byKey) "media key" else "player control"} to session ${sessions.indexOf(player) + 1} of " +
+                "${sessions.size} of this player, state ${player.state?.state}, actions 0x${actions.toString(16)}",
+        )
+        player.tapped = true
+        if (byKey) {
+            val now = SystemClock.uptimeMillis()
+            controller.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, button.key, 0))
+            controller.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, button.key, 0))
+        } else {
+            button.control(controller.transportControls)
         }
     }
 

@@ -45,6 +45,7 @@ import fi.voima.thor.ui.components.Txt
 import fi.voima.thor.ui.khzAsMhz
 import fi.voima.thor.ui.openOther
 import fi.voima.thor.ui.rememberDraftGate
+import fi.voima.thor.ui.search.soughtAs
 import fi.voima.thor.ui.setup.EmptySpot
 import fi.voima.thor.ui.setup.SealMood
 import fi.voima.thor.ui.setup.SealWear
@@ -98,7 +99,7 @@ internal fun SavedProfilesPage(core: PowerCore, st: PowerState, tables: Tables?)
             }
         }
         if (s.setups.isEmpty()) EmptySpot(SealMood.BREEZY, str(R.string.no_saved_profiles_yet), SealWear.SCARF)
-        FocusStrip { Row { SecondaryButton(str(R.string.new_profile)) { editing = NEW_PROFILE } } }
+        FocusStrip { Row { SecondaryButton(str(R.string.new_profile), Modifier.soughtAs(str(R.string.new_profile))) { editing = NEW_PROFILE } } }
     }
     ProfilesBackup(core)
 }

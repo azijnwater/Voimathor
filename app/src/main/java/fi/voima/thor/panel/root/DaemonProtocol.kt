@@ -66,6 +66,17 @@ object KeyboardRecord {
     /** The app put the player's input method back itself. Without it the daemon does when the connection ends. */
     const val CLOSED: Int = 6
 
+    /** Touch mode's finger is at x, y, each 0 to [TOUCH_MAX] over the upright screen. */
+    const val TOUCH: Int = 7
+    const val TOUCH_UP: Int = 8
+
+    /**
+     * 1 makes the virtual touchscreen, 0 removes it. It was 9 while the touchscreen had a name of its own, with which touches land in the
+     * wrong place. A daemon from then can outlive an app update; it doesn't know 10, so it makes none.
+     */
+    const val TOUCH_SCREEN: Int = 10
+    const val TOUCH_MAX: Int = 32767
+
     fun encode(into: ByteArray, at: Int, type: Int, a: Int = 0, b: Int = 0) {
         into[at] = type.toByte()
         into[at + 1] = a.toByte()

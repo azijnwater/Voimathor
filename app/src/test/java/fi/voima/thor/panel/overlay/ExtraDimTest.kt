@@ -1,6 +1,7 @@
 package fi.voima.thor.panel.overlay
 
 import android.content.Context
+import android.graphics.Rect
 import android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
 import android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
 import android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -45,6 +46,15 @@ class ExtraDimTest {
         assertEquals(1240 to 1080, bottom.width to bottom.height)
         assertEquals(0, bottom.flags and FLAG_LAYOUT_NO_LIMITS)
         assertTrue(failed.isEmpty())
+    }
+
+    /** Voimathor's own window is on the bottom screen, and Android 13 hands that size to the whole process. */
+    @Test @Config(qualifiers = "w1920dp-h1080dp-land-mdpi")
+    fun theTopLayerKeepsItsOwnScreensBounds() {
+        PoisonedConfiguration.bottomScreen(ctx).use {
+            host.set(Thor.TOP_DISPLAY, 0.2f)
+            assertEquals(Rect(0, 0, 1920, 1080), boundsOf(windowTitled(ExtraDimHost.TITLE)!!))
+        }
     }
 
     @Test fun eachScreenHasItsOwnAndNothingStays() {

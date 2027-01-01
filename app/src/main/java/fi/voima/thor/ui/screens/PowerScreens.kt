@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.runtime.Composable
@@ -52,6 +53,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.core.VoimaCore
 import fi.voima.thor.power.device.FanPlans
 import fi.voima.thor.power.device.PowerMode
+import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.power.engine.Source
 import fi.voima.thor.power.facade.Blocked
 import fi.voima.thor.power.facade.PowerSample
@@ -62,6 +64,7 @@ import fi.voima.thor.ui.AppRoute
 import fi.voima.thor.ui.Dest
 import fi.voima.thor.ui.celsius
 import fi.voima.thor.ui.components.ChoiceChips
+import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.Metric
 import fi.voima.thor.ui.components.NavRow
 import fi.voima.thor.ui.components.Section
@@ -80,14 +83,34 @@ internal fun PowerModeChips() {
     val core = remember { VoimaPower.of(ctx) }
     val st by core.state.collectAsStateWithLifecycle()
     val s = st.settings
-    ChoiceChips(shownModes(s.mode, advanced()), s.mode, Banner::modeName) { core.setMode(it) }
+    ModePicker(s, advanced()) { core.setMode(it) }
     val held = st.source == Source.GAME || st.source == Source.STOCK
     powerReason(s.manage, held, if (s.perGame) s.games.size else 0)?.let { Txt(it, style = VoimaType.Muted) }
 }
 
+/**
+ * The modes in one strip, and the underclocks the player shows in a row of their own: with them the strip would run off the screen.
+ * [titled] can put a title beside the strip.
+ */
+@Composable
+internal fun ModePicker(s: PowerSettings, advanced: Boolean, titled: @Composable (strip: @Composable () -> Unit) -> Unit = { it() }, onPick: (PowerMode) -> Unit) {
+    val (underclocks, modes) = shownModes(s, advanced).partition { it in PowerMode.UNDERCLOCKS }
+    titled { ChoiceChips(modes, s.mode, Banner::modeName, onSelect = onPick) }
+    if (underclocks.isNotEmpty()) {
+        ChoiceRow(str(R.string.underclock), null, underclocks, s.mode.takeIf { it in underclocks }, ::underclockName, icon = Icons.Rounded.Speed, onSelect = onPick)
+    }
+}
+
+/** Without the word underclock, for under that title. */
+internal fun underclockName(mode: PowerMode): String = when (mode) {
+    PowerMode.UNDERCLOCK_SMALL -> str(R.string.small)
+    PowerMode.UNDERCLOCK_MEDIUM -> str(R.string.medium)
+    PowerMode.UNDERCLOCK_LARGE -> str(R.string.large)
+    else -> Banner.modeName(mode)
+}
+
 /** The power modes offered: Custom (clock limits) only with Advanced settings on, or while it is the mode. */
-internal fun shownModes(current: PowerMode, advanced: Boolean): List<PowerMode> =
-    PowerMode.entries.filter { advanced || it != PowerMode.CUSTOM || it == current }
+internal fun shownModes(s: PowerSettings, advanced: Boolean): List<PowerMode> = s.offeredModes(s.mode, custom = advanced)
 
 /**
  * Why the mode in effect is not simply the one picked above it, or null when it is: Manage power is off, a game's
@@ -253,8 +276,8 @@ internal fun homeStats(sample: PowerSample): List<Pair<String, String>> = listOf
     str(R.string.battery_2) to (sample.batteryPercent?.let(::percent) ?: NO_DATA),
 )
 
-/** The Duo's fan is never read. */
-private fun showsFan() = !Thor.isDuo()
+/** The fan of a Duo or with LineageOS is never read. */
+private fun showsFan() = !Thor.isDuo() && !Thor.isLineageThor
 
 private fun homeStatIcons() =
     listOfNotNull(Icons.Rounded.Thermostat, Icons.Rounded.Bolt, Icons.Rounded.Air.takeIf { showsFan() }, Icons.Rounded.BatteryStd)

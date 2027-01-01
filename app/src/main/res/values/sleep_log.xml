@@ -26,6 +26,7 @@
         <item>Deep Doze on</item>
         <item>Deep Doze off</item>
         <item>Deep Doze could not be turned on</item>
+        <item>Kept awake by %1$s</item>
         <item>No game in front</item>
         <item>Game paused (%1$s)</item>
         <item>Game resumed</item>

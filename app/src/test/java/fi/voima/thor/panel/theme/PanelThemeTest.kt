@@ -66,7 +66,7 @@ class PanelThemeTest {
         val ids = PanelThemes.THEME_GROUPS.flatMap { it.ids }
         assertEquals(ids.toSet().size, ids.size)
         assertEquals(PanelThemes.ALL_THEME_IDS, ids)
-        assertEquals(18, ids.size)
+        assertEquals(19, ids.size)
         assertFalse(PanelThemeId.LEGACY_DARK in ids)
         assertFalse(PanelThemeId.PURE_OLED in ids)
         val names = ids.map(PanelThemes::name)
@@ -165,6 +165,69 @@ class PanelThemeTest {
             val p = PanelThemes.resolve(id)
             assertTrue("${p.name} needs no other status-bar text", p.onBackground() === p)
         }
+    }
+
+    private fun oneColour(argb: Int) =
+        PanelThemes.resolve(PanelThemeId.ONE_COLOUR, customColors = CustomThemeColors.DEFAULT.copy(tint = argb))
+
+    @Test
+    fun oneColourReadsWhateverTheColour() {
+        val worst = mutableMapOf<String, Pair<Float, Int>>()
+        for (r in 0..255 step 3) for (g in 0..255 step 3) for (b in 0..255 step 3) {
+            val argb = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            val p = oneColour(argb)
+            fun check(what: String, front: Color, back: Color) {
+                val ratio = PanelThemes.contrast(front, back)
+                if (ratio < (worst[what]?.first ?: Float.MAX_VALUE)) worst[what] = ratio to argb
+            }
+            check("card text", p.primary, p.panelBackground)
+            check("card muted", p.secondary, p.panelBackground)
+            check("card error", p.error, p.panelBackground)
+            check("card accent text", p.accentInk, p.panelBackground)
+            check("background text", p.primary, p.primaryBackground)
+            check("background muted", p.secondary, p.primaryBackground)
+            check("dialog text", p.primary, p.dialogBackground)
+            check("dialog muted", p.secondary, p.dialogBackground)
+            check("dialog accent text", p.accentInk, p.dialogBackground)
+            check("dialog error", p.error, p.dialogBackground)
+            check("tile text", p.primary, p.fourth)
+            check("tile muted", p.secondary, p.fourth)
+            check("tile accent text", p.accentInk, p.fourth)
+            check("selected text", p.primary, p.panelBackgroundSelected)
+            check("selected muted", p.secondary, p.panelBackgroundSelected)
+            check("selected accent text", p.accentInk, p.panelBackgroundSelected)
+            check("on accent", p.onAccent, p.accent)
+            check("on error", p.onError, p.error)
+            check("accent shape", p.accent, p.panelBackground)
+            check("card edge", p.panelBackground, p.primaryBackground)
+        }
+        assertEquals(20, worst.size)
+        for ((what, least) in worst) {
+            val need = when (what) {
+                "accent shape" -> 3f
+                "card edge" -> 1.1f
+                else -> 4.5f
+            }
+            assertTrue("%s: %.2f with #%06X".format(what, least.first, least.second and 0xFFFFFF), least.first >= need)
+        }
+    }
+
+    @Test
+    fun oneColourTintsEveryPartAndIsLightOnlyWhenPale() {
+        val red = oneColour(0xFFE02020.toInt())
+        assertTrue(red.isDark)
+        assertEquals("a colour that shows is the accent as picked", 0xFFE02020.toInt(), red.accent.toArgb())
+        val pink = oneColour(0xFFFFC0C0.toInt())
+        assertFalse(pink.isDark)
+        for (p in listOf(red, pink)) for (c in listOf(p.primaryBackground, p.panelBackground, p.fourth, p.panelBackgroundSelected, p.primary, p.secondary, p.accent)) {
+            assertTrue("%08X".format(c.toArgb()), c.red > c.green && c.red > c.blue)
+        }
+        assertEquals(0xFF000000.toInt(), oneColour(0xFF000000.toInt()).primaryBackground.toArgb())
+        val pale = CustomThemeColors.DEFAULT.copy(tint = 0xFFFFC0C0.toInt())
+        assertEquals(PanelThemeId.STOCK_LIGHT, PanelThemeId.toSystemThemeMode(PanelThemeId.ONE_COLOUR, pale))
+        assertEquals(PanelThemeId.STOCK_DARK, PanelThemeId.toSystemThemeMode(PanelThemeId.ONE_COLOUR))
+        val custom = PanelThemes.resolve(PanelThemeId.CUSTOM)
+        assertEquals("Custom has nothing of it", custom, PanelThemes.resolve(PanelThemeId.CUSTOM, customColors = pale))
     }
 
     @Test

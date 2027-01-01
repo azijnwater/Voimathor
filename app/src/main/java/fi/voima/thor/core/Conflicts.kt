@@ -42,16 +42,19 @@ enum class Conflict(val pkgs: Set<String>, @StringRes private val labelRes: Int)
 }
 
 /**
- * The fixed list of apps the bug report says are installed, package to why it matters: every [Conflict] package, and
- * Key Mapper, which remaps the same buttons the panel listens to. Only these packages are ever named.
+ * The fixed list of apps the bug report says are installed, package to why it matters: every [Conflict] package,
+ * Key Mapper, which remaps the same buttons the panel listens to, and apps that change Android's Doze. Only these packages are ever named.
  */
 object ReportedApps {
     private const val KEY_MAPPER = "remaps buttons"
     private const val THOR_GUARD = "memory, clocks, sound"
+    private const val DOZE = "changes Android's Doze"
 
     val packages: Map<String, String> = Conflict.entries.flatMap { c -> c.pkgs.map { it to c.label } }
         .groupBy({ it.first }, { it.second }).mapValues { (_, why) -> why.joinToString(", ") } + mapOf(
         "com.thorguard.app" to THOR_GUARD,
+        "com.akylas.enforcedoze" to DOZE,
+        "com.franco.doze" to DOZE,
         "io.github.sds100.keymapper" to KEY_MAPPER,
         "io.github.sds100.keymapper.debug" to KEY_MAPPER,
         "io.github.sds100.keymapper.ci" to KEY_MAPPER,

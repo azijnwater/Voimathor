@@ -7,6 +7,7 @@ import fi.voima.thor.power.device.GpuTable
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.device.ProcStat
 import fi.voima.thor.power.device.RefreshRates
+import fi.voima.thor.power.engine.AUTO_JUMP_KHZ
 import fi.voima.thor.power.engine.OtherGpuApp
 import fi.voima.thor.power.engine.AutoOutput
 import fi.voima.thor.power.engine.PowerEngine
@@ -211,6 +212,7 @@ class AutoRunner(
         val controller = AutoController(
             slowest, target.fps, plan.priority, plan.park,
             startLevel = memory.startLevel(key, target.fps), fromMemory = remembered != null, wattLimit = plan.wattLimit,
+            jumpLevel = host.gpu()?.level(AUTO_JUMP_KHZ) ?: slowest, loadJumps = memory.loadJumps(key),
         )
         lastStat = null
         return Session(pkg, key, plan, hz, target, controller, t, t, frameGenOn, capCheck(key, target.fps), taken).also { session = it }
@@ -292,10 +294,11 @@ class AutoRunner(
         }
         val tooSlow = s.controller.tooSlow[s.target.fps]
         if (tooSlow != null && !s.gpuTaken && (memory.level(s.key, s.target.fps) ?: -1) >= tooSlow) memory.forget(s.key, s.target.fps)
+        if (!s.gpuTaken) s.controller.loadJumps?.let { memory.setLoadJumps(s.key, it) }
         checkCap(s, sample)
         val halves = gen == null && s.capCheck.lifted
         s.cap = if (halves) null else cap(s.target.fps, s.frameGen, s.controller.shownGoal)
-        host.setAuto(AutoOutput(s.pkg, out.gpuLevel, out.park, s.cap))
+        host.setAuto(AutoOutput(s.pkg, out.gpuLevel, out.park, s.cap, out.holdFloor, out.holdForJumps))
         _status.value = AutoStatus(
             s.pkg, s.key, s.target, out.gpuLevel, gpu?.takeIf { !s.gpuTaken }?.let { it.khz(out.gpuLevel.coerceIn(0, it.slowest)) / 1000 },
             out.park, out.cooling, out.notRendering, gen, capLifted = s.cap == null, powerLimited = out.limited,

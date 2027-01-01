@@ -38,6 +38,8 @@ class PowerStore(private val prefs: SharedPreferences) {
 
     fun setManage(on: Boolean) = update { it.copy(manage = on) }
     fun setMode(mode: PowerMode) = update { it.copy(mode = mode) }
+    fun setMaxGpuTop(on: Boolean) = update { it.copy(maxGpuTop = on) }
+    fun setModesShown(modes: Set<PowerMode>) = update { it.copy(modesShown = modes) }
     fun setFrameShare(share: FrameShare) = update { it.copy(frameShare = share) }
     fun setPriority(priority: Priority) = update { it.copy(priority = priority) }
     fun setPark(on: Boolean) = update { it.copy(park = on) }
@@ -154,6 +156,8 @@ class PowerStore(private val prefs: SharedPreferences) {
             .putInt(K_SCHEMA, 1)
             .putBoolean("manage", s.manage)
             .putString("mode", s.mode.name)
+            .putBoolean("max_gpu_top", s.maxGpuTop)
+            .putString("modes_shown", s.modesShown.sorted().joinToString(",") { it.name })
             .putString(K_FRAME_SHARE, s.frameShare.name)
             .putString("priority", s.priority.name)
             .putBoolean("park", s.park)
@@ -196,6 +200,8 @@ class PowerStore(private val prefs: SharedPreferences) {
         return PowerSettings(
             manage = prefs.getBoolean("manage", d.manage),
             mode = str("mode")?.let { enumOrNull<PowerMode>(it) } ?: d.mode,
+            maxGpuTop = prefs.getBoolean("max_gpu_top", d.maxGpuTop),
+            modesShown = str("modes_shown")?.split(',')?.mapNotNull { enumOrNull<PowerMode>(it) }?.toSet() ?: d.modesShown,
             frameShare = str(K_FRAME_SHARE)?.let { enumOrNull<FrameShare>(it) } ?: d.frameShare,
             priority = str("priority")?.let { enumOrNull<Priority>(it) } ?: d.priority,
             park = prefs.getBoolean("park", d.park),

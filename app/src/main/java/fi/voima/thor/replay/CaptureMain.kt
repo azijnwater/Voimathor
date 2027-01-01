@@ -39,7 +39,8 @@ data class CaptureArgs(
  * It mirrors display 0 straight into the hardware encoder's input surface (no pixel copies on the CPU), tees game
  * audio through a loopback AudioPolicy, and streams the encoded samples as [Record]s to the one client allowed to
  * connect: the app's uid. It lives exactly as long as that connection, so a crashed or stopped app never leaves it
- * recording. It runs at background priority in the background cpuset (the little cores), away from the game.
+ * recording. It starts in the background cpuset (the little cores), away from the game; once it records, only the threads that
+ * copy stay there.
  */
 object CaptureMain {
     private const val TAG = "VoimaReplayCapture"

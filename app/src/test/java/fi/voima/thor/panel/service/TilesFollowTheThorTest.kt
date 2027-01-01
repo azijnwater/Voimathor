@@ -20,6 +20,8 @@ import fi.voima.thor.panel.model.MinimizeTarget
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.root.ScreenRecordState
 import fi.voima.thor.panel.theme.PanelThemeId
+import fi.voima.thor.power.charge.ChargeCap
+import fi.voima.thor.power.charge.ChargeLimiter
 import fi.voima.thor.sleep.VoimaSleep
 import fi.voima.thor.waitUntil
 import org.junit.After
@@ -190,6 +192,29 @@ class TilesFollowTheThorTest {
             if (runCatching { until(tile.key) { shows(tile) == first } }.isFailure) behind += "${tile.key}: doesn't go back to $first"
         }
         assertEquals(emptyList<String>(), behind)
+    }
+
+    @Test fun theChargeLimitTileAnswersEachTapBeforeTheThorHasWrittenIt() {
+        put("is_charging_separation", "0")
+        put("percent_80_charge_limit", "1")
+        val limiter = ChargeLimiter.get(app)
+        limiter.start()
+        assertEquals(ChargeCap.P80, limiter.cap.value)
+        assertEquals(true, shows(PanelTile.CHARGE_LIMIT_80)?.second)
+        val written = CountDownLatch(1)
+        runtime.prefs.writeAsync { written.await(20, TimeUnit.SECONDS) }
+        try {
+            limiter.toggleFromTile()
+            assertEquals(ChargeCap.OFF, limiter.cap.value)
+            val offAtOnce = !runtime.controls.state.value.chargeLimit80
+            limiter.toggleFromTile()
+            assertEquals("the second tap", ChargeCap.P80, limiter.cap.value)
+            assertTrue("the tile went off at once", offAtOnce)
+        } finally {
+            written.countDown()
+        }
+        assertEquals(true, shows(PanelTile.CHARGE_LIMIT_80)?.second)
+        assertEquals(ChargeCap.P80, limiter.cap.value)
     }
 
     @Test fun theChoiceInsideATilesMenuFollowsToo() {

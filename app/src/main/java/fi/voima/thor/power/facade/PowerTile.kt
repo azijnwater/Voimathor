@@ -6,6 +6,8 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import fi.voima.thor.power.device.PowerMode
 import fi.voima.thor.power.games.Banner
+import fi.voima.thor.power.store.GameMode
+import fi.voima.thor.power.store.PowerSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,14 +20,14 @@ import kotlinx.coroutines.launch
 /** What the Power tile in Quick Settings shows. */
 object PowerTile {
     val LABEL: String get() = str(R.string.power_2)
-    private val CYCLE = PowerMode.entries
 
-    fun next(mode: PowerMode): PowerMode = CYCLE[(CYCLE.indexOf(mode) + 1) % CYCLE.size]
+    /** The next of the modes the player shows, and Custom. */
+    fun next(s: PowerSettings): PowerMode = s.offeredModes(s.mode, custom = true).let { it[(it.indexOf(s.mode) + 1) % it.size] }
 
     fun subtitle(st: PowerState): String {
         val s = st.settings
         if (!st.managing) return str(R.string.off)
-        return if (s.mode == PowerMode.AUTO) str(R.string.auto_x, Banner.shareName(s.frameShare)) else Banner.modeName(s.mode)
+        return Banner.modeText(GameMode.Of(s.mode), s.frameShare, s, st.screenHz)
     }
 
     /** `Tile.STATE_*`: unavailable when power can't run here, active while it manages. */
@@ -71,7 +73,7 @@ class PowerTileService : TileService() {
 
     override fun onClick() {
         val core = VoimaPower.of(this)
-        core.setMode(PowerTile.next(core.state.value.settings.mode))
+        core.setMode(PowerTile.next(core.state.value.settings))
     }
 
     private fun show(subtitle: String, state: Int) {

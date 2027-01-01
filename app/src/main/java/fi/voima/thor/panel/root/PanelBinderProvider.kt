@@ -53,7 +53,7 @@ class PanelBinderProvider : ContentProvider() {
 
     companion object {
         private const val TAG = "PanelBinderProvider"
-        const val AUTHORITY: String = fi.voima.thor.BuildConfig.APPLICATION_ID + ".panel.privileged"
+        const val AUTHORITY: String = "fi.voima.thor.panel.privileged"
         const val METHOD_REGISTER_BINDER: String = "register_binder"
         const val METHOD_REGISTER_HELPER: String = "register_helper"
         const val EXTRA_BINDER: String = "binder"

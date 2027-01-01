@@ -32,6 +32,11 @@ internal object HomeApps {
         return home(Intent.CATEGORY_SECONDARY_HOME).setPackage(own.packageName)
     }
 
+    /** Whether [app] has a home screen of its own, and isn't just an app that was picked for Home. */
+    fun hasHomeScreen(context: Context, app: String): Boolean = listOf(Intent.CATEGORY_HOME, Intent.CATEGORY_SECONDARY_HOME).any {
+        context.packageManager.queryIntentActivities(home(it).setPackage(app), 0).isNotEmpty()
+    }
+
     /** The screens of [wanted] that are on. The top one comes last: the buttons go to the screen something opened on last. */
     fun screensOn(wanted: Set<Int>, displayMode: Int): List<Int> = listOf(Thor.BOTTOM_DISPLAY, Thor.TOP_DISPLAY).filter {
         it in wanted && displayMode != if (it == Thor.TOP_DISPLAY) DisplayMode.BOTTOM_ONLY else DisplayMode.TOP_ONLY

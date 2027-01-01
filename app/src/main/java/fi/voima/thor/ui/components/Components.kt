@@ -31,6 +31,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import fi.voima.thor.ui.Motion
+import fi.voima.thor.ui.search.soughtAs
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import androidx.compose.foundation.background
@@ -246,7 +247,7 @@ internal val MoveKeys = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionL
  */
 @Composable
 fun Section(title: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Column(modifier.fillMaxWidth().padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier.soughtAs(title, section = true).fillMaxWidth().padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (title.isNotEmpty()) BasicText(title, Modifier.padding(start = 8.dp), style = VoimaType.Caption)
         Card(content = content)
     }
@@ -316,8 +317,8 @@ fun SettingRow(
     pressSound: Boolean = true,
     trailing: @Composable () -> Unit = {},
 ) {
-    val base = modifier.fillMaxWidth().heightIn(min = 46.dp)
     FocusStrip {
+        val base = modifier.fillMaxWidth().heightIn(min = 46.dp).soughtAs(label)
         Layout(
             content = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -342,7 +343,8 @@ fun SettingRow(
             val titleWant = title.maxIntrinsicWidth(c.maxHeight)
             val controlWant = control.maxIntrinsicWidth(c.maxHeight)
             // A description has two lines, so beside the control it needs a bit over half its width.
-            val titleMin = maxOf(minOf(titleWant, RowTitleMin.roundToPx()), if (detail != null) (titleWant * 0.55f).roundToInt() else 0)
+            // Never narrower than its longest word, or that breaks in the middle.
+            val titleMin = maxOf(minOf(titleWant, RowTitleMin.roundToPx()), title.minIntrinsicWidth(c.maxHeight), if (detail != null) (titleWant * 0.55f).roundToInt() else 0)
             val loose = c.copy(minWidth = 0, minHeight = 0)
             if (c.maxWidth - gap - controlWant >= titleMin) {
                 // Side by side: the control at its own width on the right, the title in what is left.

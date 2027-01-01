@@ -72,6 +72,7 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -827,6 +828,7 @@ fun <T : Any> PanelSegmentedRow(
                     modifier = Modifier
                         .clip(pillShape)
                         .background(pillBg)
+                        .semantics { this.selected = isSelected }
                         .panelClick(role = Role.RadioButton, onClick = { answer.give(optionValue); onSelect(optionValue) })
                         .padding(horizontal = 9.tdp, vertical = 4.tdp),
                     contentAlignment = Alignment.Center,

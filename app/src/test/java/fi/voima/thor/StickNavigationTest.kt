@@ -165,22 +165,26 @@ class StickNavigationTest {
 
     // ---- 1. Rail, Header (Close), and L1/R1 -------------------------------------------------------------------
 
-    @Test fun railStopsWhenHeldAndExitsToCloseOnlyOnNewPush() {
+    private val header get() = setOf("Search settings", CloseLabel)
+
+    @Test fun railStopsWhenHeldAndExitsToTheHeaderOnlyOnNewPush() {
         mountShell(Dest.SYSTEM)
         assertEquals("System", focusedLabel())
 
-        // Holding Up walks through the entire rail and stops at Home instead of jumping into Close.
+        // Holding Up walks through the entire rail and stops at Home instead of jumping into the header.
         val upTrail = hold(KeyEvent.KEYCODE_DPAD_UP, 12)
         assertEquals("Home", upTrail.last())
-        assertFalse("Held Up must never reach Close", CloseLabel in upTrail)
+        assertTrue("Held Up must never reach the header", upTrail.none { it in header })
 
-        // A new push Up at Home reaches Close.
+        // A new push Up at Home reaches the search, with Close to its right.
         press(KeyEvent.KEYCODE_DPAD_UP)
+        assertEquals("Search settings", focusedLabel())
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertEquals("Search settings", focusedLabel())
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         assertEquals(CloseLabel, focusedLabel())
 
-        // On Close, Left/Right/Up stay on Close; Down returns to Home in the rail.
-        press(KeyEvent.KEYCODE_DPAD_LEFT)
-        assertEquals(CloseLabel, focusedLabel())
+        // On Close, Right and Up stay on Close; Down returns to Home in the rail.
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         assertEquals(CloseLabel, focusedLabel())
         press(KeyEvent.KEYCODE_DPAD_UP)
@@ -246,13 +250,13 @@ class StickNavigationTest {
 
             // Holding Up at top never escapes to Close.
             val upHeld = hold(KeyEvent.KEYCODE_DPAD_UP, 3)
-            assertFalse("Up from $dest must never reach Close", CloseLabel in upHeld)
+            assertTrue("Up from $dest must never reach the header", upHeld.none { it in header })
             press(KeyEvent.KEYCODE_DPAD_UP)
-            assertNotEquals("Fresh Up from $dest top must never reach Close", CloseLabel, focusedLabel())
+            assertFalse("Fresh Up from $dest top must never reach the header", focusedLabel() in header)
 
             // Holding Right across any top row never escapes to Close.
             val rightHeld = hold(KeyEvent.KEYCODE_DPAD_RIGHT, 6)
-            assertFalse("Held Right on $dest must never reach Close", CloseLabel in rightHeld)
+            assertTrue("Held Right on $dest must never reach the header", rightHeld.none { it in header })
             val rightEdge = focusedLabel()
             press(KeyEvent.KEYCODE_DPAD_RIGHT)
             assertEquals("Fresh Right at right edge on $dest must stop", rightEdge, focusedLabel())

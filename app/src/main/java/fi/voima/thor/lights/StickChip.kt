@@ -13,6 +13,9 @@ import java.io.OutputStream
  * Power is the `enable` file next to it, and that one stays AYN's: a colour never lights a stick that is off. The driver
  * reports success without power too, after 13 failed transfers that each log a kernel error, so [show] leaves out a stick
  * that [sticks] says is off.
+ *
+ * One colour is about 17 transfers to the chip, each of which wakes the thread: at 30 frames a second on two sticks that was 5 % of a
+ * core in a heavy game. So a frame of Screen leaves out a stick whose colour nobody could tell from the one it has, up to [REPEAT_MS].
  */
 class StickChip(
     private val openFile: (path: String) -> OutputStream = {
@@ -24,6 +27,8 @@ class StickChip(
     private val line = ByteArray(MAX_LENGTH)
     private var leftOn = true
     private var rightOn = true
+    private val leftHas = Shown()
+    private val rightHas = Shown()
 
     val isOpen: Boolean get() = left != null && right != null
 
@@ -40,17 +45,30 @@ class StickChip(
 
     /** The switch key's value, left then right. */
     fun sticks(key: String?) {
-        leftOn = key?.substringBefore(',')?.trim() != "0"
-        rightOn = key?.substringAfter(',')?.trim() != "0"
+        val lit = Sticks.of(key)
+        leftOn = lit.left
+        rightOn = lit.right
     }
 
-    /** False when a write failed; the files are closed then. */
-    fun show(pair: StickPair, brightness: Float): Boolean {
+    /** AYN's app may have painted: the next frame is written whatever it is. */
+    fun forget() {
+        leftHas.colour = null
+        rightHas.colour = null
+    }
+
+    /** What the sticks show when they should show [pair]: a frame that was left out leaves an older colour on them. */
+    fun shows(pair: StickPair) = StickPair(
+        leftHas.colour.takeIf { leftOn } ?: pair.left,
+        rightHas.colour.takeIf { rightOn } ?: pair.right,
+    )
+
+    /** False when a write failed; the files are closed then. [movingAt] is the clock for a frame that may be left out, null for one that is always written. A [steep] stick, left then right, gets every one. */
+    fun show(pair: StickPair, brightness: Float, movingAt: Long? = null, steep: Pair<Boolean, Boolean> = false to false): Boolean {
         val l = left ?: return false
         val r = right ?: return false
         return try {
-            if (leftOn) write(l, pair.left, brightness)
-            if (rightOn) write(r, pair.right, brightness)
+            if (leftOn && leftHas.takes(pair.left, brightness, movingAt, steep.first)) write(l, pair.left, brightness)
+            if (rightOn && rightHas.takes(pair.right, brightness, movingAt, steep.second)) write(r, pair.right, brightness)
             true
         } catch (_: Exception) {
             close()
@@ -63,6 +81,27 @@ class StickChip(
         runCatching { right?.close() }
         left = null
         right = null
+        forget()
+    }
+
+    /** What a stick was last given. */
+    private class Shown {
+        var colour: Rgb? = null
+        private var brightness = 0f
+        private var at = 0L
+
+        /** Whether the stick needs [next]; it then counts as given. */
+        fun takes(next: Rgb, brightness: Float, movingAt: Long?, steep: Boolean): Boolean {
+            val had = colour
+            if (!steep && movingAt != null && had != null && this.brightness == brightness && movingAt - at in 0 until REPEAT_MS && near(had, next)) return false
+            colour = next.takeIf { movingAt != null }
+            this.brightness = brightness
+            at = movingAt ?: 0L
+            return true
+        }
+
+        private fun near(a: Rgb, b: Rgb) = near(a.r, b.r) && near(a.g, b.g) && near(a.b, b.b)
+        private fun near(a: Int, b: Int) = kotlin.math.abs(a - b) * SAME_PART <= a
     }
 
     /** One write call per colour: the driver reads each call as a whole command. */
@@ -92,6 +131,15 @@ class StickChip(
     companion object {
         const val LEFT = "/sys/class/sn3112l/led/brightness"
         const val RIGHT = "/sys/class/sn3112r/led/brightness"
+
+        /** A colour that stays is written this often, in case AYN's app painted over it unheard. */
+        const val REPEAT_MS = 500L
+
+        /** Steps up to this part of a channel don't show: 1/32 is 3 %. A dark channel shows every step. */
+        private const val SAME_PART = 32
+
+        /** The largest step of a channel that is left out, rounded up. */
+        const val MOST_LEFT_OUT = 255 / SAME_PART + 1
         private const val MAX_LENGTH = "1-255:255:255".length
 
         /** AYN's app takes half when the key is absent or no number. */

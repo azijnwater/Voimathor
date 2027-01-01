@@ -120,7 +120,7 @@ class PanelReadingRecomposeTest {
         rule.onNodeWithText("80%", useUnmergedTree = true).assertExists()
         assertStill("PanelScreen", "PanelPage", "QuickTogglesCard", "PanelStatusBar", "PanelNavBar")
 
-        val lights = LightsPanelState("Static", true, 50, LightDot(0xFFFFFF, 0xFFFFFF), emptyList(), null)
+        val lights = LightsPanelState("Static", fi.voima.thor.lights.Sticks.BOTH, 50, LightDot(0xFFFFFF, 0xFFFFFF), emptyList(), null)
         change(state.value.copy(activeDialog = PanelDialog.Lights, lightsState = lights))
         change(state.value.copy(lightsState = lights.copy(brightness = 85)))
         rule.onNodeWithText("85%", useUnmergedTree = true).assertExists()

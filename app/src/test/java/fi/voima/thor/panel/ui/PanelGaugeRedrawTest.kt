@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
@@ -92,5 +93,23 @@ class PanelGaugeRedrawTest {
         repeat(60) { frame() }
         playing.value = false
         assertTrue("one redraw for starting to play, none for the wave's frames, but was $draws", draws <= 1)
+    }
+
+    /** At every frame it took most of a core. */
+    @Test fun theMusicWaveMovesAtMost25TimesASecond() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            content = LocalView.current
+            Wave(true, Modifier)
+        }
+        repeat(60) { frame() }
+        var steps = 0
+        val watch = Snapshot.registerApplyObserver { changed, _ -> if (changed.isNotEmpty()) steps++ }
+        val from = rule.mainClock.currentTime
+        repeat(60) { frame() }
+        watch.dispose()
+        val most = (rule.mainClock.currentTime - from) / 40 + 1
+        assertTrue("it moves, $steps", steps >= 10)
+        assertTrue("$steps steps, at most $most", steps <= most)
     }
 }

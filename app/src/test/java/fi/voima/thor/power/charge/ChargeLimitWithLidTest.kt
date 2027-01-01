@@ -60,16 +60,21 @@ class ChargeLimitWithLidTest {
                 enqueueWrite = { queue.addLast(it) },
                 writeSeparation = { directPower = it },
                 showCap = {},
-                clearVendor80 = {},
+                readVendor80 = { false },
+                writeVendor80 = {},
                 readDirectPower = { directPower },
                 isSeparationOn = { directPower },
                 readBatterySticky = { battery() },
                 lidHoldsOff = { Item.CHARGING_SEPARATION in record.state.changes },
+                interrupted = { false },
+                replacedPowerLevel = { 0 },
+                tellHelper = { _, _ -> true },
                 supported = true,
             )
             guard = LidGuard(
                 { SleepSettings(enabled = true, lidCharge = true) }, record, separation, SleepKey { true }, FakeClock(),
                 SleepLog { _, _ -> }, {}, onSeparationRestored = { limiter.onLidSeparationRestored() },
+                limitHoldsSeparation = { limiter.holdsDirectPower },
             )
             limiter.start()
             guard.start(closed, docked = false, awake = false)
@@ -103,7 +108,7 @@ class ChargeLimitWithLidTest {
         }
 
         /** Does one random thing and says what. */
-        fun step(random: Random, levels: List<Int>): String = when (random.nextInt(6)) {
+        fun step(random: Random, levels: List<Int>): String = when (random.nextInt(7)) {
             0 -> { lid(!closed); "closed $closed" }
             1 -> { charger(!plugged); "charger $plugged" }
             2 -> { level = levels.random(random); reading(); "level $level" }
@@ -114,6 +119,12 @@ class ChargeLimitWithLidTest {
                 "limit $cap"
             }
             4 -> { startProcess(); drain(); "restart" }
+            5 -> if (!directPower) "nothing" else {
+                directPower = false
+                reading()
+                directPower = true
+                "off and on by hand"
+            }
             else -> if (closed || !plugged) "nothing" else {
                 duringLidWrite = { charger(false) }
                 lid(true)
@@ -121,6 +132,16 @@ class ChargeLimitWithLidTest {
                 "closed and unplugged at once"
             }
         }
+
+        /** Plugged in and charged from 60 % to 80 % with a limit of 80 %. */
+        fun chargeToTheLimit() {
+            limiter.setCap(ChargeCap.P80)
+            charger(true)
+            level = 80
+            reading()
+        }
+
+        fun close() = lid(true)
 
         fun openAndUnplug() {
             lid(false)
@@ -140,11 +161,32 @@ class ChargeLimitWithLidTest {
         }
     }
 
+    @Test fun closingTheLidAtTheLimitDoesNotChargePastIt() {
+        val rig = Rig()
+        rig.chargeToTheLimit()
+        rig.close()
+        assertEquals(true, rig.directPower)
+        rig.openAndUnplug()
+        assertEquals(false, rig.directPower)
+    }
+
     @Test fun whatTheLimitTurnedOnNeverStaysOn() {
         assertEquals(emptyList<String>(), wrongOrders(1, turnedOnByHand = false, listOf(60, 70, 75, 80, 85, 90), expected = false))
     }
 
-    @Test fun belowTheLimitWhatThePlayerTurnedOnStaysOn() {
-        assertEquals(emptyList<String>(), wrongOrders(2, turnedOnByHand = true, listOf(20, 40, 60), expected = true))
+    @Test fun whatThePlayerTurnedOnStaysOnAtAnyLevel() {
+        assertEquals(emptyList<String>(), wrongOrders(2, turnedOnByHand = true, listOf(20, 60, 70, 75, 80, 85, 90), expected = true))
+    }
+
+    /** Reached asleep, the limit only stands in for what the lid paused. */
+    @Test fun unpluggingAfterTheLidOpenedAtTheLimitKeepsWhatThePlayerTurnedOn() {
+        val rig = Rig()
+        rig.directPower = true
+        rig.close()
+        assertEquals("paused below the limit", false, rig.directPower)
+        rig.chargeToTheLimit()
+        assertEquals("the limit wins over the lid", true, rig.directPower)
+        rig.openAndUnplug()
+        assertEquals(true, rig.directPower)
     }
 }

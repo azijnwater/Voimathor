@@ -33,6 +33,9 @@ object PanelIds {
     const val MAX = 2
     const val SAVER = 3
     const val CUSTOM = 4
+    const val SMALL = 5
+    const val MEDIUM = 6
+    const val LARGE = 7
     /** Stock has no panel option, so the panel shows none picked. */
     const val NONE = -1
 
@@ -41,6 +44,9 @@ object PanelIds {
         PowerMode.MAX -> MAX
         PowerMode.BALANCED -> BALANCED
         PowerMode.BATTERY_SAVER -> SAVER
+        PowerMode.UNDERCLOCK_SMALL -> SMALL
+        PowerMode.UNDERCLOCK_MEDIUM -> MEDIUM
+        PowerMode.UNDERCLOCK_LARGE -> LARGE
         PowerMode.CUSTOM -> CUSTOM
     }
 
@@ -56,6 +62,9 @@ object PanelIds {
         MAX -> PowerMode.MAX
         BALANCED -> PowerMode.BALANCED
         SAVER -> PowerMode.BATTERY_SAVER
+        SMALL -> PowerMode.UNDERCLOCK_SMALL
+        MEDIUM -> PowerMode.UNDERCLOCK_MEDIUM
+        LARGE -> PowerMode.UNDERCLOCK_LARGE
         CUSTOM -> PowerMode.CUSTOM
         else -> null
     }
@@ -178,6 +187,9 @@ class PanelDelegate(
             PerformanceOption(PanelIds.SAVER, str(R.string.battery_saver), R.drawable.panel_ic_normal_mode),
             PerformanceOption(PanelIds.BALANCED, str(R.string.balanced), R.drawable.panel_ic_performance_mode),
             PerformanceOption(PanelIds.MAX, str(R.string.max), R.drawable.panel_ic_height_performance_mode),
+            PerformanceOption(PanelIds.SMALL, Banner.modeName(PowerMode.UNDERCLOCK_SMALL), R.drawable.panel_ic_normal_mode),
+            PerformanceOption(PanelIds.MEDIUM, Banner.modeName(PowerMode.UNDERCLOCK_MEDIUM), R.drawable.panel_ic_normal_mode),
+            PerformanceOption(PanelIds.LARGE, Banner.modeName(PowerMode.UNDERCLOCK_LARGE), R.drawable.panel_ic_normal_mode),
             PerformanceOption(PanelIds.CUSTOM, str(R.string.custom), 0),
         )
 
@@ -185,7 +197,7 @@ class PanelDelegate(
         fun visiblePowerModes(s: PowerSettings, game: String?): List<PowerMode> {
             val active = QuickMenu.scopedMode(s, game)
             val showCustom = s.hasCustomPower || active == GameMode.Of(PowerMode.CUSTOM) || active is GameMode.Setup
-            return PowerMode.entries.filter { showCustom || it != PowerMode.CUSTOM }
+            return s.offeredModes((active as? GameMode.Of)?.mode, showCustom)
         }
 
         /** Every fan mode the panel has. Its menu shows the ones picked in Power > Fan. */

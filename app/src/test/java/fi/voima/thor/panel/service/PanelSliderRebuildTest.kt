@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.root.BinderTransport
 import fi.voima.thor.core.root.RootClient
 import fi.voima.thor.core.root.RootTransport
+import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.Sticks
 import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.host.LightDot
 import fi.voima.thor.panel.host.LightsPanelContract
@@ -125,10 +127,13 @@ class PanelSliderRebuildTest {
         }
         val lightsDelegate = object : LightsPanelDelegate {
             override val state = MutableStateFlow(
-                LightsPanelState("Static", true, 10, LightDot(0xFFFFFF, 0xFFFFFF), emptyList(), null),
+                LightsPanelState("Static", Sticks.BOTH, 10, LightDot(0xFFFFFF, 0xFFFFFF), emptyList(), null),
             )
             override val messages = MutableSharedFlow<String>()
-            override fun setSticks(on: Boolean) { state.value = state.value.copy(sticksOn = on) }
+            override fun setSticks(sticks: Sticks) { state.value = state.value.copy(sticks = sticks) }
+            override fun setSticks(on: Boolean) = setSticks(if (on) Sticks.BOTH else Sticks.OFF)
+            override fun setSameColour(same: Boolean) = Unit
+            override fun pickColour(right: Boolean, colour: Rgb) = Unit
             override fun setBrightness(percent: Int) { state.value = state.value.copy(brightness = percent) }
             override fun pick(chipId: String) = Unit
             override fun refresh() = Unit

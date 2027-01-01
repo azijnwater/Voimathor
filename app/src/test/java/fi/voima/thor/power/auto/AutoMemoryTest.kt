@@ -89,6 +89,15 @@ class AutoMemoryTest {
         assertEquals("bumping non-most-recent key to most recent must save", 4, saves)
     }
 
+    @Test fun gamesWhoseLoadJumpsAreKeptUntilTheyStopOrAreCleared() {
+        val storage = InMemoryStorage()
+        AutoMemory(storage).apply { setLoadJumps("game", true); setLoadJumps("other", true); setLoadJumps("other", false) }
+        val next = AutoMemory(storage)
+        assertEquals(listOf(true, false), listOf(next.loadJumps("game"), next.loadJumps("other")))
+        next.clear()
+        assertEquals(false, AutoMemory(storage).loadJumps("game"))
+    }
+
     @Test fun gamesTheCapHalvesAreKeptPerTargetUntilCleared() {
         val storage = InMemoryStorage()
         AutoMemory(storage).apply { setCapHalves("game", 60, true); setCapHalves("other", 60, true); setCapHalves("other", 60, false) }

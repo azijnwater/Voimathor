@@ -227,6 +227,27 @@ class AppConfigResetAndBackupTest {
         assertTrue(ctx.getSharedPreferences(fi.voima.thor.power.charge.ChargeLimiter.FILE, Context.MODE_PRIVATE).all.isEmpty())
     }
 
+    /** The write can fail, and Voimathor can end before it. */
+    @Test
+    fun aResetKeepsTheNoteUntilTheLimitsDirectPowerSupplyIsOff() {
+        val runtime = PanelRuntime.get(ctx)
+        android.provider.Settings.System.putInt(ctx.contentResolver, "is_charging_separation", 1)
+        val file = ctx.getSharedPreferences(fi.voima.thor.power.charge.ChargeLimiter.FILE, Context.MODE_PRIVATE)
+        file.edit().putInt("cap", 80).putBoolean("engaged", true).putBoolean("armed", false).commit()
+        val busy = java.util.concurrent.CountDownLatch(1)
+        runtime.prefs.writeAsync { busy.await() }
+
+        fi.voima.thor.power.charge.ChargeLimiter.get(ctx).releaseForReset()
+        assertEquals(mapOf("release_after_lid" to true), file.all)
+
+        busy.countDown()
+        val done = java.util.concurrent.CountDownLatch(1)
+        runtime.prefs.writeAsync { done.countDown() }
+        assertTrue(done.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(0, android.provider.Settings.System.getInt(ctx.contentResolver, "is_charging_separation", -1))
+        assertTrue(file.all.isEmpty())
+    }
+
     @Test
     fun saveCopyWritesAValidBackupAndKeepsTheNewestThree() {
         val dir = java.io.File(ctx.filesDir, "backups")
@@ -325,6 +346,7 @@ class AppConfigResetAndBackupTest {
         background = CustomSwatches.BACKGROUNDS[3].argb,
         card = CustomSwatches.CARDS[6].argb,
         text = CustomSwatches.TEXTS[5].argb,
+        tint = 0xFF654321.toInt(),
     )
 
     @Test
@@ -497,6 +519,12 @@ class AppConfigResetAndBackupTest {
         }.toString()
         assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, legacyJson))
         assertEquals(TypeLayout.RUSSIAN, runtime.keyboardLayout)
+
+        val laterJson = JSONObject(followSystemJson).apply {
+            getJSONObject("panel").put("keyboardLayout", "uk")
+        }.toString()
+        assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, laterJson))
+        assertEquals("a layout of a later version", TypeLayout.RUSSIAN, runtime.keyboardLayout)
     }
 
     private fun populateAllStores() {

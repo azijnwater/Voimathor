@@ -108,6 +108,8 @@ internal class AndroidsRecents(
     /** The helper that watches. A new one has to be asked again. */
     private var watching: Any? = null
     private val monitorActive: Boolean get() = watching != null
+    /** It may watch: it was asked to, and its answer can still be on the way. */
+    private var asked = false
     private var leftAloneUntil = 0L
 
     private val gestureCallback = object : Binder() {
@@ -147,6 +149,7 @@ internal class AndroidsRecents(
                 // A helper that just started can be too busy to answer, and without it every swipe is late.
                 for (wait in ASK_AGAIN_MS) {
                     delay(wait)
+                    asked = true
                     if (lane.ask(ANSWER_MS) { root.setGestureMonitor(true, gestureCallback) } == true) {
                         watching = helper
                         RecentsLog.add("watching swipes up")
@@ -166,7 +169,8 @@ internal class AndroidsRecents(
         syncJob = null
         watch?.cancel()
         watch = null
-        if (monitorActive) {
+        if (asked) {
+            asked = false
             watching = null
             val lane = Lane("recents-mon-stop")
             scope.launch {
@@ -180,11 +184,13 @@ internal class AndroidsRecents(
     }
 
     private suspend fun disableMonitor() {
-        if (!monitorActive) return
+        if (!asked) return
         watching = null
         val lane = Lane("recents-mon-off")
         try {
             lane.ask(ANSWER_MS) { root.setGestureMonitor(false, null) }
+            // Only now: another look at the settings can cancel this before it was sent.
+            asked = false
             RecentsLog.add("no longer watching swipes up")
         } finally {
             lane.end()

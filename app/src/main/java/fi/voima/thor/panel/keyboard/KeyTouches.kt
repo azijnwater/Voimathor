@@ -1,6 +1,8 @@
 package fi.voima.thor.panel.keyboard
 
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
 
 /** Runs something later; the view's handler, or a test's clock. */
 interface KeyTimer {
@@ -13,6 +15,9 @@ interface KeyActions {
     fun mode(mode: KeyboardMode)
     fun close()
     fun key(scan: Int, down: Boolean)
+
+    /** Android repeats a held key of the virtual keyboard, but not one that goes to the app by itself. */
+    val repeatsKeys: Boolean get() = true
     fun button(button: Int, down: Boolean)
 
     /** One step of the text cursor, left (-1) or right (1). */
@@ -20,6 +25,15 @@ interface KeyActions {
 
     /** Switches the active group on the emoji page. */
     fun emojiGroup(group: EmojiGroup) = Unit
+
+    /** Copies what is selected in the text field. */
+    fun copy() = Unit
+
+    /** Puts what was copied last into the text field. */
+    fun paste() = Unit
+
+    /** A finger drew [path] over the letters. It is written over as soon as another one lands. */
+    fun swiped(path: SwipePath) = Unit
 }
 
 /**
@@ -51,6 +65,14 @@ class KeyTouches(
             internal set
         var movesCursor = false
             internal set
+
+        /** The letter it landed on, for a finger that can still become a swipe, and how often it has changed keys since. */
+        internal var first: Key? = null
+        internal var changes = 0
+
+        /** It draws a word: no key is under it any more. */
+        var swipes = false
+            internal set
     }
 
     private val presses = LinkedHashMap<Int, Press>()
@@ -79,27 +101,53 @@ class KeyTouches(
     fun isLocked(act: KeyAct) = latches[act]?.locked == true
     fun isHeld(act: KeyAct) = act in held
 
+    /** Whether a finger can draw a word over the letters. Off, nothing stays of the last one, also with the finger still down. */
+    var swipeable = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) return
+            presses.values.forEach {
+                it.first = null
+                if (it.swipes) it.done = true
+            }
+            path.forget()
+            onChange()
+        }
+    val path by lazy(LazyThreadSafetyMode.NONE) { SwipePath() }
+    val swiping: Boolean get() = swipeable && presses.values.any { it.swipes && !it.done }
+
     /** The digits are F keys now. */
     val fn: Boolean get() = isHeld(KeyAct.Modifier(Scan.FN))
 
-    fun down(id: Int, key: Key, x: Float, now: Long, keyAfterLayoutChange: () -> Key? = { key }) {
+    fun down(id: Int, key: Key, x: Float, now: Long, y: Float = key.centerY, keyAfterLayoutChange: () -> Key? = { key }) {
         val typingLayout = typist.typingLayout
         val letterLayout = typist.letterLayout
         // The next finger is down before the last one lifted: that one's letter comes first.
         presses.values.forEach(::finish)
-        // A language switch or Ctrl chord can change which letter is now under this thumb.
-        val target = if (typingLayout != typist.typingLayout || letterLayout != typist.letterLayout) {
+        // A language switch or Ctrl chord can change which letter is now under this thumb. A sign stays what it was.
+        val target = if (key.isLetter && (typingLayout != typist.typingLayout || letterLayout != typist.letterLayout)) {
             keyAfterLayoutChange() ?: return
         } else key
         val p = Press(target, x)
         presses[id] = p
+        // Alone on the keys: with another finger down it is fast typing, whatever way the thumb slips.
+        if (swipeable && presses.size == 1 && target.isLetter && !typist.insideWord && !typist.chord && !typist.fn) {
+            p.first = target
+            path.start(x, y)
+        }
         when (val act = target.act) {
             is KeyAct.Text -> startText(p)
             is KeyAct.Emoji -> startEmoji(p)
-            is KeyAct.Code, is KeyAct.Mouse -> {
+            // The finger can be gone by the time the word before it is found, so then it is a tap.
+            is KeyAct.Code -> if (!typist.waits { withModifiers(); press(act)() }) {
                 withModifiers()
-                take(act)
-                p.release = { letGo(act); modifiersDone() }
+                p.release = press(act)
+                if (target.isArrow && !actions.repeatsKeys) repeat(p, REPEAT_AFTER_MS) { send(p.key.act, true) }
+            }
+            is KeyAct.Mouse -> {
+                withModifiers()
+                p.release = press(act)
             }
             is KeyAct.Modifier -> {
                 modifierDown(act, now)
@@ -107,17 +155,22 @@ class KeyTouches(
             }
             KeyAct.Backspace -> {
                 typist.backspace()
-                repeat(p, REPEAT_AFTER_MS)
+                repeat(p, REPEAT_AFTER_MS, typist::backspace)
             }
             KeyAct.Shift -> {
                 typist.shiftDown(now)
                 p.release = typist::shiftUp
             }
-            KeyAct.StickyCtrl -> typist.toggleCtrl()
+            KeyAct.StickyCtrl -> sticky(p, Scan.CTRL)
+            KeyAct.StickyAlt -> sticky(p, Scan.ALT)
+            KeyAct.StickyFn -> sticky(p, Scan.FN)
+            KeyAct.PcKeys -> typist.switchPcKeys()
+            KeyAct.Select -> typist.switchSelecting()
             is KeyAct.Page -> typist.show(act.page)
             is KeyAct.EmojiGroupTab -> actions.emojiGroup(act.group)
             is KeyAct.Mode -> actions.mode(act.mode)
-            KeyAct.Space, KeyAct.SwitchLayout, KeyAct.Enter, KeyAct.Close, is KeyAct.Suggestion, KeyAct.Paste, KeyAct.DismissPaste -> Unit
+            KeyAct.Space, KeyAct.SwitchLayout, KeyAct.Enter, KeyAct.Close, is KeyAct.Suggestion, KeyAct.Paste, KeyAct.DismissPaste,
+            KeyAct.Copy, KeyAct.PasteNow -> Unit
         }
         onChange()
     }
@@ -138,7 +191,8 @@ class KeyTouches(
             p.done = held != null
             return
         }
-        if (p.key.alternates.isNotEmpty()) p.timer = timer.after(HOLD_MS) {
+        // Ctrl and Alt go with the letter, also when it is pressed long.
+        if (p.key.alternates.isNotEmpty() && !typist.chord) p.timer = timer.after(HOLD_MS) {
             p.alternate = 0
             p.holdX = p.x
             onChange()
@@ -148,6 +202,7 @@ class KeyTouches(
     private fun startEmoji(p: Press) {
         if (p.key.alternates.isNotEmpty()) p.timer = timer.after(HOLD_MS) {
             p.alternate = 0
+            p.holdX = p.x
             onChange()
         }
     }
@@ -237,6 +292,10 @@ class KeyTouches(
     fun move(id: Int, x: Float, y: Float, layout: KeyboardLayout) {
         val p = presses[id] ?: return
         p.x = x
+        if (p.swipes) {
+            if (!p.done) path.add(x, y)
+            return
+        }
         if (p.alternate >= 0) {
             // Near the right edge the row is moved left, so another sign than the first is over a finger that only trembles.
             if (!p.picks && abs(x - p.holdX) < ALTERNATE_WIDTH / 2) return
@@ -247,27 +306,52 @@ class KeyTouches(
         }
         when (val act = p.key.act) {
             KeyAct.Space -> if (!p.done) slide(p, x)
-            is KeyAct.Text -> if (!p.done && p.key.distance2(x, y) > SLIP * SLIP) {
+            is KeyAct.Text -> if (!p.done) {
+                if (p.first != null) path.add(x, y)
                 // A thumb rolls as it lands, so only a clear move to another key counts.
-                val next = layout.keyAt(x, y) ?: return
-                if (next.act !is KeyAct.Text || next == p.key) return
-                p.timer?.cancel()
-                p.key = next
-                startText(p)
+                val next = if (p.key.distance2(x, y) > SLIP * SLIP) layout.keyAt(x, y) else null
+                val changes = next != null && next.act is KeyAct.Text && next != p.key
+                if (changes) {
+                    p.timer?.cancel()
+                    p.key = next!!
+                    p.changes++
+                }
+                if (isSwipe(p, x, y)) {
+                    p.timer?.cancel()
+                    p.swipes = true
+                } else if (changes) startText(p) else return
                 onChange()
             }
             is KeyAct.Code -> if (p.key.isArrow && p.release != null && p.key.distance2(x, y) > SLIP * SLIP) {
                 // Sliding from one arrow to the next turns the map's movement without lifting the thumb.
                 val next = layout.keyAt(x, y) ?: return
                 if (!next.isArrow || next == p.key) return
-                take(next.act)
+                p.release = press(next.act)
                 letGo(act)
                 p.key = next
-                p.release = { letGo(next.act); modifiersDone() }
                 onChange()
             }
             else -> Unit
         }
+    }
+
+    /** The next ([by] 1) or last (-1) of the signs a hold shows, for a press without a finger. False at either end. */
+    fun pick(id: Int, by: Int): Boolean {
+        val p = presses[id] ?: return false
+        if (p.alternate + by !in p.key.alternates.indices) return false
+        p.alternate += by
+        onChange()
+        return true
+    }
+
+    /** Correcting a tap goes fairly straight to a key beside the first one. Well past those keys, or with a turn, it is a word. */
+    private fun isSwipe(p: Press, x: Float, y: Float): Boolean {
+        val first = p.first ?: return false
+        if (!p.key.isLetter || p.key == first) return false
+        val pastX = max(0f, abs(x - first.centerX) - 1.5f * first.w)
+        val pastY = max(0f, abs(y - first.centerY) - 1.5f * first.h)
+        if (hypot(pastX, pastY) > PAST * first.w) return true
+        return p.changes > 1 && path.length > max(TURN_AFTER * first.w, TURN * hypot(x - path.x[0], y - path.y[0]))
     }
 
     fun up(id: Int, now: Long) {
@@ -298,6 +382,7 @@ class KeyTouches(
         latches.clear()
         held.keys.toList().forEach(::send)
         held.clear()
+        typist.cancel()
         onChange()
     }
 
@@ -313,6 +398,11 @@ class KeyTouches(
             }
             return
         }
+        if (p.swipes) {
+            p.done = true
+            actions.swiped(path)
+            return
+        }
         when (val act = p.key.act) {
             is KeyAct.Text -> typist.type(if (p.alternate >= 0) p.key.alternates[p.alternate] else act.text)
             is KeyAct.Emoji -> if (now != null) typist.emoji(if (p.alternate >= 0) p.key.alternates[p.alternate] else act.glyph) else return
@@ -323,6 +413,8 @@ class KeyTouches(
             is KeyAct.Suggestion -> if (now != null) typist.pick(act.index) else return
             KeyAct.Paste -> if (now != null) typist.paste() else return
             KeyAct.DismissPaste -> if (now != null) typist.dismissPaste() else return
+            KeyAct.Copy -> if (now != null) { actions.copy(); typist.endSelecting() } else return
+            KeyAct.PasteNow -> if (now != null) actions.paste() else return
             else -> return
         }
         p.done = true
@@ -334,30 +426,43 @@ class KeyTouches(
 
     private fun slide(p: Press, x: Float) {
         if (!p.movesCursor) {
-            if (abs(x - p.startX) < CURSOR_START) return
+            // Until the cursor makes a step it can be a thumb that slipped, and that one wants its space.
+            if (abs(x - p.startX) < CURSOR_START + CURSOR_STEP) return
             p.movesCursor = true
-            p.cursorX = x
+            p.cursorX = p.startX + if (x > p.startX) CURSOR_START else -CURSOR_START
             onChange()
-            return
         }
         while (abs(x - p.cursorX) >= CURSOR_STEP) {
             val step = if (x > p.cursorX) 1 else -1
             p.cursorX += step * CURSOR_STEP
-            actions.cursor(step)
+            if (!typist.waits { actions.cursor(step) }) actions.cursor(step)
         }
     }
 
-    private fun repeat(p: Press, delay: Long) {
+    private fun repeat(p: Press, delay: Long, again: () -> Unit) {
         p.timer = timer.after(delay) {
-            typist.backspace()
-            repeat(p, REPEAT_EVERY_MS)
+            again()
+            repeat(p, REPEAT_EVERY_MS, again)
         }
     }
 
-    private fun take(act: KeyAct) {
-        typist.letGoOfModifiers()
+    private fun sticky(p: Press, scan: Int) {
+        typist.stickyDown(scan)
+        p.release = { typist.stickyUp(scan) }
+    }
+
+    /** Puts [act] down and returns what lets go of it. */
+    private fun press(act: KeyAct): () -> Unit {
+        val letGoOfModifiers = take(act)
+        return { letGo(act); letGoOfModifiers(); modifiersDone() }
+    }
+
+    /** Returns what lets go of the Shift, Ctrl and Alt that [act] got in Type. */
+    private fun take(act: KeyAct): () -> Unit {
+        val letGoOfModifiers = typist.holdModifiers()
         val n = held.merge(act, 1, Int::plus)
         if (n == 1) send(act, true)
+        return letGoOfModifiers
     }
 
     private fun letGo(act: KeyAct) {
@@ -387,6 +492,13 @@ class KeyTouches(
         const val MODIFIER_LINGER_MS = 70L
         private const val NEVER = Long.MIN_VALUE / 2
         const val SLIP = 26f
+
+        /** In keys: how far past the neighbours of the first letter a finger swipes, and after how much path a turn counts as one. */
+        private const val PAST = 0.3f
+        private const val TURN_AFTER = 1.8f
+
+        /** So much longer than a straight line is a path with a turn. */
+        private const val TURN = 1.5f
         const val CURSOR_START = 30f
         const val CURSOR_STEP = 30f
 

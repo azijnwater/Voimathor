@@ -102,9 +102,14 @@ internal object SharedSetupFormat {
         if (theme != null) {
             put("themeId", theme)
             if (PanelThemeId.supportsCustomAccent(theme)) o.int("customAccentArgb")?.let { put("customAccentArgb", opaque(it)) }
-            if (theme == PanelThemeId.CUSTOM) o.optJSONObject("customTheme")?.let { c ->
+            val own = when (theme) {
+                PanelThemeId.CUSTOM -> listOf("background", "card", "text")
+                PanelThemeId.ONE_COLOUR -> listOf("tint")
+                else -> emptyList()
+            }
+            if (own.isNotEmpty()) o.optJSONObject("customTheme")?.let { c ->
                 put("customTheme", JSONObject().apply {
-                    for (key in listOf("background", "card", "text")) c.int(key)?.let { put(key, opaque(it)) }
+                    for (key in own) c.int(key)?.let { put(key, opaque(it)) }
                 })
             }
         }

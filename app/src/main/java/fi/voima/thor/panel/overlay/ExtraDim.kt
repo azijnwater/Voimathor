@@ -79,7 +79,8 @@ class ExtraDimHost(
         installSession()
         val size = realSize(display, BOTTOM_SIZE)
         val lp = layoutParams(displayId, size).also { it.alpha = alpha }
-        val view = View(on).apply { setBackgroundColor(Color.BLACK) }
+        // Only a window context always has its own screen's bounds, and the top layer takes its size from those.
+        val view = View(on.createWindowContext(lp.type, null)).apply { setBackgroundColor(Color.BLACK) }
         runCatching { wm.addView(view, lp) }.onFailure {
             Log.w(TAG, "Dimming display $displayId failed", it)
             return onFailed(displayId)

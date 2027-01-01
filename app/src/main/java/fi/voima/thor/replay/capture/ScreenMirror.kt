@@ -1,6 +1,7 @@
 package fi.voima.thor.replay.capture
 
 import android.graphics.Rect
+import android.hardware.HardwareBuffer
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.IBinder
@@ -102,6 +103,7 @@ internal class ScreenMirror private constructor(
 
         /** [displayId] drawn into [surface], or null after cleaning up. */
         fun open(name: String, displayId: Int, surface: Surface, outWidth: Int, outHeight: Int): ScreenMirror? {
+            loadBufferLibraries()
             // Not secure: FLAG_SECURE layers stay black in the clip.
             val token = runCatching {
                 SurfaceControl::class.java.getMethod("createDisplay", String::class.java, Boolean::class.javaPrimitiveType)
@@ -116,6 +118,16 @@ internal class ScreenMirror private constructor(
                 mirror.destroy()
                 null
             }
+        }
+
+        /**
+         * A process loads the graphics allocator with its first buffer, 34 ms on the small cores. SurfaceFlinger asks for that
+         * buffer while it draws, so without this the game stands still that long when a recording starts.
+         */
+        private fun loadBufferLibraries() {
+            runCatching {
+                HardwareBuffer.create(16, 16, HardwareBuffer.RGBA_8888, 1, HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or HardwareBuffer.USAGE_VIDEO_ENCODE).close()
+            }.onFailure { captureLog("no buffer made beforehand", it) }
         }
 
         private fun global(method: String, vararg types: Class<*>): Pair<Any, java.lang.reflect.Method> {

@@ -3,7 +3,19 @@ package fi.voima.thor.power.device
 import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.panel.controls.ThorSystemControls
 
-enum class PowerMode { AUTO, BATTERY_SAVER, BALANCED, MAX, CUSTOM }
+enum class PowerMode {
+    AUTO, BATTERY_SAVER, BALANCED, MAX, UNDERCLOCK_SMALL, UNDERCLOCK_MEDIUM, UNDERCLOCK_LARGE, CUSTOM;
+
+    companion object {
+        /** The modes every player starts with. */
+        val PLAIN = setOf(AUTO, BATTERY_SAVER, BALANCED, MAX)
+
+        /** The modes a player can show or hide; Custom comes with Advanced settings. */
+        val PICKABLE = entries - CUSTOM
+
+        val UNDERCLOCKS = listOf(UNDERCLOCK_SMALL, UNDERCLOCK_MEDIUM, UNDERCLOCK_LARGE)
+    }
+}
 
 enum class CustomGovernor { POWER_SAVE, BALANCED, PERFORMANCE }
 
@@ -16,21 +28,43 @@ data class Limits(val cpuKhz: Map<Int, Int> = emptyMap(), val gpuKhz: Int? = nul
  */
 data class Caps(val cpuKhz: Map<Int, Int>, val gpuLevel: Int?, val gpuHeldAt: Int? = null)
 
+/**
+ * An underclock: the share of each cluster's top without boost, and of the GPU's top. With every core busy the chip sits at its 95 °C
+ * limit from 70 % up, whatever the cap, so the smallest step that cools starts at 60 %: 87 °C for a tenth less work.
+ */
+data class Underclock(val cpu: Double, val gpu: Double) {
+    companion object {
+        fun of(mode: PowerMode): Underclock? = when (mode) {
+            PowerMode.UNDERCLOCK_SMALL -> Underclock(0.60, 1.0)
+            PowerMode.UNDERCLOCK_MEDIUM -> Underclock(0.50, 0.80)
+            PowerMode.UNDERCLOCK_LARGE -> Underclock(0.40, 0.60)
+            else -> null
+        }
+    }
+}
+
 /** Each mode's caps and governor. */
 object ModeCaps {
     const val BALANCED_CPU = 0.80
     const val SAVER_CPU = 0.55
     const val SAVER_GPU = 0.45
 
-    fun of(mode: PowerMode, policies: List<CpuPolicy>, gpu: GpuTable?, custom: Limits = Limits()): Caps = when (mode) {
-        // The kernel's governor leaves a bursty game, such as one in an emulator, at a third of the clock. Its own heat limit still goes above this.
-        PowerMode.MAX -> Caps(policies.associate { it.id to it.top }, gpu?.let { 0 }, gpuHeldAt = gpu?.let { 0 })
+    /** Where Max holds the GPU: as AYN's High Performance does. At the top clock a heavy game reaches 93 °C within minutes. */
+    const val MAX_GPU_KHZ = 615_000
+
+    fun of(mode: PowerMode, policies: List<CpuPolicy>, gpu: GpuTable?, custom: Limits = Limits(), gpuAtTop: Boolean = false): Caps = when (mode) {
+        // Held, because the kernel's governor leaves a bursty game, such as one in an emulator, at a third of the clock. Its own heat limit
+        // still goes above this.
+        PowerMode.MAX -> gpu?.let { if (gpuAtTop) 0 else it.level(MAX_GPU_KHZ) }.let { Caps(policies.associate { p -> p.id to p.top }, it, gpuHeldAt = it) }
         PowerMode.AUTO -> Caps(policies.associate { it.id to it.top }, gpu?.let { 0 })
         PowerMode.BALANCED -> Caps(policies.associate { it.id to it.nearest(it.nominalTop * BALANCED_CPU) }, gpu?.let { 0 })
         PowerMode.BATTERY_SAVER -> Caps(
             policies.associate { it.id to saverCap(it) },
             gpu?.let { it.level(it.khz(0) * SAVER_GPU) },
         )
+        PowerMode.UNDERCLOCK_SMALL, PowerMode.UNDERCLOCK_MEDIUM, PowerMode.UNDERCLOCK_LARGE -> Underclock.of(mode)!!.let { u ->
+            Caps(policies.associate { it.id to it.nearest(it.nominalTop * u.cpu) }, gpu?.let { it.level(it.khz(0) * u.gpu) })
+        }
         PowerMode.CUSTOM -> Caps(
             policies.associate { p -> p.id to (custom.cpuKhz[p.id]?.let { p.nearest(it) } ?: p.top) },
             gpu?.let { g -> custom.gpuKhz?.let { g.level(it) } ?: 0 },

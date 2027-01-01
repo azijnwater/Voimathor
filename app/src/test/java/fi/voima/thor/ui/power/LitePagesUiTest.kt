@@ -38,7 +38,7 @@ class LitePagesUiTest {
         rule.setContent { VoimaTheme { Column { PowerPage() } } }
         rule.onNodeWithText(LITE_POWER).assertIsDisplayed()
         rule.onNodeWithText(NO_CHARGE_LIMIT).assertExists()
-        for (label in listOf("Performance", "Fan", "Overlay", "Charge limit")) rule.onNodeWithText(label).assertDoesNotExist()
+        for (label in listOf("Performance", "Fan", "Overlay", "Charge limit", "Direct Power Supply")) rule.onNodeWithText(label).assertDoesNotExist()
     }
 
     @Test fun homeKeepsStatsAndSleepAndDropsPowerModes() {

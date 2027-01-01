@@ -66,6 +66,9 @@ data class DeviceProfile(
     val tiles: Set<PanelTile>? = null,
     /** The panel's parts that would show nothing here, or change what is left to the maker. */
     val missingParts: Set<PanelPart> = emptySet(),
+    /** Tiles and shortcuts that can't work here. */
+    val missingTiles: Set<PanelTile> = emptySet(),
+    val missingActions: Set<ShortcutAction> = emptySet(),
 ) {
     fun has(feature: Feature) = feature in features
 
@@ -88,7 +91,10 @@ data class DeviceProfile(
             hardware = HardwareRules(),
         )
 
-        /** ThorOS exposes the lower screen as display 1. Leave vendor hardware and button ownership alone. */
+        /**
+         * A Thor with LineageOS ([Thor.isLineageThor]), from a player's work. Its bottom screen is display 1. No driver
+         * file and none of AYN's keys is written: fan, clocks and lights go through that system's own services.
+         */
         val LINEAGE = THOR.copy(
             bottomDisplay = 1,
             cpuZone = null,
@@ -98,6 +104,12 @@ data class DeviceProfile(
             hardware = HardwareRules.NOTHING,
             vendorKeys = emptySet(),
             missingParts = setOf(PanelPart.FAN),
+            // The touch lock needs the AYN button as its sure way out, and here a root shell listens for it.
+            missingTiles = setOf(PanelTile.TOUCH_LOCK, PanelTile.MANAGE_SLEEP, PanelTile.ULTRA_BLACK),
+            missingActions = setOf(
+                ShortcutAction.SWITCH_CONTROLS, ShortcutAction.ULTRA_BLACK, ShortcutAction.MANAGE_SLEEP,
+                ShortcutAction.SAVE_CLIP, ShortcutAction.QUICK_MENU, ShortcutAction.OVERLAY,
+            ),
         )
 
         /** The Lite numbers its zones and ports differently; power, fan and charging stay with AYN's firmware. */

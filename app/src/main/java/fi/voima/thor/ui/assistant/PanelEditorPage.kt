@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +42,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -75,6 +77,7 @@ import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
 import fi.voima.thor.panel.ui.PanelIconImage
 import fi.voima.thor.panel.ui.PanelIcons
+import fi.voima.thor.ui.LocalNav
 import fi.voima.thor.ui.components.AreaEdges
 import fi.voima.thor.ui.components.ChipShape
 import fi.voima.thor.ui.components.ChoiceChips
@@ -96,6 +99,7 @@ import fi.voima.thor.ui.components.focusClick
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /** Whether the panel can be arranged on the bottom screen itself: both screens are on and the app is on the top one. */
@@ -166,6 +170,8 @@ internal fun PanelEditorPage(
         onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(runtime) { runtime.editDone.collect { close() } }
+    val sought = LocalNav.current?.sought
+    LaunchedEffect(sought) { sought?.part?.takeIf { it in layout }?.let(editor::select) }
 
     fun back() = when {
         edit.chosenTile != null -> editor.chooseTile(null)
@@ -382,9 +388,15 @@ private fun Tiles(panel: PanelSettings, s: PanelSettingsSnapshot, editor: PanelE
             }
         }
     }
+    val list = rememberLazyGridState()
+    val sought = LocalNav.current?.sought
+    // The search only means the rows below the tiles, and those aren't there to be found until they come into view.
+    LaunchedEffect(sought) {
+        if (sought?.part == PanelPart.TILES) list.scrollToItem(snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > 0 } - 1)
+    }
     FocusStrip(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
-            GridCells.Adaptive(92.dp), Modifier.fillMaxSize(),
+            GridCells.Adaptive(92.dp), Modifier.fillMaxSize(), list,
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
         fun row(key: String, content: @Composable () -> Unit) = item(key, span = { GridItemSpan(maxLineSpan) }) { content() }

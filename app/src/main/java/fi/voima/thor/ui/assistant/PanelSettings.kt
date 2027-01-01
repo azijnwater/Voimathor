@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fi.voima.thor.core.ShortcutPick
 import fi.voima.thor.core.root.RootClient
+import fi.voima.thor.panel.keyboard.KeyboardColours
 import fi.voima.thor.panel.keyboard.TypeLayout
 import fi.voima.thor.panel.root.StockReturns
 import fi.voima.thor.panel.model.TileOrderState
@@ -34,6 +35,7 @@ data class PanelSettingsSnapshot(
     val overlayBlurPercent: Int,
     val oledPixelShift: Boolean,
     val oledIdleAutoDim: Boolean,
+    val bottomOffWhenIdle: Boolean = false,
     /** What the AYN button does on a press, a hold and two presses; null for nothing. */
     val hwPressAction: ShortcutPick?,
     val hwHoldAction: ShortcutPick?,
@@ -50,6 +52,14 @@ data class PanelSettingsSnapshot(
     val replaceAndroidsRecents: Boolean = true,
     val keyboardForTextFields: Boolean,
     val keyboardLayout: TypeLayout = TypeLayout.AUTO,
+    val keyboardModes: List<fi.voima.thor.panel.keyboard.KeyboardMode> = fi.voima.thor.panel.keyboard.KeyboardMode.entries,
+    val keyboardVibrate: Boolean = false,
+    val keyboardController: Boolean = false,
+    val keyboardSwipe: Boolean = true,
+    val keyboardPlace: fi.voima.thor.panel.keyboard.KeyPlace = fi.voima.thor.panel.keyboard.KeyPlace.MIDDLE,
+    val keyboardColours: KeyboardColours = KeyboardColours(),
+    val touchpadTouches: Boolean = false,
+    val twoTouchpads: Boolean = false,
     val showEditButton: Boolean,
     val showTasksButton: Boolean,
     val showNetworkSpeed: Boolean = true,
@@ -105,6 +115,7 @@ class PanelSettings(context: Context) {
         overlayBlurPercent = runtime.overlayBlurPercent,
         oledPixelShift = runtime.oledPixelShift,
         oledIdleAutoDim = runtime.oledIdleAutoDim,
+        bottomOffWhenIdle = runtime.bottomOffWhenIdle,
         hwPressAction = runtime.hwPressAction,
         hwHoldAction = runtime.hwHoldAction,
         hwDoublePressAction = runtime.hwDoublePressAction,
@@ -119,6 +130,14 @@ class PanelSettings(context: Context) {
         replaceAndroidsRecents = runtime.replaceAndroidsRecents,
         keyboardForTextFields = runtime.keyboardForTextFields,
         keyboardLayout = runtime.keyboardLayout,
+        keyboardModes = runtime.keyboardModes,
+        keyboardVibrate = runtime.keyboardVibrate,
+        keyboardController = runtime.keyboardController,
+        keyboardSwipe = runtime.keyboardSwipe,
+        keyboardPlace = runtime.keyboardPlace,
+        keyboardColours = runtime.keyboardColours,
+        touchpadTouches = runtime.touchpadTouches,
+        twoTouchpads = runtime.twoTouchpads,
         showEditButton = runtime.showEditButton,
         showTasksButton = runtime.showTasksButton,
         showNetworkSpeed = runtime.showNetworkSpeed,

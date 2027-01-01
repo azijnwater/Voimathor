@@ -1,6 +1,8 @@
 package fi.voima.thor.panel.ui
 
 import fi.voima.thor.R
+import fi.voima.thor.core.Feature
+import fi.voima.thor.core.Thor
 import fi.voima.thor.core.str
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,16 +30,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.Modifier
@@ -53,6 +58,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +67,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
+import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.Sticks
 import fi.voima.thor.panel.controls.ControllerStyle
 import fi.voima.thor.panel.controls.TriggerMode
 import fi.voima.thor.panel.host.LightChip
@@ -70,12 +78,16 @@ import fi.voima.thor.panel.host.LightsPanelState
 import fi.voima.thor.panel.host.PanelGameScope
 import fi.voima.thor.panel.host.PowerPanelContract
 import fi.voima.thor.panel.host.ReplaySaveOption
+import fi.voima.thor.panel.host.StickColours
 import fi.voima.thor.panel.host.THORS_OWN
 import fi.voima.thor.panel.model.DisplayMode
 import fi.voima.thor.panel.model.MinimizeTarget
 import fi.voima.thor.panel.theme.PanelStyle
 import fi.voima.thor.panel.theme.PanelThemeId
 import fi.voima.thor.panel.theme.PanelThemes
+import fi.voima.thor.ui.lights.FieldHeight
+import fi.voima.thor.ui.lights.Hsv
+import fi.voima.thor.ui.lights.colourField
 import fi.voima.thor.ui.percent
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -835,7 +847,7 @@ fun PanelDialogHost(
             }
             val lights = state.lightsState?.copy(brightness = lightsBrightness) ?: LightsPanelState(
                 title = if (state.stockLightsOn) str(R.string.stick_lights_2) else str(R.string.lights_off),
-                sticksOn = state.stockLightsOn,
+                sticks = if (state.stockLightsOn) Sticks.BOTH else Sticks.OFF,
                 brightness = lightsBrightness,
                 preview = LightDot(0xFFFFFF, 0xFFFFFF),
                 chips = emptyList(),
@@ -847,6 +859,8 @@ fun PanelDialogHost(
                 onSetSticks = callbacks.onLightsSetSticks,
                 onSetBrightness = callbacks.onLightsSetBrightness,
                 onPickChip = callbacks.onLightsPickChip,
+                onSetSameColour = callbacks.onLightsSetSameColour,
+                onPickColour = callbacks.onLightsPickColour,
                 onOpenInApp = {
                     callbacks.onDismissDialog()
                     callbacks.onLightsOpenInApp()
@@ -936,15 +950,19 @@ private fun AccentSwatchRow(
 private fun LightsPickerDialog(
     lights: LightsPanelState,
     minBrightness: Int,
-    onSetSticks: (Boolean) -> Unit,
+    onSetSticks: (Sticks) -> Unit,
     onSetBrightness: (Int, Boolean) -> Unit,
     onPickChip: (String) -> Unit,
+    onSetSameColour: (Boolean) -> Unit,
+    onPickColour: (right: Boolean, colour: Rgb) -> Unit,
     onOpenInApp: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPanelPalette.current
     val chips = remember(lights.chips) { lights.chips.take(LightsPanelContract.MAX_CHIPS) }
+    // The colours take the place of the presets, so the menu never gets longer.
+    var picking by remember { mutableStateOf(false) }
 
     PanelOptionDialogFrame(
         title = str(R.string.lights),
@@ -969,14 +987,14 @@ private fun LightsPickerDialog(
                     SingleStickPreviewDot(
                         rgb = lights.preview.leftRgb,
                         rainbow = lights.preview.rainbow,
-                        lit = lights.sticksOn,
+                        lit = lights.sticks.left,
                         size = 30.dp,
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     SingleStickPreviewDot(
                         rgb = lights.preview.rightRgb,
                         rainbow = lights.preview.rainbow,
-                        lit = lights.sticksOn,
+                        lit = lights.sticks.right,
                         size = 30.dp,
                     )
                     Spacer(modifier = Modifier.width(14.tdp))
@@ -989,58 +1007,57 @@ private fun LightsPickerDialog(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (lights.colours != null) {
+                        val shape = RoundedCornerShape(10.tdp)
+                        Text(
+                            text = panelLabel(str(R.string.colours)),
+                            color = if (picking) palette.onAccent else palette.primary,
+                            fontSize = 12.tsp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(shape)
+                                .background(if (picking) palette.accent else palette.fourth)
+                                .semantics { selected = picking }
+                                .panelClick(onClick = { picking = !picking })
+                                .padding(horizontal = 14.tdp, vertical = 8.tdp),
+                        )
+                    }
                 }
 
                 // 2. Divider
                 PanelDialogDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-                // 3. Sticks switch row
-                PanelToggleRow(
-                    label = str(R.string.sticks),
-                    checked = lights.sticksOn,
-                    onCheckedChange = onSetSticks,
-                )
-
-                // 4. Brightness slider row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.tdp)
-                        .padding(horizontal = 20.tdp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PanelSlider(
-                        value = lights.brightness.coerceIn(
-                            minBrightness,
-                            LightsPanelContract.MAX_BRIGHTNESS,
-                        ),
-                        onValueChange = { pct, temp ->
-                            onSetBrightness(pct.coerceAtLeast(minBrightness), temp)
-                        },
-                        leading = {
-                            Text(str(R.string.brightness), color = palette.primary, fontSize = 13.tsp, fontWeight = FontWeight.Medium)
-                            Spacer(Modifier.width(4.dp))
-                        },
-                        icon = null,
-                        isFillDimmed = !lights.sticksOn,
-                        minValue = minBrightness,
-                        maxValue = LightsPanelContract.MAX_BRIGHTNESS,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
+                // 3. Which sticks are on
+                if (lights.colours != null) {
+                    PanelSegmentedRow(
+                        label = str(R.string.sticks),
+                        options = Sticks.entries.map { it to it.label },
+                        selected = lights.sticks,
+                        onSelect = onSetSticks,
                     )
-                    Text(
-                        text = percent(lights.brightness.coerceIn(0, 100)),
-                        color = palette.primary,
-                        fontSize = 13.tsp,
-                        maxLines = 1,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.width(64.dp),
+                } else {
+                    PanelToggleRow(
+                        label = str(R.string.sticks),
+                        checked = lights.sticksOn,
+                        onCheckedChange = { onSetSticks(if (it) Sticks.BOTH else Sticks.OFF) },
                     )
                 }
 
-                // 5. Divider + 6. Preset chip grid (2 columns, up to 8 chips)
-                if (chips.isNotEmpty()) {
+                // 4. Brightness slider row
+                LightsSliderRow(
+                    label = str(R.string.brightness),
+                    value = lights.brightness.coerceIn(minBrightness, LightsPanelContract.MAX_BRIGHTNESS),
+                    minValue = minBrightness,
+                    dimmed = !lights.sticksOn,
+                    onChange = onSetBrightness,
+                )
+
+                // 5. Divider + 6. The colours, or the preset chip grid (2 columns, up to 8 chips)
+                if (picking && lights.colours != null) {
+                    PanelDialogDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    StickColourRows(lights.colours, onSetSameColour, onPickColour)
+                } else if (chips.isNotEmpty()) {
                     PanelDialogDivider(modifier = Modifier.padding(vertical = 4.dp))
                     Column(
                         modifier = Modifier
@@ -1070,30 +1087,136 @@ private fun LightsPickerDialog(
                     }
                 }
 
-                // 7. Divider
-                PanelDialogDivider(modifier = Modifier.padding(vertical = 4.dp))
+                // 7. and 8. Without the Lights page there is nowhere to lead.
+                if (Thor.has(Feature.LIGHTS)) {
+                    // 7. Divider
+                    PanelDialogDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-                // 8. Footer action row: "More in Voimathor"
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.tdp)
-                        .panelClick(onClick = onOpenInApp)
-                        .padding(horizontal = 20.tdp),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    Text(
-                        text = str(R.string.open_lights_on_top_screen),
-                        color = palette.accentInk,
-                        fontSize = 13.tsp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
+                    // 8. Footer action row: "More in Voimathor"
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.tdp)
+                            .panelClick(onClick = onOpenInApp)
+                            .padding(horizontal = 20.tdp),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Text(
+                            text = str(R.string.open_lights_on_top_screen),
+                            color = palette.accentInk,
+                            fontSize = 13.tsp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         },
     )
 }
+
+@Composable
+private fun LightsSliderRow(label: String, value: Int, onChange: (Int, Boolean) -> Unit, minValue: Int = 0, dimmed: Boolean = false) {
+    val palette = LocalPanelPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(42.tdp)
+            .padding(horizontal = 20.tdp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PanelSlider(
+            value = value,
+            onValueChange = onChange,
+            leading = {
+                Text(label, color = palette.primary, fontSize = 13.tsp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(4.dp))
+            },
+            isFillDimmed = dimmed,
+            minValue = minValue,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+        )
+        Text(
+            text = percent(value),
+            color = palette.primary,
+            fontSize = 13.tsp,
+            maxLines = 1,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(64.dp),
+        )
+    }
+}
+
+/** The Lights page's colours: one for both sticks, or one for each with the stick to pick for. */
+@Composable
+private fun StickColourRows(colours: StickColours, onSetSame: (Boolean) -> Unit, onPick: (right: Boolean, colour: Rgb) -> Unit) {
+    var rightStick by remember { mutableStateOf(false) }
+    PanelSegmentedRow(
+        label = str(R.string.colour),
+        options = listOf(true to str(R.string.same_for_both), false to str(R.string.each_stick)),
+        selected = colours.same,
+        onSelect = onSetSame,
+    )
+    if (!colours.same) {
+        PanelSegmentedRow(
+            label = str(R.string.stick),
+            options = listOf(false to str(R.string.left_2), true to str(R.string.right)),
+            selected = rightStick,
+            onSelect = { rightStick = it },
+        )
+    }
+    val right = rightStick && !colours.same
+    key(right) { StickColourPicker(if (right) colours.right else colours.left) { onPick(right, it) } }
+}
+
+@Composable
+private fun StickColourPicker(colour: Rgb, onPick: (Rgb) -> Unit) {
+    val palette = LocalPanelPalette.current
+    var hsv by remember { mutableStateOf(Hsv.of(colour)) }
+    // The exact colour: the cursor's [hsv] rounds, and opening the picker must change nothing.
+    var now by remember { mutableStateOf(colour) }
+    var sent by remember { mutableStateOf(colour) }
+    fun show(next: Hsv) {
+        hsv = next
+        now = next.rgb
+    }
+    fun send() {
+        if (now == sent) return
+        sent = now
+        onPick(now)
+    }
+    // Each colour rebuilds the panel's state and is a settings write, so a finger's many steps go out in fewer.
+    LaunchedEffect(Unit) {
+        snapshotFlow { now }.collect {
+            send()
+            delay(COLOUR_STEP_MS)
+        }
+    }
+    DisposableEffect(Unit) { onDispose { send() } }
+    // Changed on the Lights page meanwhile. What comes back from here has caught up with the finger by then.
+    LaunchedEffect(colour) {
+        delay(COLOUR_SETTLE_MS)
+        if (colour != now && now == sent) {
+            sent = colour
+            now = colour
+            hsv = Hsv.of(colour)
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.tdp, vertical = 4.tdp)
+            .height(FieldHeight)
+            .semantics { contentDescription = str(R.string.colour_field); stateDescription = now.hex }
+            .colourField(hsv, now, RoundedCornerShape(14.dp), ring = palette.primary, onMove = ::show),
+    )
+    LightsSliderRow(str(R.string.shade), hsv.value, onChange = { value, _ -> show(hsv.shade(value)) })
+}
+
+private const val COLOUR_STEP_MS = 50L
+private const val COLOUR_SETTLE_MS = 500L
 
 @Composable
 private fun SingleStickPreviewDot(

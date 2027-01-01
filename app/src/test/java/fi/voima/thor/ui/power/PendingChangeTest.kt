@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
 import fi.voima.thor.core.settings.VoimaSettings
@@ -21,6 +22,7 @@ import fi.voima.thor.power.device.FanMode
 import fi.voima.thor.power.engine.FanProfiles
 import fi.voima.thor.power.facade.VoimaPower
 import fi.voima.thor.power.store.FanStyle
+import fi.voima.thor.power.store.PowerSettings
 import fi.voima.thor.timeToGoWrong
 import fi.voima.thor.ui.theme.VoimaTheme
 import fi.voima.thor.waitUntil
@@ -110,6 +112,26 @@ class PendingChangeTest {
         core.setFanMode(null)
     }
 
+    /** Cut at 95 °C the preset would end at 45 %. */
+    @Test fun customFromBalancedKeepsTheSteepEnd() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        VoimaSettings.get(ctx).update { it.copy(advancedSettings = true) }
+        val core = VoimaPower.of(ctx)
+        core.setFanCurve(FanProfiles.QUIET_CURVE)
+        core.setFanMode(FanMode.BALANCED)
+        waitUntil("Balanced") { core.state.value.settings.fanMode == FanMode.BALANCED }
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val st by core.state.collectAsState()
+            VoimaTheme { Column(Modifier.verticalScroll(rememberScrollState())) { FanPage(core, st) } }
+        }
+        change { }
+        rule.onNodeWithText("Make my own from this").performSemanticsAction(SemanticsActions.OnClick)
+        waitUntil("Custom") { core.state.value.settings.fanMode == FanMode.CUSTOM }
+        assertEquals(PowerSettings.DEFAULT_CURVE, core.state.value.settings.fanCurve)
+        core.setFanMode(null)
+    }
+
     /** The stored curve doesn't change then, so nothing else corrects what the page shows. */
     @Test fun aReadyMadeCurvePickedAgainShowsWhatIsStored() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
@@ -117,7 +139,7 @@ class PendingChangeTest {
         val core = VoimaPower.of(ctx)
         core.setFanMode(FanMode.CUSTOM)
         core.setFanStyle(FanStyle.CURVE)
-        core.setFanCurve(FanProfiles.BALANCED_CURVE)
+        core.setFanCurve(PowerSettings.DEFAULT_CURVE)
         rule.waitUntil(3_000) { core.state.value.settings.fanCurve.let { it.first().percent == 20 && it.size == 6 } }
         rule.mainClock.autoAdvance = false
         rule.setContent {

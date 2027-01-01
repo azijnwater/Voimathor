@@ -112,15 +112,7 @@ internal object GestureMonitor {
                 } ?: error("no monitor")
                 val channel = monitor.javaClass.getMethod("getInputChannel").invoke(monitor) as InputChannel
                 receiver = object : InputEventReceiver(channel, thread.looper) {
-                    override fun onInputEvent(event: InputEvent) {
-                        try {
-                            (event as? MotionEvent)?.takeIf { it.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) }?.let(::seen)
-                        } catch (t: Throwable) {
-                            Log.w(TAG, "touch", t)
-                        } finally {
-                            finishInputEvent(event, false)
-                        }
-                    }
+                    override fun onInputEvent(event: InputEvent) = finishThenSee(event, { finishInputEvent(event, false) }, ::seen)
                 }
                 callback.linkToDeath(death, 0)
             } catch (t: Throwable) {
@@ -138,6 +130,8 @@ internal object GestureMonitor {
                     if (event.y < SHORT_SIDE - EDGE_DP * MAX_DENSITY) return
                     val screen = screen()
                     if (event.y < screen.height - EDGE_DP * screen.density) return
+                    // Android's own gesture and recent apps serve this finger: once Android takes it, no touchscreen file here shows it.
+                    if (event.device?.let { isTouchMode(it.vendorId, it.productId) } == true) return
                     follow = Follow(screen, handler, event, ::tell) {
                         runCatching { monitor.javaClass.getMethod("pilferPointers").invoke(monitor) }
                     }
@@ -446,6 +440,28 @@ internal object GestureMonitor {
             const val ABS_MT_TRACKING_ID = 0x39
         }
     }
+
+    /**
+     * Android holds a controller button back until every touch before it is finished, so [finish] comes before any work.
+     * That gives [event] back to Android, and [see] gets a copy for as long as it runs.
+     */
+    fun finishThenSee(event: InputEvent, finish: () -> Unit, see: (MotionEvent) -> Unit) {
+        val copy = try {
+            (event as? MotionEvent)?.takeIf { it.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) }?.let { MotionEvent.obtain(it) }
+        } finally {
+            finish()
+        } ?: return
+        try {
+            see(copy)
+        } catch (t: Throwable) {
+            Log.w(TAG, "touch", t)
+        } finally {
+            copy.recycle()
+        }
+    }
+
+    /** The touchpad's virtual touchscreen, by the numbers voima_panel_keyboard.h gives it. */
+    fun isTouchMode(vendor: Int, product: Int) = vendor == 0x1209 && product == 0x5603
 
     /** Android's own height for the swipe up. */
     private const val EDGE_DP = 32f

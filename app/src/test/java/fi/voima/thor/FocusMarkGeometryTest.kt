@@ -3,6 +3,9 @@ package fi.voima.thor
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.getBoundsInRoot
@@ -38,6 +41,20 @@ class FocusMarkGeometryTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
     @After fun resetMarks() { FocusMarkPreview.showAll = false }
+
+    /** "Temperature unit" broke inside its first word on the bottom screen. */
+    @Test fun aControlGoesUnderATitleWithAWordTooLongBesideIt() {
+        rule.setContent {
+            VoimaTheme {
+                Box(Modifier.width(300.dp)) {
+                    SettingRow("Counterproductive unit") { Box(Modifier.testTag("control").size(150.dp, 30.dp)) }
+                }
+            }
+        }
+        val title = rule.onNodeWithText("Counterproductive unit").getBoundsInRoot()
+        val control = rule.onNodeWithTag("control").getBoundsInRoot()
+        assertTrue("$control isn't under $title", control.top >= title.bottom)
+    }
 
     @Test fun rowMarkClearsTheTextAndStaysInTheCard() {
         ShotTheme.apply()

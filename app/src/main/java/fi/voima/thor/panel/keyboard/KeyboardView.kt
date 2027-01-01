@@ -6,80 +6,29 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import androidx.annotation.StringRes
-import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.asAndroidPath
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.core.graphics.ColorUtils
 import fi.voima.thor.R
 import fi.voima.thor.core.str
-import fi.voima.thor.panel.theme.PanelFont
-import fi.voima.thor.panel.theme.PanelPalette
-import fi.voima.thor.panel.theme.PanelStyle
-import fi.voima.thor.panel.theme.PanelThemes
-import fi.voima.thor.panel.theme.ThorMetrics
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** The panel's theme, style and font, as the keyboard draws them. */
-class KeyboardLook(context: Context, palette: PanelPalette, private val style: PanelStyle, font: PanelFont) {
-    private val ground = palette.primaryBackground.copy(alpha = 1f)
-    private val card = palette.panelBackground.copy(alpha = 1f)
-
-    /** The panel's card outline, in the themes whose cards need one to show. */
-    val border: Int? = palette.cardBorder?.toArgb()
-
-    // A key is a tile's circle in a dark theme and a card in a light one. Tiles sit on cards and keys on the bare
-    // background, where some themes' circles vanish.
-    private val keyColor = if (palette.isDark) edge(palette.fifth, palette.primary, listOf(ground)) else maxOf(card, palette.fifth, compareBy { it.luminance() })
-    private val functionColor = edge(
-        if (palette.isDark) card else minOf(palette.fourth, palette.panelBackgroundSelected, compareBy { it.luminance() }),
-        palette.primary, listOf(ground),
-    )
-    private val popupColor = edge(palette.panelBackgroundSelected, palette.primary, listOf(keyColor, ground))
-
-    val background = ground.toArgb()
-    /** The bar and the touchpad: cards. */
-    val surface = card.toArgb()
-    val key = keyColor.toArgb()
-    val function = functionColor.toArgb()
-    val popup = popupColor.toArgb()
-    val text = PanelThemes.readableText(palette.primary, keyColor).toArgb()
-    val onSurface = PanelThemes.readableText(palette.primary, card).toArgb()
-    val onFunction = PanelThemes.readableText(palette.primary, functionColor).toArgb()
-    val onPopup = PanelThemes.readableText(palette.primary, popupColor).toArgb()
-    val onBackground = palette.onBackground().primary.toArgb()
-    val hint = PanelThemes.mutedText(ComposeColor(text), keyColor).toArgb()
-    val accent = palette.accent.copy(alpha = 1f).toArgb()
-    val onAccent = palette.onAccent.copy(alpha = 1f).toArgb()
-    val regular: Typeface = font.resolve(style).typeface(context, 500)
-    val bold: Typeface = font.resolve(style).typeface(context, 700)
-    fun label(text: String) = style.label(text)
-
-    /** [color], eased toward [ink] only as far as its edge needs to show on [on]. An outline shows it already. */
-    private fun edge(color: ComposeColor, ink: ComposeColor, on: List<ComposeColor>): ComposeColor {
-        val opaque = color.copy(alpha = 1f)
-        if (border != null) return opaque
-        return (0..20).map { lerp(opaque, ink, it * 0.02f) }.firstOrNull { c -> on.all { PanelThemes.contrast(c, it) >= MIN_EDGE } } ?: opaque
-    }
-
-    private companion object {
-        /** What the panel's own cards have on their background in its dark themes. */
-        const val MIN_EDGE = 1.12f
-    }
-}
+/** What a controller shows on the keys: the [key] it stands on, and with [signs] the button at each key that has one. */
+data class KeyMarks(val key: Key? = null, val signs: Boolean = false)
 
 /**
- * Draws the keyboard and hands its touches on. One plain view: a key shows pressed in the next frame, with nothing to
- * lay out or compose, and nothing is drawn while nothing changes.
+ * Draws the keyboard and hands its touches on. What stays, what is written over the keys and what a finger covers are three
+ * layers, so a press draws only the piece around its key, and nothing is drawn while nothing changes.
  */
 @SuppressLint("ViewConstructor")
 class KeyboardView(
@@ -90,28 +39,92 @@ class KeyboardView(
     private val pad: TouchpadGestures,
     /** Only Type's keys, along the lower edge under the app whose field it is for. */
     private val low: Boolean = false,
-) : View(context) {
+    /** Kept from one opening to the next, so opening makes nothing that is there already. */
+    private val surfaces: KeySurfaces = KeySurfaces(),
+) : ViewGroup(context) {
+    /** The surfaces are for another look or layout. They follow with the next picture, so what is never shown is never made. */
+    private var stale = true
+
     /** Only colours and letters come from it, so it can change under a finger. */
     var look: KeyboardLook = look
         set(value) {
+            if (field !== value) stale = true
             field = value
-            invalidate()
+            enterWord = enterWordNow()
+            redraw()
         }
 
-    var typeLayout: TypeLayout
-        get() = typist.typingLayout
+    var place: KeyPlace = KeyPlace.MIDDLE
         set(value) {
-            typist.useLayout(value.resolve(context))
+            if (field == value) return
+            field = value
             refresh()
         }
 
+    /**
+     * For a field on the bottom screen: the keys cover the app too, so the typed text shows above them. A password can't show there,
+     * so its field stays in sight.
+     */
+    var coversApp = false
+        private set
+    private val small: Boolean get() = low && !coversApp
+    private val fit: KeyFit get() = if (coversApp && width > 0) KeyFit.overTheApp(height / unit) else place.fit
+
     var mode: KeyboardMode = if (low) KeyboardMode.TYPE else KeyboardMode.TOUCHPAD
         private set
-    private var selection = mode.ordinal.toFloat()
+
+    /** The modes the player shows, in the bar's order. With one, the bar has only the arrow. */
+    var modes: List<KeyboardMode> = KeyboardMode.entries
+        set(value) {
+            val next = value.ifEmpty { KeyboardMode.entries }
+            if (field == next) return
+            field = next
+            sliding?.cancel()
+            selection = slot(mode)
+            refresh()
+        }
+
+    /** Touchpad has one for each thumb, and both move the pointer. */
+    var twoPads = false
+        set(value) {
+            if (field == value) return
+            // What is down belongs to the touchpad it started on.
+            if (mode == KeyboardMode.TOUCHPAD) release()
+            field = value
+            refresh()
+        }
+
+    var marks = KeyMarks()
+        set(value) {
+            if (field == value) return
+            if (field.signs != value.signs) redraw()
+            field = value
+            showStand()
+        }
+
+    /** The buttons for [marks], while the controller types. */
+    internal var padMark: PadMark? = null
+        set(value) {
+            if (marks.signs && value != null && field?.buttons != value.buttons) redraw()
+            field = value
+        }
+
+    /** The keys as they are on the screen now. */
+    internal val keys: List<Key> get() = layout.keys
+
+    /** A short tap of the motor as a key of Type goes down. */
+    var vibrate = false
+    private var selection = slot(mode)
     private var sliding: ValueAnimator? = null
     private val padFingers = HashSet<Int>()
     private var layout = layoutNow(fn = false)
-    private var shown = listOf<Any>()
+    private var shown = listOf<Any?>()
+    private var enterWord: String? = null
+
+    /** What is lit without a finger, as bits. */
+    private var lit = 0
+    private var line = ""
+    private var suggestions = emptyList<String>()
 
     /** Loaded only when [TypePage.EMOJI] opens, and dropped when the view leaves. */
     private var emojiCatalog: EmojiCatalog? = null
@@ -124,28 +137,47 @@ class KeyboardView(
     private var emojiDownY = 0f
     private var emojiStartScroll = 0f
     private var emojiDragging = false
-    private val emojiGrid = KeyboardLayouts.emojiGrid(low)
+    private var emojiGrid = KeyboardLayouts.emojiGrid(low)
 
-    private val rect = RectF()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { textAlign = Paint.Align.CENTER }
-    private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = BORDER }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.9f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
+    /** The typed line, and the words, digits or copied text over the bar. */
+    private val words = object : View(context) {
+        override fun onDraw(canvas: Canvas) = drawWords(canvas)
+    }
+
+    /** One for each finger on the keys; most of the time that is one or two. */
+    private val fingers = arrayListOf(Finger(), Finger())
+
+    /** The key the controller stands on, drawn only once there is one. */
+    private var stand: Finger? = null
+
+    /** There from the start: a view added with the first swipe would draw the keys again. */
+    private val trail = SwipeTrail(context)
+
     /** A letter stays in sight for a moment after a quick tap, or the eye would miss it. */
     private var lingering: Key? = null
-    private var lingerUntil = 0L
 
-    private val previewHeight = if (low) 112f else 156f
+    /** Typing it can end Shift, and it stays the letter that was typed. */
+    private var lingersUpper = false
+    private val stopLingering = Runnable {
+        lingering = null
+        showFingers()
+    }
 
     init {
         isFocusable = false
         contentDescription = str(R.string.voimathor_keyboard)
+        setWillNotDraw(false)
+        addView(words)
+        fingers.forEach(::addView)
+        addView(trail)
     }
 
     fun show(next: KeyboardMode, animate: Boolean) {
@@ -155,29 +187,115 @@ class KeyboardView(
         mode = next
         sliding?.cancel()
         if (animate && isAttachedToWindow) {
-            sliding = ValueAnimator.ofFloat(selection, next.ordinal.toFloat()).apply {
+            sliding = ValueAnimator.ofFloat(selection, slot(next)).apply {
                 duration = SLIDE_MS
                 interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
                 addUpdateListener { selection = it.animatedValue as Float; invalidate() }
                 start()
             }
         } else {
-            selection = next.ordinal.toFloat()
+            selection = slot(next)
         }
         refresh()
     }
 
+    /** Where [m] sits in the bar. */
+    private fun slot(m: KeyboardMode): Float = modes.indexOf(m).coerceAtLeast(0).toFloat()
+
+    /** The typed state or a finger changed. Only the layers that show it are drawn again. */
     fun refresh() {
         val fn = mode == KeyboardMode.GAME && touches().fn
-        val hasPaste = typist.paste != null
         val wasEmoji = shown.getOrNull(1) == TypePage.EMOJI
-        val now = listOf(mode, typist.page, typist.field.kind, typist.field.suggest, hasPaste, typist.letterLayout, typist.typingLayout, fn)
+        val covers = low && place == KeyPlace.FULL && typist.field.takesText && !typist.field.secret
+        if (covers != coversApp) {
+            coversApp = covers
+            requestLayout()
+        }
+        val now = listOf(
+            mode, typist.page, typist.field, typist.paste, typist.letterLayout, typist.languageLabel, fn, modes, fit, coversApp, extras(),
+            twoPads,
+        )
         if (now != shown) {
             shown = now
             layout = layoutNow(fn)
+            stale = true
+            enterWord = enterWordNow()
+            emojiGrid = if (small) KeyboardLayouts.emojiGrid(low = true) else fit.emojiGrid
+            emojiScroll = min(emojiScroll, emojiMaxScroll)
             if (mode == KeyboardMode.TYPE && typist.page == TypePage.EMOJI && !wasEmoji) openEmojis()
+            lit = litNow()
+            placeLayers()
+            redraw()
+        } else if (lit != litNow()) {
+            lit = litNow()
+            redraw()
         }
+        if (line != typist.line || suggestions != typist.suggestions) words.invalidate()
+        line = typist.line
+        suggestions = typist.suggestions
+        showFingers()
+    }
+
+    private fun redraw() {
         invalidate()
+        words.invalidate()
+        for (i in fingers.indices) fingers[i].invalidate()
+        stand?.invalidate()
+    }
+
+    private fun enterWordNow() = enterLabel(typist.field.enter)?.let { look.label(str(it)) }
+
+    private fun extras() = Extras(typist.pcKeys, typist.fn, typist.selecting)
+
+    private fun litNow(): Int {
+        val keys = touches()
+        var bits = 0
+        fun add(on: Boolean) { bits = bits * 2 + if (on) 1 else 0 }
+        add(typist.upper)
+        add(typist.shift == ShiftState.CAPS)
+        add(typist.ctrl)
+        add(typist.alt)
+        for (i in LATCHED.indices) {
+            add(keys.isHeld(LATCHED[i]))
+            add(keys.isLocked(LATCHED[i]))
+        }
+        return bits
+    }
+
+    /** On without a finger, or for as long as something else holds it. */
+    private fun isOn(act: KeyAct): Boolean = when (act) {
+        KeyAct.Shift -> typist.upper
+        KeyAct.StickyCtrl -> typist.ctrl
+        KeyAct.StickyAlt -> typist.alt
+        KeyAct.StickyFn -> typist.fn
+        KeyAct.Select -> typist.selecting
+        is KeyAct.EmojiGroupTab -> act.group == emojiGroup
+        is KeyAct.Modifier, is KeyAct.Mouse -> touches().isHeld(act)
+        else -> false
+    }
+
+    /** A key that changes the keys can have another one under the finger then. Two labels on each other read as neither. */
+    private fun isThere(k: Key): Boolean = k.act is KeyAct.Emoji || k in layout.keys || k in layout.bar
+
+    private fun showFingers() {
+        var used = 0
+        for (p in touches().pressed) {
+            if (p.swipes || isOn(p.key.act) || !isThere(p.key)) continue
+            if (used == fingers.size) fingers += Finger().also { addView(it); placeLayers() }
+            fingers[used++].show(p.key, p.alternate, p.movesCursor)
+        }
+        if (used == 0) lingering?.takeIf(::isThere)?.let { fingers[used++].show(it, upper = lingersUpper) } else lingering = null
+        while (used < fingers.size) fingers[used++].show(null)
+        if (!touches().swiping) trail.clear()
+    }
+
+    private fun showStand() {
+        // Another place for the keys moves the highlight with its key.
+        val key = marks.key?.let { on -> layout.keys.firstOrNull { it == on } ?: layout.keys.firstOrNull { it.act == on.act } }
+        if (key == null && stand == null) return
+        // Over the words, which would write their own quiet label on it.
+        val on = stand ?: Finger(raises = false).also { stand = it; addView(it, indexOfChild(words) + 1); placeLayers() }
+        on.show(key)
     }
 
     private fun openEmojis() {
@@ -193,7 +311,7 @@ class KeyboardView(
         emojiGroup = group
         emojiItems = catalog.items(group, emojiRecents.list())
         emojiScroll = 0f
-        invalidate()
+        redraw()
     }
 
     fun recordEmoji(glyph: String) {
@@ -227,44 +345,74 @@ class KeyboardView(
 
     private fun layoutNow(fn: Boolean): KeyboardLayout {
         val hasPaste = typist.paste != null
-        return if (low) KeyboardLayouts.low(typist.page, typist.field.kind, typist.field.suggest, hasPaste, typist.letterLayout)
-        else KeyboardLayouts.of(mode, typist.page, typist.field.kind, typist.field.suggest, fn, hasPaste, typist.letterLayout)
+        val kind = typist.field.kind
+        if (small) return KeyboardLayouts.low(typist.page, kind, typist.field.suggest, hasPaste, typist.letterLayout, typist.languageLabel, extras())
+        if (mode != KeyboardMode.TYPE) return KeyboardLayouts.of(mode, typist.page, kind, typist.field.suggest, fn, modes = modes, twoPads = twoPads)
+        return fit.of(
+            KeyboardLayouts.type(typist.page, kind, typist.field.suggest, hasPaste, typist.letterLayout, typist.languageLabel, modes, extras(), signs = !low),
+        )
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (!low) return super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        setMeasuredDimension(w, (w * KeyboardLayouts.LOW_HEIGHT / KeyboardLayouts.WIDTH).roundToInt())
+        val covers = coversApp && MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED
+        setMeasuredDimension(w, if (covers) MeasureSpec.getSize(heightMeasureSpec) else (w * KeyboardLayouts.LOW_HEIGHT / KeyboardLayouts.WIDTH).roundToInt())
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        if (coversApp) refresh()
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) = placeLayers()
+
+    private fun placeLayers() {
+        words.layout(0, 0, width, ceil(layout.surfaces.minOf { it.y } * unit).toInt())
+        val high = ceil((OVER + layout.keys.maxOf { it.h }) * unit).toInt()
+        for (i in fingers.indices) fingers[i].place(high)
+        stand?.place(high)
+        trail.layout(0, 0, width, height)
+        showStand()
     }
 
     private val unit get() = width / KeyboardLayouts.WIDTH
 
+    /** The layers only draw. */
+    override fun onInterceptTouchEvent(e: MotionEvent) = true
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val s = unit
-        if (s <= 0f) return true
+        if (s <= 0f || !isEnabled) return true
         val keys = touches()
         keys.lastTime = e.eventTime
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                padMark?.onTouch?.invoke()
                 // Moves arrive as the screen reads them instead of once per frame.
                 if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
                 val i = e.actionIndex
                 val id = e.getPointerId(i)
                 val x = e.getX(i) / s
                 val y = e.getY(i) / s
-                val area = if (low || y < KeyboardLayouts.BAR_BOTTOM) null else layout.padAt(x, y)
+                val area = layout.padAt(x, y)
                 if (area != null) {
                     padFingers += id
-                    pad.down(id, x, y, e.eventTime, area.scroll)
+                    pad.down(id, x, y, e.eventTime, area.scroll, area.apart)
                 } else if (inEmojiGrid(x, y)) {
                     emojiScrollPointer = id
                     emojiDownY = y
                     emojiStartScroll = emojiScroll
                     emojiDragging = false
-                    emojiKeyAt(x, y)?.let { keys.down(id, it, x, e.eventTime) }
-                } else {
-                    layout.keyAt(x, y)?.let { keys.down(id, it, x, e.eventTime) { layout.keyAt(x, y) } }
+                    emojiKeyAt(x, y)?.let { keys.down(id, it, x, e.eventTime); tap() }
+                } else if (!coversApp || y >= KeyFit.LINE_BOTTOM) {
+                    // The typed text looks like a field, so a tap on it must not type or pick a word.
+                    layout.keyAt(x, y)?.let {
+                        // Asked first: the key can change the words in the strip.
+                        val taps = shouldTap(it)
+                        keys.down(id, it, x, e.eventTime, y) { layout.keyAt(x, y) }
+                        if (taps) tap()
+                    }
                 }
             }
             MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
@@ -278,7 +426,7 @@ class KeyboardView(
                     if (p != null && p.alternate >= 0) {
                         keys.move(id, x, y, layout)
                     } else {
-                        if (!emojiDragging && kotlin.math.abs(y - emojiDownY) > EMOJI_SCROLL_SLOP) {
+                        if (!emojiDragging && abs(y - emojiDownY) > EMOJI_SCROLL_SLOP) {
                             emojiDragging = true
                             keys.cancelPointer(id)
                         }
@@ -292,25 +440,39 @@ class KeyboardView(
                     }
                 } else {
                     keys.move(id, x, y, layout)
+                    if (keys.swiping) trail.follow(keys.path, look.accent)
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val id = e.getPointerId(e.actionIndex)
                 if (padFingers.remove(id)) {
-                    pad.up(id, e.eventTime)
+                    pad.up(id, e.eventTime, cancelled = e.flags and MotionEvent.FLAG_CANCELED != 0)
                 } else if (id == emojiScrollPointer) {
                     val wasDragging = emojiDragging
                     emojiScrollPointer = -1
                     emojiDragging = false
                     if (!wasDragging) keys.up(id, e.eventTime)
                 } else {
-                    keys.pressOf(id)?.takeIf { it.key.act is KeyAct.Text && it.alternate < 0 }?.let { linger(it.key) }
+                    keys.pressOf(id)?.takeIf { it.key.act is KeyAct.Text && it.alternate < 0 && !it.swipes }?.let { linger(it.key) }
                     keys.up(id, e.eventTime)
                 }
             }
             MotionEvent.ACTION_CANCEL -> release()
         }
         return true
+    }
+
+    private var keyTap: KeyTap? = null
+
+    private fun shouldTap(k: Key): Boolean = when (val act = k.act) {
+        is KeyAct.Mode, KeyAct.Close -> false
+        is KeyAct.Suggestion -> typist.suggestions.getOrNull(act.index) != null
+        else -> true
+    }
+
+    /** Only in Type: in a game a key is a hotkey, often held, and the motor would shake the aim. */
+    private fun tap() {
+        if (vibrate && mode == KeyboardMode.TYPE) (keyTap ?: KeyTap(context).also { keyTap = it }).play()
     }
 
     /** Lets go of everything without typing or clicking. */
@@ -324,265 +486,284 @@ class KeyboardView(
 
     private fun linger(key: Key) {
         lingering = key
-        lingerUntil = android.os.SystemClock.uptimeMillis() + LINGER_MS
-        postInvalidateDelayed(LINGER_MS + 1)
+        lingersUpper = typist.upper
+        removeCallbacks(stopLingering)
+        postDelayed(stopLingering, LINGER_MS)
+    }
+
+    /** What a finger covers of its key, and the letter or the row of signs over it. */
+    private inner class Finger(private val raises: Boolean = true) : View(context) {
+        private var key: Key? = null
+        private var alternate = -1
+        private var movesCursor = false
+        private var upper = false
+
+        fun show(next: Key?, pick: Int = -1, slides: Boolean = false, upper: Boolean = typist.upper) {
+            if (key == next && alternate == pick && movesCursor == slides && this.upper == upper) return
+            key = next
+            alternate = pick
+            movesCursor = slides
+            this.upper = upper
+            move()
+            invalidate()
+        }
+
+        fun place(high: Int) {
+            layout(0, 0, this@KeyboardView.width, high)
+            move()
+        }
+
+        private fun move() {
+            key?.let { translationY = (it.y - OVER) * unit }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val k = key ?: return
+            canvas.scale(unit, unit)
+            canvas.translate(0f, OVER - k.y)
+            val emoji = k.act is KeyAct.Emoji
+            canvas.save()
+            if (emoji) canvas.clipRect(emojiGrid[0], emojiGrid[1], emojiGrid[2], emojiGrid[3])
+            patch(canvas, k)
+            if (movesCursor) {
+                icon(canvas, KeyIcon.LEFT, k.centerX - 100f, k.centerY, 44f, look.onLit)
+                icon(canvas, KeyIcon.RIGHT, k.centerX + 100f, k.centerY, 44f, look.onLit)
+            }
+            if (emoji) glyph(canvas, k.label, k.centerX, k.centerY, emojiSize) else label(canvas, k, on = true)
+            drawButton(canvas, k, on = true)
+            canvas.restore()
+            if (raises && mode == KeyboardMode.TYPE && (emoji || k.act is KeyAct.Text)) {
+                if (alternate >= 0) alternates(canvas, k, alternate) else raise(canvas, k, emoji, upper)
+            }
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
-        val s = unit
         canvas.drawColor(look.background)
         canvas.save()
-        canvas.scale(s, s)
-        if (!low) drawBar(canvas)
-        for (p in layout.pads) box(canvas, p.x, p.y, p.w, p.h, look.surface, CARD_RADIUS, outlined = true)
-        val keys = touches()
-        for (k in layout.keys) drawKey(canvas, k, keys)
-        if (mode == KeyboardMode.TYPE && typist.page == TypePage.EMOJI) drawEmojiGrid(canvas, keys)
-        if (mode == KeyboardMode.TYPE) drawAboveThumbs(canvas, keys)
+        canvas.scale(unit, unit)
+        if (stale) surfaces.fit(look, layout)
+        stale = false
+        surfaces.draw(canvas)
+        val keys = layout.keys
+        for (i in keys.indices) {
+            val k = keys[i]
+            if (k.role != KeyRole.BAR) drawKey(canvas, k)
+        }
+        for (i in layout.bar.indices) drawSwitch(canvas, layout.bar[i])
+        if (mode == KeyboardMode.TYPE && typist.page == TypePage.EMOJI) drawEmojiGrid(canvas)
+        if (mode == KeyboardMode.TOUCHPAD) for (i in layout.pads.indices) layout.pads[i].let {
+            if (it.scroll) icon(canvas, KeyIcon.SCROLL, it.x + it.w / 2, it.y + it.h / 2, 50f, ColorUtils.setAlphaComponent(look.text, 0x73))
+        }
         canvas.restore()
     }
 
-    private fun drawEmojiGrid(canvas: Canvas, keys: KeyTouches) {
+    /** The middle of the letter or sign on [k], at rest and under a finger. */
+    private fun signY(k: Key): Float = if (buttonOf(k) != null) k.centerY - PadSigns.lift(k) else k.centerY
+
+    private fun buttonOf(k: Key): String? = if (marks.signs) padMark?.buttons?.get(k.act) else null
+
+    /** The controller's button for [k], under the key's own sign. */
+    private fun drawButton(canvas: Canvas, k: Key, on: Boolean) {
+        PadSigns.draw(canvas, buttonOf(k) ?: return, k, look, on)
+    }
+
+    private fun drawKey(canvas: Canvas, k: Key) {
+        val on = isOn(k.act)
+        if (on) patch(canvas, k)
+        label(canvas, k, on)
+        drawButton(canvas, k, on)
+        // The line under a key that stays on until it is tapped again.
+        if (k.act == KeyAct.Shift && typist.shift == ShiftState.CAPS || touches().isLocked(k.act)) {
+            val under = if (buttonOf(k) != null) PadSigns.end(k) + 4f else 30f
+            box(canvas, k.centerX - 18f, k.centerY + under, 36f, 5f, look.onLit, 2.5f)
+        }
+    }
+
+    /** Closing, switching and emoji: small and quiet, with what shows now in the accent. */
+    private fun drawSwitch(canvas: Canvas, k: Key) {
+        val on = when (val act = k.act) {
+            is KeyAct.Mode -> 1f - min(1f, abs(selection - slot(act.mode)))
+            is KeyAct.Page -> if (typist.page == TypePage.EMOJI) 1f else 0f
+            else -> 0f
+        }
+        icon(canvas, k.icon!!, k.centerX, k.centerY, 42f, ColorUtils.blendARGB(look.faint, look.signOnBackground, on))
+    }
+
+    private fun patch(canvas: Canvas, k: Key) {
+        val h = k.h - if (k.role == KeyRole.SLIM) 12f else 16f
+        val color = if (k.role == KeyRole.ENTER) ColorUtils.setAlphaComponent(look.onAccent, 0x38) else look.lit
+        box(canvas, k.x + 5f, k.centerY - h / 2, k.w - 10f, h, color, min(PATCH, h / 2))
+    }
+
+    private fun label(canvas: Canvas, k: Key, on: Boolean) {
+        val act = k.act
+        if (act is KeyAct.Suggestion) {
+            val word = typist.suggestions.getOrNull(act.index) ?: return
+            val first = act.index == 0
+            write(canvas, word, k, 38f, if (first) look.bold else look.regular, if (on) look.onLitBackground else if (first) look.onBackground else look.quiet)
+            return
+        }
+        if (act == KeyAct.Paste) return pasteOffer(canvas, k)
+        val ink = when {
+            k.role == KeyRole.ENTER -> look.onAccent
+            k.role == KeyRole.BAR -> if (on) look.onLitBackground else look.quiet
+            on -> look.onLit
+            k.role == KeyRole.KEY -> look.text
+            else -> look.sign
+        }
+        val word = if (act == KeyAct.Enter) enterWord else null
+        val typing = mode == KeyboardMode.TYPE
+        when {
+            word != null -> write(canvas, word, k, 36f, look.bold, ink)
+            k.icon == KeyIcon.SPACE -> icon(canvas, KeyIcon.SPACE, k.centerX, signY(k), 64f, ColorUtils.setAlphaComponent(ink, if (on) 0xFF else 0x73))
+            k.icon != null -> icon(canvas, k.icon, k.centerX, signY(k), if (k.role == KeyRole.FUNCTION && typing) 50f else 42f, ink)
+            k.role == KeyRole.KEY -> {
+                val size = if (!typing) 40f else if (k.label.length > 1) 36f else if (small) 46f else 52f
+                write(canvas, if (typing && k.isLetter && typist.upper) k.capital else k.label, k, size, look.regular, ink)
+            }
+            k.role == KeyRole.BAR && k.label.length == 1 -> write(canvas, k.label, k, 38f, look.regular, ink)
+            else -> write(canvas, k.label, k, if (k.role == KeyRole.FUNCTION && typing) 38f else 32f, look.bold, ink)
+        }
+    }
+
+    private fun drawWords(canvas: Canvas) {
+        canvas.scale(unit, unit)
+        for (i in layout.keys.indices) layout.keys[i].let { if (it.role == KeyRole.BAR) drawKey(canvas, it) }
+        val room = fit.rowsTop - KeyboardLayouts.STRIP_ABOVE
+        if (mode == KeyboardMode.TYPE && !small && room > 90f && (coversApp || typist.line.isNotEmpty())) typedLine(canvas, room / 2)
+    }
+
+    /** The line in front of the cursor, so the eyes can stay with the keys. */
+    private fun typedLine(canvas: Canvas, y: Float) {
+        text.typeface = look.regular
+        text.textSize = LINE_SIZE
+        text.color = look.onBackground
+        val left = 60f
+        val line = typist.line
+        val end = line.takeLast(text.breakText(line, false, KeyboardLayouts.WIDTH - 2 * left - 6f, null))
+        val w = text.measureText(end)
+        canvas.drawText(end, left + w / 2, y + LINE_SIZE * MIDDLE, text)
+        box(canvas, left + w + 5f, y - 28f, 4f, 56f, look.accent, 2f)
+    }
+
+    /** The copied text, a tap away. */
+    private fun pasteOffer(canvas: Canvas, k: Key) {
+        val clip = typist.paste ?: return
+        box(canvas, k.x, k.y + 6f, k.w, k.h - 12f, look.tint, k.h / 2 - 6f)
+        text.typeface = look.regular
+        text.textSize = 34f
+        text.color = look.onBackground
+        val shown = fitText(clip.preview(), k.w - 118f)
+        val w = text.measureText(shown)
+        val left = k.centerX - (54f + w) / 2
+        canvas.drawText(shown, left + 54f + w / 2, k.centerY + 34f * MIDDLE, text)
+        icon(canvas, KeyIcon.PASTE, left + 20f, k.centerY, 40f, look.onBackground)
+    }
+
+    private fun drawEmojiGrid(canvas: Canvas) {
         val gx = emojiGrid[0]
         val gy = emojiGrid[1]
         val gw = emojiGrid[2] - gx
         val gh = emojiGrid[3] - gy
-        box(canvas, gx, gy, gw, gh, look.surface, CARD_RADIUS, outlined = true)
         if (emojiItems.isEmpty()) {
-            icon(canvas, KeyIcon.EMOJI_RECENT, gx + gw / 2, gy + gh / 2, 72f, look.hint)
+            icon(canvas, KeyIcon.EMOJI_RECENT, gx + gw / 2, gy + gh / 2, 72f, look.sign)
             return
         }
         val cw = emojiCellWidth
         val ch = emojiCellHeight
         val firstRow = max(0, (emojiScroll / ch).toInt())
         val lastRow = min((emojiItems.size - 1) / EMOJI_COLS, ((emojiScroll + gh) / ch).toInt())
-        val pressed = keys.pressed.mapNotNull { (it.key.act as? KeyAct.Emoji)?.glyph }.toSet()
         canvas.save()
-        canvas.clipRect(gx + 4f, gy + 4f, gx + gw - 4f, gy + gh - 4f)
-        text.typeface = Typeface.DEFAULT
-        text.textSize = if (low) 44f else 62f
-        text.color = look.onSurface
-        for (r in firstRow..lastRow) {
-            val cy = gy + r * ch - emojiScroll
-            for (c in 0 until EMOJI_COLS) {
-                val entry = emojiItems.getOrNull(r * EMOJI_COLS + c) ?: break
-                val cx = gx + c * cw
-                if (entry.glyph in pressed) box(canvas, cx + 8f, cy + 6f, cw - 16f, ch - 12f, look.accent, KEY_RADIUS)
-                canvas.drawText(entry.glyph, cx + cw / 2, cy + ch / 2 + text.textSize * 0.36f, text)
-            }
+        canvas.clipRect(gx, gy + 4f, gx + gw, gy + gh)
+        for (r in firstRow..lastRow) for (c in 0 until EMOJI_COLS) {
+            val entry = emojiItems.getOrNull(r * EMOJI_COLS + c) ?: break
+            glyph(canvas, entry.glyph, gx + (c + 0.5f) * cw, gy + (r + 0.5f) * ch - emojiScroll, emojiSize)
         }
         val maxS = emojiMaxScroll
         if (maxS > 0f) {
-            val trackH = gh - 32f
-            val totalH = ((emojiItems.size + EMOJI_COLS - 1) / EMOJI_COLS) * ch
-            val thumbH = max(48f, trackH * gh / totalH)
-            val thumbY = gy + 16f + (trackH - thumbH) * (emojiScroll / maxS)
-            box(canvas, gx + gw - 14f, thumbY, 6f, thumbH, look.hint, 3f)
+            val trackH = gh - 64f
+            val thumbH = max(48f, trackH * gh / (maxS + gh))
+            box(canvas, gx + gw - 12f, gy + 48f + (trackH - thumbH) * (emojiScroll / maxS), 5f, thumbH, ColorUtils.setAlphaComponent(look.sign, 0x80), 2.5f)
         }
         canvas.restore()
     }
 
-    private fun drawBar(canvas: Canvas) {
-        val first = layout.bar.first()
-        val close = layout.bar.last()
-        val pressed = touches().pressed
-        val r = first.h / 2
-        box(canvas, first.x, first.y, first.w * 3, first.h, look.surface, r, outlined = true)
-        box(canvas, first.x + selection * first.w + 6, first.y + 6, first.w - 12, first.h - 12, look.accent, r - 6)
-        for (k in layout.bar) {
-            if (k === close) {
-                box(canvas, k.x, k.y, k.w, k.h, if (pressed.any { it.key == k }) look.accent else look.surface, r, outlined = pressed.none { it.key == k })
-                icon(canvas, KeyIcon.CLOSE, k.centerX, k.y + r, 52f, if (pressed.any { it.key == k }) look.onAccent else look.onSurface)
-                continue
-            }
-            val m = (k.act as KeyAct.Mode).mode
-            val on = 1f - min(1f, kotlin.math.abs(selection - m.ordinal))
-            val color = blend(look.onSurface, look.onAccent, on)
-            val label = look.label(str(title(m)))
-            text.typeface = look.bold
-            text.textSize = 32f
-            val w = text.measureText(label)
-            val left = k.centerX - (w + 56f) / 2
-            icon(canvas, k.icon!!, left + 22f, k.y + r, 46f, color)
-            text.color = color
-            canvas.drawText(label, left + 56f + w / 2, k.y + r + 11f, text)
-        }
+    private val emojiSize get() = if (small) 44f else 60f
+
+    private fun glyph(canvas: Canvas, what: String, x: Float, y: Float, size: Float) {
+        text.typeface = Typeface.DEFAULT
+        text.textSize = size
+        text.color = look.text
+        canvas.drawText(what, x, y + size * 0.36f, text)
     }
 
-    private fun drawKey(canvas: Canvas, k: Key, keys: KeyTouches) {
-        val down = keys.pressed.any { it.key == k } || keys.isHeld(k.act)
-        if (k.act is KeyAct.Suggestion) {
-            val word = typist.suggestions.getOrNull(k.act.index) ?: return
-            if (down) box(canvas, k.x, k.y, k.w, k.h, look.surface)
-            label(canvas, word, k, 36f, if (down) look.onSurface else look.onBackground, look.regular)
-            return
-        }
-        if (k.act == KeyAct.Paste) {
-            val clip = typist.paste ?: return
-            val r = k.h / 2
-            box(canvas, k.x, k.y, k.w, k.h, if (down) look.accent else look.surface, r, outlined = !down)
-            val ink = if (down) look.onAccent else look.onSurface
-            val iconSize = min(40f, k.h * 0.56f)
-            text.typeface = look.regular
-            text.textSize = min(34f, k.h * 0.52f)
-            val gap = 14f
-            val pad = 32f
-            val shown = fitText(clip.preview(), max(0f, k.w - pad * 2 - iconSize - gap))
-            val w = text.measureText(shown)
-            val left = k.centerX - (iconSize + gap + w) / 2
-            icon(canvas, KeyIcon.PASTE, left + iconSize / 2, k.y + k.h / 2, iconSize, ink)
-            text.color = ink
-            canvas.drawText(shown, left + iconSize + gap + w / 2, k.y + k.h / 2 + text.textSize * 0.35f, text)
-            return
-        }
-        if (k.act == KeyAct.DismissPaste) {
-            val r = k.h / 2
-            box(canvas, k.x, k.y, k.w, k.h, if (down) look.accent else look.surface, r, outlined = !down)
-            val ink = if (down) look.onAccent else look.onSurface
-            icon(canvas, KeyIcon.DISMISS, k.centerX, k.y + k.h / 2, min(36f, k.h * 0.5f), ink)
-            return
-        }
-        val active = when (k.act) {
-            KeyAct.Shift -> typist.upper
-            KeyAct.StickyCtrl -> typist.ctrl
-            is KeyAct.EmojiGroupTab -> k.act.group == emojiGroup
-            else -> false
-        }
-        val lit = down || active || k.role == KeyRole.ENTER
-        val color = when {
-            lit -> look.accent
-            k.role == KeyRole.FUNCTION -> look.function
-            else -> look.key
-        }
-        box(canvas, k.x, k.y, k.w, k.h, color, outlined = !lit)
-        val ink = if (lit) look.onAccent else if (k.role == KeyRole.FUNCTION) look.onFunction else look.text
-        if (k.act == KeyAct.Space && mode == KeyboardMode.TYPE && keys.pressed.any { it.key == k && it.movesCursor }) {
-            icon(canvas, KeyIcon.LEFT, k.centerX - 70f, k.y + k.h / 2, 48f, ink)
-            icon(canvas, KeyIcon.RIGHT, k.centerX + 70f, k.y + k.h / 2, 48f, ink)
-            return
-        }
-        val action = if (k.act == KeyAct.Enter) enterLabel(typist.field.enter) else null
-        when {
-            action != null -> label(canvas, look.label(str(action)), k, 34f, ink, look.bold)
-            k.icon != null -> icon(canvas, k.icon, k.centerX, k.y + k.h / 2, min(54f, k.h * 0.62f), ink)
-            k.label.isNotEmpty() -> {
-                val big = k.role == KeyRole.KEY
-                val shownText = when {
-                    k.act == KeyAct.SwitchLayout -> typist.typingLayout.switchLabel
-                    k.isLetter && mode == KeyboardMode.TYPE && typist.upper -> k.label.uppercase()
-                    else -> k.label
-                }
-                val size = if (!big) 32f else if (k.isLetter && mode == KeyboardMode.TYPE) 58f else if (mode == KeyboardMode.GAME) 40f else 48f
-                label(canvas, shownText, k, size, ink, if (big) look.regular else look.bold)
-            }
-        }
-        // The line under a key that stays on until it is tapped again.
-        if (k.act == KeyAct.Shift && typist.shift == ShiftState.CAPS) box(canvas, k.centerX - 20f, k.bottom - 40f, 40f, 6f, ink, 3f)
-        if (keys.isLocked(k.act)) box(canvas, k.centerX - 20f, k.bottom - 17f, 40f, 6f, ink, 3f)
-        val digit = layout.hint(k)
-        if (digit != null) {
-            text.typeface = look.bold
-            text.textSize = 26f
-            text.color = if (lit) ink else look.hint
-            canvas.drawText(digit, k.right - 22f, k.y + 34f, text)
-        }
+    /** The letter over the finger that covers it, and small beside it the sign a hold gives. */
+    private fun raise(canvas: Canvas, k: Key, emoji: Boolean, upper: Boolean) {
+        val x = k.centerX.coerceIn(62f, KeyboardLayouts.WIDTH - 62f)
+        val y = max(k.y - 48f, 56f)
+        canvas.drawBitmap(surfaces.raised, x - KeySurfaces.RAISED_W / 2f, y - KeySurfaces.RAISED_H / 2f, null)
+        if (emoji) return glyph(canvas, k.label, x, y, 66f)
+        val hint = layout.hint(k)
+        write(canvas, if (upper) k.capital else k.label, if (hint != null) x - 6f else x, y, 92f, 72f, look.regular, look.onPopup)
+        if (hint != null) write(canvas, hint, x + 38f, y - 32f, 30f, 24f, look.bold, look.hint)
     }
 
-    private fun drawAboveThumbs(canvas: Canvas, keys: KeyTouches) {
-        var any = false
-        for (p in keys.pressed) {
-            val what = when (val act = p.key.act) {
-                is KeyAct.Text -> act.text
-                is KeyAct.Emoji -> act.glyph
-                else -> continue
-            }
-            if (p.alternate >= 0) drawAlternates(canvas, p) else drawPreview(canvas, p.key, what, isEmoji = p.key.act is KeyAct.Emoji)
-            any = true
-        }
-        val last = lingering ?: return
-        if (any || android.os.SystemClock.uptimeMillis() >= lingerUntil) lingering = null
-        else drawPreview(canvas, last, (last.act as KeyAct.Text).text)
-    }
-
-    private fun drawPreview(canvas: Canvas, k: Key, what: String, isEmoji: Boolean = false) {
-        val w = max(k.w + 34f, 146f)
-        val x = (k.centerX - w / 2).coerceIn(4f, KeyboardLayouts.WIDTH - 4f - w)
-        val y = max(k.y - previewHeight - 10f, 4f)
-        box(canvas, x, y, w, previewHeight, look.accent, POPUP_RADIUS)
-        text.typeface = if (isEmoji) Typeface.DEFAULT else look.bold
-        text.textSize = if (isEmoji) (if (low) 64f else 82f) else if (what.length > 1) 48f else if (low) 72f else 92f
-        text.color = look.onAccent
-        val shownText = if (!isEmoji && typist.upper) what.uppercase() else what
-        canvas.drawText(shownText, x + w / 2, y + previewHeight / 2 + text.textSize * 0.35f, text)
-    }
-
-    private fun drawAlternates(canvas: Canvas, p: KeyTouches.Press) {
-        val k = p.key
-        val isEmoji = k.act is KeyAct.Emoji
+    private fun alternates(canvas: Canvas, k: Key, picked: Int) {
+        val emoji = k.act is KeyAct.Emoji
         val cell = KeyTouches.ALTERNATE_WIDTH
         val left = KeyTouches.alternatesLeft(k)
-        val y = max(k.y - previewHeight - 10f, 4f)
-        box(canvas, left - 8f, y, k.alternates.size * cell + 16f, previewHeight, look.popup, POPUP_RADIUS, outlined = true)
-        k.alternates.forEachIndexed { i, a ->
-            val on = i == p.alternate
-            if (on) box(canvas, left + i * cell + 2f, y + 10f, cell - 4f, previewHeight - 20f, look.accent, 26f)
-            text.typeface = if (isEmoji) Typeface.DEFAULT else look.bold
-            text.textSize = if (isEmoji) 62f else if (a.length > 1) 36f else 64f
-            text.color = if (on) look.onAccent else look.onPopup
-            canvas.drawText(if (!isEmoji && typist.upper) a.uppercase() else a, left + (i + 0.5f) * cell, y + previewHeight / 2 + text.textSize * 0.35f, text)
+        val h = if (small) 104f else 124f
+        val y = max(k.y - h - 10f, 4f)
+        val w = k.alternates.size * cell + 16f
+        surfaces.drawRaised(canvas, left - 8f, y, w, h)
+        for (i in k.alternates.indices) {
+            val a = k.alternates[i]
+            val on = i == picked
+            if (on) box(canvas, left + i * cell + 2f, y + 10f, cell - 4f, h - 20f, look.accent, 28f)
+            val x = left + (i + 0.5f) * cell
+            if (emoji) glyph(canvas, a, x, y + h / 2, 62f)
+            else write(canvas, if (typist.upper) a.uppercase() else a, x, y + h / 2, cell - 16f, 56f, look.regular, if (on) look.onAccent else look.onPopup)
         }
     }
 
-    private fun box(canvas: Canvas, x: Float, y: Float, w: Float, h: Float, color: Int, r: Float = KEY_RADIUS, outlined: Boolean = false) {
+    private fun box(canvas: Canvas, x: Float, y: Float, w: Float, h: Float, color: Int, r: Float) {
         fill.color = color
-        rect.set(x, y, x + w, y + h)
-        canvas.drawRoundRect(rect, r, r, fill)
-        val border = look.border?.takeIf { outlined } ?: return
-        outline.color = border
-        rect.inset(BORDER / 2, BORDER / 2)
-        canvas.drawRoundRect(rect, r - BORDER / 2, r - BORDER / 2, outline)
+        canvas.drawRoundRect(x, y, x + w, y + h, r, r, fill)
     }
 
     private fun fitText(s: String, maxWidth: Float): String {
         if (text.measureText(s) <= maxWidth) return s
-        val ellipsis = "…"
-        val budget = maxWidth - text.measureText(ellipsis)
-        if (budget <= 0f) return ellipsis
-        var lo = 0
-        var hi = s.length
-        while (lo < hi) {
-            val mid = (lo + hi + 1) / 2
-            if (text.measureText(s, 0, mid) <= budget) lo = mid else hi = mid - 1
-        }
-        return s.substring(0, lo).trimEnd() + ellipsis
+        val fits = text.breakText(s, true, maxWidth - text.measureText("…"), null)
+        return s.substring(0, fits).trimEnd() + "…"
     }
 
-    private fun label(canvas: Canvas, what: String, k: Key, size: Float, color: Int, face: Typeface) {
+    private fun write(canvas: Canvas, what: String, k: Key, size: Float, face: Typeface, color: Int) =
+        write(canvas, what, k.centerX, signY(k), k.w - 16f, size, face, color)
+
+    /** [what] around ([x], [y]), smaller only where [room] is too narrow for it. */
+    private fun write(canvas: Canvas, what: String, x: Float, y: Float, room: Float, size: Float, face: Typeface, color: Int) {
         text.typeface = face
         text.textSize = size
-        val room = k.w - 16f
-        val w = text.measureText(what)
+        val w = if (what.length > 1) text.measureText(what) else 0f
         if (w > room) text.textSize = size * room / w
         text.color = color
-        canvas.drawText(what, k.centerX, k.y + k.h / 2 + text.textSize * 0.35f, text)
+        canvas.drawText(what, x, y + text.textSize * MIDDLE, text)
     }
 
     private fun icon(canvas: Canvas, icon: KeyIcon, cx: Float, cy: Float, size: Float, color: Int) {
-        val scale = size / 24f
         canvas.save()
         canvas.translate(cx - size / 2, cy - size / 2)
-        canvas.scale(scale, scale)
+        canvas.scale(size / 24f, size / 24f)
         stroke.color = color
+        stroke.strokeWidth = 1.9f
         val art = ICONS.getValue(icon)
         canvas.drawPath(art.line, stroke)
         art.solid?.let { fill.color = color; canvas.drawPath(it, fill) }
         canvas.restore()
     }
 
-    private fun blend(a: Int, b: Int, t: Float) =
-        lerp(ComposeColor(a), ComposeColor(b), t).toArgb()
-
-    private class Art(line: String, solid: String? = null) {
+    internal class Art(line: String, solid: String? = null) {
         val line: Path = parse(line)
         val solid: Path? = solid?.let(::parse)
         private fun parse(d: String) = PathParser().parsePathString(d).toPath().asAndroidPath()
@@ -594,11 +775,19 @@ class KeyboardView(
         private const val EMOJI_COLS = 8
         private const val EMOJI_VISIBLE_ROWS = 4
         private const val EMOJI_SCROLL_SLOP = 18f
-        // The panel's corners: its cards, its small parts and its larger ones.
-        private const val CARD_RADIUS = 20 * ThorMetrics.THOR_DP_TO_PX
-        private const val KEY_RADIUS = 10 * ThorMetrics.THOR_DP_TO_PX
-        private const val POPUP_RADIUS = 15 * ThorMetrics.THOR_DP_TO_PX
-        private const val BORDER = 1.5f
+
+        /** How far over its key a letter over a finger, or a row of signs, reaches. */
+        private const val OVER = 172f
+        private const val PATCH = KeySurfaces.PATCH
+        private const val LINE_SIZE = 46f
+
+        /** From the middle of a letter to its baseline, as a part of its size. */
+        private const val MIDDLE = 0.33f
+
+        /** What Game keeps down for the next key or click. */
+        private val LATCHED = listOf(
+            KeyAct.Modifier(Scan.SHIFT), KeyAct.Modifier(Scan.CTRL), KeyAct.Modifier(Scan.ALT), KeyAct.Modifier(Scan.FN), KeyAct.Mouse(0), KeyAct.Mouse(1),
+        )
 
         @StringRes internal fun title(mode: KeyboardMode): Int = when (mode) {
             KeyboardMode.TYPE -> R.string.keyboard_type
@@ -619,7 +808,7 @@ class KeyboardView(
         private const val MOUSE = "M6 10a6 6 0 0 1 12 0v4a6 6 0 0 1-12 0ZM12 4v6M6 10h12"
 
         /** Drawn in a 24-unit box. */
-        private val ICONS: Map<KeyIcon, Art> by lazy {
+        internal val ICONS: Map<KeyIcon, Art> by lazy {
             mapOf(
                 KeyIcon.KEYBOARD to Art(
                     "M5 6h14a2.5 2.5 0 0 1 2.5 2.5v7.5a2.5 2.5 0 0 1-2.5 2.5H5a2.5 2.5 0 0 1-2.5-2.5V8.5A2.5 2.5 0 0 1 5 6Z" +
@@ -637,11 +826,7 @@ class KeyboardView(
                 KeyIcon.SHIFT to Art("M12 4L4.5 12H8.5v7h7v-7h4Z"),
                 KeyIcon.BACKSPACE to Art("M9 5.5h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9L3 12ZM12 9.5l4.5 5M16.5 9.5L12 14.5"),
                 KeyIcon.ENTER to Art("M19.5 6v4.5a3 3 0 0 1-3 3h-12M8.5 9.5l-4 4 4 4"),
-                KeyIcon.BACK to Art("M14.5 5.5L8 12l6.5 6.5"),
-                KeyIcon.HOME to Art("M18.5 12a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0Z"),
-                KeyIcon.RECENTS to Art(
-                    "M8.5 6h7a2.5 2.5 0 0 1 2.5 2.5v7a2.5 2.5 0 0 1-2.5 2.5h-7a2.5 2.5 0 0 1-2.5-2.5v-7a2.5 2.5 0 0 1 2.5-2.5Z",
-                ),
+                KeyIcon.SCROLL to Art("M8 8.5l4-4 4 4M8 15.5l4 4 4-4"),
                 KeyIcon.LEFT to Art("M19 12H5m5-5l-5 5 5 5"),
                 KeyIcon.RIGHT to Art("M5 12h14m-5-5l5 5-5 5"),
                 KeyIcon.UP to Art("M12 19V5m-5 5l5-5 5 5"),
@@ -653,6 +838,9 @@ class KeyboardView(
                         "M7.5 6H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-1.5",
                 ),
                 KeyIcon.DISMISS to Art("M7 7l10 10M17 7L7 17"),
+                KeyIcon.COPY to Art("M10.5 8.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM5.5 15.5a1 1 0 0 1-1-1v-8a2 2 0 0 1 2-2h8a1 1 0 0 1 1 1"),
+                KeyIcon.SELECT to Art("M4.5 5h3M6 5v14M4.5 19h3M16.5 5h3M18 5v14M16.5 19h3M9.8 12h4.4"),
+                KeyIcon.SPACE to Art("M3.5 10v4h17v-4"),
                 KeyIcon.EMOJI to Art("M12 20a8 8 0 1 1 0-16a8 8 0 0 1 0 16ZM9 10h.01M15 10h.01M8.8 14.2a4 4 0 0 0 6.4 0"),
                 KeyIcon.EMOJI_RECENT to Art("M12 20a8 8 0 1 1 0-16a8 8 0 0 1 0 16ZM12 7.5V12l3 2"),
                 KeyIcon.EMOJI_SMILEYS to Art("M12 20a8 8 0 1 1 0-16a8 8 0 0 1 0 16ZM9 10h.01M15 10h.01M8.8 14.2a4 4 0 0 0 6.4 0"),

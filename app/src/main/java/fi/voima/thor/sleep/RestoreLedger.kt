@@ -17,6 +17,7 @@ enum class Item(val key: String, @param:StringRes private val labelRes: Int?, pr
     BATTERY_SAVER_CONSTANTS("battery_saver_constants", R.string.dark_theme_with_battery_saver),
     DEEP_DOZE("deep_doze", R.string.keep_apps_from_waking_it),
     DOZE_CONSTANTS("doze_constants", R.string.keep_apps_from_waking_it),
+    IDLE_COMPILE("idle_compile", R.string.keep_apps_from_waking_it),
     CHARGING_SEPARATION("charging_separation", R.string.direct_power_supply),
     GAME("game", R.string.pause_the_game),
     PAUSED_APPS("paused_apps", R.string.paused_apps),

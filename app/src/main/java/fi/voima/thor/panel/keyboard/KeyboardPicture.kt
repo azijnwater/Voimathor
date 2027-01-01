@@ -7,10 +7,13 @@ import android.view.View
 import kotlin.math.roundToInt
 
 /** The bottom screen's keyboard as a picture [width] pixels wide. No window, input method or virtual device starts for it. */
-fun keyboardPicture(context: Context, look: KeyboardLook, width: Int, typeLayout: TypeLayout = TypeLayout.AUTO): Bitmap {
+fun keyboardPicture(
+    context: Context, look: KeyboardLook, width: Int, typeLayout: TypeLayout = TypeLayout.AUTO, place: KeyPlace = KeyPlace.MIDDLE,
+): Bitmap {
     val still = Still()
-    val typist = Typist(still, initialLayout = typeLayout.resolve(context))
+    val typist = Typist(still, TypingLayouts.of(typeLayout, before = TypeLayout.AUTO, lastRussian = null, TypeLayout.systemLocales(context)))
     val view = KeyboardView(context, look, typist, { KeyTouches(typist, still, still) }, TouchpadGestures(still))
+    view.place = place
     view.show(KeyboardMode.TYPE, animate = false)
     view.measure(exactly(SCREEN_W), exactly(SCREEN_H))
     view.layout(0, 0, SCREEN_W, SCREEN_H)

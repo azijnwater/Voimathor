@@ -86,6 +86,7 @@ import fi.voima.thor.ui.screens.PowerScreen
 import fi.voima.thor.ui.screens.SystemScreen
 import fi.voima.thor.ui.screens.UpdatePrompt
 import fi.voima.thor.ui.lights.LightsPage
+import fi.voima.thor.ui.search.SearchDialog
 import fi.voima.thor.ui.sleep.SleepPage
 import fi.voima.thor.ui.setup.SetupWizard
 import fi.voima.thor.ui.theme.Voima
@@ -301,6 +302,7 @@ fun AppShell(
     val pageBody = rememberFocusArea()
     var railHasFocus by remember { mutableStateOf(false) }
     var contentHasFocus by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
     var shoulderSwitch by remember { mutableStateOf(0) }
     var shoulderWasInContent by remember { mutableStateOf(false) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -312,12 +314,26 @@ fun AppShell(
         if (shoulderWasInContent) content.focus()
         else runCatching { railFocus.getValue(dest).requestFocus() }
     }
+    // A page opened from outside shows at once, not under the search.
+    androidx.compose.runtime.LaunchedEffect(
+        openAssistantSettings, openAppearance, openPower, openPowerTune, openFan, openOverlay, openLights, openSleep, openSwapScreens, openProblemReport,
+    ) { searching = false }
+    if (searching) SearchDialog(close = { searching = false }) {
+        searching = false
+        nav.seek(it.route, it.sought)
+    }
     WithFocusNavigation(Modifier.fillMaxSize()) {
     Column(
         Modifier.fillMaxSize().background(Voima.Surface).onPreviewKeyEvent { e ->
             fi.voima.thor.core.DuoDiagnostics.recordConsoleButton(e.nativeKeyEvent)
             // The tile editor uses the shoulders to turn pages.
-            if (editingTiles || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            if (editingTiles) return@onPreviewKeyEvent false
+            if (e.key == Key.ButtonY) {
+                // The release too: Android would turn a press nobody took into a space.
+                if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) searching = true
+                return@onPreviewKeyEvent true
+            }
+            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             val shown = Dest.shown
             val i = shown.indexOf(dest)
             when (e.key) {
@@ -350,12 +366,12 @@ fun AppShell(
             handle = headerArea,
             edges = AreaEdges(down = FocusAreaTarget.Area(railArea)),
         ) {
-            AppBar(dest, move, compact) { nav.gate.leave { (ctx as? android.app.Activity)?.finishAndRemoveTask() } }
+            AppBar(dest, move, compact, search = { searching = true }) { nav.gate.leave { (ctx as? android.app.Activity)?.finishAndRemoveTask() } }
         }
         val pill = remember { GlidingPill() }
         val activeRail = railFocus.getValue(dest)
         Row(Modifier.fillMaxSize().then(if (editingTiles) Modifier else Modifier.inTheAir(dest, move))) {
-            // Category rail: Up at top reaches Close on a new push, Right enters the page content, Left/Down stay put.
+            // Category rail: Up at top reaches the search on a new push, Right enters the page content, Left/Down stay put.
             if (!editingTiles) FocusArea(
                 handle = railArea,
                 edges = AreaEdges(up = FocusAreaTarget.Area(headerArea), right = FocusAreaTarget.Area(content)),

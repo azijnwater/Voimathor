@@ -88,6 +88,7 @@ class BugReportTest {
                 font = "Fredoka",
                 theme = "Dark OLED (3)",
                 dimWhenIdle = true,
+                bottomOffWhenIdle = false,
                 pixelShift = false,
                 opensOn = "Last page",
                 reopenLastTilePage = false,
@@ -102,10 +103,12 @@ class BugReportTest {
             Press twice: SCREENSHOT
             Hold: nothing
             Keyboard for every text field: on
+            Keyboard shows: type,game,touchpad
             Panel style: Voima Style
             Font: Fredoka
             Theme: Dark OLED (3)
             Dim when idle: on
+            Bottom screen off when idle: off
             Pixel shift: off
             Opens on: Last page
             Reopen on the last tile page: off

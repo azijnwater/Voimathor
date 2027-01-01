@@ -75,6 +75,10 @@ data class GameSettings(
 data class PowerSettings(
     val manage: Boolean = true,
     val mode: PowerMode = PowerMode.AUTO,
+    /** The modes the player wants to see, in the app and on the panel. */
+    val modesShown: Set<PowerMode> = PowerMode.PLAIN,
+    /** Max holds the GPU at its top clock instead of [fi.voima.thor.power.device.ModeCaps.MAX_GPU_KHZ]. */
+    val maxGpuTop: Boolean = false,
     val frameShare: FrameShare = FrameShare.MATCH,
     val priority: Priority = Priority.EFFICIENT,
     val park: Boolean = true,
@@ -119,6 +123,13 @@ data class PowerSettings(
         get() = fanSliderUsed || fanSliderOn || fanMode == FanMode.CUSTOM ||
             games.values.any { it.fan == FanMode.CUSTOM || it.fanSpeed != null }
 
+    /** Max runs somewhere: for everything, or for a game. */
+    val usesMax: Boolean get() = mode == PowerMode.MAX || games.values.any { it.mode == GameMode.Of(PowerMode.MAX) }
+
+    /** The modes a menu offers, in the order of [PowerMode]: the ones shown, [current] always, and Custom when [custom] says so. */
+    fun offeredModes(current: PowerMode?, custom: Boolean): List<PowerMode> =
+        PowerMode.entries.filter { it == current || it in modesShown || (it == PowerMode.CUSTOM && custom) }
+
     /** True when the player has custom limits, a saved profile, or Custom active, so Custom shows in power menus. */
     val hasCustomPower: Boolean
         get() = mode == PowerMode.CUSTOM || customLimits.cpuKhz.isNotEmpty() || customLimits.gpuKhz != null ||
@@ -129,6 +140,7 @@ data class PowerSettings(
         return copy(
             selectedSetup = selectedSetup?.takeIf { it in ids },
             wattLimit = cleanWattLimit(wattLimit),
+            modesShown = modesShown.filter { it in PowerMode.PICKABLE }.toSet().ifEmpty { PowerMode.PLAIN },
             fanCurve = cleanCurve(fanCurve),
             fanShift = (stepped(fanShift.toDouble(), 5)).coerceIn(-30, 30),
             holdTempC = holdTempC.coerceIn(60, 88),
@@ -142,13 +154,13 @@ data class PowerSettings(
     }
 
     companion object {
-        /** Default Custom starter curve (calibrated Balanced profile for AYN Thor, snapped to 5 % steps). */
+        /** Where Custom starts: Balanced in steps of 5 %. A player's curve ends at 95 °C, so the steep end sits there; cutting the preset would lose it. */
         val DEFAULT_CURVE = listOf(
             FanPoint(52, 20),
             FanPoint(68, 30),
             FanPoint(80, 35),
-            FanPoint(88, 45),
-            FanPoint(94, 50),
+            FanPoint(88, 40),
+            FanPoint(94, 45),
             FanPoint(95, 70),
         )
         val DEFAULT_ELEMENTS = setOf(

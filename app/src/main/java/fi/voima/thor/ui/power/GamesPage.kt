@@ -255,7 +255,7 @@ internal fun GameEditor(core: PowerCore, st: PowerState, app: InstalledApp, exis
 
     val modes: List<GameMode?> = buildList {
         add(null)
-        PowerMode.entries.forEach { add(GameMode.Of(it)) }
+        s.offeredModes((mode as? GameMode.Of)?.mode, custom = true).forEach { add(GameMode.Of(it)) }
         s.setups.forEach { add(GameMode.Setup(it.id)) }
         add(GameMode.Stock)
     }

@@ -9,6 +9,7 @@ import java.io.File
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -48,29 +49,31 @@ object BinderTransport : RootTransport {
     }
 }
 
-/** Execute through the user's root manager on ThorOS, which lacks AYN's PServerBinder. */
-object SuTransport : RootTransport {
+/** Through the player's root manager, on LineageOS, which has no `PServerBinder`. Every call starts its own [su]. */
+class SuTransport(private val su: String = "su", private val open: (ProcessBuilder) -> Process = ProcessBuilder::start) : RootTransport {
     override fun call(command: String): ByteArray {
         val process = try {
-            ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            // Errors stay out of the reply, as with the firmware's root service.
+            open(ProcessBuilder(su, "-c", command).redirectError(File("/dev/null")))
         } catch (e: Exception) {
             throw RootException("Could not start su: ${e.message}")
         }
-        val output = java.util.concurrent.FutureTask<ByteArray> { process.inputStream.use { it.readBytes() } }
+        val output = FutureTask { process.inputStream.use { it.readBytes() } }
         Thread(output, "voima-su-output").apply { isDaemon = true; start() }
         try {
-            if (!process.waitFor(6, TimeUnit.SECONDS)) {
-                throw RootException("su timed out or root permission was not granted")
-            }
+            if (!process.waitFor(6, TimeUnit.SECONDS)) throw RootException("su timed out or root permission was not granted")
             val bytes = output.get(1, TimeUnit.SECONDS)
-            if (process.exitValue() != 0) {
-                throw RootException("su exited ${process.exitValue()}: ${bytes.toString(Charsets.UTF_8).take(300)}")
-            }
+            if (process.exitValue() != 0) throw RootException("su exited ${process.exitValue()}")
+            if (command == ProbedTransport.PROBE && RootClient.decode(bytes)?.trim() == "0") onRoot?.invoke()
             return bytes
         } finally {
             if (process.isAlive) process.destroyForcibly()
-            if (!output.isDone) output.cancel(true)
         }
+    }
+
+    companion object {
+        /** Root was asked for and is there: the first time anything needs it, and when a page checks the accesses. */
+        @Volatile var onRoot: (() -> Unit)? = null
     }
 }
 
@@ -91,7 +94,7 @@ class ProbedTransport(private val inner: RootTransport) : RootTransport {
         return inner.call(command)
     }
 
-    private companion object {
+    internal companion object {
         const val PROBE = "id -u"
     }
 }
@@ -176,9 +179,11 @@ class RootClient(
         const val TIMEOUT_MS = 8_000L
         const val CHUNK = 200
 
-        val shared: RootClient by lazy {
-            val transport = if (Thor.isLineageThor) SuTransport else BinderTransport
-            RootClient(if (Thor.profile.proveRoot) ProbedTransport(transport) else transport)
+        val shared: RootClient by lazy { RootClient(transportHere()) }
+
+        internal fun transportHere(): RootTransport {
+            val transport = if (Thor.isLineageThor) SuTransport() else BinderTransport
+            return if (Thor.profile.proveRoot) ProbedTransport(transport) else transport
         }
 
         internal fun decode(bytes: ByteArray?): String? {

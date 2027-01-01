@@ -93,6 +93,27 @@ data class StickPair(val left: Rgb, val right: Rgb) {
     }
 }
 
+/** Which sticks light up. [key] is the switch key's value, left then right. */
+enum class Sticks(val key: String, @StringRes private val labelRes: Int) {
+    BOTH(Hardware.STICKS_ON, R.string.both_sticks),
+    LEFT("1,0", R.string.left_2),
+    RIGHT("0,1", R.string.right),
+    OFF(Hardware.STICKS_OFF, R.string.off);
+
+    val label: String get() = str(labelRes)
+    val left: Boolean get() = this == BOTH || this == LEFT
+    val right: Boolean get() = this == BOTH || this == RIGHT
+
+    companion object {
+        /** A stick is off only when its part of the switch key reads `0`. */
+        fun of(key: String?): Sticks {
+            val left = key?.substringBefore(',')?.trim() != "0"
+            val right = key?.substringAfter(',')?.trim() != "0"
+            return if (left && right) BOTH else if (left) LEFT else if (right) RIGHT else OFF
+        }
+    }
+}
+
 enum class Effect(@StringRes private val labelRes: Int) {
     STATIC(R.string.t_static), BREATHE(R.string.breathe), CYCLE(R.string.cycle), BATTERY(R.string.battery), TEMPERATURE(R.string.temperature),
     /** The colours of the picture on the screen, each stick from its own side. */
@@ -146,6 +167,18 @@ data class ScreenSpot(val x: Int, val y: Int) {
     }
 }
 
+/** Where Screen finds its colours: each stick on its own side, at the most striking thing there, or at a spot the player picks. */
+enum class ScreenArea(@StringRes private val labelRes: Int) {
+    AUTO(R.string.auto), DYNAMIC(R.string.dynamic), CUSTOM(R.string.custom);
+
+    val label: String get() = str(labelRes)
+
+    companion object {
+        /** Kept as two switches: a build from before Dynamic reads only [custom] and shows Auto instead. */
+        fun of(custom: Boolean, dynamic: Boolean) = if (custom) CUSTOM else if (dynamic) DYNAMIC else AUTO
+    }
+}
+
 /** What the sticks show. With [same], the left colour goes on both sticks and [right] is only kept. */
 data class Look(
     val effect: Effect = Effect.STATIC,
@@ -154,7 +187,7 @@ data class Look(
     val right: Rgb = THOR_BLUE,
     val speed: Speed = Speed.MEDIUM,
     val whileCharging: ChargingRule = ChargingRule.KEEP,
-    val screenCustom: Boolean = false,
+    val screenArea: ScreenArea = ScreenArea.AUTO,
     val leftSpot: ScreenSpot = ScreenSpot.LEFT,
     val rightSpot: ScreenSpot = ScreenSpot.RIGHT,
 ) {
@@ -172,9 +205,9 @@ data class Look(
             left = if (effect.usesColours) left else d.left,
             right = if (effect.usesColours && !same) right else d.right,
             speed = if (effect.usesSpeed) speed else d.speed,
-            screenCustom = if (effect == Effect.SCREEN) screenCustom else d.screenCustom,
-            leftSpot = if (effect == Effect.SCREEN && screenCustom) leftSpot else d.leftSpot,
-            rightSpot = if (effect == Effect.SCREEN && screenCustom) rightSpot else d.rightSpot,
+            screenArea = if (effect == Effect.SCREEN) screenArea else d.screenArea,
+            leftSpot = if (effect == Effect.SCREEN && screenArea == ScreenArea.CUSTOM) leftSpot else d.leftSpot,
+            rightSpot = if (effect == Effect.SCREEN && screenArea == ScreenArea.CUSTOM) rightSpot else d.rightSpot,
         )
     }
 
@@ -186,7 +219,7 @@ data class Look(
      */
     fun picking(preset: Look): Look =
         (if (preset.effect.usesColours) preset else preset.copy(same = same, left = left, right = right)).let {
-            if (preset.effect == Effect.SCREEN) it else it.copy(screenCustom = screenCustom, leftSpot = leftSpot, rightSpot = rightSpot)
+            if (preset.effect == Effect.SCREEN) it else it.copy(screenArea = screenArea, leftSpot = leftSpot, rightSpot = rightSpot)
         }
 
     companion object {

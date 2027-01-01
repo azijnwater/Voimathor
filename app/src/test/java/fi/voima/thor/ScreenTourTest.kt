@@ -27,7 +27,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
@@ -86,6 +88,13 @@ open class ScreenTourTest {
                     fi.voima.thor.replay.ControllerShortcut(2, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.SCREENSHOT), setOf(310, 318), holdMs = 1_000),
                     fi.voima.thor.replay.ControllerShortcut(3, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.RECENT_APPS), setOf(158), fi.voima.thor.core.ButtonPress.TWICE),
                     fi.voima.thor.replay.ControllerShortcut(5, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.CLOSE_BOTTOM_APP), setOf(158)),
+                    fi.voima.thor.replay.ControllerShortcut(7, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.BRIGHTER, screen = fi.voima.thor.core.ShortcutScreen.BOTTOM), setOf(158, 544), fi.voima.thor.core.ButtonPress.CLICK),
+                    fi.voima.thor.replay.ControllerShortcut(10, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.SWITCH_CONTROLS, screen = fi.voima.thor.core.ShortcutScreen.BOTTOM), setOf(102, 545), fi.voima.thor.core.ButtonPress.CLICK),
+                    fi.voima.thor.replay.ControllerShortcut(8,fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.VOLUME_DOWN, screen = fi.voima.thor.core.ShortcutScreen.BOTTOM), setOf(310), fi.voima.thor.core.ButtonPress.CLICK),
+                    fi.voima.thor.replay.ControllerShortcut(
+                        9, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.OPEN_APP, fi.voima.thor.BuildConfig.APPLICATION_ID, fi.voima.thor.core.ShortcutScreen.BOTTOM),
+                        setOf(310), fi.voima.thor.core.ButtonPress.TWICE,
+                    ),
                     fi.voima.thor.replay.ControllerShortcut(4, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.MUTE), setOf(304, 307, 310)),
                     fi.voima.thor.replay.ControllerShortcut(6, fi.voima.thor.core.ShortcutPick(fi.voima.thor.core.ShortcutAction.SETTINGS), setOf(102)),
                 ),
@@ -187,6 +196,49 @@ open class ScreenTourTest {
         snap("power_fan_advanced", dir)
     }
 
+    /** The underclock presets switched on, and the choice of which modes show. */
+    @Test fun powerModesOnPanel() {
+        val dir = out()
+        val core = fi.voima.thor.power.facade.VoimaPower.of(rule.activity)
+        core.setModesShown(fi.voima.thor.power.device.PowerMode.PICKABLE.toSet())
+        core.setMode(fi.voima.thor.power.device.PowerMode.UNDERCLOCK_MEDIUM)
+        try {
+            shell(Dest.POWER)
+            snap("power_modes", dir)
+            rule.mainClock.autoAdvance = true
+            rule.onAllNodesWithText(shown("Large")).onLast().performScrollTo()
+            settle()
+            snap("power_modes_on_panel", dir)
+            core.setMode(fi.voima.thor.power.device.PowerMode.AUTO)
+            core.setModesShown(fi.voima.thor.power.device.PowerMode.PLAIN)
+            settle()
+            rule.onAllNodesWithText(shown("Large")).onLast().performScrollTo()
+            settle()
+            snap("power_modes_on_panel_default", dir)
+        } finally {
+            core.setMode(fi.voima.thor.power.device.PowerMode.AUTO)
+            core.setModesShown(fi.voima.thor.power.device.PowerMode.PLAIN)
+        }
+    }
+
+    /** Max with its GPU switch and the heat warning beside it. */
+    @Test fun powerMax() {
+        val dir = out()
+        val core = fi.voima.thor.power.facade.VoimaPower.of(rule.activity)
+        core.setMode(fi.voima.thor.power.device.PowerMode.MAX)
+        core.setMaxGpuTop(true)
+        try {
+            shell(Dest.POWER)
+            rule.mainClock.autoAdvance = true
+            rule.onAllNodesWithText(shown("GPU at 680 MHz")).onLast().performScrollTo()
+            settle()
+            snap("power_max", dir)
+        } finally {
+            core.setMode(fi.voima.thor.power.device.PowerMode.AUTO)
+            core.setMaxGpuTop(false)
+        }
+    }
+
     @Test fun powerLimit() {
         advancedOn()
         val dir = out()
@@ -201,6 +253,33 @@ open class ScreenTourTest {
             snap("power_limit", dir)
         } finally {
             core.setWattLimit(0)
+        }
+    }
+
+    @Test fun powerCharging() {
+        val dir = out()
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val limiter = fi.voima.thor.power.charge.ChargeLimiter.get(app)
+        try {
+            shell(Dest.POWER)
+            rule.mainClock.autoAdvance = true
+            rule.onAllNodesWithText(shown("Direct Power Supply")).onFirst().performScrollTo()
+            settle()
+            snap("power_charging", dir)
+            fi.voima.thor.sleep.VoimaSleep.setEnabled(app, true)
+            fi.voima.thor.sleep.VoimaSleep.setLidCharge(app, true)
+            settle()
+            rule.onAllNodesWithText(shown("Direct Power Supply")).onFirst().performScrollTo()
+            settle()
+            snap("power_charging_lid", dir)
+            limiter.setCap(fi.voima.thor.power.charge.ChargeCap.P80)
+            fi.voima.thor.panel.service.PanelRuntime.get(app).controls.setChargingSeparation(true)
+            settle()
+            rule.onAllNodesWithText(shown("Direct Power Supply")).onFirst().performScrollTo()
+            settle()
+            snap("power_charging_limited", dir)
+        } finally {
+            limiter.setCap(fi.voima.thor.power.charge.ChargeCap.OFF)
         }
     }
 
@@ -257,12 +336,26 @@ open class ScreenTourTest {
     @Test fun sleepActivity() = tour(Dest.SLEEP, "activity" to listOf("Activity"))
 
     @Test fun lights() = tour(Dest.LIGHTS)
+    @Test fun lightsOneStickDark() {
+        val dir = out()
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        fi.voima.thor.lights.LightsUiFakes.install(ctx).core.setSticks(fi.voima.thor.lights.Sticks.LEFT)
+        val settings = fi.voima.thor.core.settings.VoimaSettings.get(ctx)
+        val theme = settings.value.appTheme
+        settings.update { it.copy(appTheme = fi.voima.thor.core.settings.AppTheme.DARK) }
+        try {
+            shell(Dest.LIGHTS)
+            snap("lights_one_stick_dark", dir)
+        } finally {
+            settings.update { it.copy(appTheme = theme) }
+        }
+    }
     @Test fun lightsPresets() = tour(Dest.LIGHTS, "presets" to listOf("All presets"))
-    @Test fun lightsPicker() = tour(Dest.LIGHTS, "picker" to listOf("Left"))
+    @Test fun lightsPicker() = tour(Dest.LIGHTS, "picker" to listOf("Cyan"))
     @Test fun lightsPickerTyping() {
         val dir = out()
         shell(Dest.LIGHTS)
-        tap("Left")
+        tap("Cyan")
         rule.onNodeWithContentDescription(shown("Hex color")).performSemanticsAction(SemanticsActions.OnClick)
         settle()
         rule.onNodeWithContentDescription(shown("Hex color")).performTextReplacement("#FF5A00")
@@ -311,13 +404,77 @@ open class ScreenTourTest {
         shell(Dest.BOTTOM_SCREEN)
         snap("bottom_screen_advanced", dir)
     }
+    @Test fun bottomKeyboard() {
+        val dir = out()
+        val runtime = fi.voima.thor.panel.service.PanelRuntime.get(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+        val before = runtime.keyboardModes
+        val settings = fi.voima.thor.core.settings.VoimaSettings.get(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+        val theme = settings.value.appTheme
+        fun lightAndDark(name: String) {
+            for ((look, end) in listOf(fi.voima.thor.core.settings.AppTheme.LIGHT to "", fi.voima.thor.core.settings.AppTheme.DARK to "_dark")) {
+                settings.update { it.copy(appTheme = look) }
+                settle()
+                snap(name + end, dir)
+            }
+        }
+        try {
+            shell(Dest.BOTTOM_SCREEN)
+            rule.mainClock.autoAdvance = true
+            rule.onAllNodesWithText(shown("Number of touchpads")).onFirst().performScrollTo()
+            settle()
+            lightAndDark("bottom_screen_keyboard")
+            tap("Two")
+            org.junit.Assert.assertTrue(runtime.twoTouchpads)
+            lightAndDark("bottom_screen_keyboard_two_touchpads")
+            tap("Whole screen")
+            org.junit.Assert.assertEquals(fi.voima.thor.panel.keyboard.KeyPlace.FULL, runtime.keyboardPlace)
+            // The last one can't be hidden.
+            listOf("Type", "Touchpad", "Game").forEach { tap(it) }
+            org.junit.Assert.assertEquals(listOf(fi.voima.thor.panel.keyboard.KeyboardMode.GAME), runtime.keyboardModes)
+            snap("bottom_screen_keyboard_game_only", dir)
+            rule.onAllNodesWithText(shown("Theme's own")).onFirst().performScrollTo()
+            settle()
+            lightAndDark("bottom_screen_keyboard_look")
+            rule.onNodeWithContentDescription(shown("Pink")).performClick()
+            tap("Dark")
+            org.junit.Assert.assertEquals(
+                fi.voima.thor.panel.keyboard.KeyboardColours(fi.voima.thor.panel.theme.PanelThemeId.DARK, 0xFFEC407A.toInt()),
+                runtime.keyboardColours,
+            )
+            lightAndDark("bottom_screen_keyboard_look_picked")
+        } finally {
+            settings.update { it.copy(appTheme = theme) }
+            runtime.keyboardColours = fi.voima.thor.panel.keyboard.KeyboardColours()
+            runtime.keyboardModes = before
+            runtime.keyboardPlace = fi.voima.thor.panel.keyboard.KeyPlace.MIDDLE
+            runtime.twoTouchpads = false
+        }
+    }
+    /** English in the app, on a Thor in Dutch: swiping over the keys can't work there. */
+    @Test fun bottomKeyboardOnADutchThor() {
+        val dir = out()
+        val system = android.content.res.Resources.getSystem()
+        val real = android.content.res.Configuration(system.configuration)
+        try {
+            @Suppress("DEPRECATION")
+            system.updateConfiguration(android.content.res.Configuration(real).apply { setLocales(android.os.LocaleList.forLanguageTags("nl-NL,en-US")) }, system.displayMetrics)
+            shell(Dest.BOTTOM_SCREEN)
+            rule.mainClock.autoAdvance = true
+            rule.onAllNodesWithText(shown("Needs English as the Thor's language")).onFirst().performScrollTo()
+            settle()
+            snap("bottom_screen_keyboard_dutch", dir)
+        } finally {
+            @Suppress("DEPRECATION")
+            system.updateConfiguration(real, system.displayMetrics)
+        }
+    }
     @Test fun bottomLook() = tour(Dest.BOTTOM_SCREEN, "look" to listOf("Appearance"))
     @Test fun panelFonts() {
         val dir = out()
         shell(Dest.BOTTOM_SCREEN)
         tap("Appearance")
         rule.mainClock.autoAdvance = true
-        rule.onAllNodesWithText(shown("Atkinson Hyperlegible")).onFirst().performScrollTo()
+        rule.onAllNodesWithText(shown("Pixelify Sans")).onFirst().performScrollTo()
         settle()
         snap("panel_fonts", dir)
     }
@@ -329,6 +486,15 @@ open class ScreenTourTest {
         rule.onAllNodesWithText(shown("Transparency and blur")).onFirst().performScrollTo()
         settle()
         snap("wallpaper", dir)
+    }
+    @Test fun oledProtection() {
+        val dir = out()
+        shell(Dest.BOTTOM_SCREEN)
+        tap("Appearance")
+        rule.mainClock.autoAdvance = true
+        rule.onAllNodesWithText(shown("Bottom screen off when idle")).onFirst().performScrollTo()
+        settle()
+        snap("oled_protection", dir)
     }
     /** Custom theme picked: a row for each colour, each opening the colour picker. */
     @Test fun customTheme() {
@@ -350,6 +516,34 @@ open class ScreenTourTest {
             snap("custom_picked", dir)
             val picked = runtime.customThemeColors.background
             org.junit.Assert.assertNotEquals(fi.voima.thor.panel.theme.CustomThemeColors.DEFAULT.background, picked)
+            rule.onAllNodesWithText(shown("Cancel", ::onScreen)).onFirst().performClick()
+            settle()
+            org.junit.Assert.assertEquals(fi.voima.thor.panel.theme.CustomThemeColors.DEFAULT, runtime.customThemeColors)
+        } finally {
+            runtime.themeId = fi.voima.thor.panel.theme.PanelThemeId.DEFAULT
+            runtime.customThemeColors = fi.voima.thor.panel.theme.CustomThemeColors.DEFAULT
+        }
+    }
+    /** One color picked: a single row for it. A pale pick makes the panel light, Cancel puts the color back. */
+    @Test fun oneColourTheme() {
+        val runtime = fi.voima.thor.panel.service.PanelRuntime.get(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+        runtime.themeId = fi.voima.thor.panel.theme.PanelThemeId.ONE_COLOUR
+        try {
+            val dir = out()
+            shell(Dest.BOTTOM_SCREEN)
+            tap("Appearance")
+            rule.mainClock.autoAdvance = true
+            rule.onAllNodesWithText(shown("Color")).onFirst().performScrollTo()
+            settle()
+            snap("one_colour_theme", dir)
+            rule.onAllNodesWithText(shown("Color")).onFirst().performClick()
+            settle()
+            rule.onNodeWithContentDescription(shown("Color field")).performTouchInput { click(androidx.compose.ui.geometry.Offset(width * 0.2f, height * 0.05f)) }
+            settle()
+            snap("one_colour_picked", dir)
+            org.junit.Assert.assertFalse(
+                fi.voima.thor.panel.theme.PanelThemes.resolve(runtime.themeId, customColors = runtime.customThemeColors).isDark,
+            )
             rule.onAllNodesWithText(shown("Cancel", ::onScreen)).onFirst().performClick()
             settle()
             org.junit.Assert.assertEquals(fi.voima.thor.panel.theme.CustomThemeColors.DEFAULT, runtime.customThemeColors)
@@ -440,6 +634,18 @@ open class ScreenTourTest {
         picker(312, press = fi.voima.thor.core.ButtonPress.HOLD, fixed = false)
         settle()
         snap("shortcut_new_button", dir)
+        picker(310, press = fi.voima.thor.core.ButtonPress.TWICE, fixed = true)
+        settle()
+        snap("shortcut_app_screen", dir)
+        picker(158, 544, press = fi.voima.thor.core.ButtonPress.CLICK, fixed = false)
+        settle()
+        // The book writes nothing, so the brightness up stays; a pick scrolls to the screens.
+        tap("Brightness down")
+        snap("shortcut_brightness_screen", dir)
+        picker(102, 545, press = fi.voima.thor.core.ButtonPress.CLICK, fixed = false)
+        settle()
+        tap("Brightness down")
+        snap("shortcut_controls_screen", dir)
         page = { fi.voima.thor.ui.screens.RecordCard(fi.voima.thor.dual.ShortcutsStatus.Ready, setOf(310, 318), null, {}, {}) }
         settle()
         snap("shortcut_recording", dir)
@@ -555,6 +761,70 @@ open class ScreenTourTest {
         }
         settle()
         snap("whats_new", dir)
+    }
+
+    /** The search over its page: open, with results, with none, and the page after a pick. */
+    @Test fun search() {
+        val dir = out()
+        shell(Dest.POWER)
+        fun open() {
+            // On a busy build machine the search of the last pick can still be closing.
+            rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).fetchSemanticsNodes().isEmpty() }
+            rule.onNodeWithContentDescription(shown("Search settings")).performSemanticsAction(SemanticsActions.OnClick)
+            settle()
+        }
+        fun shot(name: String, keyboard: Int = 0) {
+            val root = rule.activity.window.decorView
+            val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!
+            if (keyboard > 0) {
+                val ime = android.view.WindowInsets.Type.ime()
+                val insets = android.view.WindowInsets.Builder().setInsets(ime, android.graphics.Insets.of(0, 0, 0, keyboard)).setVisible(ime, true)
+                rule.runOnUiThread { dialog.decorView.dispatchApplyWindowInsets(insets.build()) }
+                settle()
+            }
+            val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            root.draw(canvas)
+            canvas.drawColor(android.graphics.Color.argb((dialog.attributes.dimAmount * 255).toInt(), 0, 0, 0))
+            dialog.decorView.draw(canvas)
+            canvas.drawRect(
+                0f, (root.height - keyboard).toFloat(), root.width.toFloat(), root.height.toFloat(),
+                android.graphics.Paint().apply { color = android.graphics.Color.GRAY },
+            )
+            File(dir, "$name$suffix.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        fun type(text: String) {
+            rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextReplacement(text)
+            settle()
+        }
+        // Only as long as the row is lit.
+        fun pick(text: String) {
+            rule.onNodeWithText(shown(text)).performSemanticsAction(SemanticsActions.OnClick)
+            rule.waitForIdle()
+            rule.mainClock.advanceTimeBy(900)
+            rule.waitForIdle()
+        }
+        open()
+        shot("search")
+        type("batt")
+        shot("search_results")
+        type("rgb")
+        shot("search_rgb")
+        type("qqqq")
+        shot("search_none")
+        type("fan")
+        shot("search_keyboard", keyboard = (220 * rule.activity.resources.displayMetrics.density).toInt())
+        type("turn the thor off")
+        pick("Turn the Thor off at")
+        snap("search_picked", dir)
+        open()
+        type("oled")
+        pick("OLED protection")
+        snap("search_picked_section", dir)
+        open()
+        type("tile names")
+        pick("Tile names")
+        snap("search_picked_below_tiles", dir)
     }
 
     @Test fun systemCredits() = tour(Dest.SYSTEM, "credits" to listOf("Credits"))

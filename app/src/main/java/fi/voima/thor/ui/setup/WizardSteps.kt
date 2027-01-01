@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,6 +48,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,6 +60,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -80,7 +83,9 @@ import fi.voima.thor.lights.Preset
 import fi.voima.thor.lights.StickPair
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.controls.ScreenshotTarget
-import fi.voima.thor.panel.keyboard.KeyboardLook
+import fi.voima.thor.panel.keyboard.KeyboardLayouts
+import fi.voima.thor.panel.keyboard.KeyboardMode
+import fi.voima.thor.panel.keyboard.keyboardLook
 import fi.voima.thor.panel.keyboard.keyboardPicture
 import fi.voima.thor.panel.media.MediaAccess
 import fi.voima.thor.panel.model.PanelPart
@@ -116,7 +121,6 @@ import fi.voima.thor.ui.assistant.swapOnPanel
 import fi.voima.thor.ui.components.AreaEdges
 import fi.voima.thor.ui.components.Card
 import fi.voima.thor.ui.components.ChipShape
-import fi.voima.thor.ui.components.ChoiceChips
 import fi.voima.thor.ui.components.ChoiceRow
 import fi.voima.thor.ui.components.FocusArea
 import fi.voima.thor.ui.components.FocusAreaTarget
@@ -138,17 +142,19 @@ import fi.voima.thor.ui.lights.PresetChip
 import fi.voima.thor.ui.lights.previewInputs
 import fi.voima.thor.ui.lights.rememberBattery
 import fi.voima.thor.ui.power.rememberInstalledApps
-import fi.voima.thor.ui.screens.shownModes
+import fi.voima.thor.ui.screens.ModePicker
 import fi.voima.thor.ui.screens.pickLabel
 import fi.voima.thor.ui.theme.Voima
 import fi.voima.thor.ui.theme.VoimaType
 import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 /**
  * What the footer does on a step: A runs [onPrimary] and moves on; Skip (when [skippable]) undoes the step's changes
@@ -705,14 +711,17 @@ internal fun BothScreensStep(undo: StepUndo, replaceStock: Boolean, onPickApps: 
                     added = on
                 }
                 val canUseKeyboard = !Thor.has(Feature.STOCK_TAKEOVER) || replaceStock
-                ToggleRow(
-                    str(R.string.use_it_for_every_text_field),
-                    snap.keyboardForTextFields,
-                    if (canUseKeyboard) str(R.string.in_place_of_androids_keyboard) else str(R.string.use_this_panel_for_the_ayn_button_first),
-                    enabled = canUseKeyboard,
-                ) {
-                    undo.beforeBothScreens(runtime)
-                    runtime.keyboardForTextFields = it
+                // With Type hidden under Bottom screen > Keyboard, this switch would do nothing.
+                if (KeyboardMode.TYPE in snap.keyboardModes) {
+                    ToggleRow(
+                        str(R.string.use_it_for_every_text_field),
+                        snap.keyboardForTextFields,
+                        if (canUseKeyboard) str(R.string.in_place_of_androids_keyboard) else str(R.string.use_this_panel_for_the_ayn_button_first),
+                        enabled = canUseKeyboard,
+                    ) {
+                        undo.beforeBothScreens(runtime)
+                        runtime.keyboardForTextFields = it
+                    }
                 }
                 if (swapOnPanel(snap, layout)) {
                     NavRow(
@@ -729,17 +738,24 @@ internal fun BothScreensStep(undo: StepUndo, replaceStock: Boolean, onPickApps: 
     return StepActions()
 }
 
-/** The keyboard as it opens on the bottom screen, in the panel's own theme and font. */
+/**
+ * The keyboard as it opens on the bottom screen, in its own colours. Drawing it takes longer than a frame, so that is
+ * done away from the main thread, and its place is there from the start.
+ */
 @Composable
 private fun KeyboardPicture() {
     val ctx = LocalContext.current
     val runtime = remember(ctx) { PanelRuntime.get(ctx) }
     val width = with(LocalDensity.current) { 250.dp.roundToPx() }
-    val picture = remember(runtime, width) {
+    val picture by produceState<ImageBitmap?>(null, runtime, width) {
         val ui = runtime.uiState.value
-        keyboardPicture(ctx, KeyboardLook(ctx, ui.palette, ui.style, ui.font), width).asImageBitmap()
+        value = withContext(Dispatchers.Default) {
+            keyboardPicture(ctx, keyboardLook(ctx, ui, runtime.keyboardColours), width, runtime.keyboardLayout, runtime.keyboardPlace).asImageBitmap()
+        }
     }
-    Image(picture, contentDescription = null, modifier = Modifier.width(250.dp).clip(RoundedCornerShape(14.dp)))
+    Box(Modifier.width(250.dp).aspectRatio(KeyboardLayouts.WIDTH / KeyboardLayouts.HEIGHT)) {
+        picture?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp))) }
+    }
 }
 
 /** The apps Swap Screens leaves where they are, over the whole screen like Edit panel. */
@@ -829,11 +845,10 @@ internal fun CoolingStep(undo: StepUndo, firstRun: Boolean, panelPage: Int? = nu
         // With Manage power off the Thor's own modes apply, and a pick here would do nothing.
         if (st.settings.manage) {
             Card(Modifier.fillMaxWidth()) {
-                SettingRow(str(R.string.power_mode), if (firstRun) str(R.string.auto_is_on_unless_you_pick_another) else null) {
-                    ChoiceChips(shownModes(st.settings.mode, advanced = false), st.settings.mode, Banner::modeName) {
-                        change { core.setMode(it) }
-                    }
-                }
+                ModePicker(
+                    st.settings, advanced = false,
+                    titled = { strip -> SettingRow(str(R.string.power_mode), if (firstRun) str(R.string.auto_is_on_unless_you_pick_another) else null) { strip() } },
+                ) { change { core.setMode(it) } }
             }
         }
         Txt(str(R.string.fan), Modifier.fillMaxWidth().padding(start = 16.dp), style = VoimaType.Label)
@@ -1229,7 +1244,7 @@ internal fun FinishStep(
             if (replaceStock) runtime.hwHoldAction?.let { add(ShortcutHint(str(R.string.hold_ayn), pickLabel(ctx, it))) }
             if (PanelTile.KEYBOARD.key in runtime.getTileOrderState().enabledKeys()) {
                 add(ShortcutHint(str(R.string.keyboard_tile), str(R.string.keyboard_and_touchpad)))
-            } else if (replaceStock && runtime.keyboardForTextFields) {
+            } else if (replaceStock && runtime.keyboardTakesTextFields) {
                 add(ShortcutHint(str(R.string.tap_a_text_field), str(R.string.type_on_the_bottom_screen)))
             }
             if (PanelPart.FPS in runtime.layout.value && Thor.has(Feature.REFRESH_RATE)) add(ShortcutHint(str(R.string.tap_fps_card), str(R.string.switch_60_120_hz)))

@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Power
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -53,6 +56,8 @@ data class PanelStatusBarState(
     val wifiLevel: Int = 3,
     val batteryPercent: Int = 100,
     val batteryCharging: Boolean = false,
+    /** The charger runs the Thor and leaves the battery alone (Direct Power Supply). */
+    val directPower: Boolean = false,
     val batteryMinutes: Int? = null,
 )
 
@@ -75,7 +80,7 @@ fun PanelStatusBar(
 ) {
     val palette = LocalPanelPalette.current
 
-    val remaining = state.batteryMinutes?.takeUnless { state.batteryCharging || islandExpanded }
+    val remaining = state.batteryMinutes?.takeUnless { state.batteryCharging || state.directPower || islandExpanded }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -197,10 +202,19 @@ fun PanelStatusBar(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PanelBatteryCanvas(
-                        levelPercent = state.batteryPercent,
-                        charging = state.batteryCharging,
-                    )
+                    if (state.directPower) {
+                        Icon(
+                            Icons.Rounded.Power,
+                            contentDescription = str(R.string.battery_x_direct_power, state.batteryPercent.coerceIn(0, 100)),
+                            tint = palette.primary,
+                            modifier = Modifier.size(20.tdp),
+                        )
+                    } else {
+                        PanelBatteryCanvas(
+                            levelPercent = state.batteryPercent,
+                            charging = state.batteryCharging,
+                        )
+                    }
                     Spacer(modifier = Modifier.width(4.tdp))
                     Text(
                         text = percent(state.batteryPercent.coerceIn(0, 100)),

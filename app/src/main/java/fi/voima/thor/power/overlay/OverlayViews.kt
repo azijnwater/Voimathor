@@ -49,6 +49,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +57,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import fi.voima.thor.power.store.OverlayLayout
@@ -118,7 +121,9 @@ fun OverlayPanel(
         }
     }
     val shape = RoundedCornerShape((10 * k).dp)
+    val window = remember(style, cells.map { it.element }) { keepWidest() }
     val box = modifier
+        .then(window)
         .onSizeChanged(onSize)
         .then(drag)
         .background(Scrim.Background.copy(alpha = style.opacityPercent / 100f), shape)
@@ -144,6 +149,19 @@ fun OverlayPanel(
                 cells.forEach { Box(line, contentAlignment = Alignment.CenterStart) { Value(it, label, value, k) } }
             }
         }
+    }
+}
+
+/**
+ * Asks for the largest size so far, with the content as it is in the top left corner. For every other size the system
+ * gives the window a new surface and measures all texts again, and a digit comes or goes every few seconds.
+ */
+private fun keepWidest(): Modifier {
+    var widest = IntSize.Zero
+    return Modifier.layout { content, limits ->
+        val c = content.measure(limits.copy(minWidth = 0, minHeight = 0))
+        widest = IntSize(maxOf(widest.width, c.width), maxOf(widest.height, c.height))
+        layout(limits.constrainWidth(widest.width), limits.constrainHeight(widest.height)) { c.place(0, 0) }
     }
 }
 

@@ -18,8 +18,8 @@ data class Hardware(val sticks: String? = null, val colour: String? = null, val 
     /** Only the bottom screen is in use. */
     val bottomOnly: Boolean = false,
 ) {
-    /** The sticks are off only when the switch key reads `0,0`. */
-    val sticksOn: Boolean get() = sticks?.filterNot { it.isWhitespace() } != STICKS_OFF
+    val lit: Sticks get() = Sticks.of(sticks)
+    val sticksOn: Boolean get() = lit != Sticks.OFF
 
     /** 1 to 100; 100 when unreadable. */
     val brightnessPercent: Int
@@ -97,6 +97,7 @@ data class LightsState(
     val lookStartMs: Long? = null,
 ) {
     val manage: Boolean get() = settings.manage
+    val sticks: Sticks get() = hardware.lit
     val sticksOn: Boolean get() = hardware.sticksOn
     val brightness: Int get() = hardware.brightnessPercent
     val look: Look get() = settings.look
@@ -143,12 +144,15 @@ class LightsCore(
     private val inGame: Boolean get() = game != null
 
     /** What the player set during a game that has the While gaming rule Dim or Turn off, as key values; null: untouched. */
-    private data class Picked(val game: String, val run: String?, val sticks: Boolean? = null, val brightness: String? = null)
+    private data class Picked(val game: String, val run: String?, val sticks: Sticks? = null, val brightness: String? = null)
     private var picked: Picked? = null
 
     /** What was last asked of the sticks. [picked] is asked once, so a change from AYN's own controls after it stays. */
-    private var askedSticks: Boolean? = null
+    private var askedSticks: Sticks? = null
     private var askedBrightness: String? = null
+
+    /** What the switch key held after our last write. Something else in it is a change from AYN's own controls; null: none written yet. */
+    private var leftSticks: Sticks? = null
     private var flashing = false
     private var cancelFlash: (() -> Unit)? = null
     private var battery = 100
@@ -221,9 +225,12 @@ class LightsCore(
     fun setColours(same: Boolean) = stored { store.setColours(same) }
     fun setLeft(rgb: Rgb) = stored { store.setLeft(rgb) }
     fun setRight(rgb: Rgb) = stored { store.setRight(rgb) }
+
+    /** A colour from the panel, which has no effect or Manage lights to choose first: the look then becomes one that shows it. */
+    fun pickColour(right: Boolean, rgb: Rgb) = stored { store.pickColour(right, rgb) }
     fun setSpeed(speed: Speed) = stored { store.setSpeed(speed) }
     fun setWhileCharging(rule: ChargingRule) = stored { store.setWhileCharging(rule) }
-    fun setScreenCustom(custom: Boolean) = stored { store.setScreenCustom(custom) }
+    fun setScreenArea(area: ScreenArea) = stored { store.setScreenArea(area) }
     fun setScreenSpots(left: ScreenSpot, right: ScreenSpot) = stored { store.setScreenSpots(left, right) }
 
     /** Live preview colours for the Custom spot picker; ignored when Manage lights or Sticks is off. */
@@ -310,19 +317,24 @@ class LightsCore(
      * them off, [forThisGame] keeps the change to the game in front. Without it, it becomes the player's normal setting, and
      * the rule leaves it alone until the game goes away.
      */
-    fun setSticks(on: Boolean, forThisGame: Boolean = false) = loop.post {
+    fun setSticks(sticks: Sticks, forThisGame: Boolean = false) = loop.post { switchTo(sticks, forThisGame) }
+
+    /** On lights the sticks that were lit last. */
+    fun setSticks(on: Boolean, forThisGame: Boolean = false) = loop.post { switchTo(if (on) store.lastLit else Sticks.OFF, forThisGame) }
+
+    private fun switchTo(sticks: Sticks, forThisGame: Boolean) {
         if (ruled && forThisGame) {
             hardware = device.read()
-            val normal = store.ledger.sticksOwed ?: hardware.sticksOn
-            store.editLedger { it.oweSticks(normal.takeIf { n -> n != on }) }
+            val normal = store.ledger.sticksOwed ?: hardware.lit
+            store.editLedger { it.oweSticks(normal.takeIf { n -> n != sticks }) }
         } else {
             store.editLedger { it.oweSticks(null) }
         }
         if (ruled) {
-            pickForGame(forThisGame) { it.copy(sticks = on) }
-            askedSticks = on
+            pickForGame(forThisGame) { it.copy(sticks = sticks) }
+            askedSticks = sticks
         }
-        put(LightSettings.KEY_ENABLED, if (on) Hardware.STICKS_ON else Hardware.STICKS_OFF)
+        putSticks(sticks)
         apply()
     }
 
@@ -460,6 +472,7 @@ class LightsCore(
     private fun apply(retryHelper: Boolean = false) {
         if (!supported) return publish()
         hardware = device.read()
+        if (hardware.sticksOn) store.lastLit = hardware.lit
         val s = store.value
         // Not started yet (or before setup): the Thor shows its own colours, unless the sticks are off.
         val want = runnable && s.manage
@@ -486,14 +499,13 @@ class LightsCore(
         val rule = if (want && inGame) s.inGame else InGameLights.KEEP
         val own = picked?.takeIf { it.game == game && (rule == InGameLights.DIM || rule == InGameLights.OFF) }
 
-        val sticks = own?.sticks ?: if (rule == InGameLights.OFF) false else null
+        val sticks = own?.sticks ?: Sticks.OFF.takeIf { rule == InGameLights.OFF }
         if (sticks == null) {
             restoreSticks()
-        } else if (sticks != hardware.sticksOn && (sticks != askedSticks || own?.sticks == null && store.ledger.sticksOwed == null)) {
-            val normal = store.ledger.sticksOwed ?: hardware.sticksOn
+        } else if (sticks != hardware.lit && (sticks != askedSticks || own?.sticks == null && store.ledger.sticksOwed == null)) {
+            val normal = store.ledger.sticksOwed ?: hardware.lit
             store.editLedger { it.oweSticks(normal.takeIf { n -> n != sticks }) }
-            put(LightSettings.KEY_ENABLED, if (sticks) Hardware.STICKS_ON else Hardware.STICKS_OFF)
-            hardware = device.read()
+            putSticks(sticks)
         }
         askedSticks = sticks
 
@@ -517,13 +529,16 @@ class LightsCore(
 
     private fun restoreSticks() {
         val owed = store.ledger.sticksOwed ?: return
-        // Already there when the player switched them on AYN's own controls.
-        if (hardware.sticksOn == owed) {
-            store.editLedger { it.oweSticks(null) }
-        } else if (put(LightSettings.KEY_ENABLED, if (owed) Hardware.STICKS_ON else Hardware.STICKS_OFF)) {
-            store.editLedger { it.oweSticks(null) }
-            hardware = device.read()
-        }
+        // Already there, or switched since on AYN's own controls.
+        val theirs = hardware.lit == owed || leftSticks != null && hardware.lit != leftSticks
+        if (theirs || putSticks(owed)) store.editLedger { it.oweSticks(null) }
+    }
+
+    private fun putSticks(sticks: Sticks): Boolean {
+        val ok = put(LightSettings.KEY_ENABLED, sticks.key)
+        hardware = device.read()
+        leftSticks = if (ok) sticks else hardware.lit
+        return ok
     }
 
     private fun restoreBrightness() {

@@ -68,6 +68,7 @@ internal fun PanelPreview(
             edit = PanelEditState(),
             oledPixelShift = false,
             oledIdleAutoDim = false,
+            bottomOffWhenIdle = false,
         )
     }
     Box(Modifier.clip(RoundedCornerShape(14.dp)).clearAndSetSemantics { }) {
@@ -127,6 +128,7 @@ internal fun EditablePanel(width: Dp) {
             ThorPanelScreen(
                 state = uiState.copy(
                     wallpaperVersion = 0, activeDialog = null, oledPixelShift = false, oledIdleAutoDim = false,
+                    bottomOffWhenIdle = false,
                 ),
                 callbacks = callbacks,
             )

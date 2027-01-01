@@ -959,7 +959,7 @@ fun AccessRows(
     grants.forEachIndexed { idx, g ->
         val ok = status[g] == true
         val manual = if (ok) null else Privileges.manualIntent(ctx, g)
-        val title = if (g in REQUIRED) g.title else str(R.string.x_optional, g.title)
+        val title = accessTitle(g)
         val rowMod = if (!showSummary && idx == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier
         SettingRow(title, g.why, modifier = rowMod, onClick = {
             when {
@@ -988,6 +988,8 @@ fun AccessRows(
         }
     }
 }
+
+internal fun accessTitle(g: Grant): String = if (g in REQUIRED) g.title else str(R.string.x_optional, g.title)
 
 @Composable
 private fun AccessState(text: String, status: Status) {

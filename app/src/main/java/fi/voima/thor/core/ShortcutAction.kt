@@ -22,8 +22,8 @@ enum class ShortcutGroup(@StringRes private val labelRes: Int) {
     CONNECTIONS(R.string.connections);
 
     val label: String get() = str(labelRes)
-    /** Without the two the picker shows apart, which run nothing. */
-    val actions: List<ShortcutAction> get() = ShortcutAction.entries.filter { it.group == this && it.runs }
+    /** Without the two the picker shows apart, which run nothing, and without what can't work on this device. */
+    val actions: List<ShortcutAction> get() = ShortcutAction.entries.filter { it.group == this && it.runs && it !in Thor.profile.missingActions }
 }
 
 /** What a button can do. Stored by name, shown in this order. */
@@ -93,21 +93,43 @@ enum class ShortcutAction(@StringRes private val labelRes: Int, val group: Short
     val label: String get() = str(labelRes)
     val runs: Boolean get() = this != NOTHING && this != LEAVE
 
+    /** The screens to choose from. Null is none in particular: what the panel changes, for the controls the other screen, or for an app the top one. */
+    val screens: List<ShortcutScreen?> get() = when (this) {
+        VOLUME_UP, VOLUME_DOWN, BRIGHTER, DIMMER, SWITCH_CONTROLS -> listOf(null, ShortcutScreen.TOP, ShortcutScreen.BOTTOM)
+        OPEN_APP -> listOf(null, ShortcutScreen.BOTTOM)
+        else -> emptyList()
+    }
+
     companion object {
         fun of(name: String?): ShortcutAction? = entries.firstOrNull { it.name == name }
     }
 }
 
-/** An action, with the package it opens when that is an app. */
-data class ShortcutPick(val action: ShortcutAction, val app: String? = null) {
-    /** One word for the settings: `SCREENSHOT`, or `OPEN_APP com.example.app`. */
+/** The one screen a shortcut is for. Stored by name. */
+enum class ShortcutScreen(@StringRes private val labelRes: Int) {
+    TOP(R.string.top_screen),
+    BOTTOM(R.string.bottom_screen);
+
+    val label: String get() = str(labelRes)
+    val display: Int get() = if (this == TOP) Thor.TOP_DISPLAY else Thor.BOTTOM_DISPLAY
+
+    companion object {
+        fun of(name: String?): ShortcutScreen? = entries.firstOrNull { it.name == name }
+    }
+}
+
+/** An action, with the package it opens when that is an app, and its [screen] when one of [ShortcutAction.screens] was picked. */
+data class ShortcutPick(val action: ShortcutAction, val app: String? = null, val screen: ShortcutScreen? = null) {
+    /** For the settings: `SCREENSHOT`, or `OPEN_APP com.example.app`. Without the screen, which older builds would take for a part of the app's name. */
     fun encode(): String = if (app == null) action.name else "${action.name} $app"
 
     companion object {
-        fun decode(text: String?): ShortcutPick? {
+        /** [screen]: the name of one, stored beside [text]. */
+        fun decode(text: String?, screen: String? = null): ShortcutPick? {
             val action = ShortcutAction.of(text?.substringBefore(' ')) ?: return null
             val app = text!!.substringAfter(' ', "").takeIf { it.isNotBlank() }
-            return ShortcutPick(action, app.takeIf { action == ShortcutAction.OPEN_APP }).takeIf { action != ShortcutAction.OPEN_APP || app != null }
+            val on = ShortcutScreen.of(screen).takeIf { it in action.screens }
+            return ShortcutPick(action, app.takeIf { action == ShortcutAction.OPEN_APP }, on).takeIf { action != ShortcutAction.OPEN_APP || app != null }
         }
     }
 }

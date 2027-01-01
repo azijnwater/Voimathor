@@ -16,19 +16,27 @@ import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.rules.ActivityScenarioRule
+import fi.voima.thor.lights.Effect
 import fi.voima.thor.lights.LightSettings
 import fi.voima.thor.lights.LightsPanel
 import fi.voima.thor.lights.LightsUiFakes
 import fi.voima.thor.lights.Presets
+import fi.voima.thor.lights.Rgb
+import fi.voima.thor.lights.Sticks
 import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.host.LightsPanelContract
 import fi.voima.thor.panel.model.PanelTile
 import fi.voima.thor.panel.service.PanelRuntime
+import fi.voima.thor.panel.theme.PanelStyle
+import fi.voima.thor.panel.theme.PanelThemeId
+import fi.voima.thor.panel.theme.PanelThemes
 import fi.voima.thor.panel.ui.ThorPanelScreen
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +45,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -64,11 +73,15 @@ private class PanelWithLights(private val ctx: Context) {
         runtime.selectTab(1)
     }
 
-    fun show(rule: AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>) {
+    fun show(
+        rule: AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>,
+        theme: Int = PanelThemeId.DEFAULT,
+        style: PanelStyle = PanelStyle.AYN,
+    ) {
         rule.setContent {
             val state by runtime.uiState.collectAsState()
             ThorPanelScreen(
-                state = state.copy(activeTab = 1),
+                state = state.copy(activeTab = 1, themeId = theme, palette = PanelThemes.resolve(theme), style = style),
                 callbacks = runtime.callbacks,
             )
         }
@@ -125,14 +138,68 @@ class LightsDialogUiTest {
         rule.onNodeWithText("Sticks").assertDoesNotExist()
     }
 
-    @Test fun theSticksSwitchTurnsThemOffAndOn() {
+    @Test fun eachStickTurnsOffAndOn() {
         open()
-        rule.onNodeWithText("Sticks").performClick()
-        assertEquals("0,0", keys[LightSettings.KEY_ENABLED])
+        fun picks(choice: String, key: String) {
+            // The dialog is drawn over the page, which has some of these words too.
+            rule.onAllNodesWithText(choice).onLast().performClick()
+            assertEquals(choice, key, keys[LightSettings.KEY_ENABLED])
+            rule.onNode(hasText(choice) and isSelected()).assertExists()
+        }
+        picks("Left", "1,0")
+        picks("Right", "0,1")
+        picks("Off", "0,0")
         // The tile and the preview line both say so.
         rule.onAllNodesWithText("Lights off", useUnmergedTree = true).assertCountEquals(2)
-        rule.onNodeWithText("Sticks").performClick()
-        assertEquals("1,1", keys[LightSettings.KEY_ENABLED])
+        picks("Both", "1,1")
+    }
+
+    private val look get() = rule.runOnIdle { panel.lights.settings.look }
+    private fun field() = rule.onNodeWithContentDescription("Color field")
+
+    @Test fun aColourPickedOnTheFieldGoesToTheStickItIsFor() {
+        open()
+        rule.onNodeWithText("Colors").performClick()
+        // The player's colours differ, so it opens on the left stick.
+        rule.onNode(hasText("Each stick") and isSelected()).assertExists()
+        field().performTouchInput { click(topLeft) }
+        rule.mainClock.advanceTimeBy(100)
+        assertEquals(Rgb(255, 0, 0), look.left)
+        assertEquals(LightsUiFakes.MINE.right, look.right)
+
+        rule.onAllNodesWithText("Right").onLast().performClick()
+        field().performTouchInput { swipe(topLeft, bottomLeft) }
+        rule.mainClock.advanceTimeBy(100)
+        assertEquals(Rgb(255, 0, 0), look.left)
+        assertEquals("where the finger lifted", Rgb(255, 255, 255), look.right)
+
+        rule.onNodeWithText("Same for both").performClick()
+        assertTrue(look.same)
+        assertEquals("kept for later", Rgb(255, 255, 255), look.right)
+        rule.runOnIdle { assertTrue(panel.lights.sys.log.last { it.startsWith("look ") }.startsWith("look STATIC #ffFF0000,#ffFF0000")) }
+    }
+
+    @Test fun aColourPickedOverRainbowOrWithoutManageLightsShows() {
+        open()
+        rule.onNodeWithText("Rainbow").performClick()
+        rule.runOnIdle { panel.lights.core.setManage(false) }
+        rule.onNodeWithText("Colors").performClick()
+        // Looking at the colours changes nothing yet.
+        assertEquals(Effect.CYCLE, look.effect)
+        rule.runOnIdle { assertFalse(panel.lights.settings.manage) }
+        field().performTouchInput { click(topLeft) }
+        rule.mainClock.advanceTimeBy(100)
+        assertEquals(Effect.STATIC, look.effect)
+        rule.runOnIdle { assertTrue(panel.lights.settings.manage) }
+    }
+
+    @Test fun thePresetsComeBackWhenTheColoursClose() {
+        open()
+        rule.onNodeWithText("Colors").performClick()
+        rule.onNodeWithText("Ember").assertDoesNotExist()
+        rule.onNodeWithText("Colors").performClick()
+        rule.onNodeWithText("Ember").assertExists()
+        field().assertDoesNotExist()
     }
 
     @Test fun theSliderSetsTheBrightness() {
@@ -159,21 +226,45 @@ class LightsDialogRenderTest {
 
     @After fun tearDown() = panel.close()
 
-    private fun render(name: String, tile: String = "My colors", before: () -> Unit = {}) {
+    private fun render(
+        name: String,
+        tile: String = "My colors",
+        theme: Int = PanelThemeId.DEFAULT,
+        style: PanelStyle = PanelStyle.AYN,
+        colours: String? = null,
+        before: () -> Unit = {},
+    ) {
         val dir = System.getenv("VOIMA_SHOTS")
         assumeTrue(dir != null)
         before()
         rule.mainClock.autoAdvance = false
-        panel.show(rule)
-        rule.onNodeWithText(tile).performClick()
-        rule.mainClock.advanceTimeBy(1500); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500)
+        panel.show(rule, theme, style)
+        fun tap(text: String) {
+            rule.onNodeWithText(text).performClick()
+            rule.mainClock.advanceTimeBy(1500); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500)
+        }
+        tap(tile)
+        colours?.let(::tap)
         val root = rule.activity.window.decorView
         val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         root.draw(Canvas(bmp))
         File(dir!!, "panel").apply { mkdirs() }.resolve("$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    private fun same() = panel.lights.core.setColours(same = true)
+    private fun leftOnly() = panel.lights.core.setSticks(Sticks.LEFT)
+
     @Test fun dialog() = render("lights_dialog")
+    @Test fun dialogLight() = render("lights_dialog_light", theme = PanelThemeId.STOCK_LIGHT)
+    @Test fun dialogLeftOnly() = render("lights_dialog_left_only") { leftOnly() }
+    @Test fun colours() = render("lights_colours", colours = "Colors")
+    @Test fun coloursLight() = render("lights_colours_light", theme = PanelThemeId.STOCK_LIGHT, colours = "Colors")
+    @Test fun coloursSame() = render("lights_colours_same", tile = "Ice", colours = "Colors") { same() }
+    @Test fun coloursVoima() = render("lights_colours_voima_style", theme = PanelThemeId.DARK, style = PanelStyle.VOIMA, colours = "Colors")
+    @Test fun coloursVoimaLight() = render("lights_colours_voima_style_light", theme = PanelThemeId.VOIMATHOR, style = PanelStyle.VOIMA, colours = "Colors")
+
+    @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun dialogChinese() = render("lights_dialog_zh", tile = "我的颜色")
+    @Test @Config(sdk = [33], qualifiers = "+zh-rCN") fun coloursChinese() = render("lights_colours_zh", tile = "我的颜色", colours = "颜色")
 
     @Test fun dialogSticksOff() = render("lights_dialog_sticks_off", tile = "Lights off") {
         panel.lights.sys.keys[LightSettings.KEY_ENABLED] = "0,0"

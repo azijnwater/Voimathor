@@ -23,13 +23,16 @@ object FanProfiles {
         FanPoint(102, 95),
     )
 
-    /** Everyday portable curve: ≤ 44 % through 88 °C (under the whine cliff), ~52 % at 94 °C (quieter than Stock Smart). */
+    /**
+     * Everyday portable curve: at most 45 % through 96 °C. From 45 to 50 % the fan gets 3.4 dB louder, its largest step, and under
+     * full load the faster fan bought about 3 % more work.
+     */
     val BALANCED_CURVE: List<FanPoint> = listOf(
         FanPoint(52, 20),
         FanPoint(68, 28),
         FanPoint(80, 36),
-        FanPoint(88, 44),
-        FanPoint(94, 52),
+        FanPoint(88, 41),
+        FanPoint(96, 45),
         FanPoint(98, 72),
         FanPoint(102, 92),
     )

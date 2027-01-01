@@ -28,6 +28,8 @@ object Effects {
     const val LOW_BATTERY = 15
     const val HEAT_FADE_MS = 2_000L
     private const val EXAMPLE_MS = 9_000L
+    private val EXAMPLE_FIRE = Rgb(255, 84, 0)
+    private val EXAMPLE_SPELL = Rgb(150, 40, 255)
 
     /** Both sticks' colours for [look] at [elapsedMs] since it started; [beat] is the charging beat. */
     fun frame(look: Look, inputs: Inputs, elapsedMs: Long, beat: Boolean = false): StickPair {
@@ -45,7 +47,7 @@ object Effects {
             Effect.TEMPERATURE -> inputs.heat.let { h ->
                 StickPair.both(Rgb.blend(Scales.temperature(h.fromC), Scales.temperature(h.toC), fade(elapsedMs - h.atMs)))
             }
-            Effect.SCREEN -> inputs.glow?.at(elapsedMs) ?: example(elapsedMs)
+            Effect.SCREEN -> inputs.glow?.at(elapsedMs) ?: if (look.screenArea == ScreenArea.DYNAMIC) dynamicExample(elapsedMs) else example(elapsedMs)
         }
     }
 
@@ -62,6 +64,18 @@ object Effects {
     private fun example(elapsedMs: Long): StickPair {
         val turn = 2 * PI * (elapsedMs % EXAMPLE_MS) / EXAMPLE_MS
         return StickPair(Rgb.hsv(225 - 45 * cos(turn), 0.85, 1.0), Rgb.hsv(35 - 25 * cos(turn), 0.95, 1.0))
+    }
+
+    /** For the preview: a dim game in which something burns on the right and then a spell flies by on the left. */
+    private fun dynamicExample(elapsedMs: Long): StickPair {
+        val t = (elapsedMs + 1_500) % EXAMPLE_MS
+        val calm = Rgb(30, 44, 74)
+        fun event(from: Long, until: Long) = minOf((t - from) / 150.0, (until - t) / 1_200.0).coerceIn(0.0, 1.0)
+        val burn = 0.85 + 0.15 * cos(2 * PI * t / 430) * cos(2 * PI * t / 1_100)
+        return StickPair(
+            Rgb.blend(calm, EXAMPLE_SPELL, event(5_200, 7_800)),
+            Rgb.blend(calm, EXAMPLE_FIRE.scaled(burn), event(500, 4_400)),
+        )
     }
 
     fun breathePeriod(speed: Speed): Long = when (speed) {

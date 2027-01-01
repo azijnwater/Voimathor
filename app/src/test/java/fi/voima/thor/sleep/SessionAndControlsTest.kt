@@ -161,15 +161,20 @@ class SessionAndControlsTest {
                 }
             },
         )
-        val (held, _) = controls.holdDozeWindows()
-        assertTrue(held)
+        controls.holdDozeWindows()
         assertTrue(cmds.any { "bg-dexopt-job --cancel" in it })
-        assertTrue(cmds.any { "device_idle_constants" in it && "idle_to=86400000" in it })
+        // Android 13 reads this from device_config and no longer from the device_idle_constants setting.
+        assertTrue("device_config put device_idle idle_to 86400000" in cmds)
 
         assertTrue(controls.forceDeepDoze())
         assertEquals(2, forceAttempts)
         assertTrue(cmds.any { it == "dumpsys deviceidle step deep" })
         assertTrue("all commands under PServerBinder limit", cmds.all { it.length < 256 })
+    }
+
+    @Test fun deepDozeThatAndroidRefusesIsNotCalledOn() {
+        val controls = DeviceControls(ctx, RootExec { Result.success("Unable to go deep idle; not enabled") })
+        assertFalse(controls.forceDeepDoze())
     }
 
     @Test fun wirelessDebuggingChecksAbx2XmlUnderPServerBinderLimit() {

@@ -507,22 +507,25 @@ class PowerEngineTest {
     private fun gpuRange() = port.fs.read("$gpu/max_pwrlevel") to port.fs.read("$gpu/min_pwrlevel")
 
     /** AYN's service writes the slowest level as root too, through a read-only file. */
-    @Test fun maxHoldsTheGpuAtItsTopClockAndEveryOtherModeLetsItGo() {
+    @Test fun maxHoldsTheGpuAt615AndEveryOtherModeLetsItGo() {
         port.fs.files["$gpu/gpu_available_frequencies"] = listOf(680, 615, 550, 475, 401, 348, 295, 220, 125).joinToString(" ") { "${it}000000" }
         store.setMode(PowerMode.MAX)
         running()
-        assertEquals("0" to "0", gpuRange())
+        assertEquals("1" to "1", gpuRange())
         port.fs.files["$gpu/min_pwrlevel"] = "4"
         repeat(2) { tick() }
-        assertEquals("0" to "0", gpuRange())
+        assertEquals("1" to "1", gpuRange())
         port.batches.clear()
         repeat(3) { tick() }
         assertEquals("nothing to write while it holds", emptyList<List<Step>>(), port.batches)
 
+        change { store.setMaxGpuTop(true) }
+        assertEquals("0" to "0", gpuRange())
+        change { store.setMaxGpuTop(false) }
         change { store.setMode(PowerMode.AUTO) }
         assertEquals("0" to "7", gpuRange())
         change { store.setMode(PowerMode.MAX) }
-        assertEquals("0" to "0", gpuRange())
+        assertEquals("1" to "1", gpuRange())
         change { store.setMode(PowerMode.BATTERY_SAVER) }
         assertEquals("6" to "7", gpuRange())
         change { store.setMode(PowerMode.MAX) }

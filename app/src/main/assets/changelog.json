@@ -1,5 +1,42 @@
 [
   {
+    "version": "1.5.5",
+    "nightly": true,
+    "New": [
+      {"text": "A new keyboard: swipe typing, Russian, symbols on hold, PC keys, and its own theme."},
+      {"text": "Place the keyboard low, in the middle or full screen, and type with the controller."},
+      {"text": "Two touchpads with a scroll strip, and a touch mode for games without mouse support."},
+      {"text": "Search all settings with the magnifier at the top."},
+      {"text": "One color tints the whole bottom panel, and Pixelify Sans is a new pixel font.", "open": "appearance"},
+      {"text": "Pick any stick color on the panel, and turn each stick on or off.", "open": "lights"},
+      {"text": "The bottom screen can turn off when you don't use the panel.", "open": "appearance"},
+      {"text": "Shortcuts for one screen: volume, brightness, opening an app, or giving it the controls.", "open": "shortcuts"},
+      {"text": "Three underclocks for a cooler Thor, and pick which modes the panel shows.", "open": "power"},
+      {"text": "Sleep's Activity page names what kept the Thor awake.", "open": "sleep"},
+      {"text": "The bottom panel works on a rooted Thor with LineageOS (ThorOS)."}
+    ],
+    "Changes": [
+      {"text": "Smoother heavy games on Auto, and fewer dropped frames at 120 fps.", "open": "power"},
+      {"text": "Music on the open panel and Instant Replay take less of the processor."},
+      {"text": "Max runs cooler at 615 MHz. Switch 680 back on under Power.", "open": "power"},
+      {"text": "The Balanced fan is quieter when the Thor is hot.", "open": "power"},
+      {"text": "Dynamic stick lights follow fire, spells and flashes, and cost less in heavy games.", "open": "lights"},
+      {"text": "The volume buttons still change both screens, and each slider now only its own.", "open": "link-volume"},
+      {"text": "A plug replaces the battery icon on the panel while Direct Power Supply is on."},
+      {"text": "Music buttons control Apple Music another way. Tell us if they still fail."}
+    ],
+    "Fixes": [
+      {"text": "Charging keeps to your limit in sleep, also with Direct Power Supply on.", "open": "charging"},
+      {"text": "Games no longer stutter when Instant Replay starts.", "open": "capture"},
+      {"text": "A game closed in Recent apps really stops, and you land on Home."},
+      {"text": "Recent apps shows every open app and fits the top screen.", "open": "shortcuts"},
+      {"text": "Deep Doze really turns on, and Wi-Fi and Bluetooth stay off in sleep.", "open": "sleep"},
+      {"text": "Paused games no longer stay frozen after waking.", "open": "sleep"},
+      {"text": "Max runs the fan again after you set it to Off.", "open": "power"},
+      {"text": "Many small keyboard fixes: Backspace, capitals, emojis and arrows."}
+    ]
+  },
+  {
     "version": "1.5.4",
     "nightly": true,
     "New": [

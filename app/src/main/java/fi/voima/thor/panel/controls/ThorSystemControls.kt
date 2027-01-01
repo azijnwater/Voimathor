@@ -86,6 +86,8 @@ data class ThorControlState(
     val focusLock: Int = ThorSystemControls.FOCUS_LOCK_AUTO,
     val systemKeyFocusLock: Int = 0,
     val touchLock: Boolean = false,
+    /** The bottom screen went off by itself because nobody used it. A touch or the next wake turns it on again. */
+    val bottomUnused: Boolean = false,
     val topBrightness: Int = 50,
     val bottomBrightness: Int = 50,
     val dualBrightness: Int = ThorSystemControls.DEFAULT_DUAL_BRIGHTNESS,
@@ -591,14 +593,17 @@ class ThorSystemControls(
         } else {
             mode == DISPLAY_MODE_DUAL && touchProp == TOUCH_DISABLE_BOTTOM
         }
+        val unused = prefs.savedUnusedTouchLock >= 0
         _state.update {
             it.copy(
                 displayMode = mode,
                 focusLock = effective.mode,
                 systemKeyFocusLock = effective.keyFlag,
                 touchLock = touchLock,
+                bottomUnused = unused && mode == DISPLAY_MODE_TOP_ONLY,
             )
         }
+        if (unused && mode != DISPLAY_MODE_TOP_ONLY) prefs.savedUnusedTouchLock = -1
     }
 
     /** Refreshes only display mode, focus lock, and bottom touch lock after an external display-mode change. */
@@ -628,9 +633,9 @@ class ThorSystemControls(
 
     /**
      * Refreshes display mode, dual brightness link, and the brightness of the active display(s)
-     * needed to step brightness without reading unrelated controls.
+     * needed to step brightness without reading unrelated controls. [bottomToo]: the bottom one also when it goes its own way.
      */
-    fun refreshDisplayAndBrightness() {
+    fun refreshDisplayAndBrightness(bottomToo: Boolean = false) {
         val before = _state.value
         val mode = readDisplayMode()
         val dualBright = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_BRIGHTNESS_LEVEL, DEFAULT_DUAL_BRIGHTNESS).coerceIn(0, 100)
@@ -653,7 +658,7 @@ class ThorSystemControls(
             if (topWasInit && topBright != prevTopBright && !isSelfBrightnessWriteRecent(Thor.TOP_DISPLAY)) {
                 PanelEvents.record("Top brightness", "$topBright %, changed outside the panel", merge = true)
             }
-            if (dualPref && topBright == dualBright) {
+            if (bottomToo || dualPref && topBright == dualBright) {
                 bottomBright = readDisplayBrightnessPercent(Thor.BOTTOM_DISPLAY)
                 if (bottomWasInit && bottomBright != prevBottomBright && !isSelfBrightnessWriteRecent(Thor.BOTTOM_DISPLAY)) {
                     PanelEvents.record("Bottom brightness", "$bottomBright %, changed outside the panel", merge = true)
@@ -792,7 +797,7 @@ class ThorSystemControls(
             focusLock = effective.mode,
             systemKeyFocusLock = effective.keyFlag,
             controllerStyle = readControllerStyle(),
-            chargingSeparation = int(KEY_IS_CHARGING_SEPARATION, 0) == 1,
+            chargingSeparation = int(KEY_IS_CHARGING_SEPARATION, 0) == 1 || prefs.chargingSeparationInterrupted,
             vibrationEnabled = int(KEY_VIBRATE_ON, 1) == 1,
             forceLandscape = int(KEY_FORCE_LANDSCAPE, 1) == 1,
             triggerMode = TriggerMode.fromValue(int(KEY_TRIGGER_INPUT_MODE, TriggerMode.BOTH.value)),
@@ -823,7 +828,10 @@ class ThorSystemControls(
 
     /** This reading with what changed from [before] to [now] on the panel or in the charge limiter. */
     private fun ThorControlState.keepingChanges(before: ThorControlState, now: ThorControlState): ThorControlState {
-        var next = copy(chargeCap = now.chargeCap, extraDim = now.extraDim, dimUpTo = now.dimUpTo)
+        var next = copy(
+            chargeCap = now.chargeCap, extraDim = now.extraDim, dimUpTo = now.dimUpTo,
+            bottomUnused = now.bottomUnused && displayMode == ThorSystemControls.DISPLAY_MODE_TOP_ONLY,
+        )
         if (now.touchLock != before.touchLock) next = next.copy(touchLock = now.touchLock)
         if (now.topBrightness != before.topBrightness || now.bottomBrightness != before.bottomBrightness ||
             now.dualBrightness != before.dualBrightness || now.isDualBrightnessActive != before.isDualBrightnessActive
@@ -857,14 +865,18 @@ class ThorSystemControls(
 
     private fun readDisplayMode(): Int {
         if (!Thor.isLineageThor) return platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
-        return when (platform.getIntSetting(SettingsNamespace.SECURE, "thoros_screen_mode", 0)) {
+        return when (platform.getIntSetting(SettingsNamespace.SECURE, KEY_LINEAGE_SCREEN_MODE, 0)) {
             1 -> DISPLAY_MODE_BOTTOM_ONLY
             2 -> DISPLAY_MODE_TOP_ONLY
             else -> DISPLAY_MODE_DUAL
         }
     }
 
-    fun setDisplayMode(targetMode: Int): Boolean {
+    /** The player didn't end the touch lock when the bottom screen went off by itself, so it comes back. */
+    val touchLockComesBack: Boolean get() = _state.value.bottomUnused && prefs.savedUnusedTouchLock == 1
+
+    /** [unused]: the bottom screen goes off by itself, so it still feels a touch, unless the touch lock is on. */
+    fun setDisplayMode(targetMode: Int, unused: Boolean = false): Boolean {
         val clamped = targetMode.coerceIn(DISPLAY_MODE_DUAL, DISPLAY_MODE_BOTTOM_ONLY)
         val prevMode = _state.value.displayMode
         if (prevMode == clamped) return true
@@ -874,7 +886,7 @@ class ThorSystemControls(
                 DISPLAY_MODE_BOTTOM_ONLY -> 1
                 else -> 0
             }
-            if (!writeIntSetting(SettingsNamespace.SECURE, "thoros_screen_mode", romMode)) return false
+            if (!writeIntSetting(SettingsNamespace.SECURE, KEY_LINEAGE_SCREEN_MODE, romMode)) return false
             _state.update { it.copy(displayMode = clamped) }
             return true
         }
@@ -902,10 +914,16 @@ class ThorSystemControls(
                 }
             }
 
+            val touchLockStays = unused && _state.value.touchLock
+            prefs.savedUnusedTouchLock = if (!unused) -1 else if (touchLockStays) 1 else 0
             // Lock focus to active screen, clear touch lock, disable touch on blanked screen.
             val focusOk = writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, clamped) &&
                 writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, 1)
-            val touchProp = if (clamped == DISPLAY_MODE_TOP_ONLY) TOUCH_DISABLE_BOTTOM else TOUCH_DISABLE_TOP
+            val touchProp = when {
+                clamped == DISPLAY_MODE_BOTTOM_ONLY -> TOUCH_DISABLE_TOP
+                unused && !touchLockStays -> TOUCH_ENABLE_BOTH
+                else -> TOUCH_DISABLE_BOTTOM
+            }
             val touchOk = backend.setSystemProperty(PROP_TEMP_DISABLED_TOUCH, touchProp)
             val modeOk = writeIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, clamped)
 
@@ -914,6 +932,7 @@ class ThorSystemControls(
                 writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, curFocus)
                 writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, curKeyFocus)
                 prefs.singleScreenFocusOverrideActive = false
+                prefs.savedUnusedTouchLock = -1
                 if (curImePin > 0) {
                     if (backend.setImePinMode(curImePin)) {
                         prefs.savedDualScreenImePinMode = -1
@@ -935,6 +954,7 @@ class ThorSystemControls(
                     focusLock = clamped,
                     systemKeyFocusLock = 1,
                     touchLock = false,
+                    bottomUnused = unused,
                 )
             }
             return true
@@ -946,10 +966,10 @@ class ThorSystemControls(
             val focusOk = writeIntSetting(SettingsNamespace.SYSTEM, KEY_SCREEN_FOCUS_LOCK, restoredFocus) &&
                 writeIntSetting(SettingsNamespace.SYSTEM, KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK, restoredKeyFocus)
 
-            val touchLockActive = _state.value.touchLock
+            val touchLockActive = _state.value.touchLock || touchLockComesBack
             val touchOk = backend.setSystemProperty(
                 PROP_TEMP_DISABLED_TOUCH,
-                if (touchLockActive) TOUCH_DISABLE_BOTTOM else TOUCH_ENABLE_BOTH,
+                if (touchLockActive && !touchLockBypassActive) TOUCH_DISABLE_BOTTOM else TOUCH_ENABLE_BOTH,
             )
             val modeOk = writeIntSetting(SettingsNamespace.SYSTEM, KEY_DUAL_SCREEN_DISPLAY_MODE, DISPLAY_MODE_DUAL)
 
@@ -972,8 +992,12 @@ class ThorSystemControls(
                     displayMode = DISPLAY_MODE_DUAL,
                     focusLock = restoredFocus,
                     systemKeyFocusLock = restoredKeyFocus,
+                    touchLock = touchLockActive,
+                    bottomUnused = false,
                 )
             }
+            // After the state: the panel can ask for the lock in between.
+            prefs.savedUnusedTouchLock = -1
             return true
         } else {
             // Switching between Top Only (1) and Bottom Only (2).
@@ -998,8 +1022,10 @@ class ThorSystemControls(
                     focusLock = clamped,
                     systemKeyFocusLock = 1,
                     touchLock = false,
+                    bottomUnused = false,
                 )
             }
+            prefs.savedUnusedTouchLock = -1
             return true
         }
     }
@@ -1452,7 +1478,7 @@ class ThorSystemControls(
         }
     }
 
-    /** Whether the two screens always have the same volume: a change of either, from here or from outside, is made on both. */
+    /** Whether the volume buttons, shortcuts and Android's own slider change both screens. Each slider here still has its own screen. */
     val volumesLinked: Boolean get() = prefs.volumesLinked
 
     /** Linking gives both screens the volume of the one in use. */
@@ -1461,22 +1487,30 @@ class ThorSystemControls(
         if (link) matchVolumes()
     }
 
-    /** What [linkVolumes] starts with. Also for a new process, which doesn't know which of the two changed last. */
-    fun matchVolumes() = brightnessExecutor.execute {
+    private fun matchVolumes() = brightnessExecutor.execute {
         val bottom = readSecondaryVolumePercent(_state.value.secondaryVolume)
         if (_state.value.displayMode == DISPLAY_MODE_BOTTOM_ONLY) setDualVolume(bottom)
         else bottomFollows(readPrimaryVolumePercent(_state.value.primaryVolume), bottom)
     }
 
+    /** For a new process: what the screens have now is no change, so two sliders the player set apart stay apart. */
+    fun learnVolumes() = brightnessExecutor.execute {
+        if (volumePending.isEmpty()) _state.update {
+            it.copy(primaryVolume = readPrimaryVolumePercent(it.primaryVolume), secondaryVolume = readSecondaryVolumePercent(it.secondaryVolume))
+        }
+    }
+
     /** The top screen's slider. */
-    fun setPrimaryVolume(percent: Int, temporary: Boolean = false) =
-        if (volumesLinked) setDualVolume(percent, temporary) else setTopVolume(percent, temporary)
+    fun setPrimaryVolume(percent: Int, temporary: Boolean = false) = setTopVolume(percent, temporary)
 
     /** The bottom screen's slider. */
-    fun setSecondaryVolume(percent: Int, temporary: Boolean = false) =
-        if (volumesLinked) setDualVolume(percent, temporary) else setBottomVolume(percent, temporary)
+    fun setSecondaryVolume(percent: Int, temporary: Boolean = false) = setBottomVolume(percent, temporary)
+
+    /** When the top screen last got a volume of its own. AYN's settings app sets a volume it heard again shortly after. */
+    @Volatile private var topAloneAt = Long.MIN_VALUE / 2
 
     private fun setTopVolume(percent: Int, temporary: Boolean = false) {
+        topAloneAt = clockMs()
         val clamped = percent.coerceIn(0, 100)
         held = null
         isDraggingVolume = temporary
@@ -1663,8 +1697,7 @@ class ThorSystemControls(
      * A tap on a volume slider's speaker: silent, and with the next tap as loud as before. A slider that was pulled down
      * to 0 has nothing to go back to and gets the quietest step.
      */
-    fun toggleMute(tapped: VolumeStep) {
-        val slider = if (volumesLinked) VolumeStep.BOTH else tapped
+    fun toggleMute(slider: VolumeStep) {
         // What the slider shows can be the volume of the output before.
         onExternalVolumeChanged()
         val now = _state.value
@@ -1746,13 +1779,22 @@ class ThorSystemControls(
     fun stepVolume(by: Int, done: (VolumeStep, Int) -> Unit) = brightnessExecutor.execute {
         readVolumes()
         val now = _state.value
-        fun next(percent: Int) = stepToPercent(percentToStep(percent, 0, SECONDARY_VOLUME_MAX) + by, 0, SECONDARY_VOLUME_MAX)
         when {
-            volumesLinked -> next(now.primaryVolume).let { setDualVolume(it); done(VolumeStep.BOTH, it) }
-            now.displayMode == DISPLAY_MODE_BOTTOM_ONLY -> next(now.secondaryVolume).let { setBottomVolume(it); done(VolumeStep.BOTTOM, it) }
+            volumesLinked -> stepped(now.primaryVolume, by).let { setDualVolume(it); done(VolumeStep.BOTH, it) }
+            now.displayMode == DISPLAY_MODE_BOTTOM_ONLY -> stepped(now.secondaryVolume, by).let { setBottomVolume(it); done(VolumeStep.BOTTOM, it) }
             else -> done(VolumeStep.TOP, now.primaryVolume)
         }
     }
+
+    /** A step like [stepVolume] for the bottom screen alone. Up ends a mute of it, and the top one stays muted. */
+    fun stepBottomVolume(by: Int, done: (Int) -> Unit) = brightnessExecutor.execute {
+        readVolumes()
+        val now = _state.value.secondaryVolume
+        val from = if (by > 0 && now == 0 && prefs.mutedBottomVolume > 0) prefs.mutedBottomVolume else now
+        stepped(from, by).let { setBottomVolume(it); done(it) }
+    }
+
+    private fun stepped(percent: Int, by: Int) = stepToPercent(percentToStep(percent, 0, SECONDARY_VOLUME_MAX) + by, 0, SECONDARY_VOLUME_MAX)
 
     /** While a write waits, the state is ahead of what can be read, and quick steps add up in it. */
     private fun readVolumes() {
@@ -1768,7 +1810,7 @@ class ThorSystemControls(
     /**
      * A volume change from outside the panel (volume keys, another app) or the echo of the panel's own write.
      * Dual stays active while both screens still sit on the dual level, so the Both slider's own echo
-     * doesn't switch it off. While the volumes are linked, the other screen follows.
+     * doesn't switch it off. While the volumes are linked, the other screen follows a real change.
      */
     fun onExternalVolumeChanged() {
         if (volumePending.isNotEmpty()) {
@@ -1784,7 +1826,8 @@ class ThorSystemControls(
         if (secondary > 0) forgetMute(VolumeStep.BOTTOM)
         if (primary != _state.value.primaryVolume) PanelEvents.record("Top volume", "$primary %, changed outside the panel", merge = true)
         if (secondary != _state.value.secondaryVolume) PanelEvents.record("Bottom volume", "$secondary %, changed outside the panel", merge = true)
-        if (volumesLinked) return followLinked(primary, secondary)
+        val changed = primary != _state.value.primaryVolume || secondary != _state.value.secondaryVolume
+        if (volumesLinked && changed && clockMs() - topAloneAt > ANSWER_MS) return followLinked(primary, secondary)
         val (min, max) = platform.getMusicVolumeRange()
         val dual = _state.value.dualVolume
         val stillDual = _state.value.isDualVolumeActive &&
@@ -2025,10 +2068,15 @@ class ThorSystemControls(
     }
 
     fun setChargingSeparation(enabled: Boolean): Boolean {
-        val wasEnabled = _state.value.chargingSeparation
+        // Not the state: with the panel closed nothing tells it that Quick Settings turned it off.
+        val wasEnabled = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_IS_CHARGING_SEPARATION, 0) == 1 || prefs.chargingSeparationInterrupted
         if (!writeIntSetting(SettingsNamespace.SYSTEM, KEY_IS_CHARGING_SEPARATION, if (enabled) 1 else 0)) {
+            // Still on, but meant to stay off: nothing is to come back, and turning it off in Quick Settings has to count.
+            val stillOn = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_IS_CHARGING_SEPARATION, 0) == 1
+            if (!enabled && stillOn) prefs.chargingSeparationInterrupted = false
             return failed()
         }
+        if (prefs.chargingSeparationInterrupted) prefs.chargingSeparationInterrupted = false
 
         if (enabled && !wasEnabled) {
             val currentLimit = platform.getIntSetting(SettingsNamespace.SYSTEM, KEY_CHARGING_LIMIT_POWER_LIMIT, 0)
@@ -2054,6 +2102,21 @@ class ThorSystemControls(
 
         _state.update { it.copy(chargingSeparation = enabled) }
         return true
+    }
+
+    /**
+     * Turns the setting off until [resumeChargingSeparation]: only a change of it makes AYN's settings app stop the charging
+     * again. The power level and what the tile shows stay. The note goes first, and a write that seems to fail may still land.
+     */
+    fun interruptChargingSeparation() {
+        prefs.chargingSeparationInterrupted = true
+        writeIntSetting(SettingsNamespace.SYSTEM, KEY_IS_CHARGING_SEPARATION, 0)
+    }
+
+    /** Nothing when it was set since. Not [on], the closed lid holds it off by now and gives it back itself. */
+    fun resumeChargingSeparation(on: Boolean) {
+        if (!prefs.chargingSeparationInterrupted) return
+        if (!on || writeIntSetting(SettingsNamespace.SYSTEM, KEY_IS_CHARGING_SEPARATION, 1)) prefs.chargingSeparationInterrupted = false
     }
 
     /**
@@ -2094,9 +2157,9 @@ class ThorSystemControls(
         return true
     }
 
-    /** Shows Voimathor's charge limit on the charge-limit tile; the limiter owns the value. */
+    /** Shows Voimathor's charge limit on the charge-limit tile; the limiter owns the value and writes the Thor's own 80% to match. */
     fun showChargeCap(percent: Int?) {
-        _state.update { it.copy(chargeCap = percent) }
+        _state.update { it.copy(chargeCap = percent, chargeLimit80 = percent == 80) }
     }
 
     fun setGamepadMouseMode(enabled: Boolean): Boolean {
@@ -2200,6 +2263,7 @@ class ThorSystemControls(
 
         /** AYN's settings app answers a change of the volume within 20 to 70 ms. */
         private const val HOLD_MS = 300L
+        private const val ANSWER_MS = 300L
         private const val VOLUME_OUTPUT_PRIMARY = 0
         private const val VOLUME_OUTPUT_SECONDARY = 1
 
@@ -2213,6 +2277,8 @@ class ThorSystemControls(
         const val CAST_SETTLE_WINDOW_MS = 350L
 
         const val KEY_DUAL_SCREEN_DISPLAY_MODE = "dual_screen_display_mode"
+        /** ThorOS's own, in `Settings.Secure`: 0 both, 1 bottom only, 2 top only. */
+        const val KEY_LINEAGE_SCREEN_MODE = "thoros_screen_mode"
         const val KEY_SCREEN_FOCUS_LOCK = "screen_focus_lock"
         const val KEY_ENABLE_SYSTEM_KEY_FOCUS_LOCK = "enable_system_key_focus_lock"
         const val KEY_DUAL_SCREEN_BRIGHTNESS_LEVEL = "dual_screen_brightness_level"

@@ -20,7 +20,7 @@ import fi.voima.thor.power.store.PowerSettings
 enum class Blocked {
     NOT_THOR,
 
-    /** A Thor Lite: no limit, curve or guard here was measured on one, so its clocks and fan stay AYN's. */
+    /** A Thor Lite, or a Thor with LineageOS: no limit, curve or guard here was measured on one, so its clocks and fan stay the firmware's. */
     LITE,
     STANDALONE,
     SETUP,

@@ -22,6 +22,9 @@ class LidGuard(
     private val onFalseWake: () -> Unit,
     private val onSeparationRestored: () -> Unit = {},
     private val onRealLidOpen: () -> Unit = {},
+    /** The charge limit turned Direct Power Supply on: pausing it would charge the battery past the limit. */
+    private val limitHoldsSeparation: () -> Boolean = { false },
+    private val onUsedDocked: () -> Unit = {},
 ) {
     private val lock = Any()
     private var closed = false
@@ -91,6 +94,13 @@ class LidGuard(
         false
     }
 
+    /** A sleep key isn't sent right after another, so the screen can still be on with the lid closed. */
+    fun checkStillOn() = synchronized(lock) {
+        if (!awake || !closed || !settings().enabled || !settings().lidStayAsleep) return
+        // A dock's charger can wake the Thor before the TV is found, which looked like a wake to undo.
+        if (docked) onUsedDocked() else sendSleepKey(countFalseWake = false)
+    }
+
     fun onScreenOff() = synchronized(lock) {
         awake = false
     }
@@ -123,7 +133,7 @@ class LidGuard(
         val s = settings()
         if (!s.enabled || !s.lidCharge) return
         if (Item.CHARGING_SEPARATION in record.changes) return
-        if (separation.read() != true) return
+        if (separation.read() != true || limitHoldsSeparation()) return
         // Commit durably BEFORE mutating so ChargeLimiter sees lidHoldsOff() == true during the write.
         if (!record.put(Item.CHARGING_SEPARATION, Change(Change.ON, Change.OFF))) return
         record.setSeparationHeld(true)

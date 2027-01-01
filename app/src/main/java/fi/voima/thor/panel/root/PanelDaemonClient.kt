@@ -605,7 +605,7 @@ class PanelDaemonClient internal constructor(
         const val SPAWN_POLL_INTERVAL_MS: Long = 50L
         /** The daemon finishes the stock step it is in before it exits, which can take a few seconds. */
         private const val EXIT_POLL_ATTEMPTS: Int = 80
-        const val DEFAULT_SERVICE_COMPONENT: String = fi.voima.thor.BuildConfig.APPLICATION_ID + "/fi.voima.thor.panel.service.ThorPanelService"
+        const val DEFAULT_SERVICE_COMPONENT: String = "fi.voima.thor/fi.voima.thor.panel.service.ThorPanelService"
         const val DEFAULT_START_ACTION: String = "fi.voima.thor.panel.action.START"
         const val MAX_BATCH_READ_COUNT: Int = 128
         const val MAX_SAMPLE_ZONES_PER_GROUP: Int = 64

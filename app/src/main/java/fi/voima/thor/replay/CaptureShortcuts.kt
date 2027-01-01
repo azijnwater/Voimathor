@@ -137,7 +137,7 @@ object CaptureShortcuts {
         list.forEach { s ->
             put(
                 JSONObject().put("id", s.id).put("action", s.action.encode()).put("buttons", JSONArray(sorted(s.buttons)))
-                    .put("holdMs", s.holdMs).put("press", s.press.name),
+                    .put("holdMs", s.holdMs).put("press", s.press.name).putOpt("screen", s.action.screen?.name),
             )
         }
     }.toString()
@@ -148,7 +148,7 @@ object CaptureShortcuts {
         val out = mutableListOf<ControllerShortcut>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val action = ShortcutPick.decode(o.optString("action")) ?: continue
+            val action = ShortcutPick.decode(o.optString("action"), o.optString("screen")) ?: continue
             val b = o.optJSONArray("buttons") ?: continue
             val buttons = (0 until b.length()).map { b.optInt(it) }.filter { it in BUTTONS }.toSet()
             // Builds from before the choice wrote `twice`, or nothing for a hold.

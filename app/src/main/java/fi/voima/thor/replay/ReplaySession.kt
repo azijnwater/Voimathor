@@ -54,7 +54,8 @@ class ReplaySession(
         val q = prefs.quality
         val args = CaptureArgs(name, Process.myUid(), q.width, q.height, q.fps, q.bitRate, prefs.audio)
         val apk = RootClient.quote(app.applicationInfo.sourceDir)
-        val line = "CLASSPATH=$apk /system/bin/app_process /system/bin ${CaptureMain::class.java.name} ${args.toArgs().joinToString(" ")} >/dev/null 2>&1 &\n"
+        // Joining the small cores only once it runs is too late: the start itself makes a heavy game miss frames.
+        val line = "echo $$ > /dev/cpuset/background/cgroup.procs; CLASSPATH=$apk /system/bin/app_process /system/bin ${CaptureMain::class.java.name} ${args.toArgs().joinToString(" ")} >/dev/null 2>&1 &\n"
         if (RootClient.shared.runScript(app.filesDir, "replay_capture.sh", line).isFailure) return ReplayProblem.NoRoot
 
         val s = connect(name) ?: return if (stopping) ReplayProblem.Stopped else ReplayProblem.Capture

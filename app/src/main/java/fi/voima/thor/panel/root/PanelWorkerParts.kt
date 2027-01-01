@@ -58,7 +58,7 @@ internal fun appsInSight(tasks: List<ScreenTask>): List<String> =
 
 /** Never closed, whatever Android says about them. */
 internal val PROTECTED_PACKAGES = setOf(
-    fi.voima.thor.BuildConfig.APPLICATION_ID,
+    "fi.voima.thor",
     "com.android.systemui",
     "com.android.launcher3",
 ) + Thor.profile.makerPackages

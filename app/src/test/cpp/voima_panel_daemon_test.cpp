@@ -1,8 +1,18 @@
 // Host test for voima_panel_daemon.cpp: built as a static x86_64 NDK binary and run by DaemonNativeTest.
 // It includes the daemon source so it exercises the real functions, with fake stock operations.
 
+// Android's commands and properties, which this computer doesn't have.
+#include <sys/system_properties.h>
+#include <unistd.h>
+static int fakeExecv(const char* path, char* const argv[]);
+static int fakePropertyGet(const char* name, char* value);
+
 #define main voima_panel_daemon_main
+#define execv fakeExecv
+#define __system_property_get fakePropertyGet
 #include "../../main/cpp/voima_panel_daemon.cpp"
+#undef __system_property_get
+#undef execv
 #undef main
 
 // The input library with a fake ioctl: a real event node needs root.
@@ -1024,17 +1034,20 @@ void sendRecord(int fd, uint8_t type, int16_t a, int16_t b) {
 struct FakeDevices {
     int keys[2];
     int mouse[2];
+    int touch[2];
     int link[2];
     VirtualInput input;
     FakeDevices() {
         CHECK(pipe2(keys, O_NONBLOCK) == 0);
         CHECK(pipe2(mouse, O_NONBLOCK) == 0);
+        CHECK(pipe2(touch, O_NONBLOCK) == 0);
         CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, link) == 0);
         input.keyboard = keys[1];
         input.mouse = mouse[1];
+        input.touch = touch[1];
     }
     ~FakeDevices() {
-        for (int fd : {keys[0], keys[1], mouse[0], mouse[1], link[0]}) close(fd);
+        for (int fd : {keys[0], keys[1], mouse[0], mouse[1], touch[0], input.touch, link[0]}) close(fd);
     }
 };
 
@@ -1078,6 +1091,65 @@ void testKeyboardRecords() {
     CHECK(mouse[0].code == REL_X && mouse[0].value == -300);
     CHECK(mouse[1].code == REL_Y && mouse[1].value == 7);
     CHECK(mouse[2].code == REL_WHEEL && mouse[2].value == -2);
+}
+
+void testTouchModeFinger() {
+    FakeDevices d;
+    sendRecord(d.link[1], kRecordTouchUp, 0, 0);  // Nothing is down yet.
+    sendRecord(d.link[1], kRecordTouch, 100, 32767);
+    sendRecord(d.link[1], kRecordTouch, 200, 300);
+    sendRecord(d.link[1], kRecordTouch, -1, 300);  // Off the screen.
+    sendRecord(d.link[1], kRecordTouchUp, 0, 0);
+    sendRecord(d.link[1], kRecordClosed, 0, 0);
+    close(d.link[1]);
+    CHECK(pumpRecords(d.link[0], d.input));
+    auto e = drainEvents(d.touch[0]);
+    CHECK(e.size() == 8);
+    if (e.size() != 8) return;
+    CHECK(e[0].code == ABS_MT_TRACKING_ID && e[0].value == 1);
+    CHECK(e[1].code == ABS_MT_POSITION_X && e[1].value == 100);
+    CHECK(e[2].code == ABS_MT_POSITION_Y && e[2].value == 32767);
+    CHECK(e[3].code == BTN_TOUCH && e[3].value == 1);
+    CHECK(e[4].value == 200 && e[5].value == 300);
+    CHECK(e[6].code == ABS_MT_TRACKING_ID && e[6].value == -1);
+    CHECK(e[7].code == BTN_TOUCH && e[7].value == 0);
+    CHECK(drainEvents(d.mouse[0]).empty());
+}
+
+void testNoFingerStaysDown() {
+    for (int how = 0; how < 3; how++) {
+        FakeDevices d;
+        sendRecord(d.link[1], kRecordTouch, 100, 200);
+        if (how == 1) sendRecord(d.link[1], kRecordReleaseAll, 0, 0);
+        if (how == 2) sendRecord(d.link[1], kRecordTouchScreen, 0, 0);
+        close(d.link[1]);  // The app is gone, in the first case without a word.
+        CHECK(!pumpRecords(d.link[0], d.input));
+        CHECK(d.input.downCount() == 0);
+        CHECK((d.input.touch < 0) == (how == 2));
+        auto e = drainEvents(d.touch[0]);
+        CHECK(e.size() == 6);
+        if (e.size() != 6) continue;
+        CHECK(e[4].code == ABS_MT_TRACKING_ID && e[4].value == -1);
+        CHECK(e[5].code == BTN_TOUCH && e[5].value == 0);
+    }
+}
+
+void testOnlyTheRealTopTouchscreenGivesItsName() {
+    auto id = [](uint16_t bus, uint16_t vendor) {
+        input_id i{};
+        i.bustype = bus;
+        i.vendor = vendor;
+        return i;
+    };
+    CHECK(isTopTouchscreen(id(BUS_I2C, 0), 1080, 1920));
+    CHECK(isTopTouchscreen(id(BUS_SPI, 0), 1079, 1919));
+    CHECK(!isTopTouchscreen(id(BUS_I2C, 0), 1080, 1240));  // The bottom one.
+    CHECK(!isTopTouchscreen(id(BUS_VIRTUAL, kVendor), kTouchMax, kTouchMax));
+    CHECK(!isTopTouchscreen(id(BUS_VIRTUAL, 0), 1080, 1920));  // Another app's.
+    CHECK(!isTopTouchscreen(id(BUS_USB, 0x222a), 1920, 1080));
+    CHECK(!isTopTouchscreen(id(BUS_BLUETOOTH, 0x222a), 1920, 1080));
+    // This computer has no such touchscreen.
+    CHECK(topTouchscreenName() == "fts_ts");
 }
 
 void testKeyboardKeysAndMap() {
@@ -1227,6 +1299,63 @@ void testParseRecentsFocusLock() {
     CHECK(!parseRecentsFocusLock("", mode, key));
     CHECK(!parseRecentsFocusLock("3,1", mode, key));
     CHECK(!parseRecentsFocusLock("2,2", mode, key));
+}
+
+void testOnlyAPowerLevelGetsNearACommand() {
+    CHECK(isChargingPowerLevel("0"));
+    CHECK(isChargingPowerLevel("1"));
+    CHECK(isChargingPowerLevel("18"));
+    for (const char* bad : {"", " 1", "1 ", "-1", "100", "1;", "1\n", "a", "$("}) CHECK(!isChargingPowerLevel(bad));
+}
+
+// While >= 0, commands are only written here, and the charge limit holds with the power level 18 and AYN's 80 % box to give back.
+int commandsFd = -1;
+const char* listedPackages = "";
+
+std::string commandsWhileTheLimitHolds(const char* packages, void (*run)(DaemonContext&)) {
+    int fds[2] = {-1, -1};
+    CHECK(pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0);
+    DaemonContext ctx;
+    ctx.stockPkg = "com.example.nonexistent.stock";
+    listedPackages = packages;
+    commandsFd = fds[1];
+    run(ctx);
+    commandsFd = -1;
+    std::string commands;
+    char buf[4096];
+    for (ssize_t n; (n = read(fds[0], buf, sizeof(buf))) > 0;) commands.append(buf, static_cast<size_t>(n));
+    close(fds[0]);
+    close(fds[1]);
+    return commands;
+}
+
+bool contains(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }
+
+void testOnlyAnUninstallGivesBackWhatTheChargeLimitSet() {
+    const char* installed = "package:fi.voima.thor\npackage:fi.voima.thor.other\n";
+    const char* gone = "package:fi.voima.thor.other\n";
+    // The app's process ended: a restart, a crash or an update.
+    const auto appEnds = [](DaemonContext& ctx) {
+        ctx.everRegistered = true;
+        ctx.disconnectedAtMs = 1;
+        tickTimers(ctx, ctx.disconnectedAtMs + kRestartGraceMs);
+        CHECK(ctx.restoreRequested != contains(listedPackages, "package:fi.voima.thor\n"));
+    };
+    // An update replaces the daemon too, and the old one gives AYN's panel back first.
+    const auto daemonEnds = [](DaemonContext& ctx) { performStockRestore(ctx, "test"); };
+
+    const std::string restarted = commandsWhileTheLimitHolds(installed, appEnds);
+    CHECK(contains(restarted, "am start-foreground-service"));
+    CHECK(!contains(restarted, "charg"));
+    const std::string replaced = commandsWhileTheLimitHolds(installed, daemonEnds);
+    CHECK(contains(replaced, "put system dual_screen_display_mode 0"));
+    CHECK(!contains(replaced, "charg"));
+
+    commandsWhileTheLimitHolds(gone, appEnds);
+    const std::string uninstalled = commandsWhileTheLimitHolds(gone, daemonEnds);
+    CHECK(contains(uninstalled, "put system is_charging_separation 0"));
+    CHECK(contains(uninstalled, "put system charging_limit_power_limit 18"));
+    CHECK(contains(uninstalled, "put system percent_80_charge_limit 0"));
 }
 
 void installFakeProcSeams(DaemonContext& ctx) {
@@ -1821,7 +1950,8 @@ constexpr char kStandStill[] = "stand-still";
 
 // A process with the command line of a stock panel, and a second one as soon as the first has ended, as Android does it.
 struct FakeStock {
-    const std::string pkg = "com.example.fake.stock";
+    // With the process number, or two runs on one machine stop each other's stand-in.
+    const std::string pkg = "com.example.fake.stock" + std::to_string(getpid());
     std::atomic<pid_t> second{-1};
     std::thread android;
 
@@ -1899,6 +2029,25 @@ static int fakeIoctl(int fd, unsigned long request, void* arg) {
     return fails ? -1 : 0;
 }
 
+/** Runs in the forked child. */
+static int fakeExecv(const char* path, char* const argv[]) {
+    if (commandsFd < 0) return execv(path, argv);
+    std::string command = strrchr(path, '/') + 1;
+    for (int i = 1; argv[i]; ++i) command += std::string(" ") + argv[i];
+    command += "\n";
+    write(commandsFd, command.data(), command.size());
+    const char* answer = contains(command, "pm list packages") ? listedPackages : contains(command, "settings get") ? "0\n" : "";
+    write(STDOUT_FILENO, answer, strlen(answer));
+    _exit(0);
+}
+
+static int fakePropertyGet(const char* name, char* value) {
+    if (commandsFd < 0) return __system_property_get(name, value);
+    const std::string prop = name;
+    strcpy(value, prop == kChargeLimitProp ? "18" : prop == kChargeBoxProp ? "1" : "");
+    return static_cast<int>(strlen(value));
+}
+
 /** A process with the stock panel's name, so a kill or a stop by the real functions would show. */
 static void testARetroidsOwnPanelIsLeftAlone() {
     pid_t child = fork();
@@ -1925,22 +2074,46 @@ static void testARetroidsOwnPanelIsLeftAlone() {
     waitpid(child, nullptr, 0);
 }
 
+/** Only LineageOS starts it with these two. Without them it takes over AYN's panel on the socket it always had. */
+static void testLineageHasItsOwnSocket() {
+    const char* stockSocket = kSocketName;
+    char install[] = "--install=1";
+    char alone[] = "--leave-stock-alone";
+    char socket[] = "--thor-os-socket";
+    char* stock[] = {install, install};
+    char* lineage[] = {install, alone, socket};
+    DaemonContext ctx;
+    parseArgs(2, stock, ctx);
+    CHECK(std::string(kSocketName) == "voima_panel_helper_v1");
+    CHECK(!ctx.leaveStockAlone);
+    parseArgs(3, lineage, ctx);
+    CHECK(std::string(kSocketName) == "thor_os_voima_helper_v1");
+    CHECK(ctx.leaveStockAlone);
+    kSocketName = stockSocket;
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == kStandStill) {
         pause();
         return 0;
     }
     testARetroidsOwnPanelIsLeftAlone();
+    testLineageHasItsOwnSocket();
     testKeyMaskLetsOnlyKeysAndTheDpadThrough();
     testKeyMaskReportsWhyItFailed();
     testTheFingerOnTheTopScreen();
     testParseRecentsFocusLock();
+    testOnlyAPowerLevelGetsNearACommand();
+    testOnlyAnUninstallGivesBackWhatTheChargeLimitSet();
     testStockActiveRunningSkipsDumpsysAndCachesPid();
     testWakeUnlockReusesVerifiedCleanCacheWithinTtl();
     testVerifiedCleanCacheNeverMasksTccServicesAfterThawOrExpiry();
     testAynButtonBit();
     testLostKeyboardConnectionReleasesEverything();
     testKeyboardRecords();
+    testTouchModeFinger();
+    testNoFingerStaysDown();
+    testOnlyTheRealTopTouchscreenGivesItsName();
     testKeyboardKeysAndMap();
     testInputMethodRestoreDecision();
     testFocusLockResetNeedsCleanSingleScreenRead();

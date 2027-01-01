@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
 import android.os.PowerManager
 import android.os.SystemClock
@@ -108,6 +109,8 @@ internal class RecentApps(
     private val swapScreens: () -> Int = { -1 },
     /** Installs WindowSessionProxy so recent apps attaches as privileged type 2021 (immune to HIDE_NON_SYSTEM_OVERLAY_WINDOWS). */
     private val installSession: (() -> Boolean)? = null,
+    /** Root closed a card of this app. */
+    private val onClosed: (String) -> Unit = {},
     private val buttons: @Composable () -> FaceButtons = { faceButtons() },
 ) {
     @Volatile private var session: Session? = null
@@ -226,6 +229,30 @@ internal class RecentApps(
         }
     }
 
+    /**
+     * A close left [screen] with nothing or Android's recents in front, -1 for none. With one home app on both screens Android throws away
+     * the one that is covered, so there may be no home to come back to. Looks once more when that has settled, and opens home if it is still so.
+     */
+    fun homeIfBare(screen: Int) {
+        if (screen < 0) return
+        MAIN.launch {
+            delay(SETTLED_MS)
+            if (!inUse() || screen == Thor.BOTTOM_DISPLAY && !bottomScreenOn()) return@launch
+            val lane = Lane("recents-home")
+            if (lane.ask(ACT_MS) { root.bare(screen) } == true) {
+                RecentsLog.add("nothing in front on screen $screen after a close, opens home")
+                if (screen == Thor.TOP_DISPLAY) {
+                    session?.ignoreHomeKeyUntil = SystemClock.elapsedRealtime() + IGNORE_HOME_KEY_MS
+                    backTo(RecentTasks.HOME)
+                } else {
+                    goHome(screen)
+                    lane.ask(ACT_MS) { root.act(RecentTasks.FOCUS_TOP, -1) }
+                }
+            }
+            lane.end()
+        }
+    }
+
     private var closedByAndroidAt = -1L
     private var swipedClosedAt = -1L
     /** Its receiver and that of who asks hear the same message, in either order. */
@@ -235,6 +262,19 @@ internal class RecentApps(
     /** The app the player picked for Home on [display], or Android's own. */
     private fun goHome(display: Int = Thor.TOP_DISPLAY) =
         home(HomeApps.startOf(app, homeApp(display), display) ?: HomeApps.androidsOwn(app, display), display)
+
+    /** Root knows Android's home app, but not a launcher that the player picked for Home here. */
+    private fun openApps(): List<OpenTask>? {
+        val homes = listOfNotNull(homeApp(Thor.TOP_DISPLAY), homeApp(Thor.BOTTOM_DISPLAY)).filter { HomeApps.hasHomeScreen(app, it) }
+        return root.list()?.filter { it.app !in homes }
+    }
+
+    /** The picture of the app that was last on the top screen. Never starts a root process for it. */
+    fun lastTopPicture(): Bitmap? {
+        if (!root.ready) return null
+        val task = openApps()?.firstOrNull { (it.display == Thor.TOP_DISPLAY || it.display == -1) && it.app != app.packageName } ?: return null
+        return root.picture(task.id)?.bitmap
+    }
 
     private fun home(start: Intent, display: Int = Thor.TOP_DISPLAY) {
         runCatching {
@@ -296,7 +336,7 @@ internal class RecentApps(
         private var appeared = !prewarmed
         private var openedAt = 0L
         private val startedAt = SystemClock.elapsedRealtime()
-        private var ignoreHomeKeyUntil = 0L
+        var ignoreHomeKeyUntil = 0L
         private val held = mutableListOf<ImageBitmap>()
         private var carryOut: Job? = null
         /** Asks for the buttons while they are elsewhere. */
@@ -304,6 +344,8 @@ internal class RecentApps(
         private var lostAt = 0L
         private var leaving = false
         private var focusHold: FocusLockHold? = null
+        /** Goes on after the end: what it writes has to be put back. */
+        private var taking: Job? = null
         /** Apps go by their place in the list in [RecentsLog]. */
         private var numbers = emptyMap<Int, Int>()
         var row: RecentsRow? = null
@@ -397,7 +439,7 @@ internal class RecentApps(
             // A swipe can't wait for what the last one still does. It only takes the focus lock once it shows.
             if (!swipe) pendingRelease?.join()
             val asked = SystemClock.elapsedRealtime()
-            val tasks = lane.ask(if (root.ready) LIST_MS else START_MS) { root.list() }
+            val tasks = lane.ask(if (root.ready) LIST_MS else START_MS) { openApps() }
             if (tasks == null) {
                 RecentsLog.add("root gave no list in ${since(asked)}")
                 return false
@@ -576,13 +618,13 @@ internal class RecentApps(
         @Volatile private var pictured = false
         private var listed = emptyList<OpenTask>()
 
-        private suspend fun takeFocusLock() {
+        private suspend fun takeFocusLock() = MAIN.async {
             val hold = withContext(Dispatchers.IO) { focusLock.acquire() }
             focusHold = hold
             RecentsLog.add(
                 "focus lock before: ${hold.before.label}, during: ${hold.during.label} (${if (hold.overridden) "temporary" else "unchanged"})",
             )
-        }
+        }.also { taking = it }.await()
 
         /** Now it shows, or as soon as it is ready. */
         fun appear() {
@@ -776,6 +818,7 @@ internal class RecentApps(
             host = window
             sizeWatch.start(size)
             val view = window.rootView as FrameLayout
+            RecentsLog.add("configuration ${view.resources.configuration}")
             // While a view group has the focus, Android can take the first press of the D-pad to leave touch mode.
             val focus = View(view.context).apply { isFocusable = true; isFocusableInTouchMode = true }
             view.addView(focus, FrameLayout.LayoutParams(1, 1))
@@ -933,7 +976,7 @@ internal class RecentApps(
         // ---- requests, one after the other ----
 
         /** The last answer counts: an earlier one is about a row that has changed since. */
-        private fun request(op: Int, card: AppCard? = null, display: Int = -1, first: () -> Unit = {}, done: () -> Unit = {}, failed: () -> Unit = {}) {
+        private fun request(op: Int, card: AppCard? = null, display: Int = -1, first: suspend () -> Unit = {}, done: () -> Unit = {}, failed: () -> Unit = {}) {
             waiting++
             val change = op != RecentTasks.FOCUS_TOP
             if (change) changes++
@@ -948,6 +991,8 @@ internal class RecentApps(
                         if (answer == null) "no answer in ${since(asked)}"
                         else "${RecentsLog.result(answer.result)} in ${since(asked)}, in front ${number(answer.top)}, buttons on screen ${answer.buttons}",
                 )
+                if (op == RecentTasks.CLOSE && card != null && answer != null && answer.result != RecentTasks.FAILED) onClosed(card.app)
+                answer?.let { homeIfBare(it.emptied) }
                 // The home screen is there already. Starting it again gives it the buttons, and with it the top screen.
                 if (answer?.result == RecentTasks.NEEDS_HOME) home(HomeApps.androidsOwn(app, Thor.TOP_DISPLAY))
                 when {
@@ -963,7 +1008,7 @@ internal class RecentApps(
 
         private suspend fun correct() {
             val row = row ?: return
-            val tasks = lane.ask(ACT_MS) { root.list() } ?: run { if (row.shown) row.leave(); return }
+            val tasks = lane.ask(ACT_MS) { openApps() } ?: run { if (row.shown) row.leave(); return }
             val own = (row.cards + row.going).associateBy { it.id }
             val now = cards(tasks).map { new -> own[new.id]?.also { it.screen = new.screen } ?: new }
             if (row.shown) {
@@ -1038,12 +1083,15 @@ internal class RecentApps(
 
         override fun close(cards: List<AppCard>) = cards.forEach { card ->
             // Root's way ends the process with the window when nothing in it holds on, and the panel lives in this one.
-            if (card.app == app.packageName) request(RecentTasks.FOCUS_TOP, first = { closeOwn(card.id) }) else request(RecentTasks.CLOSE, card)
+            if (card.app == app.packageName) request(RecentTasks.FOCUS_TOP, first = { closeOwn(card) }) else request(RecentTasks.CLOSE, card)
         }
 
-        private fun closeOwn(id: Int) {
-            app.getSystemService(ActivityManager::class.java).appTasks.firstOrNull { it.taskInfo?.taskId == id }?.finishAndRemoveTask()
+        private suspend fun closeOwn(card: AppCard) {
+            val screen = card.screen
+            val covered = lane.ask(OVERVIEW_CHECK_MS) { root.bare(screen) } == false
+            app.getSystemService(ActivityManager::class.java).appTasks.firstOrNull { it.taskInfo?.taskId == card.id }?.finishAndRemoveTask()
             RecentsLog.add("Voimathor's window closed")
+            if (covered) homeIfBare(screen)
         }
 
         override fun home() {
@@ -1095,8 +1143,6 @@ internal class RecentApps(
         fun end(why: String?, goesHome: Boolean = false) {
             if (session !== this) return
             if (why != null && called) RecentsLog.add("closed: $why" + if (waiting > 0) ", $waiting requests to go" else "")
-            val hold = focusHold
-            focusHold = null
             val behind = under
             val wasShown = host != null && appeared
             session = null
@@ -1110,15 +1156,19 @@ internal class RecentApps(
             requests.close()
             val last = carryOut
             val again = goesHome && waiting > 0
+            val before = pendingRelease
             pendingRelease = MAIN.launch {
                 last?.join()
                 lane.end()
+                taking?.join()
+                val hold = focusHold
                 if (hold != null) {
                     val outcome = withContext(Dispatchers.IO) { focusLock.release(hold) }
                     RecentsLog.add("focus lock after: ${outcome.after.label} (${outcome.reason})")
                 }
                 if (again) goHome()
                 if (wasShown && !androidsGone && !menuHeld) behind?.let(::backTo)
+                before?.join()
             }
             held.forEach { it.asAndroidBitmap().recycle() }
             held.clear()
@@ -1155,6 +1205,8 @@ internal class RecentApps(
         const val HELD_TRIES = 30
         const val HELD_STEP_MS = 100L
         const val IGNORE_HOME_KEY_MS = 800L
+        /** Android had its recents up 22 ms after a close on a Thor. The last card still covers the screen for longer than this. */
+        const val SETTLED_MS = 250L
         const val OVERVIEW_CHECK_TRIES = 12
         const val OVERVIEW_CHECK_MS = 200L
         const val OVERVIEW_CHECK_STEP_MS = 35L

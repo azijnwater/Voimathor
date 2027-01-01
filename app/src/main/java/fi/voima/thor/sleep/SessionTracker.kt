@@ -129,6 +129,7 @@ class PrefsSessionStore(private val prefs: SharedPreferences) {
                             w.pkg?.let { put("wokenByPkg", it) }
                         }
                         s.notCountedReason?.let { put("notCountedReason", it) }
+                        if (s.keptAwakeBy.isNotEmpty()) put("keptAwakeBy", JSONArray(s.keptAwakeBy))
                     },
                 )
             }
@@ -164,6 +165,7 @@ class PrefsSessionStore(private val prefs: SharedPreferences) {
                             endChargeUah = if (o.has("endChargeUah") && !o.isNull("endChargeUah")) o.optLong("endChargeUah") else null,
                             wokenBy = wokenBy,
                             notCountedReason = o.optString("notCountedReason", "").takeIf { it.isNotEmpty() },
+                            keptAwakeBy = o.optJSONArray("keptAwakeBy")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty(),
                         ),
                     )
                 }
