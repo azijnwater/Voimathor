@@ -16,6 +16,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.database.ContentObserver
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -185,6 +186,11 @@ class ThorPanelService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        keyboard?.refreshTypingLayout()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -1003,6 +1009,12 @@ class ThorPanelService : Service() {
                     if (runtime.displaysOff.value) keyboard?.close("closed: displays off", animate = false)
                     keyboard?.reconcile()
                 }
+        }
+
+        serviceScope.launch {
+            runtime.prefs.revision.map { runtime.keyboardLayout }.distinctUntilChanged().collect {
+                keyboard?.refreshTypingLayout()
+            }
         }
 
         // A daemon that ends while the screen is on is started again. With the screen off the next wake does it.

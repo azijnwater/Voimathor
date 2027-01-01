@@ -1084,10 +1084,32 @@ void testKeyboardKeysAndMap() {
     // Linux's Q makes Android restart apps; its stand-in types Q instead.
     CHECK(!isKeyboardKey(KEY_Q));
     CHECK(isKeyboardKey(kStandInForQ));
-    for (int k : {KEY_W, KEY_ESC, KEY_SPACE, KEY_LEFTALT, KEY_F1, KEY_F10, KEY_F11, KEY_F12, KEY_UP, KEY_DELETE, KEY_BACK, KEY_HOMEPAGE, KEY_APPSELECT}) CHECK(isKeyboardKey(k));
+    for (int k : {KEY_W, KEY_ESC, KEY_SPACE, KEY_LEFTALT, KEY_F1, KEY_F10, KEY_F11, KEY_F12, KEY_UP, KEY_DELETE, KEY_BACK, KEY_HOMEPAGE, KEY_APPSELECT,
+                  KEY_KPENTER, KEY_KPEQUAL, KEY_KPCOMMA, KEY_KPLEFTPAREN, KEY_KPRIGHTPAREN}) CHECK(isKeyboardKey(k));
     for (int k : {0, KEY_POWER, KEY_SLEEP, KEY_SYSRQ, KEY_VOLUMEUP, KEY_WAKEUP}) CHECK(!isKeyboardKey(k));
     CHECK(withStandInForQ("type FULL\n\nkey A {\n}\n") == "type FULL\n\nmap key 183 Q\n\nkey A {\n}\n");
     CHECK(withStandInForQ("nothing here").empty());
+
+    // The borrowed keypad keys become Cyrillic, with Alt for the rest of the alphabet (leaving NUMPAD_ENTER untouched).
+    CHECK(kCyrillicKeys == 19);
+    CHECK(kCyrillicAlts == 14);
+    std::string map = "type FULL\n\nmap key 183 Q\nkey NUMPAD_ENTER {\n    base: '\\n'\n}\n";
+    for (size_t i = 0; i < kCyrillicKeys; i++) {
+        map += std::string("key ") + kCyrillicKeyNames[i] + " {\n    base: fallback INSERT\n}\n";
+    }
+    std::string cyrillic = withCyrillicLetters(map);
+    CHECK(!cyrillic.empty());
+    CHECK(cyrillic.find("label:                              '\\u043e'") != std::string::npos);
+    CHECK(cyrillic.find("base:                               '\\u043e'") != std::string::npos);
+    CHECK(cyrillic.find("shift, capslock:                    '\\u041e'") != std::string::npos);
+    CHECK(cyrillic.find("alt:                                '\\u0431'") != std::string::npos);
+    CHECK(cyrillic.find("alt+shift:                          '\\u0411'") != std::string::npos);
+    CHECK(cyrillic.find("alt+shift:                          '\\u0401'") != std::string::npos);  // ё -> Ё
+    CHECK(cyrillic.find("alt:                                '\\u044f'") != std::string::npos);  // я
+    CHECK(cyrillic.find("alt+shift:                          '\\u042f'") != std::string::npos);  // Я
+    CHECK(cyrillic.find("key NUMPAD_ENTER {\n    base: '\\n'\n}") != std::string::npos);
+    CHECK(cyrillic.find("fallback INSERT") == std::string::npos);
+    CHECK(withCyrillicLetters("type FULL\n\nkey A {\n}\n").empty());
     // This computer has no Android key map to start from.
     int before = logLines;
     CHECK(!writeKeyMap());

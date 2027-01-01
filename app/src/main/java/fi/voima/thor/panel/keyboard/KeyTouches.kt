@@ -38,6 +38,7 @@ class KeyTouches(
         internal var done = false
         internal var timer: KeyTimer.Cancel? = null
         internal var release: (() -> Unit)? = null
+        internal var heldKey: Typist.HeldKey? = null
         internal var cursorX = 0f
         internal var x = startX
 
@@ -81,12 +82,18 @@ class KeyTouches(
     /** The digits are F keys now. */
     val fn: Boolean get() = isHeld(KeyAct.Modifier(Scan.FN))
 
-    fun down(id: Int, key: Key, x: Float, now: Long) {
+    fun down(id: Int, key: Key, x: Float, now: Long, keyAfterLayoutChange: () -> Key? = { key }) {
+        val typingLayout = typist.typingLayout
+        val letterLayout = typist.letterLayout
         // The next finger is down before the last one lifted: that one's letter comes first.
         presses.values.forEach(::finish)
-        val p = Press(key, x)
+        // A language switch or Ctrl chord can change which letter is now under this thumb.
+        val target = if (typingLayout != typist.typingLayout || letterLayout != typist.letterLayout) {
+            keyAfterLayoutChange() ?: return
+        } else key
+        val p = Press(target, x)
         presses[id] = p
-        when (val act = key.act) {
+        when (val act = target.act) {
             is KeyAct.Text -> startText(p)
             is KeyAct.Emoji -> startEmoji(p)
             is KeyAct.Code, is KeyAct.Mouse -> {
@@ -110,7 +117,7 @@ class KeyTouches(
             is KeyAct.Page -> typist.show(act.page)
             is KeyAct.EmojiGroupTab -> actions.emojiGroup(act.group)
             is KeyAct.Mode -> actions.mode(act.mode)
-            KeyAct.Space, KeyAct.Enter, KeyAct.Close, is KeyAct.Suggestion, KeyAct.Paste, KeyAct.DismissPaste -> Unit
+            KeyAct.Space, KeyAct.SwitchLayout, KeyAct.Enter, KeyAct.Close, is KeyAct.Suggestion, KeyAct.Paste, KeyAct.DismissPaste -> Unit
         }
         onChange()
     }
@@ -118,8 +125,17 @@ class KeyTouches(
     private fun startText(p: Press) {
         val text = (p.key.act as KeyAct.Text).text
         if (!typist.field.takesText) {
-            p.release = typist.hold(text)
-            p.done = p.release != null
+            val held = typist.hold(text) { scan, usesAlt ->
+                releaseConflictingTextHolds(p, scan, usesAlt)
+            }
+            p.heldKey = held
+            p.release = held?.let {
+                {
+                    it.release()
+                    p.heldKey = null
+                }
+            }
+            p.done = held != null
             return
         }
         if (p.key.alternates.isNotEmpty()) p.timer = timer.after(HOLD_MS) {
@@ -133,6 +149,21 @@ class KeyTouches(
         if (p.key.alternates.isNotEmpty()) p.timer = timer.after(HOLD_MS) {
             p.alternate = 0
             onChange()
+        }
+    }
+
+    /**
+     * The Cyrillic keymap gives a scan code different letters with and without Alt.
+     * Release those holds before reusing a scan code or changing its Alt state.
+     */
+    private fun releaseConflictingTextHolds(except: Press, nextScan: Int, nextUsesAlt: Boolean) {
+        for (other in presses.values) {
+            if (other === except) continue
+            val held = other.heldKey ?: continue
+            if (held.scan == nextScan || held.usesAlt || nextUsesAlt) {
+                other.release?.invoke()
+                other.release = null
+            }
         }
     }
 
@@ -275,11 +306,18 @@ class KeyTouches(
     /** [now] is null when another finger landed: then only what is being typed ends. */
     private fun finish(p: Press, now: Long?) {
         if (p.key.act != KeyAct.Backspace || now != null) p.timer?.cancel()
-        if (p.done) return
+        if (p.done) {
+            if (now == null && p.heldKey?.usesAlt == true) {
+                p.release?.invoke()
+                p.release = null
+            }
+            return
+        }
         when (val act = p.key.act) {
             is KeyAct.Text -> typist.type(if (p.alternate >= 0) p.key.alternates[p.alternate] else act.text)
             is KeyAct.Emoji -> if (now != null) typist.emoji(if (p.alternate >= 0) p.key.alternates[p.alternate] else act.glyph) else return
             KeyAct.Space -> if (!p.movesCursor) typist.space(now ?: lastTime)
+            KeyAct.SwitchLayout -> typist.switchLayout()
             KeyAct.Enter -> if (now != null) typist.enter() else return
             KeyAct.Close -> if (now != null) actions.close() else return
             is KeyAct.Suggestion -> if (now != null) typist.pick(act.index) else return

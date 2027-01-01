@@ -43,7 +43,8 @@ class KeyTouchesTest {
     private val field = Field()
     private val timer = Timer()
     private val closed = mutableListOf<String>()
-    private val typist = Typist(field)
+    private val savedLayouts = mutableListOf<TypeLayout>()
+    private val typist = Typist(field, onLayoutChange = { savedLayouts += it })
     private val touches = KeyTouches(typist, object : KeyActions {
         override fun mode(mode: KeyboardMode) { closed += mode.name }
         override fun close() { closed += "close" }
@@ -52,19 +53,157 @@ class KeyTouchesTest {
         override fun cursor(step: Int) { field.keys += "cursor$step" }
     }, timer)
     private var mode = KeyboardMode.TYPE
-    private val layout get() = KeyboardLayouts.of(mode, typist.page, typist.field.kind, typist.field.suggest)
+    private val layout get() = KeyboardLayouts.of(mode, typist.page, typist.field.kind, typist.field.suggest, keyLayout = typist.letterLayout)
 
     private fun start(info: TextFieldInfo = TextFieldInfo(FieldKind.TEXT), before: String = "") = typist.start(info, before)
     private fun key(label: String) = layout.keys.first { it.label == label || (it.act as? KeyAct.Text)?.text == label }
     private fun key(act: KeyAct) = layout.keys.first { it.act == act }
     private fun down(id: Int, k: Key, dx: Float = 0f, dy: Float = 0f) {
         val x = k.centerX + dx
+        val y = k.y + k.h / 2 + dy
         touches.lastTime = timer.now
-        touches.down(id, layout.keyAt(x, k.y + k.h / 2 + dy)!!, x, timer.now)
+        touches.down(id, layout.keyAt(x, y)!!, x, timer.now) { layout.keyAt(x, y) }
     }
     private fun up(id: Int) { touches.lastTime = timer.now; touches.up(id, timer.now) }
     private fun tap(k: Key) { down(0, k); timer.pass(40); up(0); timer.pass(40) }
     private fun tap(s: String) = tap(key(s))
+
+    @Test fun switchesLayoutWithoutLeavingTheTextField() {
+        start()
+        tap("EN")
+        tap(key(KeyAct.Shift))
+        tap("ё")
+        tap("ъ")
+        tap("?123")
+        tap("RU")
+        tap("a")
+
+        assertEquals("Ёъa", field.text.toString())
+        assertEquals(listOf(TypeLayout.RUSSIAN, TypeLayout.QWERTY), savedLayouts)
+
+        tap("EN")
+        start()
+        tap("я")
+        assertEquals("Ёъaя", field.text.toString())
+    }
+
+    @Test fun switchesBackToAzertyAfterTypingRussian() {
+        start()
+        typist.useLayout(TypeLayout.AZERTY)
+        tap("EN")
+        tap("я")
+        tap("RU")
+
+        assertEquals("я", field.text.toString())
+        assertEquals(TypeLayout.AZERTY, typist.letterLayout)
+        assertEquals(listOf(TypeLayout.RUSSIAN, TypeLayout.AZERTY), savedLayouts)
+    }
+
+    @Test fun ctrlUsesVirtualKeyboardLettersAfterSwitchingToRussian() {
+        start()
+        tap("EN")
+        tap("?123")
+        tap(key(KeyAct.StickyCtrl))
+        tap("a")
+        tap("ф")
+
+        assertEquals(listOf("29+", "30+", "30-", "29-"), field.keys)
+        assertEquals("ф", field.text.toString())
+        assertEquals(listOf(TypeLayout.RUSSIAN), savedLayouts)
+    }
+
+    @Test fun anotherThumbTypesInTheNewLayoutBeforeTheSwitchKeyLifts() {
+        start()
+        down(0, key("EN"))
+        down(1, key("q"))
+        up(0)
+        up(1)
+
+        assertEquals("й", field.text.toString())
+        assertEquals(listOf(TypeLayout.RUSSIAN), savedLayouts)
+    }
+
+    @Test fun anotherThumbResumesRussianTypingAfterACtrlChord() {
+        start()
+        tap("EN")
+        tap("?123")
+        tap(key(KeyAct.StickyCtrl))
+        down(0, key("a"))
+        down(1, key("q"))
+        up(0)
+        up(1)
+
+        assertEquals(listOf("29+", "30+", "30-", "29-"), field.keys)
+        assertEquals("й", field.text.toString())
+    }
+
+    @Test fun typesRussianOnTheVirtualKeyboardWithoutAField() {
+        start(TextFieldInfo(FieldKind.NONE))
+        tap("EN")
+        tap("й")
+        down(0, key(KeyAct.Shift))
+        down(1, key("ё"))
+        up(1)
+        up(0)
+
+        // The virtual keyboard types Cyrillic through the keypad keys the daemon's key map fills in.
+        assertEquals("", field.text.toString())
+        assertEquals(listOf("56+", "72+", "72-", "56-", "42+", "56+", "82+", "82-", "56-", "42-"), field.keys)
+        assertFalse(typist.upper)
+        assertEquals(listOf(TypeLayout.RUSSIAN), savedLayouts)
+    }
+
+    @Test fun overlappingRussianLettersOnTheVirtualKeyboardKeepBothLetters() {
+        start(TextFieldInfo(FieldKind.NONE))
+        tap("EN")
+        // 'б' (Alt+55) and 'о' (55) share a scan code in either order; 'ч' (Alt+71) before 'т' (75) must release Alt first.
+        down(0, key("б"))
+        down(1, key("о"))
+        up(0)
+        up(1)
+        down(0, key("о"))
+        down(1, key("б"))
+        up(0)
+        up(1)
+        down(0, key("ч"))
+        down(1, key("т"))
+        up(0)
+        up(1)
+
+        assertEquals(
+            listOf(
+                "56+", "55+", "55-", "56-", "55+", "55-",
+                "55+", "55-", "56+", "55+", "55-", "56-",
+                "56+", "71+", "71-", "56-", "75+", "75-",
+            ),
+            field.keys,
+        )
+    }
+
+    @Test fun anotherThumbResumesRussianTypingAfterACtrlChordWithoutAField() {
+        start(TextFieldInfo(FieldKind.NONE))
+        tap("EN")
+        tap("?123")
+        tap(key(KeyAct.StickyCtrl))
+        down(0, key("a"))
+        down(1, key("й"))
+        up(0)
+        up(1)
+
+        assertEquals(listOf("29+", "30+", "30-", "29-", "56+", "72+", "72-", "56-"), field.keys)
+    }
+
+    @Test fun overlappingSpaceAndSymbolKeepsThePressedSymbol() {
+        start()
+        tap("?123")
+        down(0, key(KeyAct.Space))
+        down(1, key("!"))
+        up(0)
+        up(1)
+
+        assertEquals(" !", field.text.toString())
+        assertEquals(TypePage.LETTERS, typist.page)
+    }
 
     /** Two thumbs, each landing before the other has lifted. */
     private fun typeOverlapping(text: String) {
@@ -249,13 +388,13 @@ class KeyTouchesTest {
     @Test fun gameHasEveryKeyAndFTurnsTheDigitsIntoFKeys() {
         game()
         val scans = layout.keys.mapNotNull { (it.act as? KeyAct.Code)?.scan }.toSet()
-        for (c in 'a'..'z') assertTrue("$c", Scan.of(c)!!.first in scans)
-        for (c in '0'..'9') assertTrue("$c", Scan.of(c)!!.first in scans)
+        for (c in 'a'..'z') assertTrue("$c", Scan.of(c)!!.scan in scans)
+        for (c in '0'..'9') assertTrue("$c", Scan.of(c)!!.scan in scans)
         for (k in listOf(Scan.ESC, Scan.TAB, Scan.SPACE, Scan.ENTER, Scan.BACKSPACE, Scan.LEFT, Scan.UP, Scan.DOWN, Scan.RIGHT)) assertTrue("$k", k in scans)
         for (k in listOf(Scan.SHIFT, Scan.CTRL, Scan.ALT, Scan.FN)) modifier(k)
         val withFn = KeyboardLayouts.of(KeyboardMode.GAME, TypePage.LETTERS, FieldKind.NONE, false, fn = true).keys.mapNotNull { (it.act as? KeyAct.Code)?.scan }
         assertTrue(withFn.containsAll(Scan.F))
-        assertTrue(Scan.of('1')!!.first !in withFn)
+        assertTrue(Scan.of('1')!!.scan !in withFn)
     }
 
     @Test fun gameKeysAreInsideTheScreenAndDontOverlap() {

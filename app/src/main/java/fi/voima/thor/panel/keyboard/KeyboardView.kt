@@ -98,11 +98,10 @@ class KeyboardView(
             invalidate()
         }
 
-    var typeLayout: TypeLayout = TypeLayout.QWERTY
+    var typeLayout: TypeLayout
+        get() = typist.typingLayout
         set(value) {
-            val resolved = value.resolve(context)
-            if (field == resolved) return
-            field = resolved
+            typist.useLayout(value.resolve(context))
             refresh()
         }
 
@@ -168,12 +167,11 @@ class KeyboardView(
         refresh()
     }
 
-    /** The typed state changed; the layout only follows when the page or the field did. */
     fun refresh() {
         val fn = mode == KeyboardMode.GAME && touches().fn
         val hasPaste = typist.paste != null
         val wasEmoji = shown.getOrNull(1) == TypePage.EMOJI
-        val now = listOf(mode, typist.page, typist.field.kind, typist.field.suggest, hasPaste, typeLayout, fn)
+        val now = listOf(mode, typist.page, typist.field.kind, typist.field.suggest, hasPaste, typist.letterLayout, typist.typingLayout, fn)
         if (now != shown) {
             shown = now
             layout = layoutNow(fn)
@@ -229,8 +227,8 @@ class KeyboardView(
 
     private fun layoutNow(fn: Boolean): KeyboardLayout {
         val hasPaste = typist.paste != null
-        return if (low) KeyboardLayouts.low(typist.page, typist.field.kind, typist.field.suggest, hasPaste, typeLayout)
-        else KeyboardLayouts.of(mode, typist.page, typist.field.kind, typist.field.suggest, fn, hasPaste, typeLayout)
+        return if (low) KeyboardLayouts.low(typist.page, typist.field.kind, typist.field.suggest, hasPaste, typist.letterLayout)
+        else KeyboardLayouts.of(mode, typist.page, typist.field.kind, typist.field.suggest, fn, hasPaste, typist.letterLayout)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -266,7 +264,7 @@ class KeyboardView(
                     emojiDragging = false
                     emojiKeyAt(x, y)?.let { keys.down(id, it, x, e.eventTime) }
                 } else {
-                    layout.keyAt(x, y)?.let { keys.down(id, it, x, e.eventTime) }
+                    layout.keyAt(x, y)?.let { keys.down(id, it, x, e.eventTime) { layout.keyAt(x, y) } }
                 }
             }
             MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
@@ -469,7 +467,11 @@ class KeyboardView(
             k.icon != null -> icon(canvas, k.icon, k.centerX, k.y + k.h / 2, min(54f, k.h * 0.62f), ink)
             k.label.isNotEmpty() -> {
                 val big = k.role == KeyRole.KEY
-                val shownText = if (k.isLetter && mode == KeyboardMode.TYPE && typist.upper) k.label.uppercase() else k.label
+                val shownText = when {
+                    k.act == KeyAct.SwitchLayout -> typist.typingLayout.switchLabel
+                    k.isLetter && mode == KeyboardMode.TYPE && typist.upper -> k.label.uppercase()
+                    else -> k.label
+                }
                 val size = if (!big) 32f else if (k.isLetter && mode == KeyboardMode.TYPE) 58f else if (mode == KeyboardMode.GAME) 40f else 48f
                 label(canvas, shownText, k, size, ink, if (big) look.regular else look.bold)
             }

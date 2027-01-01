@@ -44,7 +44,12 @@ enum class ShiftState { OFF, ONCE, CAPS }
  * What typing means: capitals, pages, double space, picking a word. It keeps the last few words before the
  * cursor in memory for that, never those of a password, and drops them with the field.
  */
-class Typist(private val sink: TypingSink, private val onChange: () -> Unit = {}) {
+class Typist(
+    private val sink: TypingSink,
+    initialLayout: TypeLayout = TypeLayout.QWERTY,
+    private val onLayoutChange: (TypeLayout) -> Unit = {},
+    private val onChange: () -> Unit = {},
+) {
     var field = TextFieldInfo()
         private set
     var page = TypePage.LETTERS
@@ -55,6 +60,12 @@ class Typist(private val sink: TypingSink, private val onChange: () -> Unit = {}
         private set
     var suggestions: List<String> = emptyList()
         private set
+    var typingLayout = initialLayout
+        private set
+
+    /** Ctrl combinations use the labels of the virtual keyboard's keys. */
+    val letterLayout: TypeLayout get() = if (ctrl && typingLayout == TypeLayout.RUSSIAN) latinLayout else typingLayout
+    private var latinLayout = initialLayout.takeUnless { it == TypeLayout.RUSSIAN } ?: TypeLayout.QWERTY
 
     /** The text copied last, while offered in the strip. Cleared on paste, dismiss, typing, or close. */
     var paste: ClipboardClip? = null
@@ -181,6 +192,24 @@ class Typist(private val sink: TypingSink, private val onChange: () -> Unit = {}
         onChange()
     }
 
+    fun switchLayout() {
+        val next = if (typingLayout == TypeLayout.RUSSIAN) latinLayout else TypeLayout.RUSSIAN
+        page = TypePage.LETTERS
+        useLayout(next)
+        onLayoutChange(next)
+    }
+
+    fun useLayout(layout: TypeLayout) {
+        if (typingLayout == layout) return
+        typingLayout = layout
+        if (layout != TypeLayout.RUSSIAN) latinLayout = layout
+        ctrl = false
+        undo = null
+        lastSpaceAt = NEVER
+        clearSuggestions()
+        onChange()
+    }
+
     /** Inserts an emoji into a normal text field. Never goes to games or restricted fields. */
     fun emoji(glyph: String) {
         if (field.kind != FieldKind.TEXT) return
@@ -222,24 +251,28 @@ class Typist(private val sink: TypingSink, private val onChange: () -> Unit = {}
         onChange()
     }
 
+    /** A character currently held down on the virtual keyboard. */
+    class HeldKey(val scan: Int, val usesAlt: Boolean, val release: () -> Unit)
+
     /** Holds a character's key down on the virtual keyboard, for as long as the finger does. Null when it has none. */
-    fun hold(text: String): (() -> Unit)? {
+    fun hold(text: String, beforeDown: (scan: Int, usesAlt: Boolean) -> Unit = { _, _ -> }): HeldKey? {
+        val key = Scan.of((if (upper) text.uppercase() else text).singleOrNull() ?: return null) ?: return null
         paste = null
         pasteDismissed = true
-        val (scan, needsShift) = Scan.of((if (upper) text.uppercase() else text).singleOrNull() ?: return null) ?: return null
+        val withCtrl = ctrl
+        beforeDown(key.scan, key.alt)
         letGoOfModifiers()
-        val modifiers = listOfNotNull(Scan.CTRL.takeIf { ctrl }, Scan.SHIFT.takeIf { needsShift })
+        val modifiers = listOfNotNull(Scan.CTRL.takeIf { withCtrl }, Scan.SHIFT.takeIf { key.shift }, Scan.ALT.takeIf { key.alt })
         modifiers.forEach { sink.key(it, true) }
         heldModifiers = modifiers
-        sink.key(scan, true)
+        sink.key(key.scan, true)
         if (shiftHeld) shiftUsed = true
         if (shift == ShiftState.ONCE) shift = ShiftState.OFF
         lastShiftAt = NEVER
         ctrl = false
         onChange()
-        return {
-            sink.key(scan, false)
-            // Another key may have come since, with modifiers of its own.
+        return HeldKey(key.scan, key.alt) {
+            sink.key(key.scan, false)
             if (heldModifiers === modifiers) letGoOfModifiers()
         }
     }
@@ -414,23 +447,25 @@ class Typist(private val sink: TypingSink, private val onChange: () -> Unit = {}
 
     private fun combine(text: String) {
         ctrl = false
-        val key = text.singleOrNull()?.lowercaseChar()?.let(Scan::of)
+        val key = text.singleOrNull()?.lowercaseChar()?.let(Scan::of)?.scan
         if (key != null) {
             sink.key(Scan.CTRL, true)
-            sink.key(key.first, true)
-            sink.key(key.first, false)
+            sink.key(key, true)
+            sink.key(key, false)
             sink.key(Scan.CTRL, false)
         }
         onChange()
     }
 
     private fun tap(c: Char) {
-        val (scan, needsShift) = Scan.of(c) ?: return
+        val key = Scan.of(c) ?: return
         letGoOfModifiers()
-        if (needsShift) sink.key(Scan.SHIFT, true)
-        sink.key(scan, true)
-        sink.key(scan, false)
-        if (needsShift) sink.key(Scan.SHIFT, false)
+        if (key.shift) sink.key(Scan.SHIFT, true)
+        if (key.alt) sink.key(Scan.ALT, true)
+        sink.key(key.scan, true)
+        sink.key(key.scan, false)
+        if (key.alt) sink.key(Scan.ALT, false)
+        if (key.shift) sink.key(Scan.SHIFT, false)
     }
 
     private fun remember(text: String) {

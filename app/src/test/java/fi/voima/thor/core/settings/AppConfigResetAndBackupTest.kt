@@ -20,6 +20,7 @@ import fi.voima.thor.lights.Speed
 import fi.voima.thor.lights.VoimaLights
 import fi.voima.thor.panel.controls.PanelPrefs
 import fi.voima.thor.panel.controls.ScreenshotTarget
+import fi.voima.thor.panel.keyboard.TypeLayout
 import fi.voima.thor.panel.model.PanelLayout
 import fi.voima.thor.panel.model.PanelLayoutStore
 import fi.voima.thor.panel.model.Readouts
@@ -478,6 +479,24 @@ class AppConfigResetAndBackupTest {
         assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, json))
         awaitTheMoveOutOfPower()
         assertBothShortcutsAreThere()
+    }
+
+    @Test
+    fun backupRestoresFollowSystemAndKeepsTypingLanguageFromOlderBackup() {
+        val runtime = PanelRuntime.get(ctx)
+        runtime.keyboardLayout = TypeLayout.AUTO
+        val followSystemJson = AppConfigBackup.exportJson(ctx)
+
+        runtime.keyboardLayout = TypeLayout.RUSSIAN
+        assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, followSystemJson))
+        assertEquals(TypeLayout.AUTO, runtime.keyboardLayout)
+
+        runtime.keyboardLayout = TypeLayout.RUSSIAN
+        val legacyJson = JSONObject(followSystemJson).apply {
+            getJSONObject("panel").remove("keyboardLayout")
+        }.toString()
+        assertEquals(ConfigImportResult.Success, AppConfigBackup.importJson(ctx, legacyJson))
+        assertEquals(TypeLayout.RUSSIAN, runtime.keyboardLayout)
     }
 
     private fun populateAllStores() {

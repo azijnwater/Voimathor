@@ -1,20 +1,31 @@
 package fi.voima.thor.panel.keyboard
 
+import android.app.LocaleManager
 import android.content.Context
 import android.view.textservice.SentenceSuggestionsInfo
 import android.view.textservice.SpellCheckerSession
 import android.view.textservice.SuggestionsInfo
 import android.view.textservice.TextInfo
 import android.view.textservice.TextServicesManager
+import java.util.Locale
 
 /**
  * Word suggestions from the spell checker the player has switched on in Android, which runs on the Thor. It gets the
  * word being typed and nothing else, and only from fields that allow suggestions.
  */
-internal class Suggester(context: Context, private val onWords: (word: String, words: List<String>) -> Unit) :
-    SpellCheckerSession.SpellCheckerSessionListener {
+internal class Suggester(
+    context: Context,
+    val layout: TypeLayout,
+    private val onWords: (word: String, words: List<String>) -> Unit,
+) : SpellCheckerSession.SpellCheckerSessionListener {
     private val session: SpellCheckerSession? = runCatching {
-        context.getSystemService(TextServicesManager::class.java)?.newSpellCheckerSession(null, null, this, true)
+        val manager = context.getSystemService(TextServicesManager::class.java)?.takeIf { it.isSpellCheckerEnabled }
+        val locale = sessionLocale(layout, systemLocales(context))
+        if (locale == null) {
+            manager?.newSpellCheckerSession(null, null, this, true)
+        } else {
+            manager?.newSpellCheckerSession(null, locale, this, false)
+        }
     }.getOrNull()
     private var asked = ""
     private var number = 0
@@ -46,8 +57,23 @@ internal class Suggester(context: Context, private val onWords: (word: String, w
     @Deprecated("Android calls onGetSentenceSuggestions instead")
     override fun onGetSuggestions(results: Array<out SuggestionsInfo>?) = Unit
 
-    private companion object {
+    internal companion object {
         const val LIMIT = 3
         const val SHORTEST = 2
+
+        /**
+         * Locale for the spell checker, or null to follow Android's spell-checker language setting.
+         * Latin keeps Android's setting on Latin-script systems (e.g. Dutch, German), but asks for English explicitly
+         * when the system's primary language has its own layout (e.g. Russian).
+         */
+        fun sessionLocale(layout: TypeLayout, systemLocales: List<Locale>): Locale? {
+            if (layout == TypeLayout.RUSSIAN) return Locale.forLanguageTag("ru")
+            return if (systemLocales.firstOrNull()?.language == "ru") Locale.ENGLISH else null
+        }
+
+        private fun systemLocales(context: Context): List<Locale> {
+            val locales = context.getSystemService(LocaleManager::class.java)?.systemLocales ?: return emptyList()
+            return List(locales.size()) { locales[it] }
+        }
     }
 }

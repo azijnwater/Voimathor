@@ -215,7 +215,11 @@ class KeyboardHost internal constructor(
         override fun key(scan: Int, down: Boolean) = send(KeyboardRecord.KEY, scan, if (down) 1 else 0)
     }
 
-    private val typist: Typist = Typist(sink) {
+    private val typist: Typist = Typist(
+        sink,
+        initialLayout = runtime.keyboardLayout.resolve(context),
+        onLayoutChange = { runtime.keyboardLayout = it },
+    ) {
         shownKeys?.refresh()
         askForWords()
     }.apply {
@@ -301,11 +305,11 @@ class KeyboardHost internal constructor(
         invalidateImeIdle()
         val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Thor.BOTTOM_DISPLAY) ?: return false
         lowKeys?.let(::onKeysGone)
+        refreshTypingLayout()
         Words.recheck()
         val on = context.applicationContext.createDisplayContext(display)
         val wm = on.getSystemService(WindowManager::class.java) ?: return false
         val v = KeyboardView(on, lookOf(on, runtime.uiState.value), typist, { touches }, pad).apply {
-            typeLayout = runtime.keyboardLayout.resolve(context)
         }
         runtime.bridge.installWindowSessionProxy()
         liftTouchLock()
@@ -347,12 +351,10 @@ class KeyboardHost internal constructor(
             combine(
                 runtime.uiState.distinctUntilChangedBy { Triple(it.palette, it.style, it.font) },
                 Words.language,
-                runtime.prefs.revision.map { runtime.keyboardLayout }.distinctUntilChanged(),
-            ) { state, _, keyLayout -> state to keyLayout }
+            ) { state, _ -> state }
                 .drop(1)
-                .collect { (state, keyLayout) ->
+                .collect { state ->
                     v.look = lookOf(v.context, state).also(onLook)
-                    v.typeLayout = keyLayout.resolve(context)
                 }
         }
     }
@@ -500,7 +502,6 @@ class KeyboardHost internal constructor(
         lowKeys = v
         Words.recheck()
         v.look = lookOf(ime, runtime.uiState.value).also(ime::colorRowBelow)
-        v.typeLayout = runtime.keyboardLayout.resolve(context)
         followTheme(v, ime::colorRowBelow)
         onFieldChanged(ime)
         startClipboard()
@@ -558,6 +559,7 @@ class KeyboardHost internal constructor(
             main.postDelayed(fieldGone, FIELD_GONE_MS)
             return
         }
+        refreshTypingLayout()
         val field = TextFields.of(info)
         cursor = info.initialSelEnd
         selecting = info.initialSelStart != info.initialSelEnd
@@ -624,11 +626,20 @@ class KeyboardHost internal constructor(
         if (expectedCursors.size > EXPECTED_LIMIT) expectedCursors.removeFirst()
     }
 
+    internal fun refreshTypingLayout() = typist.useLayout(runtime.keyboardLayout.resolve(context))
+
     private fun askForWords() {
         if (shownKeys?.mode != KeyboardMode.TYPE || !typist.field.suggest) return
+        val layout = typist.typingLayout
+        suggester?.takeUnless { it.layout == layout }?.let {
+            it.close()
+            suggester = null
+        }
         val word = if (typist.insideWord) "" else typist.word
         if (word.isEmpty() && suggester == null) return
-        val s = suggester ?: Suggester(context) { w, words -> if (shownKeys != null) typist.suggest(w, words) }.also { suggester = it }
+        val s = suggester ?: Suggester(context, layout) { w, words ->
+            if (shownKeys != null && typist.typingLayout == layout) typist.suggest(w, words)
+        }.also { suggester = it }
         s.ask(word)
     }
 

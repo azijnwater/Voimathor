@@ -85,6 +85,7 @@ class TypeLayoutTest {
         assertEquals(TypeLayout.QWERTZ, TypeLayout.AUTO.resolve(Locale("sk", "SK")))
         assertEquals(TypeLayout.QWERTZ, TypeLayout.AUTO.resolve(Locale("hu", "HU")))
         assertEquals(TypeLayout.AZERTY, TypeLayout.AUTO.resolve(Locale.FRANCE))
+        assertEquals(TypeLayout.RUSSIAN, TypeLayout.AUTO.resolve(Locale.forLanguageTag("ru-RU")))
         assertEquals(TypeLayout.AZERTY, TypeLayout.AUTO.resolve(Locale("nl", "BE")))
         assertEquals(TypeLayout.QWERTY, TypeLayout.AUTO.resolve(Locale("nl", "NL")))
         assertEquals(TypeLayout.QWERTY, TypeLayout.AUTO.resolve(Locale.US))

@@ -489,7 +489,8 @@ OLED with its custom accent kept. Unknown ids fall back to Stock dark.
 - The letters get the height. The pressed key shows above the thumb, and Enter says what it does.
 - Game shows every key at once, all letters alike. A modifier that is down is the accent; one that stays down also has a line
   under its name, like caps lock in Type.
-- Settings: Bottom screen > Keyboard has Use it for every text field and Layout (Follow system, QWERTY, QWERTZ, AZERTY).
+- Bottom screen > Keyboard has **Use this keyboard in every app** and **Layout** (Follow system, QWERTY, QWERTZ, AZERTY, Русский).
+- In Type, tap the layout key beside Space to switch between the current Latin layout and Russian, with or without a text field.
 
 ### Dialogs
 

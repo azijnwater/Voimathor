@@ -195,9 +195,9 @@ internal object KeyCodes {
         '.' to KeyEvent.KEYCODE_PERIOD, '/' to KeyEvent.KEYCODE_SLASH, ' ' to KeyEvent.KEYCODE_SPACE,
     )
     private val codes: Map<Int, Int> = buildMap {
-        ('a'..'z').forEach { put(Scan.of(it)!!.first, KeyEvent.KEYCODE_A + (it - 'a')) }
-        ('0'..'9').forEach { put(Scan.of(it)!!.first, KeyEvent.KEYCODE_0 + (it - '0')) }
-        signs.forEach { (c, code) -> put(Scan.of(c)!!.first, code) }
+        ('a'..'z').forEach { put(Scan.of(it)!!.scan, KeyEvent.KEYCODE_A + (it - 'a')) }
+        ('0'..'9').forEach { put(Scan.of(it)!!.scan, KeyEvent.KEYCODE_0 + (it - '0')) }
+        signs.forEach { (c, code) -> put(Scan.of(c)!!.scan, code) }
         put(Scan.ESC, KeyEvent.KEYCODE_ESCAPE)
         put(Scan.TAB, KeyEvent.KEYCODE_TAB)
         put(Scan.ENTER, KeyEvent.KEYCODE_ENTER)

@@ -296,6 +296,15 @@ open class ScreenTourTest {
     }
 
     @Test fun bottom() = tour(Dest.BOTTOM_SCREEN)
+    @Test fun keyboardLanguage() {
+        val dir = out()
+        shell(Dest.BOTTOM_SCREEN)
+        rule.mainClock.autoAdvance = true
+        rule.onAllNodesWithText(shown("Layout")).onFirst().performScrollTo()
+        tap("Layout")
+        snap("bottom_screen_keyboard_language", dir)
+    }
+
     @Test fun bottomAdvanced() {
         advancedOn()
         val dir = out()

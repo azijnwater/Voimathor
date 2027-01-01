@@ -2,8 +2,10 @@ package fi.voima.thor.panel.keyboard
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class TypistTest {
     private val out = StringBuilder()
@@ -30,6 +32,14 @@ class TypistTest {
     private val sentences = TextFieldInfo(FieldKind.TEXT, capSentences = true, suggest = true)
 
     private fun write(s: String, gap: Long = 1_000) = s.forEach { now += gap; if (it == ' ') typist.space(now) else typist.type(it.toString()) }
+
+    @Test fun refreshesTheLayoutWithoutChangingTheFieldsPage() {
+        typist.start(TextFieldInfo(FieldKind.NUMBER), "")
+        typist.useLayout(TypeLayout.RUSSIAN)
+
+        assertEquals(TypeLayout.RUSSIAN, typist.letterLayout)
+        assertEquals(TypePage.NUMBERS, typist.page)
+    }
 
     @Test fun aSentenceStartsWithACapital() {
         typist.start(sentences, "")
@@ -116,7 +126,7 @@ class TypistTest {
     @Test fun withoutAFieldShiftALetterAndShiftAreTwoCapitalsToo() {
         typist.start(TextFieldInfo(), "")
         typist.shiftDown(0); typist.shiftUp()
-        typist.hold("j")!!()
+        typist.hold("j")!!.release()
         typist.shiftDown(300); typist.shiftUp()
         assertEquals(ShiftState.ONCE, typist.shift)
     }
@@ -208,10 +218,32 @@ class TypistTest {
 
     @Test fun everyUsCharacterHasAKeyAndQNeverUsesTheRealOne() {
         for (c in ' '..'~') assertTrue("$c", Scan.of(c) != null)
-        assertEquals(Scan.Q to false, Scan.of('q'))
-        assertEquals(Scan.Q to true, Scan.of('Q'))
+        assertEquals(ScanKey(Scan.Q), Scan.of('q'))
+        assertEquals(ScanKey(Scan.Q, shift = true), Scan.of('Q'))
         val scans = KeyboardLayouts.of(KeyboardMode.GAME, TypePage.LETTERS, FieldKind.NONE, false).keys.mapNotNull { (it.act as? KeyAct.Code)?.scan }
         assertFalse(16 in scans)
+    }
+
+    @Test fun everyRussianLetterHasAKeyAwayFromTheEnglishLetters() {
+        val letters = ('а'..'я').toList() + 'ё'
+        val lower = letters.associateWith { Scan.of(it)!! }
+        assertEquals(letters.size, lower.values.map { it.scan to it.alt }.distinct().size)
+        val english = (('a'..'z') + ('0'..'9')).map { Scan.of(it)!!.scan }.toSet()
+        assertTrue(lower.values.none { it.scan in english })
+        assertTrue("NUMPAD_ENTER (96) is treated as Enter by Android views", lower.values.none { it.scan == 96 })
+        for (c in letters) {
+            assertFalse(lower.getValue(c).shift)
+            assertEquals(lower.getValue(c).copy(shift = true), Scan.of(c.uppercaseChar())!!)
+        }
+        assertEquals(14, lower.values.count { it.alt })
+    }
+
+    @Test fun suggesterUsesEnglishLocaleWhenSystemLanguageIsRussian() {
+        val russian = Locale.forLanguageTag("ru-RU")
+        assertEquals(Locale.forLanguageTag("ru"), Suggester.sessionLocale(TypeLayout.RUSSIAN, listOf(Locale.US)))
+        assertEquals(Locale.ENGLISH, Suggester.sessionLocale(TypeLayout.QWERTY, listOf(russian, Locale.US)))
+        assertNull(Suggester.sessionLocale(TypeLayout.QWERTY, listOf(Locale.US, russian)))
+        assertNull(Suggester.sessionLocale(TypeLayout.QWERTY, listOf(Locale.GERMAN, russian)))
     }
 
     @Test fun itStartsAsWhatThePlayerNeeds() {
