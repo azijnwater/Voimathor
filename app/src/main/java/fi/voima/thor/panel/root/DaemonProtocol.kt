@@ -14,7 +14,11 @@ import java.io.OutputStream
  * - Response header (12 bytes): `u32 reqId`, `i32 status`, `u32 payloadLen` (<= 256 KiB).
  */
 object DaemonProtocol {
-    const val SOCKET_NAME: String = "voima_panel_helper_v1"
+    val SOCKET_NAME: String get() = if (fi.voima.thor.core.Thor.isLineageThor) {
+        "thor_os_voima_helper_v1"
+    } else {
+        "voima_panel_helper_v1"
+    }
     const val PROTOCOL_VERSION: Int = 1
     const val HEADER_SIZE: Int = 12
     const val MAX_PAYLOAD_BYTES: Int = 256 * 1024

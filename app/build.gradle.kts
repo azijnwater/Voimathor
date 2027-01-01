@@ -57,7 +57,7 @@ val releaseKey = Properties().apply {
 android {
     namespace = "fi.voima.thor"
     compileSdk = 35
-    ndkVersion = "28.2.13676358"
+    ndkVersion = providers.gradleProperty("thor.ndkVersion").getOrElse("28.2.13676358")
 
     if (duo) {
         sourceSets["main"].apply {
@@ -69,7 +69,7 @@ android {
     } else externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+            version = providers.gradleProperty("thor.cmakeVersion").getOrElse("3.22.1")
         }
     }
 
@@ -107,6 +107,10 @@ android {
 
     buildTypes {
         debug {
+            // Optional parallel installation for local ThorOS testing only.
+            if (!duo && providers.gradleProperty("thor.testPackage").orNull == "true") {
+                applicationIdSuffix = ".thorostest"
+            }
             signingConfigs.findByName("voimathor")?.let { signingConfig = it }
         }
         release {

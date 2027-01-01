@@ -39,7 +39,7 @@
 namespace {
 
 constexpr const char* kLogTag = "VoimaPanelDaemon";
-constexpr const char* kSocketName = "voima_panel_helper_v1";
+const char* kSocketName = "voima_panel_helper_v1";
 constexpr int32_t kProtocolVersion = 1;
 constexpr size_t kHeaderSize = 12;
 constexpr uint32_t kMaxPayloadBytes = 256 * 1024;
@@ -2451,7 +2451,11 @@ void tickTimers(DaemonContext& ctx, int64_t now) {
 void parseArgs(int argc, char** argv, DaemonContext& ctx) {
     for (int i = 1; i < argc; ++i) {
         std::string arg(argv[i]);
-        if (arg.rfind("--app-pkg=", 0) == 0) {
+        if (arg == "--thor-os-socket") {
+            kSocketName = "thor_os_voima_helper_v1";
+        } else if (arg == "--leave-stock-alone") {
+            ctx.leaveStockAlone = true;
+        } else if (arg.rfind("--app-pkg=", 0) == 0) {
             std::string v = arg.substr(10);
             if (isValidPackageName(v)) ctx.appPkg = v;
         } else if (arg.rfind("--app-uid=", 0) == 0) {

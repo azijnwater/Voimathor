@@ -45,7 +45,28 @@ object Thor {
     }
 
     /** This device, or null when it isn't the Thor this build is for. */
-    fun model(): ThorModel? = modelOf(Build.MODEL, Build.SOC_MODEL).takeIf { it == builtFor }
+    // The device name alone is shared with other ROMs. Require LineageOS too.
+    internal fun isLineageDevice(model: String?, soc: String?, device: String?, flavor: String?) =
+        model == "Thor" && soc == ThorModel.THOR.soc && device == "odin2thor" &&
+            flavor?.substringBefore("-") == "lineage_odin2thor"
+
+    val isLineageThor: Boolean by lazy {
+        if (Build.MODEL != "Thor" || Build.SOC_MODEL != ThorModel.THOR.soc || Build.DEVICE != "odin2thor") {
+            false
+        } else {
+            // LineageOS restricts ro.lineage.version to privileged processes.
+            // The build flavor is readable by ordinary apps.
+            val flavor = runCatching {
+                val process = ProcessBuilder("/system/bin/getprop", "ro.build.flavor").start()
+                val value = process.inputStream.bufferedReader().use { it.readText().trim() }
+                if (process.waitFor() == 0) value else null
+            }.getOrNull()
+            isLineageDevice(Build.MODEL, Build.SOC_MODEL, Build.DEVICE, flavor)
+        }
+    }
+
+    fun model(): ThorModel? = (if (isLineageThor) ThorModel.THOR else modelOf(Build.MODEL, Build.SOC_MODEL))
+        .takeIf { it == builtFor }
 
     /** This device is the Thor this build is for. Nothing in Voimathor starts until it is. */
     fun supported(): Boolean = model() != null
@@ -58,7 +79,7 @@ object Thor {
     fun underTest(): Boolean = isDuo() || isLite()
 
     /** What this device has and what may be done to it. */
-    val profile: DeviceProfile get() = DeviceProfile.of(model())
+    val profile: DeviceProfile get() = if (isLineageThor && model() == ThorModel.THOR) DeviceProfile.LINEAGE else DeviceProfile.of(model())
 
     /** Says nothing about whether there is a build for this device: that is [supported]. */
     fun has(feature: Feature): Boolean = profile.has(feature)
@@ -67,7 +88,7 @@ object Thor {
     fun soc(): String = (model() ?: ThorModel.THOR).soc
 
     const val TOP_DISPLAY = 0
-    /** On a Thor "Screen-2", 1080x1240 portrait-native, used as 1240x1080 landscape. The Lite's logs show the same id. */
+    /** On a Thor "Screen-2", 1080x1240 portrait-native, used as 1240x1080 landscape. The Lite's logs say the same id. */
     val BOTTOM_DISPLAY: Int get() = profile.bottomDisplay
 
     val STOCK_ASSISTANT: String get() = profile.stockAssistant

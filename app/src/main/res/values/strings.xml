@@ -998,6 +998,7 @@
     <string name="small_cores">Small cores</string>
     <string name="smart_mode">Smart Mode</string>
     <string name="smooth">Smooth</string>
+    <string name="smooth_balanced">Smooth balanced</string>
     <string name="some_games_may_have_trouble_resuming">Some games may have trouble resuming.</string>
     <string name="some_settings_were_not_restored_after_wake">Some things weren\'t put back after waking</string>
     <string name="some_wear">Some wear</string>
